@@ -14,6 +14,7 @@ import { LocateFixed, Maximize2, Minimize2, Pause, Play, RotateCw, Sun } from 'l
 import MeshViewer, { type MeshViewerHandle, type ViewerBackground, type ViewerLoadInfo } from '../viewer/MeshViewer';
 import RemoteMeshViewer from '../viewer/RemoteMeshViewer';
 import { drawnNote, formatBytes, formatDimensions, type Dimensions } from '../format';
+import type { FileLinkComponent } from '../link';
 import type { StoredFrame, UpAxis, ViewerFile } from '../types';
 import './inspector.css';
 
@@ -31,7 +32,7 @@ const EXPOSURE_MAX = 2;
  *  it's drawn. */
 export type InspectorSource =
   | { files: ViewerFile[] }
-  | { url: string; poster?: string | null; fetch?: typeof globalThis.fetch };
+  | { url: string; poster?: string | null; fetch?: typeof globalThis.fetch; link?: FileLinkComponent };
 
 export interface ModelInspectorProps {
   source: InspectorSource;
@@ -214,7 +215,7 @@ export default function ModelInspector({
         {'files' in source ? (
           <MeshViewer {...viewer} files={source.files} />
         ) : (
-          <RemoteMeshViewer {...viewer} url={source.url} poster={source.poster} fetch={source.fetch} />
+          <RemoteMeshViewer {...viewer} url={source.url} poster={source.poster} fetch={source.fetch} link={source.link} />
         )}
       </div>
 

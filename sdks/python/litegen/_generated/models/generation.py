@@ -29,11 +29,24 @@ class Generation:
         completed_at (Union[None, Unset, datetime.datetime]):
         error_message (Union[None, Unset, str]):
         files_deleted_at (Union[None, Unset, datetime.datetime]): When litegen deleted this generation's kept files:
-            after its app's
-            `retention_days`, or on request. The record stays. Absent while they
+            `files_deleted_reason` says why. The record stays. Absent while they
             are kept.
-        files_deleted_reason (Union[None, Unset, str]): Why they were deleted: `retention` or `deleted`.
+        files_deleted_reason (Union[None, Unset, str]): Why they were deleted. `deleted`: on request. `retention`: after
+            the
+            `retention_days` somebody set, for the app, the gateway or in
+            `litegen.yaml`. `local_store`: nobody set one, and litegen's own disk
+            had kept them for its days (`local_store_days` in the app's access
+            settings).
+        files_left (Union[None, Unset, int]): How many of its kept files litegen couldn't delete with the rest,
+            because no store it uses now holds them: they are in a bucket the app
+            has given up, say, and stay there. Absent when there were none.
         key_id (Union[None, UUID, Unset]): API key that submitted this generation; None when master key was used.
+        left_out (Union[Unset, List[str]]): In a list, what isn't in this row because it is large:
+            `metadata.request` (what was asked for) over 16 KiB, all of `metadata`
+            when the rest of it is over 32 KiB, or `error_message`, `result_url` or
+            `provider_job_id` over 16 KiB. Or it found no room on a page, which
+            brings 4 MiB of them. `GET /v1/generations/{id}` has it. Absent when
+            nothing was left out.
         metadata (Union[Unset, Any]): Arbitrary JSON metadata.
         org_id (Union[None, Unset, str]): Owning tenant (organization). None for pre-tenancy / untenanted rows.
         provider_job_id (Union[None, Unset, str]): Provider-assigned job ID used for polling.
@@ -53,7 +66,9 @@ class Generation:
     error_message: Union[None, Unset, str] = UNSET
     files_deleted_at: Union[None, Unset, datetime.datetime] = UNSET
     files_deleted_reason: Union[None, Unset, str] = UNSET
+    files_left: Union[None, Unset, int] = UNSET
     key_id: Union[None, UUID, Unset] = UNSET
+    left_out: Union[Unset, List[str]] = UNSET
     metadata: Union[Unset, Any] = UNSET
     org_id: Union[None, Unset, str] = UNSET
     provider_job_id: Union[None, Unset, str] = UNSET
@@ -111,6 +126,12 @@ class Generation:
         else:
             files_deleted_reason = self.files_deleted_reason
 
+        files_left: Union[None, Unset, int]
+        if isinstance(self.files_left, Unset):
+            files_left = UNSET
+        else:
+            files_left = self.files_left
+
         key_id: Union[None, Unset, str]
         if isinstance(self.key_id, Unset):
             key_id = UNSET
@@ -118,6 +139,10 @@ class Generation:
             key_id = str(self.key_id)
         else:
             key_id = self.key_id
+
+        left_out: Union[Unset, List[str]] = UNSET
+        if not isinstance(self.left_out, Unset):
+            left_out = self.left_out
 
         metadata = self.metadata
 
@@ -163,8 +188,12 @@ class Generation:
             field_dict["files_deleted_at"] = files_deleted_at
         if files_deleted_reason is not UNSET:
             field_dict["files_deleted_reason"] = files_deleted_reason
+        if files_left is not UNSET:
+            field_dict["files_left"] = files_left
         if key_id is not UNSET:
             field_dict["key_id"] = key_id
+        if left_out is not UNSET:
+            field_dict["left_out"] = left_out
         if metadata is not UNSET:
             field_dict["metadata"] = metadata
         if org_id is not UNSET:
@@ -260,6 +289,15 @@ class Generation:
             d.pop("files_deleted_reason", UNSET)
         )
 
+        def _parse_files_left(data: object) -> Union[None, Unset, int]:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            return cast(Union[None, Unset, int], data)
+
+        files_left = _parse_files_left(d.pop("files_left", UNSET))
+
         def _parse_key_id(data: object) -> Union[None, UUID, Unset]:
             if data is None:
                 return data
@@ -276,6 +314,8 @@ class Generation:
             return cast(Union[None, UUID, Unset], data)
 
         key_id = _parse_key_id(d.pop("key_id", UNSET))
+
+        left_out = cast(List[str], d.pop("left_out", UNSET))
 
         metadata = d.pop("metadata", UNSET)
 
@@ -320,7 +360,9 @@ class Generation:
             error_message=error_message,
             files_deleted_at=files_deleted_at,
             files_deleted_reason=files_deleted_reason,
+            files_left=files_left,
             key_id=key_id,
+            left_out=left_out,
             metadata=metadata,
             org_id=org_id,
             provider_job_id=provider_job_id,

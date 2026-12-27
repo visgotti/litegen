@@ -41,7 +41,7 @@ const plain = (s) =>
   s
     .replace(/<mark>.*?<\/mark>/g, '')
     .replace(/<br\s*\/?>/g, ' ')
-    .replace(/<[^>]+>/g, '')
+    .replace(/<\/?[a-z][^<>]*>/gi, '') // a tag, not the `<` of a range ("1536² × 1.05² < P ≤ …")
     .replace(/\*\*/g, '')
     .replace(/\s+/g, ' ')
     .trim();
@@ -396,6 +396,7 @@ export default {
     apiPage('image-api', 'image-generation-api', '### Body parameters'),
     {
       ...docPage('pricing', 'model-pricing'),
+      prices: true,
       index: true,
       extract: (json) =>
         priceTables(pageMarkdown(json))

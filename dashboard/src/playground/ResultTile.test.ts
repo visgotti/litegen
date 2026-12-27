@@ -7,9 +7,13 @@ import type { ResultTileState } from './types';
 // localStorage) through the file-route hook; a plain URL never calls it.
 vi.mock('../sdk-client', () => ({ client: {} }));
 const { default: ResultTile } = await import('./ResultTile');
-const { default: ResultTile3D } = await import('./ResultTile3D');
 
-/** What a tile shows under its result: the charge, then the latency. */
+const drawn = (tile: Partial<ResultTileState>) => renderToStaticMarkup(createElement(ResultTile, {
+  tile: { key: 'm#0', modelId: 'fal/m', index: 0, status: 'done', mediaType: 'image', request: { model: 'fal/m', prompt: 'a fox' }, ...tile } as ResultTileState,
+  onRerun: () => {}, onOpen: () => {},
+}));
+
+/** What a tile shows under its result: the charge, the time, and what tells it from its copies. */
 function metaOf(markup: string): string {
   const meta = markup.match(/<div class="pg-tile-meta">(.*?)<\/div>/)?.[1] ?? '';
   return meta.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
@@ -18,21 +22,26 @@ function metaOf(markup: string): string {
 describe('a Compare tile', () => {
   // A charge as the server gave it (fal flux-2-klein at 256x256): three
   // fixed decimals showed it as "$0.000".
-  it("shows an image result's sub-cent charge with every digit it has", () => {
-    const tile: ResultTileState = {
-      key: 'fal/flux-2-klein#0', modelId: 'fal/flux-2-klein', index: 0, status: 'done', mediaType: 'image',
-      request: { model: 'fal/flux-2-klein', prompt: 'a fox' }, url: 'https://cdn.example/fox.png',
-      costUsd: 0.00033, latencyMs: 900,
-    };
-    expect(metaOf(renderToStaticMarkup(createElement(ResultTile, { tile, onRerun: () => {} })))).toBe('$0.00033 900ms');
+  it('shows a sub-cent charge with every digit it has, of any kind of result', () => {
+    expect(metaOf(drawn({ url: 'https://cdn.example/fox.png', costUsd: 0.00033, latencyMs: 900 }))).toBe('$0.00033 900 ms');
+    expect(metaOf(drawn({ mediaType: 'model3d', status: 'error', error: 'no', costUsd: 0.00033, latencyMs: 4200 }))).toBe('$0.00033 4.2 s');
   });
 
-  it("shows a 3D result's charge the same way", () => {
-    const tile: ResultTileState = {
-      key: 'mock/mesh-3d#0', modelId: 'mock/mesh-3d', index: 0, status: 'error', mediaType: 'model3d',
-      request: { model: 'mock/mesh-3d', prompt: 'a fox' }, error: 'completed without a mesh asset',
-      costUsd: 0.00033, latencyMs: 4200,
-    };
-    expect(metaOf(renderToStaticMarkup(createElement(ResultTile3D, { tile, onRerun: () => {} })))).toBe('$0.00033 4200ms');
+  it('says the seed that was sent, since the copies of one model differ in nothing else', () => {
+    expect(metaOf(drawn({ url: 'https://cdn.example/fox.png', request: { model: 'fal/m', prompt: 'a fox', seed: 8 } }))).toBe('seed 8');
+  });
+
+  it('plays a clip, and shows how far one is that is still being made', () => {
+    expect(drawn({ mediaType: 'video', url: 'https://cdn.example/fox.mp4' })).toMatch(/<video[^>]* src="https:\/\/cdn\.example\/fox\.mp4"/);
+    expect(drawn({ mediaType: 'video', status: 'polling', progress: 40 })).toContain('generating… 40%');
+  });
+
+  it('opens large once there is something to see, and says so where a finished answer held nothing', () => {
+    expect(drawn({ url: 'https://cdn.example/fox.png' })).toContain('Open large');
+    for (const [mediaType, said] of [['image', 'completed without an image'], ['video', 'completed without a clip'], ['model3d', 'completed without a mesh asset']] as const) {
+      const markup = drawn({ mediaType, assets: [] });
+      expect(markup).toContain(said);
+      expect(markup).not.toContain('Open large');
+    }
   });
 });

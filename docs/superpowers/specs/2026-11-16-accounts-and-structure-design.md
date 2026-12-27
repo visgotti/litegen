@@ -2,6 +2,12 @@
 
 Date: 2026-11-16. Author: litegen-86, at the user's request. Base: 3d-models `6cbdba3`.
 
+**Status of §4, 2026-12-23: its bugs are fixed, by a smaller design.**
+- **In:** everything §4.9 lists, with a test for each on both databases; §4.8's revoked keys (migration 046); the first three changes of §4.10.
+- **How it was done instead of §4.2 to §4.4:** each account write is one function in `db/accounts.rs`, written once and compiled for both databases. It takes its locks in one order (the organization, the accounts by id, then what hangs on them) and decides from what it reads under them. A write that finds its account changed is decided again, three times at most, and then answers `409 changed_meanwhile`.
+- **Not built:** the `accounts` module and its serializable runner; the three nets of §4.7; §4.6's indexes, which only serializable reads need; the end of the triggers from migrations 042 and 043 (§4.5); the delete of an organization in two steps (§4.12); the stress test (§4.11). Only a password change, a disconnect, an invitation and a reset link check inside the write that the sender is still signed in (§4.10).
+- **What that leaves open:** no bug known. A write added later can still leave out the lock order or a check without a test noticing, which the nets were meant to prevent.
+
 Research behind this design is in `.superpowers/sdd/2026-11-16-refactor/`:
 - `research.md`: concurrency patterns, with sources.
 - `inventory.md`: today's account layer. It covers 54 invariants, every write path (W1-W22), the checks, the lock graph and the fragility.

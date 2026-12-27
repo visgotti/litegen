@@ -4,11 +4,12 @@ import {
   poll3d,
   pollJob,
   waitForCompletion,
+  waitForJob,
   waitForModel3d,
   MODEL3D_DEFAULT_TIMEOUT_MS,
 } from "../src/polling";
 import { LiteGenAPIError, LiteGenPollingTimeoutError, LiteGenTimeoutError } from "../src/errors";
-import { parseRetryAfter } from "../src/client";
+import { LiteGenClient, parseRetryAfter } from "../src/client";
 
 type Update = { status: string; progress: number };
 
@@ -120,6 +121,43 @@ describe("3D polling budget", () => {
   });
 });
 
+describe("how often a job is asked for its state", () => {
+  /** When each read of a wait of ten minutes was made, in seconds. */
+  async function reads(opts: { intervalMs?: number }): Promise<number[]> {
+    vi.useFakeTimers();
+    try {
+      const started = Date.now();
+      const at: number[] = [];
+      const running = async () => (at.push((Date.now() - started) / 1000), { status: "processing" });
+      const ended = waitForJob("j", running, { ...opts, timeoutMs: 600_000 }).catch((e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(620_000);
+      expect(await ended).toBeInstanceOf(LiteGenPollingTimeoutError);
+      return at;
+    } finally {
+      vi.useRealTimers();
+    }
+  }
+
+  it("is every two seconds at first, and ever less often the longer it runs", async () => {
+    const at = await reads({});
+    expect(at.slice(0, 11)).toEqual([0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20]);
+    const pauses = at.slice(1).map((t, i) => t - at[i]!);
+    for (const [i, pause] of pauses.entries()) if (at[i]! < 580) expect(pause).toBeCloseTo(Math.min(10, Math.max(2, at[i]! / 10)), 2);
+    // Just before the wait is over, rather than up to ten seconds after it.
+    expect(at.at(-1)).toBeGreaterThanOrEqual(597);
+    expect(at.at(-1)).toBeLessThanOrEqual(600);
+    // A tenth of what it was with a read every two seconds would be 30.
+    expect(at.length).toBeGreaterThan(70);
+    expect(at.length).toBeLessThan(85);
+  });
+
+  it("is what the caller says, all along", async () => {
+    const at = await reads({ intervalMs: 2_000 });
+    expect(at).toHaveLength(301);
+    expect(at.at(-1)).toBe(600);
+  });
+});
+
 describe("waitForCompletion", () => {
   it("returns the terminal state", async () => {
     const getStatus = fakeStatus([
@@ -129,6 +167,42 @@ describe("waitForCompletion", () => {
     const final = await waitForCompletion("v1", getStatus, { intervalMs: 0 });
     expect(final.status).toBe("completed");
     expect(final.progress).toBe(100);
+  });
+});
+
+describe("the function a poll helper is given", () => {
+  const client = new LiteGenClient({
+    fetch: (async () => Response.json({ id: "j", status: "completed" })) as unknown as typeof fetch,
+  });
+  /** The final state an exported generator ends on. */
+  const last = async <T>(updates: AsyncGenerator<T, T, void>) => {
+    let update: T | undefined;
+    for await (update of updates);
+    return update;
+  };
+
+  it("may be a client's own method, whose second parameter is a signal", async () => {
+    const [video, model3d, row] = [
+      client.videos.getStatus.bind(client.videos),
+      client.models3d.getStatus.bind(client.models3d),
+      client.generations.get.bind(client.generations),
+    ];
+    const ended = await Promise.all([
+      waitForCompletion("j", video),
+      waitForModel3d("j", model3d),
+      waitForJob("j", row),
+      last(pollVideo("j", video)),
+      last(poll3d("j", model3d)),
+      last(pollJob("j", row)),
+    ]);
+    expect(ended.map((job) => job?.status)).toEqual(Array(6).fill("completed"));
+  });
+
+  it("is called with the id alone", async () => {
+    const getStatus = vi.fn(async (..._args: unknown[]) => ({ status: "completed" }) as never);
+    for (const poll of [pollVideo, poll3d, pollJob]) await last(poll("j", getStatus));
+    for (const wait of [waitForCompletion, waitForModel3d, waitForJob]) await wait("j", getStatus);
+    expect(getStatus.mock.calls).toEqual(Array(6).fill(["j"]));
   });
 });
 

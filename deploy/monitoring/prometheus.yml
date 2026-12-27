@@ -1,0 +1,17 @@
+# Prometheus, reading litegen (docs/monitoring.md). For a Prometheus that runs already, take the scrape job and the
+# rule file.
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+rule_files:
+  - alerts.yml
+
+scrape_configs:
+  - job_name: litegen
+    # LITEGEN__OBSERVABILITY__METRICS_TOKEN, in a file beside this one. Without a token on the server, leave this out.
+    authorization:
+      credentials_file: litegen-metrics-token
+    # Every replica by itself, not the balancer in front of them.
+    static_configs:
+      - targets: ["litegen:4000"]

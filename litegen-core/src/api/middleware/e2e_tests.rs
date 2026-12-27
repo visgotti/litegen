@@ -1,7 +1,6 @@
 /// End-to-end HTTP handler tests using `tower::ServiceExt::oneshot`.
-/// These tests wire up the full axum Router with mock providers and an
-/// InMemoryStorage backend, exercising the validator + materializer stack
-/// without spinning up a real HTTP server.
+/// These tests wire up the full axum Router with mock providers, exercising
+/// the validator + materializer stack without spinning up a real HTTP server.
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
@@ -10,7 +9,6 @@ mod tests {
 
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
-    use bytes::Bytes;
     use tower::ServiceExt;
     use uuid::Uuid;
 
@@ -21,10 +19,9 @@ mod tests {
     use crate::db::DatabaseStore;
     use crate::db::prelude::*;
     use crate::proxy::cache::GenerationCache;
-    use crate::proxy::materializer::{Materializer, MaterializeError, TempStorage};
+    use crate::proxy::materializer::Materializer;
     use crate::proxy::registry::ProviderRegistry;
     use crate::proxy::router::ProxyRouter;
-    use crate::proxy::storage::{ImageStore, LocalStore};
     use crate::providers::{ImageProvider, ProviderInstanceConfig, VideoProvider};
     use crate::providers::image::mock::MockProvider;
     use crate::providers::video::mock::MockVideoProvider;
@@ -52,12 +49,6 @@ mod tests {
         async fn get_generation(&self, _id: &str) -> Result<Option<crate::types::Generation>, sqlx::Error> { Ok(None) }
 
         async fn list_active_generations(&self, _limit: u32) -> Result<Vec<crate::types::Generation>, sqlx::Error> { Ok(vec![]) }
-
-        async fn list_generations(&self, _key_id: Option<&Uuid>, _page: u32, _per_page: u32) -> Result<Vec<crate::types::Generation>, sqlx::Error> { Ok(vec![]) }
-
-        async fn count_generations(&self, _key_id: Option<&Uuid>) -> Result<i64, sqlx::Error> { Ok(0) }
-
-        async fn cancel_generation(&self, _id: &str) -> Result<Option<crate::types::Generation>, sqlx::Error> { Ok(None) }
     }
 
     #[async_trait::async_trait]
@@ -68,50 +59,13 @@ mod tests {
     impl RequestLogStore for NoopDb {
         async fn update_request_log_status(&self, _id: &str, _status: &str, _error: Option<&str>) -> Result<(), sqlx::Error> { Ok(()) }
 
-        async fn log_request(
-            &self,
-            _id: &str,
-            _model: &str,
-            _provider: &str,
-            _status: &str,
-            _media_type: &str,
-            _cost_usd: f64,
-            _latency_ms: i64,
-            _error: Option<&str>,
-            _metadata: Option<&serde_json::Value>,
-            _org_id: Option<&str>,
-            _app_id: Option<&str>,
-        ) -> Result<(), sqlx::Error> {
+        async fn log(&self, _: &crate::db::LoggedRequest<'_>) -> Result<(), sqlx::Error> {
             Ok(())
         }
-
-        async fn get_request_logs(
-            &self,
-            _page: u32,
-            _per_page: u32,
-        ) -> Result<(Vec<RequestLog>, u64), sqlx::Error> {
-            Ok((vec![], 0))
-        }
-
-        async fn get_request_logs_filtered(&self, _filters: &crate::types::LogFilters, _page: u32, _per_page: u32)
-            -> Result<(Vec<RequestLog>, u64), sqlx::Error> { Ok((vec![], 0)) }
     }
 
     #[async_trait::async_trait]
     impl StatsStore for NoopDb {
-        async fn get_stats(&self) -> Result<ProxyStats, sqlx::Error> {
-            Ok(ProxyStats {
-                total_requests: 0,
-                successful_requests: 0,
-                failed_requests: 0,
-                total_cost_usd: 0.0,
-                avg_latency_ms: 0.0,
-                requests_per_minute: 0.0,
-                models_used: vec![],
-                providers_used: vec![],
-                latency_percentiles: LatencyPercentiles { p50_ms: 0.0, p95_ms: 0.0, p99_ms: 0.0, sample_count: 0, window_minutes: 60 },
-            })
-        }
     }
 
     #[async_trait::async_trait]
@@ -120,36 +74,6 @@ mod tests {
 
     #[async_trait::async_trait]
     impl ApiKeyStore for NoopDb {
-        async fn create_api_key(
-            &self,
-            name: &str,
-            key_hash: &str,
-            key_prefix: &str,
-            _token_quota: Option<f64>,
-            _rpm_limit: Option<u32>,
-            _scopes: &str,
-            _webhook_url: Option<&str>,
-        ) -> Result<ApiKey, sqlx::Error> {
-            Ok(ApiKey {
-                id: Uuid::new_v4(),
-                name: name.to_string(),
-                key_hash: key_hash.to_string(),
-                key_prefix: key_prefix.to_string(),
-                created_at: chrono::Utc::now(),
-                expires_at: None,
-                is_active: true,
-                token_quota: None,
-                tokens_used: 0.0,
-                rpm_limit: None,
-                scopes: "generate,read".to_string(),
-                webhook_url: None,
-                owner_user_id: None,
-                org_id: None,
-                app_id: None,
-                public_id: None,
-            })
-        }
-
         async fn get_api_key(&self, _id: &Uuid) -> Result<Option<ApiKey>, sqlx::Error> { Ok(None) }
 
         async fn update_api_key(&self, _id: &Uuid, _req: &crate::types::UpdateApiKeyRequest) -> Result<Option<ApiKey>, sqlx::Error> { Ok(None) }
@@ -157,13 +81,6 @@ mod tests {
         async fn lookup_api_key_by_hash(&self, _key_hash: &str) -> Result<Option<ApiKey>, sqlx::Error> { Ok(None) }
 
         async fn atomic_charge_tokens(&self, _id: &Uuid, _cost_usd: f64) -> Result<f64, sqlx::Error> { Ok(0.0) }
-
-        async fn validate_api_key(
-            &self,
-            _key_hash: &str,
-        ) -> Result<Option<ApiKey>, sqlx::Error> {
-            Ok(None)
-        }
 
         async fn list_api_keys(&self) -> Result<Vec<ApiKey>, sqlx::Error> {
             Ok(vec![])
@@ -194,48 +111,10 @@ mod tests {
     impl DatabaseStore for NoopDb {
     }
 
-    // ─── InMemoryStorage (same pattern as materializer_tests) ─────────────────
-
-    #[derive(Default)]
-    struct InMemoryStorage {
-        uploaded: std::sync::Mutex<Vec<String>>,
-        deleted: std::sync::Mutex<Vec<String>>,
-    }
-
-    impl InMemoryStorage {
-        fn uploaded_count(&self) -> usize {
-            self.uploaded.lock().unwrap().len()
-        }
-        fn deleted_count(&self) -> usize {
-            self.deleted.lock().unwrap().len()
-        }
-    }
-
-    #[async_trait::async_trait]
-    impl TempStorage for InMemoryStorage {
-        async fn put(
-            &self,
-            key: &str,
-            _bytes: Bytes,
-            _ct: &str,
-        ) -> Result<String, MaterializeError> {
-            self.uploaded.lock().unwrap().push(key.to_string());
-            Ok(format!("https://fake/{}", key))
-        }
-
-        async fn delete(&self, key: &str) -> Result<(), MaterializeError> {
-            self.deleted.lock().unwrap().push(key.to_string());
-            Ok(())
-        }
-    }
-
     // ─── Helper: build a CapabilityRegistry from the shipped models/ dir ──────
 
     fn shipped_registry() -> CapabilityRegistry {
-        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        p.pop();
-        p.push("models");
-        CapabilityRegistry::from_dir(&p).expect("shipped models must load")
+        CapabilityRegistry::shipped()
     }
 
     /// Build a CapabilityRegistry with just a single model defined inline.
@@ -272,7 +151,6 @@ models:
 
     async fn build_state_with_registry(
         registry: CapabilityRegistry,
-        storage: Arc<InMemoryStorage>,
     ) -> Arc<AppState> {
         let provider_registry = Arc::new(ProviderRegistry::new());
 
@@ -308,13 +186,9 @@ models:
 
         let config = Arc::new(AppConfig::default());
         let cache = Arc::new(GenerationCache::new(&CacheGlobalConfig::default()));
-        let image_store: Arc<dyn ImageStore> = Arc::new(LocalStore);
-        let proxy_router = Arc::new(ProxyRouter::new(provider_registry, cache, config, image_store));
+        let proxy_router = Arc::new(ProxyRouter::new(provider_registry, cache, config));
 
-        let materializer = Arc::new(Materializer::new(
-            storage,
-            reqwest::Client::new(),
-        ));
+        let materializer = Arc::new(Materializer::new());
 
         Arc::new(AppState {
             router: proxy_router,
@@ -349,8 +223,7 @@ models:
     #[tokio::test]
     async fn test_strict_rejects_unsupported_param() {
         let registry = shipped_registry();
-        let storage = Arc::new(InMemoryStorage::default());
-        let state = build_state_with_registry(registry, storage).await;
+        let state = build_state_with_registry(registry).await;
 
         let app = build_test_router(state);
 
@@ -396,8 +269,7 @@ models:
     #[tokio::test]
     async fn test_lax_drops_unsupported_param_and_sets_header() {
         let registry = shipped_registry();
-        let storage = Arc::new(InMemoryStorage::default());
-        let state = build_state_with_registry(registry, storage).await;
+        let state = build_state_with_registry(registry).await;
 
         let app = build_test_router(state);
 
@@ -441,17 +313,13 @@ models:
     //
     // The model `mock/image-gen-url` uses provider_format=url.
     // The client sends a blob ref `{type: "blob", value: "img"}` + an `img` file part.
-    // The bytes reach the provider INLINE, as a `data:` URI — temp storage is
-    // never touched. Parking them there minted `local://` URLs no vendor could
-    // fetch, and would race any async vendor that fetches after submit returns.
+    // The bytes reach the provider INLINE, as a `data:` URI
+    // (`a_blob_part_to_url_travels_inline_with_its_sniffed_type`).
 
     #[tokio::test]
-    async fn test_multipart_blob_to_url_travels_inline_without_temp_storage() {
+    async fn test_multipart_blob_to_url_is_served() {
         let registry = registry_with_url_format();
-        let storage = Arc::new(InMemoryStorage::default());
-        let storage_clone = storage.clone();
-
-        let state = build_state_with_registry(registry, storage_clone).await;
+        let state = build_state_with_registry(registry).await;
         let app = build_test_router(state);
 
         // Build multipart body manually
@@ -510,12 +378,6 @@ models:
             resp.status()
         );
 
-        assert_eq!(storage.uploaded_count(), 0, "the blob travels inline, not via temp storage");
-
-        // Nothing was parked, so the cleanup guard has nothing to delete.
-        drop(resp);
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        assert_eq!(storage.deleted_count(), 0);
     }
 
     // ─── Test 4: POST /v1/images/cost returns total_cost_usd: 0.0 for mock/image-gen
@@ -523,8 +385,7 @@ models:
     #[tokio::test]
     async fn test_image_cost_endpoint_returns_zero_for_mock() {
         let registry = shipped_registry();
-        let storage = Arc::new(InMemoryStorage::default());
-        let state = build_state_with_registry(registry, storage).await;
+        let state = build_state_with_registry(registry).await;
         let app = build_test_router(state);
 
         let body = serde_json::to_vec(&serde_json::json!({
@@ -566,8 +427,7 @@ models:
     #[tokio::test]
     async fn test_image_cost_endpoint_strict_rejects_unsupported_param() {
         let registry = shipped_registry();
-        let storage = Arc::new(InMemoryStorage::default());
-        let state = build_state_with_registry(registry, storage).await;
+        let state = build_state_with_registry(registry).await;
         let app = build_test_router(state);
 
         let body = serde_json::to_vec(&serde_json::json!({
@@ -612,7 +472,7 @@ models:
         );
     }
 
-    // ─── SpyDb: records log_request calls ─────────────────────────────────────
+    // ─── SpyDb: records what is logged ──────────────────────────────────────
 
     struct SpyDb {
         log_count: Arc<AtomicUsize>,
@@ -643,12 +503,6 @@ models:
         async fn get_generation(&self, _id: &str) -> Result<Option<crate::types::Generation>, sqlx::Error> { Ok(None) }
 
         async fn list_active_generations(&self, _limit: u32) -> Result<Vec<crate::types::Generation>, sqlx::Error> { Ok(vec![]) }
-
-        async fn list_generations(&self, _key_id: Option<&Uuid>, _page: u32, _per_page: u32) -> Result<Vec<crate::types::Generation>, sqlx::Error> { Ok(vec![]) }
-
-        async fn count_generations(&self, _key_id: Option<&Uuid>) -> Result<i64, sqlx::Error> { Ok(0) }
-
-        async fn cancel_generation(&self, _id: &str) -> Result<Option<crate::types::Generation>, sqlx::Error> { Ok(None) }
     }
 
     #[async_trait::async_trait]
@@ -659,34 +513,14 @@ models:
     impl RequestLogStore for SpyDb {
         async fn update_request_log_status(&self, _id: &str, _status: &str, _error: Option<&str>) -> Result<(), sqlx::Error> { Ok(()) }
 
-        async fn log_request(
-            &self,
-            _id: &str, _model: &str, _provider: &str, _status: &str,
-            _media_type: &str, _cost_usd: f64, _latency_ms: i64,
-            _error: Option<&str>, _metadata: Option<&serde_json::Value>,
-            _org_id: Option<&str>, _app_id: Option<&str>,
-        ) -> Result<(), sqlx::Error> {
+        async fn log(&self, _: &crate::db::LoggedRequest<'_>) -> Result<(), sqlx::Error> {
             self.log_count.fetch_add(1, Ordering::SeqCst);
             Ok(())
         }
-
-        async fn get_request_logs(&self, _page: u32, _per_page: u32)
-            -> Result<(Vec<RequestLog>, u64), sqlx::Error> { Ok((vec![], 0)) }
-
-        async fn get_request_logs_filtered(&self, _filters: &crate::types::LogFilters, _page: u32, _per_page: u32)
-            -> Result<(Vec<RequestLog>, u64), sqlx::Error> { Ok((vec![], 0)) }
     }
 
     #[async_trait::async_trait]
     impl StatsStore for SpyDb {
-        async fn get_stats(&self) -> Result<ProxyStats, sqlx::Error> {
-            Ok(ProxyStats {
-                total_requests: 0, successful_requests: 0, failed_requests: 0,
-                total_cost_usd: 0.0, avg_latency_ms: 0.0, requests_per_minute: 0.0,
-                models_used: vec![], providers_used: vec![],
-                latency_percentiles: LatencyPercentiles { p50_ms: 0.0, p95_ms: 0.0, p99_ms: 0.0, sample_count: 0, window_minutes: 60 },
-            })
-        }
     }
 
     #[async_trait::async_trait]
@@ -695,30 +529,6 @@ models:
 
     #[async_trait::async_trait]
     impl ApiKeyStore for SpyDb {
-        async fn create_api_key(
-            &self, name: &str, key_hash: &str, key_prefix: &str,
-            _token_quota: Option<f64>, _rpm_limit: Option<u32>, _scopes: &str, _webhook_url: Option<&str>,
-        ) -> Result<ApiKey, sqlx::Error> {
-            Ok(ApiKey {
-                id: Uuid::new_v4(),
-                name: name.to_string(),
-                key_hash: key_hash.to_string(),
-                key_prefix: key_prefix.to_string(),
-                created_at: chrono::Utc::now(),
-                expires_at: None,
-                is_active: true,
-                token_quota: None,
-                tokens_used: 0.0,
-                rpm_limit: None,
-                scopes: "generate,read".to_string(),
-                webhook_url: None,
-                owner_user_id: None,
-                org_id: None,
-                app_id: None,
-                public_id: None,
-            })
-        }
-
         async fn get_api_key(&self, _id: &Uuid) -> Result<Option<ApiKey>, sqlx::Error> { Ok(None) }
 
         async fn update_api_key(&self, _id: &Uuid, _req: &crate::types::UpdateApiKeyRequest) -> Result<Option<ApiKey>, sqlx::Error> { Ok(None) }
@@ -726,9 +536,6 @@ models:
         async fn lookup_api_key_by_hash(&self, _key_hash: &str) -> Result<Option<ApiKey>, sqlx::Error> { Ok(None) }
 
         async fn atomic_charge_tokens(&self, _id: &Uuid, _cost_usd: f64) -> Result<f64, sqlx::Error> { Ok(0.0) }
-
-        async fn validate_api_key(&self, _key_hash: &str)
-            -> Result<Option<ApiKey>, sqlx::Error> { Ok(None) }
 
         async fn list_api_keys(&self) -> Result<Vec<ApiKey>, sqlx::Error> { Ok(vec![]) }
 
@@ -758,11 +565,10 @@ models:
     // ─── G2.6: Async log persistence ──────────────────────────────────────────
     //
     // After a successful POST /v1/images/generations, the handler spawns a
-    // tokio task that calls db.log_request. We verify it is called exactly once.
+    // tokio task that calls db.log. We verify it is called exactly once.
 
     async fn build_state_with_spy_db(
         registry: CapabilityRegistry,
-        storage: Arc<InMemoryStorage>,
         db: Arc<dyn DatabaseStore>,
     ) -> Arc<AppState> {
         let provider_registry = Arc::new(ProviderRegistry::new());
@@ -797,13 +603,9 @@ models:
 
         let config = Arc::new(AppConfig::default());
         let cache = Arc::new(GenerationCache::new(&CacheGlobalConfig::default()));
-        let image_store: Arc<dyn ImageStore> = Arc::new(LocalStore);
-        let proxy_router = Arc::new(ProxyRouter::new(provider_registry, cache, config, image_store));
+        let proxy_router = Arc::new(ProxyRouter::new(provider_registry, cache, config));
 
-        let materializer = Arc::new(Materializer::new(
-            storage,
-            reqwest::Client::new(),
-        ));
+        let materializer = Arc::new(Materializer::new());
 
         Arc::new(AppState {
             router: proxy_router,
@@ -825,10 +627,9 @@ models:
     #[tokio::test]
     async fn test_async_log_persistence_after_generate_image() {
         let registry = shipped_registry();
-        let storage = Arc::new(InMemoryStorage::default());
 
         let (spy_db, log_counter) = SpyDb::new();
-        let state = build_state_with_spy_db(registry, storage, Arc::new(spy_db)).await;
+        let state = build_state_with_spy_db(registry, Arc::new(spy_db)).await;
         let app = build_test_router(state);
 
         let body = serde_json::to_vec(&serde_json::json!({
@@ -853,11 +654,12 @@ models:
             resp.status()
         );
 
-        // Give the spawned tokio task a moment to settle
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        // The row is written in the background, after the answer.
+        let written = async { while log_counter.load(Ordering::SeqCst) == 0 { tokio::time::sleep(std::time::Duration::from_millis(5)).await } };
+        tokio::time::timeout(std::time::Duration::from_secs(20), written).await.expect("the row is written");
 
         let count = log_counter.load(Ordering::SeqCst);
-        assert_eq!(count, 1, "Expected db.log_request to be called exactly once, got {}", count);
+        assert_eq!(count, 1, "Expected db.log to be called exactly once, got {}", count);
     }
 
     // ─── G2.7: Prometheus /metrics endpoint smoke ─────────────────────────────
@@ -874,8 +676,7 @@ models:
         metrics::counter!("litegen_e2e_test_total").increment(1);
 
         let registry = shipped_registry();
-        let storage = Arc::new(InMemoryStorage::default());
-        let state = build_state_with_registry(registry, storage).await;
+        let state = build_state_with_registry(registry).await;
 
         // Use the full create_router so /metrics is included
         let app = crate::api::handlers::create_router(state);
@@ -907,7 +708,7 @@ models:
 
     // ─── Helpers for generation + webhook e2e tests ───────────────────────────
 
-    async fn build_state_with_sqlite(registry: CapabilityRegistry, storage: Arc<InMemoryStorage>) -> Arc<AppState> {
+    async fn build_state_with_sqlite(registry: CapabilityRegistry) -> Arc<AppState> {
         use crate::db::sqlite::SqliteDatabase;
         let db = Arc::new(SqliteDatabase::connect("sqlite::memory:").await.expect("in-memory sqlite"));
         let provider_registry = Arc::new(crate::proxy::registry::ProviderRegistry::new());
@@ -933,10 +734,9 @@ models:
 
         let config = Arc::new(crate::config::AppConfig::default());
         let cache = Arc::new(crate::proxy::cache::GenerationCache::new(&crate::config::CacheGlobalConfig::default()));
-        let image_store: Arc<dyn ImageStore> = Arc::new(LocalStore);
-        let proxy_router = Arc::new(ProxyRouter::new(provider_registry, cache, config, image_store));
+        let proxy_router = Arc::new(ProxyRouter::new(provider_registry, cache, config));
 
-        let materializer = Arc::new(Materializer::new(storage, reqwest::Client::new()));
+        let materializer = Arc::new(Materializer::new());
 
         Arc::new(AppState {
             router: proxy_router,
@@ -979,8 +779,7 @@ models:
     #[tokio::test]
     async fn test_video_generation_db_polling_flow() {
         let registry = shipped_registry();
-        let storage = Arc::new(InMemoryStorage::default());
-        let state = build_state_with_sqlite(registry, storage).await;
+        let state = build_state_with_sqlite(registry).await;
 
         let app = build_generation_router(state.clone());
 
@@ -1005,9 +804,6 @@ models:
         let vid_resp: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         let gen_id = vid_resp["id"].as_str().unwrap().to_string();
         assert!(gen_id.starts_with("litegen-vid-"), "id should start with litegen-vid-");
-
-        // Give the spawn task time to insert the row
-        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
 
         // GET /v1/generations/{id} — should be pending or processing
         let req = Request::builder()
@@ -1051,8 +847,7 @@ models:
     #[tokio::test]
     async fn test_get_generation_unknown_id_returns_404() {
         let registry = shipped_registry();
-        let storage = Arc::new(InMemoryStorage::default());
-        let state = build_state_with_sqlite(registry, storage).await;
+        let state = build_state_with_sqlite(registry).await;
         let app = build_generation_router(state);
 
         let req = Request::builder()
@@ -1081,8 +876,7 @@ models:
             .await;
 
         let registry = shipped_registry();
-        let storage = Arc::new(InMemoryStorage::default());
-        let state = build_state_with_sqlite(registry, storage).await;
+        let state = build_state_with_sqlite(registry).await;
 
         // Create a key with webhook_url
         let key = state.db.create_api_key(
@@ -1125,8 +919,7 @@ models:
     #[tokio::test]
     async fn test_all_params_image_generates_real_png() {
         let registry = shipped_registry();
-        let storage = Arc::new(InMemoryStorage::default());
-        let state = build_state_with_registry(registry, storage).await;
+        let state = build_state_with_registry(registry).await;
         let app = build_test_router(state);
 
         let body = serde_json::to_vec(&serde_json::json!({
@@ -1214,13 +1007,8 @@ models:
 
         let config = Arc::new(crate::config::AppConfig::default());
         let cache = Arc::new(GenerationCache::new(&CacheGlobalConfig::default()));
-        let image_store: Arc<dyn ImageStore> = Arc::new(LocalStore);
-        let proxy_router = Arc::new(ProxyRouter::new(provider_registry, cache, config, image_store));
-        let storage = Arc::new(InMemoryStorage::default());
-        let materializer = Arc::new(Materializer::new(
-            storage,
-            reqwest::Client::new(),
-        ));
+        let proxy_router = Arc::new(ProxyRouter::new(provider_registry, cache, config));
+        let materializer = Arc::new(Materializer::new());
         let registry = shipped_registry();
         let state = Arc::new(AppState {
             router: proxy_router,
@@ -1324,8 +1112,7 @@ models:
     #[tokio::test]
     async fn test_strict_duration_video_rejects_out_of_range() {
         let registry = shipped_registry();
-        let storage = Arc::new(InMemoryStorage::default());
-        let state = build_state_with_registry(registry, storage).await;
+        let state = build_state_with_registry(registry).await;
         let app = build_test_router(state);
 
         let body = serde_json::to_vec(&serde_json::json!({

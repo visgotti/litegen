@@ -1,10 +1,11 @@
 import { useMemo, useState } from 'react';
 import type { ModelInfo } from '@litegen/sdk';
-import { availabilityOf, sortModels } from './params';
+import { availabilityOf, byProvider, choices } from '../components/model-list';
+import ModelLine from './ModelLine';
 
 /** Availability glyph + label shown as a small dot beside each model id. */
 const DOT: Record<string, string> = { live: '●', mock: '◇', setup: '○' };
-const DOT_LABEL: Record<string, string> = { live: 'live', mock: 'mock', setup: 'setup' };
+const DOT_LABEL: Record<string, string> = { live: 'ready to use', mock: 'a free test model', setup: 'not usable here yet' };
 
 /** Curated, distinct-on-dark palette. Providers map here by a stable hash so
  *  colors stay consistent and new providers get a color with zero maintenance. */
@@ -20,40 +21,26 @@ function providerColor(provider: string): string {
   return PALETTE[h % PALETTE.length];
 }
 
-interface Group {
-  provider: string;
-  models: ModelInfo[];
-}
-
-interface Props {
-  models: ModelInfo[];
+/** The models to compare: boxes to tick, a provider's all at once. The usable ones come first; the others wait behind a button, as in `ModelField`. */
+export default function ModelPicker({ models, selected, onToggle, onToggleGroup }: {
+  models: readonly ModelInfo[];
   selected: string[];
   onToggle: (id: string) => void;
   onToggleGroup: (ids: string[]) => void;
-}
-
-export default function ModelPicker({ models, selected, onToggle, onToggleGroup }: Props) {
+}) {
   const [filter, setFilter] = useState('');
-  const sorted = useMemo(() => sortModels(models), [models]);
-
-  // Filter, then group by provider preserving the sorted (live → mock → setup → alpha) order.
-  const groups = useMemo<Group[]>(() => {
-    const q = filter.toLowerCase();
-    const byProvider = new Map<string, ModelInfo[]>();
-    for (const m of sorted) {
-      if (!m.id.toLowerCase().includes(q)) continue;
-      const list = byProvider.get(m.provider);
-      if (list) list.push(m);
-      else byProvider.set(m.provider, [m]);
-    }
-    return [...byProvider.entries()].map(([provider, ms]) => ({ provider, models: ms }));
-  }, [sorted, filter]);
-
+  const [all, setAll] = useState(false);
+  const { usable, others } = useMemo(() => choices(models, filter), [models, filter]);
   const selectedSet = new Set(selected);
+  const folded = !all && filter.trim() === '' && usable.length > 0;
+  // What is ticked stays in sight, wherever it came from.
+  const shown = folded ? others.filter(m => selectedSet.has(m.id)) : others;
+  const groups = byProvider([...usable, ...shown]);
+  const hidden = others.length - shown.length;
 
   return (
     <div className="pg-picker" data-testid="pg-model-picker">
-      <input className="input" data-testid="pg-model-filter" placeholder="Filter models…"
+      <input className="input" type="search" data-testid="pg-model-filter" placeholder="Find models: a name, “video”, “3d”…" aria-label="Find models"
         value={filter} onChange={e => setFilter(e.target.value)} />
       <div className="pg-picker-count" data-testid="pg-selected-count">{selected.length} selected</div>
       <div className="pg-picker-list">
@@ -79,14 +66,18 @@ export default function ModelPicker({ models, selected, onToggle, onToggleGroup 
                   <label key={m.id} className="pg-picker-row" data-testid={`pg-model-${m.id}`}>
                     <input type="checkbox" checked={selectedSet.has(m.id)} onChange={() => onToggle(m.id)} />
                     <span className={`pg-avail-dot pg-avail-${av}`} title={DOT_LABEL[av]}>{DOT[av]}</span>
-                    <span className="pg-picker-id">{m.id}</span>
+                    <ModelLine model={m} />
                   </label>
                 );
               })}
             </div>
           );
         })}
+        {groups.length === 0 && filter.trim() !== '' && <p className="mg-muted">No model matches “{filter.trim()}”.</p>}
       </div>
+      {hidden > 0 && (
+        <button type="button" className="link-button" data-testid="pg-models-more" onClick={() => setAll(true)}>Show the {hidden.toLocaleString()} that can’t be used here yet</button>
+      )}
     </div>
   );
 }

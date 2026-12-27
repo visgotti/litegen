@@ -5,17 +5,19 @@
 // POST /v1/models/{owner}/{name}/predictions — create prediction (official model)
 // Models: AnimateDiff (replicate/video), FLUX 3 (replicate/flux-3-video)
 
-use crate::providers::auth::Authorize;
 use async_trait::async_trait;
-use reqwest::Client;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::time::Duration;
 
 use crate::capabilities::ModelSchema;
-use crate::proxy::materializer::{MaterializedRef, MaterializedRefForm, MaterializedRequest};
+use crate::proxy::materializer::{MaterializedRef, MaterializedRequest};
+use crate::providers::auth::AuthSpec;
+use crate::providers::vendor_api::VendorApi;
+use crate::providers::vendor_call::{job_id, send, with_json, Call};
 use crate::providers::{
-    ApiKeyPool, BaseGenerationRequest, KeyCheck, ProviderError, ProviderInstanceConfig,
-    CancelOutcome, VideoExtras, VideoGenerationHandle, VideoGenerationPollResult, VideoProvider, build_cost_estimate,
+    BaseGenerationRequest, Failure, KeyCheck, ProviderError, ProviderInstanceConfig, CancelOutcome, VideoExtras,
+    VideoGenerationHandle, VideoGenerationPollResult, VideoProvider,
 };
 use crate::types::*;
 
@@ -29,11 +31,7 @@ use crate::types::*;
 /// @see <https://replicate.com/docs/reference/http#models.predictions.create> — official create (`POST /v1/models/{owner}/{name}/predictions`)
 /// @see <https://replicate.com/docs/reference/http#predictions.get> — poll (`GET /v1/predictions/{id}`)
 pub struct ReplicateVideoProvider {
-    config: Option<ProviderInstanceConfig>,
-    key_pool: Option<ApiKeyPool>,
-    client: Client,
-    /// How every request to the vendor's API is authenticated.
-    auth: crate::providers::auth::AuthSpec,
+    api: VendorApi,
 }
 
 /// The model a litegen video id runs on Replicate.
@@ -103,47 +101,14 @@ fn flux_3_images(refs: &[MaterializedRef]) -> Vec<String> {
     };
     let mut ordered: Vec<&MaterializedRef> = refs.iter().collect();
     ordered.sort_by(|a, b| at(a).total_cmp(&at(b)));
-    ordered
-        .into_iter()
-        .filter_map(|r| match &r.form {
-            MaterializedRefForm::Url(url) => Some(url.clone()),
-            MaterializedRefForm::Base64(b64) => Some(crate::proxy::materializer::base64_data_uri(b64, Some("image/png"))),
-            _ => None,
-        })
-        .collect()
+    ordered.into_iter().map(|r| r.form.to_url()).collect()
 }
 
 impl ReplicateVideoProvider {
-    /// The client for the vendor's API, carrying the operator's `extra_headers`
-    /// (result downloads use their own client and never carry them).
-    fn api_client(extra_headers: &std::collections::HashMap<String, String>) -> Client {
-        crate::providers::api_client(std::time::Duration::from_secs(600), extra_headers)
-    }
-
     pub fn new() -> Self {
         Self {
-            config: None,
-            key_pool: None,
-            client: Self::api_client(&Default::default()),
-            auth: crate::providers::auth::AuthSpec::bearer(),
+            api: VendorApi::new("replicate", "https://api.replicate.com/v1", AuthSpec::bearer(), Duration::from_secs(600)),
         }
-    }
-
-    fn api_base(&self) -> &str {
-        self.config
-            .as_ref()
-            .and_then(|c| c.api_base.as_deref())
-            .unwrap_or("https://api.replicate.com/v1")
-    }
-
-    fn api_key(&self) -> Result<String, ProviderError> {
-        if let Some(pool) = &self.key_pool {
-            return Ok(pool.next().to_string());
-        }
-        self.config
-            .as_ref()
-            .map(|c| c.api_key.clone())
-            .ok_or_else(|| ProviderError::NotConfigured("replicate".into()))
     }
 }
 
@@ -160,17 +125,11 @@ impl VideoProvider for ReplicateVideoProvider {
     }
 
     fn configure(&mut self, config: ProviderInstanceConfig) {
-        if !config.api_keys.is_empty() {
-            self.key_pool = Some(ApiKeyPool::shared(config.api_keys.clone()));
-        }
-        self.client = Self::api_client(&config.extra_headers);
-        self.config = Some(config);
+        self.api.configure(config);
     }
 
     fn is_configured(&self) -> bool {
-        self.config
-            .as_ref()
-            .is_some_and(|c| !c.api_key.is_empty() || self.key_pool.is_some())
+        self.api.is_configured()
     }
 
     /// What FLUX 3 can't make ([`check_flux_3`]), which the submit asks too.
@@ -200,22 +159,21 @@ impl VideoProvider for ReplicateVideoProvider {
         extras: &VideoExtras,
         materialized: &MaterializedRequest,
     ) -> Result<VideoGenerationHandle, ProviderError> {
-        let api_key = self.api_key()?;
         let native = native_model(&model.id)
             .ok_or_else(|| ProviderError::ModelNotSupported { model: model.id.clone(), provider: "replicate".into() })?;
         // The operator's `model_mapping` names another version
         // ("owner/name:version", or for AnimateDiff a bare hash) or, for an
         // official model, another model ("owner/name").
-        let mapped = self.config.as_ref().and_then(|c| c.mapped_model(&model.id));
+        let mapped = self.api.config().and_then(|c| c.mapped_model(&model.id));
         let version = match (native, mapped.map(|m| (m, m.rsplit_once(':')))) {
             (_, Some((_, Some((_, version))))) => Some(version),
             (Native::AnimateDiff, Some((hash, None))) => Some(hash),
             (Native::AnimateDiff, None) => Some(ANIMATE_DIFF_VERSION),
             (Native::Flux3, _) => None,
         };
-        let url = match version {
-            Some(_) => format!("{}/predictions", self.api_base()),
-            None => format!("{}/models/{}/predictions", self.api_base(), mapped.unwrap_or(FLUX_3)),
+        let path = match version {
+            Some(_) => "predictions".to_string(),
+            None => format!("models/{}/predictions", mapped.unwrap_or(FLUX_3)),
         };
 
         // Build input payload.
@@ -248,7 +206,7 @@ impl VideoProvider for ReplicateVideoProvider {
         // @see <https://replicate.com/black-forest-labs/flux-3/api/schema> (2026-12-23)
         if native == Native::Flux3 {
             // The quote asked the same before anything was reserved.
-            let roles: Vec<&str> = materialized.refs.iter().map(|r| r.role.as_str()).collect();
+            let roles = materialized.roles();
             let times: Vec<Option<f64>> = materialized.refs.iter().filter(|r| r.role == "keyframe").map(|r| r.time_s).collect();
             check_flux_3(&model.id, extras, &roles, &times)?;
             // `duration` is an enum of strings, "5" to "20".
@@ -280,63 +238,9 @@ impl VideoProvider for ReplicateVideoProvider {
             body["version"] = json!(version);
         }
 
-        let resp = crate::providers::inject_trace_headers(
-            self.client
-                .post(&url)
-                .authorized(&self.auth, &api_key)?
-                .header("Content-Type", "application/json")
-                .json(&body),
-        )
-        .send()
-        .await
-        .map_err(|e| ProviderError::RequestFailed {
-            message: format!("Replicate request failed: {e}"),
-            status_code: e.status().map(|s| s.as_u16()),
-            provider_error: None,
-            // Only a connection that never opened is safe to retry: a request
-            // that timed out may have created, and billed, a prediction.
-            retryable: e.is_connect(),
-        })?;
-
-        let status = resp.status();
-        let retry_after = crate::providers::retry_after_ms(resp.headers());
-        let text = resp.text().await.unwrap_or_default();
-        if !status.is_success() {
-            let resp_json: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-            let err = resp_json["detail"]
-                .as_str()
-                .or_else(|| resp_json["error"].as_str())
-                .map(str::to_string)
-                .unwrap_or_else(|| text.chars().take(200).collect());
-            if let Some(e) = crate::providers::rate_limited("replicate", status, retry_after, &format!("Replicate API error: {err}"), Some(&resp_json)) {
-                return Err(e);
-            }
-            return Err(ProviderError::RequestFailed {
-                message: format!("Replicate API error: {err}"),
-                status_code: Some(status.as_u16()),
-                provider_error: Some(resp_json),
-                // Turned away, not run: "If you hit a limit, you will receive a
-                // response with status `429`".
-                // @see <https://replicate.com/docs/topics/predictions/rate-limits>
-                retryable: status.as_u16() == 429 || status.is_server_error(),
-            });
-        }
-        let resp_json: Value = serde_json::from_str(&text).map_err(|e| ProviderError::RequestFailed {
-            message: format!("Failed to parse Replicate response: {e}"),
-            status_code: Some(status.as_u16()),
-            provider_error: None,
-            retryable: false,
-        })?;
-
-        let prediction_id = resp_json["id"]
-            .as_str()
-            .ok_or_else(|| ProviderError::RequestFailed {
-                message: "Replicate response missing id".to_string(),
-                status_code: None,
-                provider_error: Some(resp_json.clone()),
-                retryable: false,
-            })?
-            .to_string();
+        let request = with_json(self.api.post(&path)?, body);
+        let prediction = send(request, "Replicate", Call::Billed).await?.json()?;
+        let prediction_id = job_id(&prediction, "/id", "Replicate")?;
 
         // The prediction is polled at the configured base by its id, never at
         // the `urls.get` the response named: that would carry the key to
@@ -358,8 +262,6 @@ impl VideoProvider for ReplicateVideoProvider {
         &self,
         handle: &VideoGenerationHandle,
     ) -> Result<VideoGenerationPollResult, ProviderError> {
-        let api_key = self.api_key()?;
-
         // Rows stored before 2026-10-30 also carry a `poll_url`; it is ignored.
         let prediction_id = serde_json::from_str::<Value>(&handle.provider_job_id)
             .ok()
@@ -370,36 +272,33 @@ impl VideoProvider for ReplicateVideoProvider {
                 provider_error: None,
                 retryable: false,
             })?;
-        let poll_url = format!("{}/predictions/{prediction_id}", self.api_base());
-
         // GET /v1/predictions/{id} — https://replicate.com/docs/reference/http#predictions.get
-        let resp = crate::providers::inject_trace_headers(
-            self.client
-                .get(&poll_url)
-                .authorized(&self.auth, &api_key)?,
-        )
-        .send()
-        .await
-        .map_err(|e| ProviderError::RequestFailed {
-            message: e.to_string(),
-            status_code: None,
-            provider_error: None,
-            retryable: true,
-        })?;
-
-        let data = super::read_poll_json(resp, "replicate").await?;
+        let request = self.api.get(&format!("predictions/{prediction_id}"))?;
+        let data = send(request, "Replicate", Call::Free).await?.json()?;
 
         // starting | processing | succeeded | failed | canceled | aborted.
         // @see <https://api.replicate.com/openapi.json> (2026-10-30)
-        let mut error = data["error"].as_str().filter(|e| !e.is_empty()).map(String::from);
+        let why = |otherwise: &str| data["error"].as_str().filter(|e| !e.is_empty()).unwrap_or(otherwise).to_string();
+        let mut error = None;
         let mut status = match data["status"].as_str() {
             Some("succeeded") => GenerationStatus::Completed,
-            Some("failed") | Some("canceled") => GenerationStatus::Failed,
             Some("processing") => GenerationStatus::Processing,
             Some("starting") => GenerationStatus::Pending,
-            // "`aborted` means the prediction was terminated before it started running".
+            // "For all models, if a run fails, we don't charge you."
+            // @see <https://replicate.com/docs/topics/billing> (2026-12-26)
+            Some("failed") => {
+                error = Some(Failure::by_vendor(why("replicate prediction failed")));
+                GenerationStatus::Failed
+            }
+            // "Canceled (started running): You pay for the time the prediction
+            // ran before it was canceled. Aborted (never started): No charge."
+            // @see <https://replicate.com/docs/topics/predictions/lifecycle> (2026-12-26)
+            Some("canceled") => {
+                error = Some(why("replicate prediction canceled").into());
+                GenerationStatus::Failed
+            }
             Some("aborted") => {
-                error.get_or_insert_with(|| "replicate prediction aborted before it started".into());
+                error = Some(Failure::by_vendor(why("replicate prediction aborted before it started")));
                 GenerationStatus::Failed
             }
             other => return Ok(super::unknown_state("replicate", other)),
@@ -443,65 +342,39 @@ impl VideoProvider for ReplicateVideoProvider {
         })
     }
 
-    async fn estimate_cost(
-        &self,
-        model: &ModelSchema,
-        _request: &VideoGenerationRequest,
-    ) -> Result<CostEstimate, ProviderError> {
-        Ok(build_cost_estimate(
-            model.pricing.base_cost_usd,
-            0.0,
-            CostSource::Estimated,
-            Some(json!({ "model": model.id })),
-        ))
-    }
-
-    /// Validate the API token via `GET {api_base}/account`.
-    ///
-    /// @see <https://replicate.com/docs/reference/http#account.get> — Get the authenticated account
     /// Cancel a prediction (`POST {api_base}/predictions/{id}/cancel`). The
     /// reference documents only the call; what it answers is read as the
     /// prediction it returns: one that had already succeeded or failed had
-    /// nothing left to stop.
+    /// nothing left to stop, and one that never started, `aborted` or with a
+    /// `started_at` of null, is never billed.
     ///
     /// @see <https://replicate.com/docs/reference/http#predictions.cancel> — "Cancel a prediction
     /// that is currently running."
+    /// @see <https://replicate.com/docs/topics/predictions/lifecycle> (2026-12-26) — "Canceled (started
+    /// running): You pay for the time the prediction ran before it was canceled"; "Aborted (never
+    /// started): No charge."
     async fn cancel(&self, handle: &VideoGenerationHandle) -> Result<CancelOutcome, ProviderError> {
-        let api_key = self.api_key()?;
         let job: Value = serde_json::from_str(&handle.provider_job_id).unwrap_or_default();
         let prediction_id = job["prediction_id"].as_str().unwrap_or("");
-        let resp = crate::providers::inject_trace_headers(
-            self.client
-                .post(format!("{}/predictions/{prediction_id}/cancel", self.api_base()))
-                .authorized(&self.auth, &api_key)?,
-        )
-        .send()
-        .await
-        .map_err(|e| ProviderError::RequestFailed {
-            message: format!("replicate cancel failed: {e}"),
-            status_code: None,
-            provider_error: None,
-            retryable: true,
-        })?;
-        let status = resp.status();
-        let body: Value = resp.json().await.unwrap_or(Value::Null);
-        match status.as_u16() {
-            200..=299 => Ok(match body["status"].as_str() {
-                Some("succeeded") | Some("failed") => CancelOutcome::AlreadyFinished,
-                _ => CancelOutcome::Requested,
-            }),
+        let request = self.api.post(&format!("predictions/{prediction_id}/cancel"))?;
+        let answer = send(request, "Replicate", Call::Free).await?;
+        match answer.status.as_u16() {
+            200..=299 => {
+                let prediction = answer.json.unwrap_or_default();
+                Ok(match prediction["status"].as_str() {
+                    Some("succeeded" | "failed") => CancelOutcome::AlreadyFinished,
+                    Some("aborted") => CancelOutcome::NeverRan,
+                    Some("canceled") if prediction.get("started_at") == Some(&Value::Null) => CancelOutcome::NeverRan,
+                    _ => CancelOutcome::Requested,
+                })
+            }
             404 => Ok(CancelOutcome::NotFound),
-            code => Err(ProviderError::RequestFailed {
-                message: format!("replicate cancel answered {status}"),
-                status_code: Some(code),
-                provider_error: Some(body),
-                retryable: status.is_server_error(),
-            }),
+            _ => Err(answer.failed()),
         }
     }
 
     async fn check_key(&self) -> KeyCheck {
-        crate::providers::image::replicate::KEY_QUESTION.ask(&self.client, self.api_base(), &self.auth, self.api_key()).await
+        self.api.check_key(&crate::providers::image::replicate::KEY_QUESTION).await
     }
 }
 
@@ -512,17 +385,13 @@ mod tests {
     use wiremock::matchers::{method, path};
 
     fn ref_schema(id: &str) -> crate::capabilities::ModelSchema {
-        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        p.pop();
-        p.push("models");
-        let r = crate::capabilities::CapabilityRegistry::from_dir(&p).expect("load");
+        let r = crate::capabilities::CapabilityRegistry::shipped();
         r.get(id).expect("model").clone()
     }
 
     fn empty_materialized() -> crate::proxy::materializer::MaterializedRequest {
         crate::proxy::materializer::MaterializedRequest {
             refs: vec![],
-            cleanup: crate::proxy::materializer::Cleanup::empty(),
         }
     }
 
@@ -612,10 +481,7 @@ mod tests {
     /// billed as AnimateDiff.
     #[test]
     fn every_catalog_row_resolves_and_an_unknown_id_does_not() {
-        let mut dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        dir.pop();
-        dir.push("models");
-        let catalog = crate::capabilities::CapabilityRegistry::from_dir(&dir).unwrap();
+        let catalog = crate::capabilities::CapabilityRegistry::shipped();
         for m in catalog.for_provider("replicate").filter(|m| m.media_type == crate::capabilities::MediaType::Video) {
             assert!(native_model(&m.id).is_some(), "{} has no arm", m.id);
         }
@@ -632,6 +498,9 @@ mod tests {
         use wiremock::matchers::header;
         let cases = [
             (200, serde_json::json!({ "id": "p1", "status": "canceled" }), CancelOutcome::Requested),
+            (200, serde_json::json!({ "id": "p1", "status": "canceled", "started_at": "2026-12-26T10:00:00Z" }), CancelOutcome::Requested),
+            (200, serde_json::json!({ "id": "p1", "status": "canceled", "started_at": null }), CancelOutcome::NeverRan),
+            (200, serde_json::json!({ "id": "p1", "status": "aborted" }), CancelOutcome::NeverRan),
             (200, serde_json::json!({ "id": "p1", "status": "processing" }), CancelOutcome::Requested),
             (200, serde_json::json!({ "id": "p1", "status": "succeeded" }), CancelOutcome::AlreadyFinished),
             (404, serde_json::json!({ "detail": "Not found." }), CancelOutcome::NotFound),
@@ -733,11 +602,11 @@ mod tests {
             .mount(&slow)
             .await;
         let mut p = make_provider(&slow.uri());
-        p.client = reqwest::Client::builder().timeout(std::time::Duration::from_millis(100)).build().unwrap();
+        p.api.client = reqwest::Client::builder().timeout(std::time::Duration::from_millis(100)).build().unwrap();
         let schema = ref_schema("replicate/video");
         let base = make_base("x", "replicate/video");
         let err = p.generate(&schema, &base, &make_extras(), &empty_materialized()).await.unwrap_err();
-        assert!(matches!(err, ProviderError::RequestFailed { retryable: false, .. }), "{err:?}");
+        assert!(matches!(err, ProviderError::Lost { .. }), "{err:?}");
 
         let throttled = MockServer::start().await;
         Mock::given(method("POST"))
@@ -785,7 +654,6 @@ mod tests {
                     time_s: *at,
                 })
                 .collect(),
-            cleanup: crate::proxy::materializer::Cleanup::empty(),
         }
     }
 
@@ -884,7 +752,7 @@ mod tests {
             let server = MockServer::start().await;
             Mock::given(method("POST")).respond_with(ResponseTemplate::new(201).set_body_json(json!({ "id": "p1" }))).mount(&server).await;
             let mut provider = make_provider(&server.uri());
-            let mut cfg = provider.config.clone().unwrap();
+            let mut cfg = provider.api.config().cloned().unwrap();
             cfg.model_mapping = [(FLUX_3.to_string(), mapped.to_string())].into_iter().collect();
             provider.configure(cfg);
             provider.generate(&ref_schema(FLUX_3), &make_base("x", FLUX_3), &make_extras(), &frames(&[("first_frame", None)])).await.expect(mapped);

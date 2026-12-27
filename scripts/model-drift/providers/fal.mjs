@@ -221,7 +221,7 @@ const VIDEO = {
   'fal/seedance-2.0': ['bytedance/seedance-2.0/text-to-video', 'bytedance/seedance-2.0/image-to-video', 'bytedance/seedance-2.0/reference-to-video'],
   'fal/seedance-2.0-fast': ['bytedance/seedance-2.0/fast/text-to-video', 'bytedance/seedance-2.0/fast/image-to-video', 'bytedance/seedance-2.0/fast/reference-to-video'],
   'fal/seedance-2.0-mini': ['bytedance/seedance-2.0/mini/text-to-video', 'bytedance/seedance-2.0/mini/image-to-video', 'bytedance/seedance-2.0/mini/reference-to-video'],
-  'fal/kling-video-v4.5-preview': ['kling/v4.5-preview/text-to-video', 'kling/v4.5-preview/image-to-video'],
+  'fal/kling-video-v4.5-preview': ['kling/v4.5-preview/text-to-video', 'kling/v4.5-preview/image-to-video', 'kling/v4.5-preview/reference-to-video'],
   'fal/kling-video-v4': ['kling/v4/text-to-video', 'kling/v4/image-to-video', 'kling/v4/reference-to-video'],
   'fal/kling-video-v4-flash': ['kling/v4/flash/text-to-video', 'kling/v4/flash/image-to-video', 'kling/v4/flash/reference-to-video'],
   'fal/kling-video-v3-standard': ['fal-ai/kling-video/v3/standard/text-to-video', 'fal-ai/kling-video/v3/standard/image-to-video'],
@@ -247,7 +247,11 @@ const VIDEO = {
   'fal/happy-horse-1.1': ['alibaba/happy-horse/v1.1/text-to-video', 'alibaba/happy-horse/v1.1/image-to-video', 'alibaba/happy-horse/v1.1/reference-to-video'],
   'fal/wan-2.7-video': ['fal-ai/wan/v2.7/text-to-video', 'fal-ai/wan/v2.7/image-to-video', 'fal-ai/wan/v2.7/reference-to-video'],
   'fal/minimax-h3': ['minimax/h3/text-to-video', 'minimax/h3/image-to-video', 'minimax/h3/reference-to-video'],
-  'fal/minimax-h3-max': ['minimax/h3-max/text-to-video', 'minimax/h3-max/image-to-video', 'minimax/h3-max/reference-to-video'],
+  // Its loops have two endpoints more (`Loops::Apart`).
+  'fal/minimax-h3-max': [
+    'minimax/h3-max/text-to-video', 'minimax/h3-max/image-to-video', 'minimax/h3-max/reference-to-video',
+    'minimax/h3-max/text-to-video/loop', 'minimax/h3-max/image-to-video/loop',
+  ],
   'fal/minimax-h3-max-turbo': ['minimax/h3-max-turbo/text-to-video', 'minimax/h3-max-turbo/image-to-video', 'minimax/h3-max-turbo/reference-to-video'],
   'fal/minimax-h3-max-turbo-extend-video': 'minimax/h3-max-turbo/extend-video',
   'fal/hailuo-2.3-standard': ['fal-ai/minimax/hailuo-2.3/standard/text-to-video', 'fal-ai/minimax/hailuo-2.3/standard/image-to-video'],
@@ -295,6 +299,8 @@ const VIDEO = {
   'fal/muse-video-2-edit-video': 'meta/muse-video-2/video-to-video',
   'fal/luma-ray-3.2-reframe-video': 'luma/agent/ray/v3.2/reframe',
   'fal/bria-erase-video': 'bria/video/erase/prompt',
+  // A window of a clip made again.
+  'fal/ltx-2.3-retake-video': 'fal-ai/ltx-2.3/retake-video',
 };
 const MODEL3D = {
   // One endpoint for both modes: text_to_3d and image_to_3d are both fal-ai/hyper3d/rodin.
@@ -336,6 +342,10 @@ const MODEL3D = {
   'fal/meshy-v6-lite-retexture': 'meshy/v6-lite/retexture',
   'fal/seed3d-v3-texture': 'bytedance/seed3d/v3/texture',
   'fal/trellis-2-retexture': 'fal-ai/trellis-2/retexture',
+  // Remeshing, and splitting into parts: two rows on one endpoint, a kind of split each.
+  'fal/hyper3d-lowpoly-remesh': 'hyper3d/lowpoly/mesh-to-3d',
+  'fal/hi3d-split': 'hitem3d/hi3d/split',
+  'fal/hi3d-character-split': 'hitem3d/hi3d/split',
 };
 const GROUPS = { image: IMAGE, video: VIDEO, '3d': MODEL3D };
 const MODELS = { ...IMAGE, ...VIDEO, ...MODEL3D };
@@ -569,6 +579,7 @@ const SPEC_ALIAS = {
   'bytedance/seed3d/v3/texture': 'fal-ai/myth3d/texture',
   'hitem3d/hi3d/v3.0/image-to-3d': 'fal-ai/hitem3d/v3.0/image-to-3d',
   'hitem3d/hi3d/v3.0/multi-view-to-3d': 'fal-ai/hitem3d/v3.0/multi-view-to-3d',
+  'hitem3d/hi3d/split': 'fal-ai/hitem3d/split',
   'speridlabs/idol/max': 'fal-ai/idol/max',
   'speridlabs/idol/max/turbo': 'fal-ai/idol/max/turbo',
   ...Object.fromEntries([
@@ -580,7 +591,7 @@ const SPEC_ALIAS = {
     'tripo3d/h3.5/text-to-3d', 'tripo3d/h3.5/image-to-3d', 'tripo3d/h3.5/multiview-to-3d',
     'tripo3d/p2/text-to-3d', 'tripo3d/p2/image-to-3d', 'tripo3d/h3.1/text-to-3d', 'tripo3d/h3.1/image-to-3d',
     'tripo3d/p1/image-to-3d',
-    'hyper3d/lowpoly/text-to-3d', 'hyper3d/lowpoly/image-to-3d', 'hyper3d/rigging',
+    'hyper3d/lowpoly/text-to-3d', 'hyper3d/lowpoly/image-to-3d', 'hyper3d/lowpoly/mesh-to-3d', 'hyper3d/rigging',
   ].map((id) => [id, `fal-ai/${id}`])),
 };
 
@@ -639,6 +650,9 @@ function carriedSnapshot(res, ours) {
 export default {
   provider: 'fal',
   models: MODELS,
+  unpublishedPrices: {
+    'fal/sdxl': "billed by compute time only (2026-12-23): the row's price is litegen's estimate",
+  },
   sources: [
     {
       key: 'catalog-1',
@@ -749,8 +763,8 @@ export default {
     },
     {
       pattern:
-        /^fal-ai\/ltx-2-19b\/|^fal-ai\/ltx-2\.3-22b\/|^fal-ai\/ltx-2\.3-quality\/(?!(?:text|image)-to-video$)|^fal-ai\/ltx-2\.3\/(?:audio-to-video|extend-video|reframe|retake-video|(?:text|image)-to-video\/fast)$|^fal-ai\/ltx-video-13b-distilled\/(?:extend|multiconditioning)$|^fal-ai\/ltx-video-v095(?:\/|$)|^fal-ai\/ltxv-13b-098-distilled(?:\/|$)|^lightricks\/ltx-2\.5\/(?!(?:text|image)-to-video\/(?:pro|fast)$)/,
-      reason: 'skipped 2026-09-11: the other LTX endpoints (fal/ltx-2.3 carries the LTX-2.3 Pro text/image-to-video pair; LTX-2.5 Pro and Fast and LTX-2.3 Quality text/image-to-video are carried since 2026-12-23)',
+        /^fal-ai\/ltx-2-19b\/|^fal-ai\/ltx-2\.3-22b\/|^fal-ai\/ltx-2\.3-quality\/(?!(?:text|image)-to-video$)|^fal-ai\/ltx-2\.3\/(?:audio-to-video|extend-video|reframe|(?:text|image)-to-video\/fast)$|^fal-ai\/ltx-video-13b-distilled\/(?:extend|multiconditioning)$|^fal-ai\/ltx-video-v095(?:\/|$)|^fal-ai\/ltxv-13b-098-distilled(?:\/|$)|^lightricks\/ltx-2\.5\/(?!(?:text|image)-to-video\/(?:pro|fast)$)/,
+      reason: 'skipped 2026-09-11: the other LTX endpoints (fal/ltx-2.3 carries the LTX-2.3 Pro text/image-to-video pair; LTX-2.5 Pro and Fast and LTX-2.3 Quality text/image-to-video are carried since 2026-12-23, and LTX-2.3 retake-video since 2026-12-27)',
     },
     // ─── The resold image models' other endpoints, read 2026-12-23 ──────────────────────────────
     {

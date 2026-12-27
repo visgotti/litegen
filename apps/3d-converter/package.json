@@ -2,7 +2,7 @@
   "name": "3d-converter-app",
   "private": true,
   "version": "0.0.0",
-  "description": "litegen's browser 3D converter (tools.litegen.ai/3d-converter): built on @litegen/3d-converter, nothing uploaded.",
+  "description": "litegen's browser 3D converter: built on @litegen/3d-converter, nothing uploaded.",
   "type": "module",
   "scripts": {
     "dev": "vite",

@@ -535,7 +535,7 @@ models:
   # HappyWan: "`first_frame`/`last_frame` are mutually exclusive with
   # `reference_image`/`reference_video`/`reference_audio`", and a last frame may
   # come alone. "The HappyWan series models can only be called through the
-  # workspace-specific domain": the adapter asks for `workspace_id` first.
+  # workspace-specific domain", so its rows need the key's `workspace_id`.
   #   - `ratio`: "Defaults to `adaptive`", which none named leaves.
   #   - `duration`: "use an integer within [2, 45]"; "-1", as long as the model
   #     likes, isn't offered, since the price follows it.
@@ -547,6 +547,7 @@ models:
     display_name: HappyWan
     description: Alibaba's HappyWan makes video with sound from text, from a first and/or last frame, or from up to 50 reference images; 2 to 45 s, 480P to 1080P.
     docs_url: https://www.alibabacloud.com/help/en/model-studio/happywan-video-generation-api-reference
+    needs_setting: workspace_id
     # Per second of output: "happywan | International | 480P | $0.05/s | $0.05/s",
     # "720P | $0.1/s | $0.1/s", "1080P | $0.2/s | $0.2/s" (the first rate is an input
     # video's, which litegen sends none of). "The price is the same with audio
@@ -587,18 +588,20 @@ models:
 
   # HappyWan Prime, "The fast version, which completes tasks faster, has the same
   # capabilities as the standard version, and additionally supports 4K resolution
-  # and HDR dynamic range output." 4K comes as 10-bit H.265. The adapter refuses
-  # two mixes: "You can select `hdr` only when `resolution` is set to `4K`", and
-  # "Image-to-video tasks do not support UHD 4K or DCI 4K output", where 16:9 at 4K
-  # is UHD. The `DCI` (17:9) ratio isn't offered. In Virginia the same model also
-  # has a United States-only id, `happywan-prime-us` (`model_mapping`).
-  # @see https://www.alibabacloud.com/help/en/model-studio/happywan-video-generation-api-reference.md (2026-12-23)
+  # and HDR dynamic range output." "4K videos use 12-bit color depth and H.265 or
+  # ProRes 4444 encoding": H.265 here, in an mp4. The adapter refuses one mix: "You
+  # can select `hdr` only when `resolution` is set to `4K`". 16:9 at 4K goes as
+  # `UHD`, which "overrides the aspect ratio of the source image". The `DCI` (17:9)
+  # ratio isn't offered. In Virginia the same model also has a United States-only
+  # id, `happywan-prime-us` (`model_mapping`).
+  # @see https://www.alibabacloud.com/help/en/model-studio/happywan-video-generation-api-reference.md (2026-12-27)
   - id: alibaba/happywan-prime
     provider: alibaba
     media_type: video
     display_name: HappyWan Prime
     description: Alibaba's HappyWan Prime, the fast HappyWan, makes video with sound from text, from a first and/or last frame, or from up to 50 reference images; 2 to 45 s, 480P to 4K, with HDR at 4K.
     docs_url: https://www.alibabacloud.com/help/en/model-studio/happywan-video-generation-api-reference
+    needs_setting: workspace_id
     # Per second of output, the second rate: "happywan-prime | International | 480P |
     # $0.0408/s | $0.068/s", "720P | $0.084/s | $0.14/s", "1080P | $0.168/s | $0.28/s",
     # "4K | $0.31/s | $0.51/s", "4K HDR | $0.31/s | $0.59/s". The default request, 5 s
@@ -654,6 +657,7 @@ models:
     display_name: HappyWan Edit Video
     description: Alibaba's HappyWan edits a clip of 2 to 45 s from a prompt and up to 50 reference images, 480P to 1080P, with optional sound.
     docs_url: https://www.alibabacloud.com/help/en/model-studio/happywan-video-generation-api-reference
+    needs_setting: workspace_id
     # Per second of source and of output alike: "happywan | International | 480P |
     # $0.05/s | $0.05/s", "720P | $0.1/s | $0.1/s", "1080P | $0.2/s | $0.2/s". The
     # two are as long, so a second of source is two billed ones. A 5 s source at
@@ -674,6 +678,7 @@ models:
         formats: [mp4, mov]
         min_duration_s: 2
         max_duration_s: 45
+        max_bytes: 200000000 # "No more than 200 MB per file."
         label: Source clip
         description: "The clip to edit: MP4 or MOV, 2 to 45 s, 240 to 4096 pixels a side, up to 200 MB. The prompt calls it Video 1."
       resolution: { kind: string, enum_values: [480P, 720P, 1080P], default: 1080P }
@@ -697,6 +702,7 @@ models:
     display_name: HappyWan Extend Video
     description: Alibaba's HappyWan continues a clip of 2 to 45 s, or leads up to it, with 2 to 45 s of new footage, 480P to 1080P, with optional sound.
     docs_url: https://www.alibabacloud.com/help/en/model-studio/happywan-video-generation-api-reference
+    needs_setting: workspace_id
     # "Both the input video and the output extended segment are billed.", at the
     # rates above. 5 s more of a 5 s source at 1080P is 5 × $0.2 + 5 × $0.2 = $2.00.
     # @see https://www.alibabacloud.com/help/en/model-studio/model-pricing.md (2026-12-23)
@@ -719,6 +725,7 @@ models:
         formats: [mp4, mov]
         min_duration_s: 2
         max_duration_s: 45
+        max_bytes: 200000000 # "No more than 200 MB per file."
         extend_output: added
         label: Source clip
         description: "The clip to extend: MP4 or MOV, 2 to 45 s, 240 to 4096 pixels a side, up to 200 MB. The prompt calls it Video 1."
@@ -738,6 +745,7 @@ models:
     display_name: HappyWan Prime Edit Video
     description: Alibaba's HappyWan Prime, the fast HappyWan, edits a clip of 2 to 45 s from a prompt and up to 50 reference images, 480P to 4K, with HDR at 4K and optional sound.
     docs_url: https://www.alibabacloud.com/help/en/model-studio/happywan-video-generation-api-reference
+    needs_setting: workspace_id
     # Per second of source, then of output: "happywan-prime | International | 480P |
     # $0.0408/s | $0.068/s", "720P | $0.084/s | $0.14/s", "1080P | $0.168/s | $0.28/s",
     # "4K | $0.31/s | $0.51/s", "4K HDR | $0.31/s | $0.59/s". A second of source is one
@@ -760,6 +768,7 @@ models:
         formats: [mp4, mov]
         min_duration_s: 2
         max_duration_s: 45
+        max_bytes: 200000000 # "No more than 200 MB per file."
         label: Source clip
         description: "The clip to edit: MP4 or MOV, 2 to 45 s, 240 to 4096 pixels a side, up to 200 MB. The prompt calls it Video 1."
       resolution: { kind: string, enum_values: [480P, 720P, 1080P, 4K], default: 1080P }
@@ -784,6 +793,7 @@ models:
     display_name: HappyWan Prime Extend Video
     description: Alibaba's HappyWan Prime, the fast HappyWan, continues a clip of 2 to 45 s, or leads up to it, with 2 to 45 s of new footage, 480P to 4K, with HDR at 4K and optional sound.
     docs_url: https://www.alibabacloud.com/help/en/model-studio/happywan-video-generation-api-reference
+    needs_setting: workspace_id
     # At the rates above. 5 s more of a 5 s source at 1080P is 5 × $0.28 + 5 ×
     # $0.168 = $2.24.
     # @see https://www.alibabacloud.com/help/en/model-studio/model-pricing.md (2026-12-23)
@@ -809,6 +819,7 @@ models:
         formats: [mp4, mov]
         min_duration_s: 2
         max_duration_s: 45
+        max_bytes: 200000000 # "No more than 200 MB per file."
         extend_output: added
         label: Source clip
         description: "The clip to extend: MP4 or MOV, 2 to 45 s, 240 to 4096 pixels a side, up to 200 MB. The prompt calls it Video 1."

@@ -1,4 +1,4 @@
-from typing import Any, Dict, List, Type, TypeVar
+from typing import Any, Dict, List, Type, TypeVar, Union, cast
 
 from attrs import define as _attrs_define
 from attrs import field as _attrs_field
@@ -12,11 +12,16 @@ class InvitationView:
     Attributes:
         email (str):
         expires_at (str):
+        invited_by (Union[None, str]): The address of whoever sent it. Null when it was made with the master
+            key.
+        org_name (Union[None, str]): The organization it is to.
         role (str):
     """
 
     email: str
     expires_at: str
+    invited_by: Union[None, str]
+    org_name: Union[None, str]
     role: str
     additional_properties: Dict[str, Any] = _attrs_field(init=False, factory=dict)
 
@@ -24,6 +29,12 @@ class InvitationView:
         email = self.email
 
         expires_at = self.expires_at
+
+        invited_by: Union[None, str]
+        invited_by = self.invited_by
+
+        org_name: Union[None, str]
+        org_name = self.org_name
 
         role = self.role
 
@@ -33,6 +44,8 @@ class InvitationView:
             {
                 "email": email,
                 "expires_at": expires_at,
+                "invited_by": invited_by,
+                "org_name": org_name,
                 "role": role,
             }
         )
@@ -46,11 +59,27 @@ class InvitationView:
 
         expires_at = d.pop("expires_at")
 
+        def _parse_invited_by(data: object) -> Union[None, str]:
+            if data is None:
+                return data
+            return cast(Union[None, str], data)
+
+        invited_by = _parse_invited_by(d.pop("invited_by"))
+
+        def _parse_org_name(data: object) -> Union[None, str]:
+            if data is None:
+                return data
+            return cast(Union[None, str], data)
+
+        org_name = _parse_org_name(d.pop("org_name"))
+
         role = d.pop("role")
 
         invitation_view = cls(
             email=email,
             expires_at=expires_at,
+            invited_by=invited_by,
+            org_name=org_name,
             role=role,
         )
 

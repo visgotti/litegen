@@ -4,7 +4,7 @@
 
 use litegen_3d_converter::{
     BindPose,
-    formats, DaeMorphs, ErrorCode, FbxColorSpace, Format, Keeps, LightUnits, LossKind, MaterialLayer, MaterialSupport,
+    formats, DaeMorphs, ErrorCode, FbxColorSpace, FbxEncoding, Format, Keeps, LightUnits, LossKind, MaterialLayer, MaterialSupport,
     OptionName, Packaging, StoredFrame, Unit, UpAxis, UsdClips, UsdzRoot,
 };
 use litegen_mesh::{MeshError, MeshFormat};
@@ -145,10 +145,12 @@ fn keeps_mirror_mesh_capabilities() {
         fps: None,
         fbx_color_space: litegen_mesh::FbxColorSpace::Srgb,
         fbx_light_units: litegen_mesh::LightUnits::Photometric,
+        fbx_encoding: litegen_mesh::FbxEncoding::Binary,
         usd_light_units: litegen_mesh::LightUnits::Photometric,
         dae_morphs: litegen_mesh::DaeMorphs::Bake,
         usdz_root: litegen_mesh::UsdzRoot::Usda,
         usd_clips: None,
+        memory: None,
     };
     let package = litegen_mesh::WriteOptions { self_contained: false, ..file };
     for f in Format::ALL {
@@ -191,7 +193,7 @@ fn option_lists() {
         assert_eq!(f.info().write_options, [Units, Up], "{f:?}");
     }
     assert_eq!(Fbx.info().read_options, [FbxColorSpace, FbxLightUnits]);
-    assert_eq!(Fbx.info().write_options, [FbxColorSpace, FbxLightUnits, Fps]);
+    assert_eq!(Fbx.info().write_options, [FbxColorSpace, FbxLightUnits, FbxEncoding, Fps]);
     for f in [Usdz, Usda, Usdc] {
         assert_eq!(f.info().read_options, [UsdLightUnits], "{f:?}");
     }
@@ -233,6 +235,7 @@ fn closed_set_spellings_and_parsing() {
     assert_eq!(UpAxis::ALL.map(UpAxis::as_str), ["y", "z"]);
     assert_eq!(FbxColorSpace::ALL.map(FbxColorSpace::as_str), ["srgb", "linear"]);
     assert_eq!(LightUnits::ALL.map(LightUnits::as_str), ["photometric", "blender"]);
+    assert_eq!(FbxEncoding::ALL.map(FbxEncoding::as_str), ["binary", "ascii"]);
     assert_eq!(DaeMorphs::ALL.map(DaeMorphs::as_str), ["bake", "keep"]);
     assert_eq!(UsdzRoot::ALL.map(UsdzRoot::as_str), ["usda", "usdc"]);
     assert_eq!(UsdClips::ALL.map(UsdClips::as_str), ["all", "first"]);
@@ -250,6 +253,9 @@ fn closed_set_spellings_and_parsing() {
     assert_eq!(LightUnits::parse(" Blender "), Some(LightUnits::Blender));
     assert_eq!(LightUnits::parse("PHOTOMETRIC"), Some(LightUnits::Photometric));
     assert_eq!(LightUnits::parse("watts"), None);
+    assert_eq!(FbxEncoding::parse(" ASCII "), Some(FbxEncoding::Ascii));
+    assert_eq!(FbxEncoding::parse("Binary"), Some(FbxEncoding::Binary));
+    assert_eq!(FbxEncoding::parse("text"), None);
     assert_eq!(DaeMorphs::parse(" Keep "), Some(DaeMorphs::Keep));
     assert_eq!(DaeMorphs::parse("BAKE"), Some(DaeMorphs::Bake));
     assert_eq!(DaeMorphs::parse("baked"), None);
@@ -265,7 +271,7 @@ fn closed_set_spellings_and_parsing() {
         OptionName::ALL.map(OptionName::as_str),
         [
             "from", "to", "file_name", "package", "units", "up", "from_units", "from_up", "fbx_color_space", "fbx_light_units",
-            "usd_light_units", "dae_morphs", "usdz_root", "usd_clips", "fps",
+            "fbx_encoding", "usd_light_units", "dae_morphs", "usdz_root", "usd_clips", "fps",
         ]
     );
 }
@@ -284,6 +290,17 @@ fn usd_choices_match_mesh() {
         assert_eq!(litegen_mesh::UsdClips::from(ours), mesh, "{ours:?}");
         assert_eq!(ours.as_str(), mesh.as_str(), "{ours:?}");
     }
+}
+
+/// `fbx_encoding` is mesh's choice, spelled as mesh spells it, and its default
+/// is mesh's.
+#[test]
+fn fbx_encodings_match_mesh() {
+    for (ours, mesh) in [(FbxEncoding::Binary, litegen_mesh::FbxEncoding::Binary), (FbxEncoding::Ascii, litegen_mesh::FbxEncoding::Ascii)] {
+        assert_eq!(litegen_mesh::FbxEncoding::from(ours), mesh, "{ours:?}");
+        assert_eq!(ours.as_str(), mesh.as_str(), "{ours:?}");
+    }
+    assert_eq!(litegen_mesh::FbxEncoding::from(FbxEncoding::Binary), litegen_mesh::FbxEncoding::default());
 }
 
 /// `dae_morphs` is mesh's choice, spelled as mesh spells it, and its default

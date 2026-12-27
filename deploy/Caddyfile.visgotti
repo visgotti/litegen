@@ -14,14 +14,30 @@ litegen.visgotti.com {
     handle_path /api/* {
         reverse_proxy litegen:4000
     }
-    handle {
-        # The MCP OAuth consent page grants apps access: no other site may frame it.
-        @consent path /oauth/consent
-        header @consent Content-Security-Policy "frame-ancestors 'none'"
-        header @consent X-Frame-Options "DENY"
+    # The dashboard, with the headers litegen itself serves it with
+    # (litegen-core/src/api/dashboard.rs). Its build names these files by what is
+    # in them; one of an older build is a 404, not the page in its place.
+    handle /assets/* {
         root * /srv/app
+        encode zstd gzip
+        header X-Content-Type-Options "nosniff"
+        @built file
+        header @built Cache-Control "public, max-age=31536000, immutable"
+        file_server
+    }
+    handle {
+        # No other site may frame the dashboard: its buttons act for whoever is
+        # signed in, the MCP OAuth consent page's too, which grants apps access.
+        header {
+            Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src * data: blob:; media-src * data: blob:; connect-src * data: blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+            X-Frame-Options "DENY"
+            X-Content-Type-Options "nosniff"
+            Strict-Transport-Security "max-age=31536000"
+            Cache-Control "no-cache"
+        }
+        root * /srv/app
+        encode zstd gzip
         try_files {path} /index.html
         file_server
-        encode gzip
     }
 }

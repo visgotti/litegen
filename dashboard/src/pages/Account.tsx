@@ -1,277 +1,224 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, type FormEvent } from 'react';
+import ErrorBanner from '../components/ErrorBanner';
+import Field from '../components/Field';
+import NewPassword from '../components/NewPassword';
+import OAuthButton from '../components/OAuthButton';
+import RoleBadge from '../components/RoleBadge';
+import { useConfirm } from '../components/confirm';
+import { useTenant } from '../context/tenant';
+import { statusOf } from '../errors';
+import { useAction } from '../hooks/useAction';
+import { useLoad } from '../hooks/useLoad';
 import { client } from '../sdk-client';
-import { LiteGenAPIError } from '@litegen/sdk';
-import { showToast } from '../components/toast-store';
-import { passwordHint, type SignInConfig } from './auth-config';
+import { browserName } from './browser-name';
+import { PROVIDER_NAME, disconnectRefusal, socialProviders, socialRefusal, type SocialProvider } from './sign-in-words';
 
-interface AccountUser {
-  id: string;
-  email: string;
-  role: string;
-  created_at: string;
-  is_active: boolean;
-  last_login_at?: string | null;
-}
-
-interface SessionInfo {
-  id: string;
-  created_at: string;
-  expires_at: string;
-  ip?: string | null;
-  user_agent?: string | null;
-}
-
+/** The signed-in person's own account: how they sign in, and where they are signed in. */
 export default function Account() {
-  const [user, setUser] = useState<AccountUser | null>(null);
-  const [sessions, setSessions] = useState<SessionInfo[]>([]);
-  const [loadingUser, setLoadingUser] = useState(true);
-  const [loadingSessions, setLoadingSessions] = useState(true);
-
-  // Change password form
-  const [currentPassword, setCurrentPassword] = useState('');
-  const [newPassword, setNewPassword] = useState('');
-  const [confirmNewPassword, setConfirmNewPassword] = useState('');
-  const [pwError, setPwError] = useState('');
-  const [pwLoading, setPwLoading] = useState(false);
-  // The password's minimum length, as GET /v1/auth/config serves it.
-  const [authConfig, setAuthConfig] = useState<SignInConfig | null>(null);
-
-  // Revoking sessions
-  const [revokingId, setRevokingId] = useState<string | null>(null);
-
-  const fetchUser = useCallback(async () => {
-    try {
-      const u = await client.account.get();
-      setUser(u as AccountUser);
-    } catch {
-      // handled silently
-    } finally {
-      setLoadingUser(false);
-    }
-  }, []);
-
-  const fetchSessions = useCallback(async () => {
-    setLoadingSessions(true);
-    try {
-      const list = await client.account.listSessions();
-      setSessions(list as SessionInfo[]);
-    } catch {
-      // handled silently
-    } finally {
-      setLoadingSessions(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    fetchUser();
-    fetchSessions();
-  }, [fetchUser, fetchSessions]);
-
-  useEffect(() => {
-    let cancelled = false;
-    client.auth.config()
-      .then(cfg => { if (!cancelled) setAuthConfig(cfg); })
-      .catch(() => { /* no hint: the server's 400 still says it */ });
-    return () => { cancelled = true; };
-  }, []);
-
-  const handleChangePassword = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setPwError('');
-
-    // A typo guard, not a rule: what a password must be is the server's to say.
-    if (newPassword !== confirmNewPassword) {
-      setPwError('Passwords do not match');
-      return;
-    }
-
-    setPwLoading(true);
-    try {
-      await client.account.patch({ current_password: currentPassword, new_password: newPassword });
-      setCurrentPassword('');
-      setNewPassword('');
-      setConfirmNewPassword('');
-      showToast('Password updated', 'info');
-    } catch (err) {
-      if (err instanceof LiteGenAPIError) {
-        setPwError(err.message ?? 'Failed to change password');
-      } else {
-        setPwError('Network error, please try again');
-      }
-    } finally {
-      setPwLoading(false);
-    }
-  };
-
-  const handleRevokeSession = async (sessionId: string) => {
-    setRevokingId(sessionId);
-    try {
-      await client.account.revokeSession(sessionId);
-      await fetchSessions();
-      showToast('Session revoked', 'info');
-    } catch (err) {
-      if (err instanceof LiteGenAPIError) {
-        showToast(err.message ?? 'Failed to revoke session', 'error');
-      }
-    } finally {
-      setRevokingId(null);
-    }
-  };
-
-  const roleBadgeStyle = (role: string) => {
-    const colors: Record<string, { bg: string; color: string }> = {
-      owner: { bg: '#31213a', color: '#d2a8ff' },
-      admin: { bg: '#1a3f5c', color: '#58a6ff' },
-      member: { bg: '#1a4731', color: '#3fb950' },
-      viewer: { bg: '#2d2a1a', color: '#e3b341' },
-    };
-    const c = colors[role] ?? { bg: '#21262d', color: '#8b949e' };
-    return {
-      fontSize: 12,
-      fontWeight: 600 as const,
-      padding: '2px 10px',
-      borderRadius: 999,
-      background: c.bg,
-      color: c.color,
-      textTransform: 'capitalize' as const,
-    };
-  };
-
-  if (loadingUser) {
-    return <div style={{ padding: 32, color: '#e6edf3' }}>Loading…</div>;
-  }
+  const { user, who } = useTenant();
+  const org = who?.kind === 'person' ? who.org : null;
+  const account = useLoad('account', signal => client.account.get(signal));
+  const [changingEmail, setChangingEmail] = useState(false);
 
   return (
-    <div style={{ maxWidth: 640, padding: '32px 0' }}>
-      <h2 style={{ margin: '0 0 24px', color: '#e6edf3', fontSize: 22, fontWeight: 600 }}>Account</h2>
+    <div style={{ maxWidth: 640 }}>
+      <h2 className="page-title">Account</h2>
+      <section className="card">
+        <h3 className="card-title">Profile</h3>
+        <dl className="facts">
+          <dt>Email</dt>
+          <dd>
+            <span data-testid="account-email">{user?.email}</span>{' '}
+            {/* It takes the password, which an account made with GitHub or Google has none of. */}
+            {account.data?.has_password && !changingEmail && (
+              <button type="button" className="link-button" data-testid="account-email-change" onClick={() => setChangingEmail(true)}>Change</button>
+            )}
+          </dd>
+          <dt>Role</dt>
+          <dd data-testid="account-role">{org ? <><RoleBadge role={org.role} /> in {org.name}</> : 'In no organization yet'}</dd>
+        </dl>
+        {changingEmail && <ChangeEmail onDone={() => setChangingEmail(false)} />}
+      </section>
+      <ErrorBanner error={account.error} testid="account-error" onRetry={account.reload} />
+      {account.data && <SocialSignIns connectedTo={account.data.connected_providers} onChanged={account.reload} />}
+      {/* An account made with GitHub or Google has no password to change. */}
+      {account.data?.has_password && <ChangePassword />}
+      <Sessions />
+    </div>
+  );
+}
 
-      {/* Profile section */}
-      <div style={{ background: '#161b22', border: '1px solid #30363d', borderRadius: 10, padding: 24, marginBottom: 24 }}>
-        <h3 style={{ margin: '0 0 16px', color: '#e6edf3', fontSize: 16, fontWeight: 600 }}>Profile</h3>
-        <div style={{ display: 'flex', gap: 16, alignItems: 'center' }}>
-          <div>
-            <div style={{ color: '#8b949e', fontSize: 12, marginBottom: 4 }}>Email</div>
-            <div data-testid="account-email" style={{ color: '#e6edf3', fontWeight: 500 }}>{user?.email}</div>
-          </div>
-          <div style={{ marginLeft: 'auto' }}>
-            <div style={{ color: '#8b949e', fontSize: 12, marginBottom: 4 }}>Role</div>
-            <span data-testid="account-role" style={roleBadgeStyle(user?.role ?? '')}>{user?.role}</span>
-          </div>
-        </div>
+/** Another address to sign in with, proved to be wanted by the password. */
+function ChangeEmail({ onDone }: { onDone: () => void }) {
+  const { refresh } = useTenant();
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const change = useAction();
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    const changed = await change.run(async () => {
+      await client.account.patch({ email: email.trim(), current_password: password });
+      await refresh();
+    }, { done: 'Email changed: sign in with the new one from now on. Your other sign-ins have ended.' });
+    if (changed) onDone();
+  };
+  return (
+    <form className="form-stack card-form" onSubmit={submit}>
+      <Field label="New email">
+        <input className="input" data-testid="account-new-email" type="email" autoComplete="email" autoFocus value={email} onChange={e => setEmail(e.target.value)} placeholder="you@example.com" required />
+      </Field>
+      <Field label="Current password">
+        <input className="input" data-testid="account-email-password" type="password" autoComplete="current-password" value={password} onChange={e => setPassword(e.target.value)} placeholder="••••••••••••" required />
+      </Field>
+      <ErrorBanner error={change.error} testid="account-email-error" />
+      <div className="row-actions">
+        <button type="submit" className="btn btn-primary" data-testid="account-email-save" disabled={change.busy}>{change.busy ? 'Changing…' : 'Change email'}</button>
+        <button type="button" className="btn btn-secondary" onClick={onDone}>Cancel</button>
       </div>
+    </form>
+  );
+}
 
-      {/* Change password section */}
-      <div style={{ background: '#161b22', border: '1px solid #30363d', borderRadius: 10, padding: 24, marginBottom: 24 }}>
-        <h3 style={{ margin: '0 0 16px', color: '#e6edf3', fontSize: 16, fontWeight: 600 }}>Change password</h3>
-        <form onSubmit={handleChangePassword} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-          <div>
-            <label style={{ display: 'block', marginBottom: 6, color: '#8b949e', fontSize: 13 }}>Current password</label>
-            <input
-              className="input"
-              data-testid="account-current-password"
-              type="password"
-              value={currentPassword}
-              onChange={e => setCurrentPassword(e.target.value)}
-              placeholder="••••••••••••"
-              required
-              style={{ width: '100%', boxSizing: 'border-box' }}
-            />
-          </div>
-          <div>
-            <label style={{ display: 'block', marginBottom: 6, color: '#8b949e', fontSize: 13 }}>
-              New password{passwordHint(authConfig) && <> <span data-testid="account-password-hint" style={{ color: '#6e7681' }}>({passwordHint(authConfig)})</span></>}
-            </label>
-            <input
-              className="input"
-              data-testid="account-new-password"
-              type="password"
-              value={newPassword}
-              onChange={e => setNewPassword(e.target.value)}
-              placeholder="••••••••••••"
-              required
-              minLength={authConfig?.password_min_length}
-              style={{ width: '100%', boxSizing: 'border-box' }}
-            />
-          </div>
-          <div>
-            <label style={{ display: 'block', marginBottom: 6, color: '#8b949e', fontSize: 13 }}>Confirm new password</label>
-            <input
-              className="input"
-              data-testid="account-confirm-password"
-              type="password"
-              value={confirmNewPassword}
-              onChange={e => setConfirmNewPassword(e.target.value)}
-              placeholder="••••••••••••"
-              required
-              style={{ width: '100%', boxSizing: 'border-box' }}
-            />
-          </div>
+function SocialSignIns({ connectedTo, onChanged }: { connectedTo: readonly string[]; onChanged: () => void }) {
+  const { config } = useTenant();
+  const query = new URLSearchParams(window.location.search);
+  const change = useAction();
+  const confirm = useConfirm();
+  const connected = socialProviders(connectedTo);
+  const others = socialProviders(config.providers_enabled).filter(p => !connected.includes(p));
+  if (connected.length + others.length === 0) return null;
+  const refused = query.get('connect_error');
+  const done = connected.filter(p => p === query.get('connected'));
 
-          {pwError && (
-            <div data-testid="account-password-error" style={{ padding: '8px 12px', background: '#3d1a1a', border: '1px solid #f85149', borderRadius: 6, color: '#f85149', fontSize: 13 }}>
-              {pwError}
-            </div>
-          )}
+  const disconnect = async (p: SocialProvider) => {
+    const name = PROVIDER_NAME[p];
+    const yes = await confirm({
+      title: `Disconnect ${name}?`,
+      body: `You can't sign in with ${name} any more, until you connect it again. Your other sign-ins end at once: everywhere but in this browser.`,
+      action: `Disconnect ${name}`,
+    });
+    if (!yes) return;
+    await change.run(async () => {
+      try {
+        await client.account.disconnect(p);
+      } catch (e) {
+        throw new Error(disconnectRefusal(e, p, config.providers_enabled), { cause: e });
+      }
+    }, { done: `${name} disconnected. Your other sign-ins have ended.` });
+    onChanged();
+  };
 
-          <button
-            className="btn btn-primary"
-            data-testid="account-change-password-submit"
-            type="submit"
-            disabled={pwLoading}
-            style={{ alignSelf: 'flex-start' }}
-          >
-            {pwLoading ? 'Updating…' : 'Update password'}
-          </button>
-        </form>
+  return (
+    <section className="card">
+      <h3 className="card-title">Sign in with GitHub or Google</h3>
+      {done.map(p => (
+        <div key={p} className="alert alert-success" data-testid="account-connected-notice">{PROVIDER_NAME[p]} is connected: you can sign in with it from now on.</div>
+      ))}
+      <ErrorBanner error={change.error || (refused ? socialRefusal(refused, 'connect') : '')} testid="account-connect-error" />
+      <div className="form-stack">
+        {connected.map(p => (
+          <div key={p} className="list-row" data-testid={`account-connected-${p}`}>
+            <span>{PROVIDER_NAME[p]}: connected</span>
+            <button type="button" className="btn btn-danger btn-small" data-testid={`account-disconnect-${p}`} disabled={change.busy} onClick={() => void disconnect(p)}>Disconnect</button>
+          </div>
+        ))}
+        {others.map(p => (
+          <OAuthButton key={p} provider={p} testid={`account-connect-${p}`} label={`Connect ${PROVIDER_NAME[p]}`} disabled={change.busy}
+            onClick={() => void change.run(async () => {
+              const { authorize_url } = await client.account.connect(p);
+              window.location.assign(authorize_url);
+            })} />
+        ))}
       </div>
+    </section>
+  );
+}
 
-      {/* Sessions section */}
-      <div style={{ background: '#161b22', border: '1px solid #30363d', borderRadius: 10, padding: 24 }}>
-        <h3 style={{ margin: '0 0 16px', color: '#e6edf3', fontSize: 16, fontWeight: 600 }}>Active sessions</h3>
+function ChangePassword() {
+  const [current, setCurrent] = useState('');
+  const [password, setPassword] = useState('');
+  const [again, setAgain] = useState('');
+  const change = useAction();
 
-        {loadingSessions ? (
-          <div style={{ color: '#8b949e', fontSize: 13 }}>Loading sessions…</div>
-        ) : sessions.length === 0 ? (
-          <div style={{ color: '#8b949e', fontSize: 13 }}>No active sessions found.</div>
-        ) : (
-          <div data-testid="account-sessions-table" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            {sessions.map(sess => (
-              <div
-                key={sess.id}
-                data-testid={`account-session-row-${sess.id}`}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  padding: '12px 16px',
-                  background: '#0d1117',
-                  borderRadius: 8,
-                  border: '1px solid #30363d',
-                  gap: 12,
-                }}
-              >
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ color: '#e6edf3', fontSize: 13, fontWeight: 500, marginBottom: 2 }}>
-                    {sess.user_agent ? sess.user_agent.substring(0, 60) + (sess.user_agent.length > 60 ? '…' : '') : 'Unknown browser'}
-                  </div>
-                  <div style={{ color: '#6e7681', fontSize: 12 }}>
-                    {sess.ip ?? 'Unknown IP'} · Created {new Date(sess.created_at).toLocaleDateString()}
-                  </div>
-                </div>
-                <button
-                  className="btn btn-secondary"
-                  data-testid={`account-revoke-session-${sess.id}`}
-                  onClick={() => handleRevokeSession(sess.id)}
-                  disabled={revokingId === sess.id}
-                  style={{ fontSize: 12, padding: '4px 12px', whiteSpace: 'nowrap', flexShrink: 0 }}
-                >
-                  {revokingId === sess.id ? 'Revoking…' : 'Revoke'}
-                </button>
-              </div>
-            ))}
-          </div>
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    // A typo guard, not a rule: what a password must be is the server's to say.
+    if (password !== again) {
+      change.setError('Passwords do not match');
+      return;
+    }
+    const changed = await change.run(
+      () => client.account.patch({ current_password: current, new_password: password }),
+      { done: 'Password updated. Your other sign-ins have ended.' },
+    );
+    if (!changed) return;
+    setCurrent('');
+    setPassword('');
+    setAgain('');
+  };
+
+  return (
+    <section className="card">
+      <h3 className="card-title">Change password</h3>
+      <form className="form-stack" onSubmit={submit}>
+        <Field label="Current password">
+          <input className="input" data-testid="account-current-password" type="password" autoComplete="current-password" value={current}
+            onChange={e => setCurrent(e.target.value)} placeholder="••••••••••••" required />
+        </Field>
+        <NewPassword tid="account" label="New password" confirmLabel="Confirm new password" value={password} again={again} onChange={setPassword} onAgain={setAgain} />
+        <ErrorBanner error={change.error} testid="account-password-error" />
+        <button className="btn btn-primary" style={{ alignSelf: 'flex-start' }} data-testid="account-change-password-submit" type="submit" disabled={change.busy}>
+          {change.busy ? 'Updating…' : 'Update password'}
+        </button>
+      </form>
+    </section>
+  );
+}
+
+function Sessions() {
+  const sessions = useLoad('sessions', signal => client.account.listSessions(signal));
+  const end = useAction();
+  const others = sessions.data?.filter(s => !s.current) ?? [];
+  const endOthers = async () => {
+    await end.run(async () => {
+      for (const { id } of others) {
+        // One may have ended by itself since the list was read.
+        await client.account.revokeSession(id).catch((e: unknown) => { if (statusOf(e) !== 404) throw e; });
+      }
+    }, { done: 'Signed out everywhere else' });
+    sessions.reload();
+  };
+
+  return (
+    <section className="card">
+      <div className="card-head">
+        <h3 className="card-title">Active sessions</h3>
+        {others.length > 1 && (
+          <button type="button" className="btn btn-secondary btn-small" data-testid="account-sign-out-others" disabled={end.busy} onClick={() => void endOthers()}>Sign out everywhere else</button>
         )}
       </div>
-    </div>
+      <ErrorBanner error={sessions.error} testid="account-sessions-error" onRetry={sessions.reload} />
+      <ErrorBanner error={end.error} testid="account-session-error" />
+      {sessions.loading && <div className="mg-muted">Loading sessions…</div>}
+      {sessions.data?.length === 0 && <div className="mg-muted">No active sessions.</div>}
+      {sessions.data && sessions.data.length > 0 && (
+        <div className="form-stack" data-testid="account-sessions-table">
+          {sessions.data.map(s => (
+            <div key={s.id} className="session-row" data-testid={`account-session-row-${s.id}`}>
+              <div>
+                <div className="session-browser" title={s.user_agent ?? undefined}>{browserName(s.user_agent)}</div>
+                <div className="mg-muted mg-small">{s.ip ?? 'Unknown address'} · signed in {new Date(s.created_at).toLocaleString()}</div>
+              </div>
+              {s.current ? <span className="badge healthy" data-testid="account-session-current">this browser</span> : (
+                <button type="button" className="btn btn-secondary btn-small" data-testid={`account-revoke-session-${s.id}`} disabled={end.busy}
+                  onClick={() => void end.run(() => client.account.revokeSession(s.id), { done: 'Session revoked', on: s.id }).then(ok => { if (ok) sessions.reload(); })}>
+                  {end.busyOn === s.id ? 'Revoking…' : 'Revoke'}
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+    </section>
   );
 }

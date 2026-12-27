@@ -10,10 +10,10 @@ T = TypeVar("T", bound="ParamSpecSourceModel")
 
 @_attrs_define
 class ParamSpecSourceModel:
-    """What an operation on an existing mesh takes as its `source_model` (3D doc
-    §3A). litegen reads the source with its own mesh reader and refuses one the
-    vendor would refuse — before the billed submit — then converts it to a
-    container in `formats` if it is not already one.
+    """What an operation on an existing mesh takes as its `source_model`. litegen
+    reads the source with its own mesh reader and refuses one the vendor would
+    refuse — before the billed submit — then converts it to a container in
+    `formats` if it is not already one.
 
         Attributes:
             description (Union[None, Unset, str]):
@@ -21,7 +21,8 @@ class ParamSpecSourceModel:
                 source in any other container litegen can read is converted to the
                 first of these it can write.
             label (Union[None, Unset, str]):
-            max_bytes (Union[None, Unset, int]): Largest file the vendor accepts, in bytes, as sent.
+            max_bytes (Union[None, Unset, int]): Largest file the vendor accepts, in bytes, as sent. The model's schema
+                as served has what this server reads, where that is less.
             max_faces (Union[None, Unset, int]): Most triangles the vendor accepts.
             requires_skin (Union[Unset, bool]): The source must already be rigged (have a skin).
             requires_texture (Union[Unset, bool]): The source must be textured.

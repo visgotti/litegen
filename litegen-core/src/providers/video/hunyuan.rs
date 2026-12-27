@@ -6,9 +6,10 @@ use std::collections::HashMap;
 use crate::capabilities::ModelSchema;
 use crate::proxy::materializer::{MaterializedRefForm, MaterializedRequest};
 use crate::providers::auth::{tc3, AuthSpec, ProviderCredentials};
+use crate::providers::vendor_call::{job_id, send, Answer, Call, Refusal, Refused};
 use crate::providers::{
-    BaseGenerationRequest, CredentialPool, KeyCheck, ProviderError, ProviderInstanceConfig, VideoExtras,
-    VideoGenerationHandle, VideoGenerationPollResult, VideoProvider, build_cost_estimate,
+    BaseGenerationRequest, CredentialPool, Failure, KeyCheck, ProviderError, ProviderInstanceConfig, VideoExtras,
+    VideoGenerationHandle, VideoGenerationPollResult, VideoProvider,
 };
 use crate::types::*;
 
@@ -170,16 +171,7 @@ impl HunyuanVideoProvider {
 
     async fn rpc(&self, creds: &ProviderCredentials, region: &str, action: &str, body: &Value) -> Result<Value, ProviderError> {
         let request = vclm_request(&self.client, &vclm_endpoint(self.config.as_ref()), creds, region, action, body)?;
-        let resp = crate::providers::inject_trace_headers(request)
-            .send()
-            .await
-            .map_err(|e| ProviderError::RequestFailed {
-                message: format!("Hunyuan {action} failed: {e}"),
-                status_code: e.status().map(|s| s.as_u16()),
-                provider_error: None,
-                retryable: crate::providers::may_resend_after(&e, action.starts_with("Submit")),
-            })?;
-        read_tc3(resp, action).await
+        send(request, "Hunyuan", call_of(action)).await?.json_unless(tc3_refusal)
     }
 
     /// Request body for `SubmitImageToVideoGeneralJob` (hunyuan-video-i2v);
@@ -225,9 +217,7 @@ impl VideoProvider for HunyuanVideoProvider {
     }
 
     fn configure(&mut self, config: ProviderInstanceConfig) {
-        if !config.credentials.credential_sets.is_empty() {
-            self.cred_pool = Some(CredentialPool::shared(config.credentials.credential_sets.clone()));
-        }
+        self.cred_pool = CredentialPool::of(&config.credentials);
         self.client = Self::api_client(&config.extra_headers);
         self.config = Some(config);
     }
@@ -264,22 +254,14 @@ impl VideoProvider for HunyuanVideoProvider {
         let creds = self.creds()?;
         let region = vclm_region(&creds);
         // The quote asked the same before anything was reserved.
-        let roles: Vec<&str> = materialized.refs.iter().map(|r| r.role.as_str()).collect();
+        let roles = materialized.roles();
         self.preflight(model, base, extras, &roles)?;
 
         if model.id == I2V_MODEL_ID {
             let body = Self::i2v_body(base, extras, materialized);
             let resp = self.rpc(&creds, &region, I2V_SUBMIT_ACTION, &body).await?;
-            let job_id = resp["Response"]["JobId"].as_str().filter(|s| !s.is_empty()).ok_or_else(|| {
-                ProviderError::RequestFailed {
-                    message: "Hunyuan image-to-video submit missing Response.JobId".to_string(),
-                    status_code: None,
-                    provider_error: Some(resp.clone()),
-                    retryable: false,
-                }
-            })?;
             return Ok(VideoGenerationHandle {
-                provider_job_id: job_id.to_string(),
+                provider_job_id: job_id(&resp, "/Response/JobId", "Hunyuan")?,
                 provider: "hunyuan".to_string(),
                 model: model.id.clone(),
             });
@@ -309,15 +291,8 @@ impl VideoProvider for HunyuanVideoProvider {
         }
 
         let resp = self.rpc(&creds, &region, SUBMIT_ACTION, &body).await?;
-        let job_id = resp["Response"]["JobId"].as_str().ok_or_else(|| ProviderError::RequestFailed {
-            message: "Hunyuan submit missing Response.JobId".to_string(),
-            status_code: None,
-            provider_error: Some(resp.clone()),
-            retryable: false,
-        })?;
-
         Ok(VideoGenerationHandle {
-            provider_job_id: job_id.to_string(),
+            provider_job_id: job_id(&resp, "/Response/JobId", "Hunyuan")?,
             provider: "hunyuan".to_string(),
             model: model.id.clone(),
         })
@@ -343,10 +318,10 @@ impl VideoProvider for HunyuanVideoProvider {
             "DONE" if video_url.is_some() => (GenerationStatus::Completed, None),
             // A finished job with no video will never produce one: fail loudly
             // instead of polling until the job times out.
-            "DONE" => (GenerationStatus::Failed, Some("Hunyuan job is DONE but returned no ResultVideoUrl".to_string())),
+            "DONE" => (GenerationStatus::Failed, Some("Hunyuan job is DONE but returned no ResultVideoUrl".into())),
             "FAIL" => (
                 GenerationStatus::Failed,
-                Some(non_empty("ErrorMessage").or_else(|| non_empty("ErrorCode")).unwrap_or_else(|| "Hunyuan job failed".to_string())),
+                Some(Failure::by_vendor(non_empty("ErrorMessage").or_else(|| non_empty("ErrorCode")).unwrap_or_else(|| "Hunyuan job failed".to_string()))),
             ),
             "WAIT" | "RUN" => (GenerationStatus::Processing, None),
             other => return Ok(super::unknown_state("hunyuan", Some(other).filter(|s| !s.is_empty()))),
@@ -363,84 +338,40 @@ impl VideoProvider for HunyuanVideoProvider {
         })
     }
 
-    async fn estimate_cost(
-        &self,
-        model: &ModelSchema,
-        _request: &VideoGenerationRequest,
-    ) -> Result<CostEstimate, ProviderError> {
-        Ok(build_cost_estimate(
-            model.pricing.base_cost_usd,
-            0.0,
-            CostSource::Estimated,
-            Some(json!({ "model": model.id })),
-        ))
-    }
-
     async fn check_key(&self) -> KeyCheck {
         check_key(&self.client, self.config.as_ref(), self.creds()).await
     }
 }
 
+/// Tencent bills its `Submit…` actions; the others ask about a job.
+pub(crate) fn call_of(action: &str) -> Call {
+    if action.starts_with("Submit") { Call::Billed } else { Call::Free }
+}
 
-/// A Tencent Cloud (TC3) answer, shared by the Hunyuan image and video
-/// providers: its JSON on success. The status first: a gateway's 5xx page,
-/// or a 429 (its `Retry-After` kept for the retry), is a passing failure.
-/// Tencent answers its own errors with HTTP 200 and `Response.Error`.
-pub(crate) async fn read_tc3(resp: reqwest::Response, action: &str) -> Result<Value, ProviderError> {
-    let status = resp.status();
-    let retry_after = crate::providers::retry_after_ms(resp.headers());
-    let text = resp.text().await.unwrap_or_default();
-    if !status.is_success() {
-        let message = format!("Hunyuan {action} answered HTTP {}: {}", status.as_u16(), text.chars().take(200).collect::<String>());
-        let body: Option<Value> = serde_json::from_str(&text).ok();
-        if let Some(e) = crate::providers::rate_limited("hunyuan", status, retry_after, &message, body.as_ref()) {
-            return Err(e);
-        }
-        return Err(ProviderError::RequestFailed {
-            message,
-            status_code: Some(status.as_u16()),
-            provider_error: body,
-            retryable: status.is_server_error() || matches!(status.as_u16(), 408 | 429),
-        });
-    }
-    let Ok(data) = serde_json::from_str::<Value>(&text) else {
-        return Err(ProviderError::RequestFailed {
-            message: format!("Hunyuan {action} answered HTTP {} with a body that is not JSON", status.as_u16()),
-            status_code: Some(status.as_u16()),
-            provider_error: None,
-            retryable: false,
-        });
-    };
-    if let Some(err) = data["Response"]["Error"].as_object() {
-        // A passing failure — internal, rate-limited, unavailable — is asked
-        // again (on a poll, reaping would fail the row with no webhook); any
-        // other code (no such job, bad signature, bad parameter) is final.
-        // @see <https://cloud.tencent.com/document/api/1616/107794> — "InternalError | 内部错误",
-        //   "RequestLimitExceeded | 请求的次数超过了频率限制", "ServiceUnavailable | 当前服务暂时不可用"
-        let code = err.get("Code").and_then(|c| c.as_str()).unwrap_or("");
-        let passing = code.starts_with("InternalError") || code.starts_with("RequestLimitExceeded") || code == "ServiceUnavailable";
-        return Err(ProviderError::RequestFailed {
-            message: format!("Hunyuan API error {code}: {}", err.get("Message").and_then(|m| m.as_str()).unwrap_or("unknown")),
-            status_code: Some(status.as_u16()),
-            provider_error: Some(data.clone()),
-            retryable: passing,
-        });
-    }
-    Ok(data)
+/// Tencent's own refusal: HTTP 200 and `Response.Error`, which means that the
+/// call failed, and a call that failed isn't billed. One that failed for now
+/// (rate-limited, unavailable, broken) may be sent again; any other code (no such
+/// job, bad signature, bad parameter) is final.
+///
+/// @see <https://cloud.tencent.com/document/api/1616/107794> (2026-12-26) — "如果返回结果中存在 Error 字段，则表示调用 API 接口失败",
+///   "InternalError | 内部错误", "RequestLimitExceeded | 请求的次数超过了频率限制", "ServiceUnavailable | 当前服务暂时不可用"
+/// @see <https://cloud.tencent.com/document/product/1616/118994> (2026-12-26) — "调用接口失败不计费"
+pub(crate) fn tc3_refusal(answer: &Answer) -> Option<Refusal> {
+    let error = answer.json.as_ref()?["Response"]["Error"].as_object()?;
+    let code = error.get("Code").and_then(Value::as_str).unwrap_or("no code");
+    let passing = code.starts_with("InternalError") || code.starts_with("RequestLimitExceeded") || code == "ServiceUnavailable";
+    Some(Refusal { why: format!("{} ({code})", answer.words()), refused: Refused::passing(passing) })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::proxy::materializer::{Cleanup, MaterializedRef};
+    use crate::proxy::materializer::MaterializedRef;
     use wiremock::matchers::{header, method};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     fn ref_schema(id: &str) -> crate::capabilities::ModelSchema {
-        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        p.pop();
-        p.push("models");
-        let r = crate::capabilities::CapabilityRegistry::from_dir(&p).expect("load");
+        let r = crate::capabilities::CapabilityRegistry::shipped();
         r.get(id).expect("model").clone()
     }
 
@@ -516,7 +447,6 @@ mod tests {
                 form: MaterializedRefForm::Base64("aW1n".to_string()),
                 time_s: None,
             }],
-            cleanup: Cleanup::empty(),
         };
 
         let handle = provider.generate(&schema, &base, &extras, &materialized).await.unwrap();
@@ -553,7 +483,7 @@ mod tests {
         let schema = ref_schema("hunyuan/hunyuan-video");
         let base = make_base("a calligraphy brush stroke coming alive", "hunyuan/hunyuan-video");
         let extras = VideoExtras { resolution: Some("720p".to_string()), ..make_extras() };
-        let materialized = MaterializedRequest { refs: vec![], cleanup: Cleanup::empty() };
+        let materialized = MaterializedRequest { refs: vec![] };
 
         let handle = provider.generate(&schema, &base, &extras, &materialized).await.unwrap();
         assert_eq!(handle.provider_job_id, "hv-1");
@@ -655,7 +585,6 @@ mod tests {
     fn one_image(form: MaterializedRefForm) -> MaterializedRequest {
         MaterializedRequest {
             refs: vec![MaterializedRef { role: "first_frame".to_string(), form, time_s: None }],
-            cleanup: Cleanup::empty(),
         }
     }
 
@@ -714,7 +643,7 @@ mod tests {
         mount_i2v_submit(&server).await;
         let provider = make_provider(&server.uri());
         let err = provider
-            .generate(&ref_schema(I2V), &make_base("a cat", I2V), &make_extras(), &MaterializedRequest { refs: vec![], cleanup: Cleanup::empty() })
+            .generate(&ref_schema(I2V), &make_base("a cat", I2V), &make_extras(), &MaterializedRequest { refs: vec![] })
             .await
             .unwrap_err();
         assert!(matches!(err, ProviderError::InvalidRequest(_)), "{err}");
@@ -754,6 +683,24 @@ mod tests {
             assert_eq!(answer(I2V, &fps(ok), &["first_frame"]), None, "{ok} fps");
         }
         assert_eq!(answer("hunyuan/hunyuan-video", &make_extras(), &[]), None);
+    }
+
+    /// An `Error` in its answer means that the call failed, and "a call that
+    /// fails isn't billed", an internal error's included: so a submit that ended
+    /// in one is sent again, as one turned away at a limit is, and nothing of it
+    /// counts for whoever pays Tencent.
+    /// @see <https://cloud.tencent.com/document/api/1616/107794> (2026-12-26) — "如果返回结果中存在 Error 字段，则表示调用 API 接口失败"
+    /// @see <https://cloud.tencent.com/document/product/1616/118994> (2026-12-26) — "调用接口失败不计费"
+    #[tokio::test]
+    async fn a_submit_that_ended_in_tencents_internal_error_is_sent_again() {
+        for (code, again) in [("InternalError", true), ("InternalError.InnerError", true), ("RequestLimitExceeded", true), ("ServiceUnavailable", true), ("InvalidParameter", false)] {
+            let server = MockServer::start().await;
+            let answer = json!({ "Response": { "Error": { "Code": code, "Message": "no" }, "RequestId": "r1" } });
+            Mock::given(method("POST")).respond_with(ResponseTemplate::new(200).set_body_json(answer)).mount(&server).await;
+            let id = "hunyuan/hunyuan-video";
+            let err = make_provider(&server.uri()).generate(&ref_schema(id), &make_base("a cat", id), &make_extras(), &MaterializedRequest { refs: vec![] }).await.unwrap_err();
+            assert_eq!((matches!(err, ProviderError::Lost { .. }), err.is_retryable()), (false, again), "{code}: {err:?}");
+        }
     }
 
     #[tokio::test]
@@ -844,7 +791,7 @@ mod tests {
     async fn extra_never_overwrites_an_owned_field() {
         for (model, materialized) in [
             (I2V, one_image(MaterializedRefForm::Url("https://x/cat.png".to_string()))),
-            ("hunyuan/hunyuan-video", MaterializedRequest { refs: vec![], cleanup: Cleanup::empty() }),
+            ("hunyuan/hunyuan-video", MaterializedRequest { refs: vec![] }),
         ] {
             let server = MockServer::start().await;
             Mock::given(method("POST"))
@@ -862,19 +809,18 @@ mod tests {
         }
     }
 
-    /// Both Hunyuan adapters check a credential by asking vclm about a job that
-    /// can't exist. Tencent answers every call 200, and its codes tell the
+    /// A credential is checked by asking vclm about a job that can't exist. Tencent answers every call 200, and its codes tell the
     /// cases apart: a job it can't find ("任务不存在") from a key it doesn't know
     /// ("密钥不存在") and from one that may not ask ("请求未授权").
     /// @see <https://cloud.tencent.com/document/api/1616/126162> (2026-12-23) — `DescribeHunyuanToVideoJob`
     /// @see <https://cloud.tencent.com/document/api/1616/107794> (2026-12-23) — the error codes
     #[tokio::test]
     async fn a_credential_is_checked_by_asking_about_a_job_that_cannot_exist() {
-        use crate::providers::key_check::testing::{answer, image, reads, video};
+        use crate::providers::key_check::testing::{answer, reads, video};
         use crate::providers::KeyVerdict::*;
         let error = |code: &str, message: &str| answer(200, json!({ "Response": { "Error": { "Code": code, "Message": message }, "RequestId": "r" } }));
         let sent = reads(
-            &[image::<crate::providers::image::hunyuan::HunyuanImageProvider>(), video::<HunyuanVideoProvider>()],
+            &[video::<HunyuanVideoProvider>()],
             "POST /",
             ("authorization", "TC3-HMAC-SHA256 Credential=AKIDTHEKEY/…"),
             &[

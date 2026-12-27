@@ -1,7 +1,11 @@
+pub mod address_limit;
 pub mod backpressure;
 pub mod body;
+pub(crate) mod openai_edit;
+pub(crate) mod refusals;
 pub mod idempotency;
 pub mod rate_limit;
+pub(crate) mod turns;
 pub mod validator;
 #[cfg(test)] mod validator_tests;
 #[cfg(test)] mod e2e_tests;
@@ -12,23 +16,51 @@ use axum::{
     extract::Request,
     http::{HeaderMap, StatusCode},
     middleware::Next,
-    response::{IntoResponse, Response},
-    Json,
+    response::Response,
 };
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use uuid::Uuid;
 
+use crate::api::errors::{error, field_error, forbidden, internal, missing_permission, not_looked_up, retry_later};
 use crate::auth::oauth::OAuthConfig;
 use crate::auth::permissions::{permissions_for, Permission};
 use crate::auth::tokens::constant_time_eq;
 use crate::config::Mode;
-use crate::db::DatabaseStore;
+use crate::db::{in_time, DatabaseStore};
 use crate::proxy::materializer::Materializer;
 use crate::proxy::router::ProxyRouter;
-use crate::types::Role;
+use crate::types::{Role, Suspension};
+use crate::util::words::listed;
 use crate::api::middleware::backpressure::InFlightLimit;
 use crate::api::middleware::rate_limit::RateLimiter;
+
+/// Around whatever changes something: a change that has begun goes to its end.
+/// The server drops a request whose caller hangs up, between any two steps of
+/// its handler, and then a key would be revoked in the database and go on
+/// working here, or an organization be there with no word of it in the audit
+/// log. A stop waits for it, and what it was sent has its share of the memory
+/// until then. What only reads ends with its caller.
+pub(crate) async fn finish_changes(req: Request, next: Next) -> Response {
+    use tracing::Instrument as _;
+    if req.method().is_safe() {
+        return next.run(req).await;
+    }
+    let share = req.extensions().get::<body::UntilAnswered>().cloned();
+    let change = async move {
+        let answer = next.run(req).await;
+        drop(share);
+        answer
+    };
+    match crate::shutdown::spawn_tracked(change.in_current_span()).await {
+        Ok(answer) => answer,
+        Err(e) => match e.try_into_panic() {
+            Ok(panic) => std::panic::resume_unwind(panic),
+            // The runtime is going away, and nobody hears this.
+            Err(_) => internal("the server stopped"),
+        },
+    }
+}
 
 // ─── Default tenant ids (single-tenant) ───────────────────────────────────────
 
@@ -49,6 +81,14 @@ pub enum Scope {
 }
 
 impl Scope {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Scope::Generate => "generate",
+            Scope::Read => "read",
+            Scope::Admin => "admin",
+        }
+    }
+
     pub fn parse(s: &str) -> Option<Self> {
         match s.trim() {
             "generate" => Some(Scope::Generate),
@@ -77,6 +117,9 @@ pub struct UserContext {
 pub struct KeyContext {
     /// None for master key; Some(id) for DB-backed keys.
     pub key_id: Option<Uuid>,
+    /// The person the key acts for: its owner, read with it. None for a key
+    /// of its org's own, and without a key.
+    pub owner_user_id: Option<String>,
     pub scopes: Vec<Scope>,
     pub rpm_limit: Option<u32>,
     /// Remaining quota in USD. None = unlimited (either no quota set or master key).
@@ -114,6 +157,12 @@ pub fn within_grant(ctx: &KeyContext, org_id: &str) -> bool {
     ctx.oauth_grant_id.is_none() || ctx.org_id.as_deref() == Some(org_id)
 }
 
+/// The only org of its person that an app connected through OAuth sees, the one
+/// its grant is for; `None` for everybody else, who see each of theirs.
+pub fn granted_org(ctx: &KeyContext) -> Option<&str> {
+    ctx.oauth_grant_id.as_ref().map(|_| ctx.org_id.as_deref().unwrap_or_default())
+}
+
 /// For an OAuth principal, the scope its grant must hold for the request:
 /// `read` (or `admin`) to look, `admin` to change. Sessions hold every scope
 /// and API keys are checked by their routes' own scope layers, so only OAuth
@@ -129,17 +178,7 @@ pub async fn check_grant_scope(request: Request, next: Next) -> Response {
             !(has(Scope::Admin) || (read && has(Scope::Read)))
         });
     if refused {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(serde_json::json!({
-                "error": {
-                    "message": "This app's sign-in does not include the scope this call needs",
-                    "type": "forbidden_scope",
-                    "code": "forbidden_scope"
-                }
-            })),
-        )
-            .into_response();
+        return error(StatusCode::FORBIDDEN, "forbidden_scope", "This app's sign-in does not include the scope this call needs");
     }
     next.run(request).await
 }
@@ -186,8 +225,8 @@ pub(crate) fn is_deployment_reader(ctx: &KeyContext, mode: Mode) -> bool {
 pub async fn require_deployment_reader(axum::extract::State(mode): axum::extract::State<Mode>, request: Request, next: Next) -> Response {
     match request.extensions().get::<KeyContext>() {
         Some(ctx) if is_deployment_reader(ctx, mode) => next.run(request).await,
-        _ => forbidden_with(
-            "forbidden_scope",
+        _ => error(
+            StatusCode::FORBIDDEN,
             "forbidden_scope",
             "Reading the deployment's own state takes the master key, or, in single-tenant mode, the read scope in the deployment's org",
         ),
@@ -223,51 +262,67 @@ pub(crate) fn permissions_held_in(mode: Mode, ctx: &KeyContext, org_id: &str, ro
     permissions_for(role).iter().copied().filter(|&p| person_holds(mode, &acting, p)).collect()
 }
 
-/// The maximal set of scopes `ctx` is permitted to grant to a newly created API
-/// key. A key must never carry more privilege than the principal that mints it:
-/// the `admin` scope bypasses permission gates on the Bearer auth path, so it
-/// may only be granted by a principal that itself wields admin authority.
-///
-/// - platform master key → unrestricted.
-/// - session (cookie) auth → role-derived: Admin/Owner (who hold `KeyWriteAny`)
-///   may grant `admin`; a Member (only `KeyWriteOwn`) may not.
-/// - Bearer/DB-key auth → a key may only confer scopes it itself holds.
+/// What the key `ctx` stands for may do, in the words [`permissions_held_in`]
+/// has for a person: a permission is there when the routes that ask a person for
+/// it let this key through by its scopes. What `GET /v1/auth/key` serves, so that
+/// a client offers no more than will be answered.
+pub(crate) fn permissions_of_key(mode: Mode, ctx: &KeyContext) -> Vec<Permission> {
+    use Permission::*;
+    let has = |scope: Scope| ctx.scopes.contains(&scope);
+    let (operator, acts) = (is_platform_admin(ctx), ctx.org_id.is_some());
+    let held = |p: &Permission| match p {
+        // One's own account, which a key has none of.
+        UserReadSelf | SessionRevokeOwn | SessionRevokeAny => false,
+        GenerationCreate | GenerationCancelOwn | GenerationDeleteOwn => acts && has(Scope::Generate),
+        // Another key's, only where the app's owner scope says so.
+        GenerationCancelAny | GenerationDeleteAny => false,
+        GenerationReadOwn | GenerationReadAny => acts && (has(Scope::Generate) || has(Scope::Read)),
+        KeyReadOwn | KeyReadAny | KeyWriteOwn | KeyWriteAny | KeyDeleteOwn | KeyDeleteAny | KeyTestWebhookOwn | KeyTestWebhookAny => acts && has(Scope::Admin),
+        OrgRead => has(Scope::Read) || has(Scope::Admin),
+        OrgWrite | AuditRead => has(Scope::Admin),
+        SystemConfig | CacheClear => operator || (mode == Mode::SingleTenant && acts_in_default_org(ctx) && has(Scope::Admin)),
+        InvitationSend => operator && acts,
+        // The accounts, and an organization's people, applications and vendor keys: a person's, and the master key's.
+        UserReadAny | UserWriteAny | UserDeleteAny | SystemTransferOwner | InvitationRevoke | OrgDelete | OrgTransferOwner | AppRead | AppWrite | AppDelete
+        | MemberRead | MemberInvite | MemberWrite | MemberRemove | ProviderCredRead | ProviderCredWrite | ProviderCredDelete | StorageCredRead
+        | StorageCredWrite | StorageCredDelete => operator,
+    };
+    // An Owner's are all there are.
+    permissions_for(Role::Owner).iter().copied().filter(held).collect()
+}
+
+/// The scopes `ctx` may give an API key it creates or edits. Whoever manages the org's keys may give all three: the
+/// master key, a person with `key:write:any` (an Owner or Admin), and a key with the `admin` scope, which rotating
+/// hands any key's new secret too. Anyone else gives `generate` and `read` at most, and a key without `admin` only what
+/// it holds itself: `admin` passes every permission check made of a key, so nobody without it may hand it out. What a
+/// key can do is held to its owner's role at each request as well (`resolve_db_key`).
 pub fn grantable_scopes(ctx: &KeyContext) -> Vec<Scope> {
-    if is_platform_admin(ctx) {
-        return vec![Scope::Generate, Scope::Read, Scope::Admin];
+    let manages_keys = match &ctx.user {
+        Some(_) => ctx.permissions.contains(&Permission::KeyWriteAny),
+        None => is_platform_admin(ctx) || ctx.scopes.contains(&Scope::Admin),
+    };
+    match (manages_keys, &ctx.user) {
+        (true, _) => vec![Scope::Generate, Scope::Read, Scope::Admin],
+        (false, Some(_)) => vec![Scope::Generate, Scope::Read],
+        (false, None) => ctx.scopes.clone(),
     }
-    if ctx.user.is_some() {
-        return if ctx.permissions.contains(&Permission::KeyWriteAny) {
-            vec![Scope::Generate, Scope::Read, Scope::Admin]
-        } else {
-            vec![Scope::Generate, Scope::Read]
-        };
-    }
-    ctx.scopes.clone()
 }
 
 /// Refuse a scope list naming an unknown scope (400, so a typo is not a silently
-/// missing scope) or a scope `ctx` may not grant (403). Runs when a key is
-/// created and when its scopes are edited, so a key can never hold more
-/// authority than the principal that set its scopes.
+/// missing scope) or a scope `ctx` may not grant (403, [`grantable_scopes`]).
+/// Runs when a key is created and when its scopes are edited.
 pub(crate) fn validate_grant(ctx: &KeyContext, scopes_csv: &str) -> Result<(), Response> {
     let grantable = grantable_scopes(ctx);
     for token in scopes_csv.split(',').map(str::trim).filter(|s| !s.is_empty()) {
         match Scope::parse(token) {
             Some(scope) if grantable.contains(&scope) => {}
             Some(_) => {
-                return Err(grant_error(
-                    StatusCode::FORBIDDEN,
-                    "forbidden",
-                    format!("insufficient privilege to grant scope '{token}'"),
-                ))
+                let own = listed(grantable.iter().map(|scope| scope.as_str()), "and");
+                return Err(forbidden(&format!("you may not give a key the scope '{token}': you may give {own}")))
             }
             None => {
-                return Err(grant_error(
-                    StatusCode::BAD_REQUEST,
-                    "invalid_request_error",
-                    format!("unknown scope '{token}'"),
-                ))
+                let message = format!("unknown scope '{token}': a key's scopes are generate, read and admin");
+                return Err(field_error(StatusCode::BAD_REQUEST, "invalid_request_error", &message, Some("scopes")))
             }
         }
     }
@@ -297,25 +352,14 @@ pub(crate) async fn validate_owner_can_hold(state: &AppState, key: &crate::types
     };
     let role = match role {
         Ok(role) => role,
-        Err(e) => {
-            tracing::error!(error = %e, "Failed to look up an API key's owner");
-            return Err(internal_error_response("Internal error"));
-        }
+        Err(e) => return Err(internal(&e)),
     };
     for (_, name, permission, why) in asked {
         if !role.is_some_and(|role| permissions_for(role).contains(permission)) {
-            return Err(grant_error(
-                StatusCode::FORBIDDEN,
-                "forbidden",
-                format!("the key's owner can't hold scope '{name}': their role in its organization {why}"),
-            ));
+            return Err(forbidden(&format!("the key's owner can't hold scope '{name}': their role in its organization {why}")));
         }
     }
     Ok(())
-}
-
-fn grant_error(status: StatusCode, kind: &str, message: String) -> Response {
-    (status, Json(serde_json::json!({ "error": { "message": message, "type": kind, "code": kind } }))).into_response()
 }
 
 // ─── AppState ────────────────────────────────────────────────────────────────
@@ -353,7 +397,13 @@ pub async fn auth_middleware(
     // A principal MCP resolved in this process (an OAuth access token) is
     // taken as is: it carries no credentials to check again.
     if let Some(McpPrincipal(ctx)) = request.extensions_mut().remove::<McpPrincipal>() {
-        return run_rate_limited(ctx, state, request, next).await;
+        // Whether its organization is suspended didn't come with it. Only a change asks.
+        let org: Vec<String> = ctx.org_id.iter().filter(|_| !request.method().is_safe()).cloned().collect();
+        let suspended = match in_time(state.db.suspensions_of(&org)).await {
+            Ok(found) => found.into_values().next(),
+            Err(e) => return not_looked_up(&e),
+        };
+        return run_rate_limited(Acting { ctx, suspended }, state, request, next).await;
     }
 
     let auth_header = headers
@@ -362,14 +412,11 @@ pub async fn auth_middleware(
         .map(|v| v.strip_prefix("Bearer ").unwrap_or(v));
 
     // Try Bearer token first: the master key, the dev bypass, or a DB key.
-    // master_key None + hosted → fall through (no bypass) to the final 401.
     if let Some(api_key) = auth_header.filter(|k| !k.is_empty()) {
-        if state.master_key.is_some() || state.mode == Mode::SingleTenant {
-            return match resolve_api_key(&state, api_key).await {
-                Ok(ctx) => run_rate_limited(ctx, state, request, next).await,
-                Err(resp) => resp,
-            };
-        }
+        return match resolve_bearer(&state, api_key).await {
+            Ok(acting) => run_rate_limited(acting, state, request, next).await,
+            Err(resp) => resp,
+        };
     }
 
     // Try session cookie auth
@@ -377,7 +424,11 @@ pub async fn auth_middleware(
         // The session and its user in one read (review 2026-11-11, P14),
         // found by the cookie's hash. From here on the session goes by its
         // stored id, `sess.id`, never the cookie (migration 044).
-        if let Ok(Some((sess, user))) = state.db.get_session_with_user(&cookie).await {
+        let found = match in_time(state.db.get_session_with_user(&cookie)).await {
+            Ok(found) => found,
+            Err(e) => return not_looked_up(&e),
+        };
+        if let Some((sess, user)) = found {
             if sess.expires_at < chrono::Utc::now() {
                 let _ = state.db.delete_session(&sess.id).await;
                 return unauthorized_response("Session expired");
@@ -386,10 +437,18 @@ pub async fn auth_middleware(
                 if !user.is_active {
                     return unauthorized_response("Account inactive");
                 }
-                // Bump expiry if within 24h of expiring
-                if sess.expires_at < chrono::Utc::now() + chrono::Duration::hours(24) {
-                    let new_exp = chrono::Utc::now() + chrono::Duration::days(7);
-                    let _ = state.db.bump_session_expiry(&sess.id, new_exp).await;
+                // Used, a session starts its days again, once a day, and the
+                // browser gets its cookies again: theirs run out with the old expiry.
+                let mut renewed = None;
+                if sess.expires_at < chrono::Utc::now() + chrono::Duration::days(SESSION_DAYS - 1) {
+                    let until = chrono::Utc::now() + chrono::Duration::days(SESSION_DAYS);
+                    match state.db.bump_session_expiry(&sess.id, until).await {
+                        Ok(()) => {
+                            let secure = cookies_are_secure(&state.router.config, &address_limit::Visitor::of(request.extensions(), &headers));
+                            renewed = Some(make_session_cookies(&cookie, &sess.csrf_token, secure));
+                        }
+                        Err(e) => tracing::warn!(error = %e, "a session in use could not be extended"),
+                    }
                 }
 
                 // TODO(perf): this issues up to ~2 extra DB queries per session request; cache the active tenant per session if it becomes hot.
@@ -401,29 +460,19 @@ pub async fn auth_middleware(
                     .get("x-litegen-org-id")
                     .and_then(|v| v.to_str().ok())
                     .map(|s| s.to_string());
-                let (org_id, membership_role) = if let Some(o) = header_org {
-                    match state.db.get_membership(&o, &user.id).await {
-                        Ok(Some(role)) => (Some(o), Some(role)),
-                        Ok(None) => return forbidden_response("Not a member of the requested organization"),
-                        Err(_) => return internal_error_response("organization lookup failed"),
-                    }
-                } else {
-                    match state.db.list_orgs_for_user(&user.id).await {
-                        Ok(mut v) if !v.is_empty() => {
-                            let (org, role) = v.remove(0);
-                            (Some(org.id), Some(role))
-                        }
-                        // No membership: the person acts in no org. Hosted:
-                        // their last org was deleted, or they were removed
-                        // from it or left it (a signup that fails makes no
-                        // account). Single-tenant: every account joins the
-                        // default org at signup or invitation, so having none
-                        // means its member was removed.
-                        Ok(_) => (None, None),
-                        // A lookup that failed says nothing about membership:
-                        // answer 5xx (retryable), as the header path does.
-                        Err(_) => return internal_error_response("organization lookup failed"),
-                    }
+                let (org_id, membership_role, suspended) = match in_time(state.db.standing(&user.id, header_org.as_deref())).await {
+                    Ok(Some(there)) => (Some(there.org_id), Some(there.role), there.suspended),
+                    Ok(None) if header_org.is_some() => return forbidden("Not a member of the requested organization"),
+                    // No membership: the person acts in no org. Hosted:
+                    // their last org was deleted, or they were removed
+                    // from it or left it (a signup that fails makes no
+                    // account). Single-tenant: every account joins the
+                    // default org at signup or invitation, so having none
+                    // means its member was removed.
+                    Ok(None) => (None, None, None),
+                    // A lookup that failed says nothing about membership:
+                    // answer 5xx (retryable).
+                    Err(e) => return not_looked_up(&e),
                 };
                 // Active app: explicit header (validated to belong to org) ->
                 // first app of org -> default(single_tenant)/none.
@@ -433,20 +482,20 @@ pub async fn auth_middleware(
                     .and_then(|v| v.to_str().ok())
                     .map(|s| s.to_string());
                 let app_id = match (&org_id, header_app) {
-                    (Some(o), Some(a)) => match state.db.get_application(&a).await {
+                    (Some(o), Some(a)) => match in_time(state.db.get_application(&a)).await {
                         Ok(Some(app)) if &app.org_id == o => Some(a),
-                        Ok(_) => return forbidden_response(
+                        Ok(_) => return forbidden(
                             "Application does not belong to the active organization",
                         ),
-                        Err(_) => return internal_error_response("application lookup failed"),
+                        Err(e) => return not_looked_up(&e),
                     },
                     (Some(o), None) => {
                         if o == DEFAULT_ORG_ID {
                             Some(DEFAULT_APP_ID.to_string())
                         } else {
-                            match state.db.list_apps_for_org(o).await {
-                                Ok(mut v) => if v.is_empty() { None } else { Some(v.remove(0).id) },
-                                Err(_) => return internal_error_response("application listing failed"),
+                            match in_time(state.db.first_app_of(o)).await {
+                                Ok(first) => first,
+                                Err(e) => return not_looked_up(&e),
                             }
                         }
                     }
@@ -481,9 +530,15 @@ pub async fn auth_middleware(
                     org_id,
                     app_id,
                     oauth_grant_id: None,
+                    owner_user_id: None,
                 };
-                request.extensions_mut().insert(ctx);
-                return next.run(request).await;
+                let mut response = run_as(&state, Acting { ctx, suspended }, request, next).await;
+                // Never over what the handler set: signing out clears them.
+                if let Some((session, csrf)) = renewed.filter(|_| !response.headers().contains_key(axum::http::header::SET_COOKIE)) {
+                    response.headers_mut().append(axum::http::header::SET_COOKIE, session);
+                    response.headers_mut().append(axum::http::header::SET_COOKIE, csrf);
+                }
+                return response;
             }
         }
         // Session not found or user not found → 401
@@ -494,11 +549,118 @@ pub async fn auth_middleware(
     // In dev mode (no master key), allow through with an all-scopes context.
     // Only enabled in single_tenant mode; hosted mode requires real auth.
     if let Some(ctx) = dev_bypass_context(&state) {
-        request.extensions_mut().insert(ctx);
-        return next.run(request).await;
+        return run_as(&state, ctx.into(), request, next).await;
     }
 
     missing_credentials_response()
+}
+
+/// Who sends a request, and whether the organization they act in is suspended.
+struct Acting {
+    ctx: KeyContext,
+    suspended: Option<Suspension>,
+}
+
+impl From<KeyContext> for Acting {
+    fn from(ctx: KeyContext) -> Self {
+        Self { ctx, suspended: None }
+    }
+}
+
+/// Run `request` as whoever is `acting`, unless their organization is suspended
+/// and this would change something. Its answer says whose it is, for the room
+/// it takes until it is read ([`crate::api::unread`]).
+async fn run_as(state: &AppState, acting: Acting, mut request: Request, next: Next) -> Response {
+    let whose = crate::api::unread::Whose::of(&acting.ctx);
+    crate::api::requests::made_by(&acting.ctx);
+    crate::api::requests::came_to(&state.router.config, request.headers());
+    if let Some(named) = held_by_a_suspension(&acting.ctx, &request) {
+        if let Some(refused) = refused_while_suspended(state, &acting, &named).await {
+            return refused;
+        }
+    }
+    request.extensions_mut().insert(acting.ctx);
+    let mut answer = next.run(request).await;
+    answer.extensions_mut().insert(whose);
+    answer
+}
+
+// ─── A suspended organization ────────────────────────────────────────────────
+
+/// A `POST` that changes nothing: it asks for a price.
+const QUOTES: [&str; 3] = ["/v1/images/cost", "/v1/videos/cost", "/v1/models3d/cost"];
+
+/// What is a person's own, whichever organization they act in: their account,
+/// their sign-ins and the apps they connected.
+const A_PERSONS_OWN: [&str; 3] = ["/v1/account", "/v1/auth/", "/v1/oauth/"];
+
+/// Taking a key out of use, which its people may do meanwhile: stolen ones are
+/// a reason to suspend an organization, and would work again once it is resumed.
+const THE_END_OF_A_KEY: [(axum::http::Method, &str); 2] =
+    [(axum::http::Method::DELETE, "/v1/keys/{id}"), (axum::http::Method::POST, "/v1/keys/{id}/block")];
+
+/// What a request's address names, for the two kinds of routes that are about
+/// one organization, whichever the caller acts in.
+enum Names {
+    Org(String),
+    App(String),
+    /// Neither: it is about the one they act in.
+    Nothing,
+}
+
+/// Whether `request` is one that a suspended organization is refused, and what
+/// its address names. Every request that brings a credential is judged here,
+/// so one to a route that is added tomorrow is refused as well. `None` for what
+/// goes on: reading, the operator's requests with the master key, and what is
+/// listed above.
+fn held_by_a_suspension(ctx: &KeyContext, request: &Request) -> Option<Names> {
+    let (method, route) = (request.method(), crate::api::requests::route_of(request));
+    if method.is_safe() || is_platform_admin(ctx) || QUOTES.contains(&route) || A_PERSONS_OWN.iter().any(|own| route.starts_with(own)) {
+        return None;
+    }
+    if ctx.user.is_some() && THE_END_OF_A_KEY.iter().any(|(by, at)| by == method && *at == route) {
+        return None;
+    }
+    // As the handler reads it: decoded.
+    let id = || request.uri().path().split('/').nth(3).and_then(|id| urlencoding::decode(id).ok()).map(|id| id.into_owned()).unwrap_or_default();
+    Some(match route {
+        _ if route.starts_with("/v1/orgs/{") => Names::Org(id()),
+        _ if route.starts_with("/v1/apps/{") => Names::App(id()),
+        _ => Names::Nothing,
+    })
+}
+
+/// The refusal of a change ([`held_by_a_suspension`]) in an organization that
+/// the gateway's operator has suspended (`POST /v1/admin/orgs/{id}/suspend`).
+async fn refused_while_suspended(state: &AppState, acting: &Acting, named: &Names) -> Option<Response> {
+    let org = match named {
+        Names::Nothing => None,
+        Names::Org(id) => Some(id.clone()),
+        Names::App(id) => match in_time(state.db.get_application(id)).await {
+            Ok(app) => app.map(|app| app.org_id),
+            Err(e) => return Some(not_looked_up(&e)),
+        },
+    };
+    let suspended = match (org.filter(|org| acting.ctx.org_id.as_ref() != Some(org)), &acting.ctx.user) {
+        (None, _) => acting.suspended.clone(),
+        // A person changes one organization while they act in another. That it is suspended is told to those who belong to it.
+        (Some(org), Some(user)) => match in_time(state.db.standing(&user.user_id, Some(&org))).await {
+            Ok(there) => there.and_then(|there| there.suspended),
+            Err(e) => return Some(not_looked_up(&e)),
+        },
+        (Some(_), None) => None,
+    };
+    suspended.map(|suspended| org_suspended(&suspended))
+}
+
+/// 403 `org_suspended`, with the reason its operator gave.
+fn org_suspended(suspended: &Suspension) -> Response {
+    let why = suspended.reason.as_deref().map(|why| why.trim().trim_end_matches('.')).filter(|why| !why.is_empty());
+    let message = format!(
+        "This organization is suspended{}. It can read and download what it has, and makes and changes nothing until the gateway's operator resumes it",
+        why.map(|why| format!(": {why}")).unwrap_or_default()
+    );
+    error(StatusCode::FORBIDDEN, "org_suspended", &message)
 }
 
 /// What a hosted person who belongs to no org holds (FU-NOORG): their own
@@ -530,6 +692,7 @@ pub(crate) fn dev_bypass_context(state: &AppState) -> Option<KeyContext> {
         org_id: Some(DEFAULT_ORG_ID.to_string()),
         app_id: Some(DEFAULT_APP_ID.to_string()),
         oauth_grant_id: None,
+        owner_user_id: None,
     })
 }
 
@@ -553,61 +716,32 @@ fn master_key_context(state: &AppState) -> KeyContext {
         org_id,
         app_id,
         oauth_grant_id: None,
+        owner_user_id: None,
     }
 }
 
 /// Resolve a Bearer token exactly as `auth_middleware` does, minus the
 /// per-minute rate limit: the master key (compared in constant time), the dev
 /// bypass (single-tenant without a master key: any token), or a DB key, which
-/// must be unexpired and under its quota. Anything else is a 401.
+/// must be unexpired. Anything else is a 401.
 pub(crate) async fn resolve_api_key(state: &AppState, token: &str) -> Result<KeyContext, Response> {
+    resolve_bearer(state, token).await.map(|acting| acting.ctx)
+}
+
+async fn resolve_bearer(state: &AppState, token: &str) -> Result<Acting, Response> {
     if let Some(master) = &state.master_key {
         if constant_time_eq(token, master.as_str()) {
-            return Ok(master_key_context(state));
+            return Ok(master_key_context(state).into());
         }
     }
     if let Some(ctx) = dev_bypass_context(state) {
-        return Ok(ctx);
+        return Ok(ctx.into());
     }
-    if state.master_key.is_some() {
-        return resolve_db_key(state, token).await;
-    }
-    Err(unauthorized_response("Invalid or inactive API key"))
+    resolve_db_key(state, token).await
 }
 
 fn unauthorized_response(msg: &str) -> Response {
-    (
-        StatusCode::UNAUTHORIZED,
-        Json(serde_json::json!({
-            "error": {
-                "message": msg,
-                "type": "authentication_error",
-                "code": "authentication_error"
-            }
-        })),
-    )
-        .into_response()
-}
-
-fn forbidden_response(msg: &str) -> Response {
-    (
-        StatusCode::FORBIDDEN,
-        Json(serde_json::json!({
-            "error": {
-                "message": msg,
-                "type": "forbidden",
-                "code": "forbidden"
-            }
-        })),
-    )
-        .into_response()
-}
-
-fn internal_error_response(msg: &str) -> Response {
-    (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        Json(serde_json::json!({"error":{"message":msg,"type":"internal_error","code":"internal_error"}})),
-    ).into_response()
+    error(StatusCode::UNAUTHORIZED, "authentication_error", msg)
 }
 
 pub fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
@@ -621,33 +755,22 @@ pub fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
         })
 }
 
-/// Look a DB key up by its hash and build its context: refused when it is
-/// unknown or inactive (401), expired (401) or over its quota (402).
-async fn resolve_db_key(state: &AppState, api_key: &str) -> Result<KeyContext, Response> {
+/// Look a DB key up by its hash and build its context: refused (401) when it
+/// is unknown, inactive or expired.
+async fn resolve_db_key(state: &AppState, api_key: &str) -> Result<Acting, Response> {
     let hash = {
         let mut hasher = Sha256::new();
         hasher.update(api_key.as_bytes());
         hex::encode(hasher.finalize())
     };
 
-    // The key and where its maker stands, in one read (review 2026-11-11,
-    // P14): nothing is cached, so a removal still ends a key at once.
-    let (key, owner) = match state.db.lookup_api_key_with_owner(&hash, owner_org(state, None)).await {
+    // The key, where its maker stands and whether its organization is
+    // suspended, in one read (review 2026-11-11, P14): nothing is cached, so a
+    // removal still ends a key at once, and a suspension holds it.
+    let crate::db::FoundKey { key, owner, suspended } = match in_time(state.db.lookup_api_key_with_owner(&hash, owner_org(state, None))).await {
         Ok(Some(found)) => found,
         Ok(None) => return Err(unauthorized_response("Invalid or inactive API key")),
-        Err(e) => {
-            tracing::error!(error = %e, "Failed to look up API key");
-            return Err((
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({
-                    "error": {
-                        "message": "Internal authentication error",
-                        "type": "internal_error",
-                        "code": "internal_error"
-                    }
-                })),
-            ).into_response());
-        }
+        Err(e) => return Err(not_looked_up(&e)),
     };
 
     // Check expiry
@@ -657,22 +780,9 @@ async fn resolve_db_key(state: &AppState, api_key: &str) -> Result<KeyContext, R
         }
     }
 
-    // Pre-flight quota check: if tokens_used >= token_quota, reject with 402
-    if let Some(quota) = key.token_quota {
-        if key.tokens_used >= quota {
-            return Err((
-                StatusCode::PAYMENT_REQUIRED,
-                Json(serde_json::json!({
-                    "error": {
-                        "message": "Token quota exceeded for this API key",
-                        "type": "quota_exceeded",
-                        "code": "quota_exceeded"
-                    }
-                })),
-            ).into_response());
-        }
-    }
-
+    // Only a request that would be billed is refused for it
+    // (`management::enforce::admit`): a key that spent its quota still reads,
+    // polls and cancels what it paid for.
     let quota_remaining = key.token_quota.map(|quota| quota - key.tokens_used);
 
     let mut scopes: Vec<Scope> = key.scopes
@@ -704,7 +814,7 @@ async fn resolve_db_key(state: &AppState, api_key: &str) -> Result<KeyContext, R
         }
     }
 
-    Ok(KeyContext {
+    let ctx = KeyContext {
         key_id: Some(key.id),
         scopes,
         rpm_limit: key.rpm_limit,
@@ -716,7 +826,9 @@ async fn resolve_db_key(state: &AppState, api_key: &str) -> Result<KeyContext, R
         org_id: key.org_id.clone(),
         app_id: key.app_id.clone(),
         oauth_grant_id: None,
-    })
+        owner_user_id: key.owner_user_id.clone(),
+    };
+    Ok(Acting { ctx, suspended })
 }
 
 /// The org a key's owner must belong to: the key's own. A key with no org (none
@@ -744,78 +856,55 @@ async fn owner_role(state: &AppState, user_id: &str, org_id: &str) -> Result<Opt
 }
 
 
+/// The routes that say how one job is doing.
+const JOB_STATES: [&str; 4] = ["/v1/images/{id}", "/v1/videos/{id}", "/v1/models3d/{id}", "/v1/generations/{id}"];
+
+/// How many times its `rpm_limit` a key may ask how its jobs are doing. Whoever
+/// waits for a job asks about it every few seconds: counted with the rest, two
+/// jobs would take a key's whole allowance, and nothing new could be made.
+pub(crate) const QUESTIONS: u32 = 10;
+
+/// The bucket of those questions, beside the key's own.
+fn questions_of(key_id: Uuid) -> Uuid {
+    Uuid::from_slice(&Sha256::digest(format!("questions about jobs\n{key_id}"))[..16]).unwrap_or(key_id)
+}
+
 /// Run the request as `ctx`, applying a DB key's per-minute rate limit (429
 /// with `Retry-After` once exhausted; 503 `rate_limit_unverifiable` when Redis
 /// is out and fail-closed is on) and reporting it in `X-RateLimit-*`. The
-/// master key, the dev bypass and keys without an `rpm_limit` are unlimited.
-async fn run_rate_limited(ctx: KeyContext, state: Arc<AppState>, mut request: Request, next: Next) -> Response {
-    let limit = ctx.key_id.zip(ctx.rpm_limit);
+/// master key, the dev bypass and keys without an `rpm_limit` are unlimited,
+/// and get no such headers.
+async fn run_rate_limited(acting: Acting, state: Arc<AppState>, request: Request, next: Next) -> Response {
+    let Some((key_id, rpm)) = acting.ctx.key_id.zip(acting.ctx.rpm_limit) else { return run_as(&state, acting, request, next).await };
+    let route = request.extensions().get::<axum::extract::MatchedPath>().map(axum::extract::MatchedPath::as_str);
+    let asks_about_a_job = *request.method() == axum::http::Method::GET && route.is_some_and(|route| JOB_STATES.contains(&route));
 
-    // RPM rate limit check. The take also says what is left in the bucket,
-    // which is what the headers on a served request report: one round trip
-    // to Redis per limited request, and nothing that can fail after the
-    // take and leave the header wrong. The reset time is fixed here too,
-    // since the handler may run for a while.
-    let mut left = None;
-    if let Some((key_id, rpm)) = limit {
-        let taken = state.rate_limiter.try_take(key_id, rpm).await;
-        if let Err(refusal) = taken {
-            let retry_after = match refusal {
-                rate_limit::LimitRefusal::Exceeded { retry_after_secs } => retry_after_secs,
-                rate_limit::LimitRefusal::Unverifiable => return rate_limit::unverifiable_response(),
-            };
-            let rpm_str = rpm.to_string();
-            let mut resp = (
-                StatusCode::TOO_MANY_REQUESTS,
-                Json(serde_json::json!({
-                    "error": {
-                        "message": format!("Rate limit exceeded. Retry after {} seconds.", retry_after),
-                        "type": "rate_limit_exceeded",
-                        "code": "rate_limit_exceeded"
-                    }
-                })),
-            ).into_response();
-            let h = resp.headers_mut();
-            if let Ok(v) = axum::http::HeaderValue::from_str(&retry_after.to_string()) {
-                h.insert(axum::http::header::RETRY_AFTER, v);
-            }
-            if let Ok(v) = axum::http::HeaderValue::from_str(&rpm_str) {
-                h.insert("x-ratelimit-limit", v);
-            }
-            h.insert("x-ratelimit-remaining", axum::http::HeaderValue::from_static("0"));
-            let reset_epoch = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs() + retry_after;
-            if let Ok(v) = axum::http::HeaderValue::from_str(&reset_epoch.to_string()) {
-                h.insert("x-ratelimit-reset", v);
-            }
-            return resp;
+    // The take also says what is left in the bucket, which is what the headers
+    // on a served request report: one round trip to Redis per limited request,
+    // and nothing that can fail after the take and leave the header wrong. The
+    // reset time is fixed here too, since the handler may run for a while.
+    let limiter = &state.rate_limiter;
+    let taken = if asks_about_a_job {
+        // It takes nothing of what is left for new ones, and reports that.
+        let (asked, left) = tokio::join!(limiter.try_take(questions_of(key_id), rpm.saturating_mul(QUESTIONS)), limiter.snapshot(key_id, rpm));
+        asked.map(|_| left)
+    } else {
+        limiter.try_take(key_id, rpm).await
+    };
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+    let (mut response, remaining, reset_in) = match taken {
+        Ok(left) => (run_as(&state, acting, request, next).await, left.remaining, left.reset_in.as_secs()),
+        Err(rate_limit::LimitRefusal::Unverifiable) => return rate_limit::unverifiable_response(),
+        Err(rate_limit::LimitRefusal::Exceeded { retry_after_secs }) => {
+            let what = if asks_about_a_job { "Too many questions about jobs: ask less often." } else { "Rate limit exceeded." };
+            let message = format!("{what} Retry after {retry_after_secs} seconds.");
+            (retry_later(StatusCode::TOO_MANY_REQUESTS, "rate_limit_exceeded", &message, retry_after_secs), 0, retry_after_secs)
         }
-        left = taken.ok().map(|snapshot| {
-            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
-            (snapshot.remaining, now + snapshot.reset_in.as_secs())
-        });
-    }
-
-    request.extensions_mut().insert(ctx);
-    let mut response = next.run(request).await;
-
-    // Attach X-RateLimit-* headers for rate-limited keys
-    if let (Some((_, rpm)), Some((remaining, reset_epoch))) = (limit, left) {
-        let headers = response.headers_mut();
-        if let Ok(v) = axum::http::HeaderValue::from_str(&rpm.to_string()) {
-            headers.insert("x-ratelimit-limit", v);
-        }
-        if let Ok(v) = axum::http::HeaderValue::from_str(&remaining.to_string()) {
-            headers.insert("x-ratelimit-remaining", v);
-        }
-        if let Ok(v) = axum::http::HeaderValue::from_str(&reset_epoch.to_string()) {
-            headers.insert("x-ratelimit-reset", v);
-        }
-    }
-    // Master key (key_id = None) or keys without rpm_limit get no headers
-
+    };
+    let headers = response.headers_mut();
+    headers.insert("x-ratelimit-limit", rpm.into());
+    headers.insert("x-ratelimit-remaining", remaining.into());
+    headers.insert("x-ratelimit-reset", (now + reset_in).into());
     response
 }
 
@@ -842,7 +931,7 @@ pub async fn check_generation_principal(axum::extract::State(mode): axum::extrac
         // A Viewer lacks it (read-only), so these routes' status reads and
         // quotes refuse them too; `GET /v1/generations/{id}` still reads.
         if person && !ctx.permissions.contains(&Permission::GenerationCreate) {
-            return forbidden_with("forbidden_permission", "forbidden_permission", "Permission 'generation:create' required");
+            return missing_permission(Permission::GenerationCreate.as_str());
         }
     }
     next.run(request).await
@@ -852,16 +941,17 @@ pub async fn check_generation_principal(axum::extract::State(mode): axum::extrac
 /// acts in none (a person who belongs to no org; in hosted mode, the master
 /// key too). Never a reason to act in the default org instead.
 pub(crate) fn no_active_org_response() -> Response {
-    forbidden_with("forbidden", "no_active_org", "No active organization")
+    error(StatusCode::FORBIDDEN, "no_active_org", "No active organization")
 }
 
-/// A 403 in the shape the other refusals here use.
-fn forbidden_with(kind: &str, code: &str, msg: &str) -> Response {
-    (
-        StatusCode::FORBIDDEN,
-        Json(serde_json::json!({ "error": { "message": msg, "type": kind, "code": code } })),
-    )
-        .into_response()
+/// The answer of a route that serves a person, to a caller who isn't one: 403 `session_required` to a key, whose
+/// credentials are good but name nobody, and 401 `not_authenticated` to a request with no credentials at all, which dev
+/// mode lets through, so that a browser knows to sign in.
+pub(crate) fn person_required(state: &AppState, ctx: &KeyContext) -> Response {
+    if state.master_key.is_none() && is_platform_admin(ctx) {
+        return error(StatusCode::UNAUTHORIZED, "not_authenticated", "Not signed in");
+    }
+    error(StatusCode::FORBIDDEN, "session_required", "This is for a signed-in person, not an API key")
 }
 
 /// Axum middleware function that checks the `KeyContext` for the required scope.
@@ -876,26 +966,8 @@ pub async fn check_any_scope(required: &[Scope], request: Request, next: Next) -
     let ctx = request.extensions().get::<KeyContext>().cloned();
     match ctx {
         Some(ctx) if required.iter().any(|s| ctx.scopes.contains(s)) => next.run(request).await,
-        Some(_) => (
-            StatusCode::FORBIDDEN,
-            Json(serde_json::json!({
-                "error": {
-                    "message": "Insufficient scope for this endpoint",
-                    "type": "forbidden_scope",
-                    "code": "forbidden_scope"
-                }
-            })),
-        ).into_response(),
-        None => (
-            StatusCode::UNAUTHORIZED,
-            Json(serde_json::json!({
-                "error": {
-                    "message": "Not authenticated",
-                    "type": "authentication_error",
-                    "code": "authentication_error"
-                }
-            })),
-        ).into_response(),
+        Some(_) => error(StatusCode::FORBIDDEN, "forbidden_scope", "Insufficient scope for this endpoint"),
+        None => error(StatusCode::UNAUTHORIZED, "authentication_error", "Not authenticated"),
     }
 }
 
@@ -939,93 +1011,39 @@ pub async fn csrf_middleware(
         .map(|s| s.to_string());
 
     let Some(header_token) = header_token else {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(serde_json::json!({
-                "error": {
-                    "message": "CSRF token missing",
-                    "type": "csrf_error",
-                    "code": "csrf_error"
-                }
-            })),
-        )
-            .into_response();
+        return error(StatusCode::FORBIDDEN, "csrf_error", "CSRF token missing");
     };
 
-    let sess = state.db.get_session(sid).await.ok().flatten();
-    let Some(sess) = sess else {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(serde_json::json!({
-                "error": {
-                    "message": "Session not found",
-                    "type": "authentication_error",
-                    "code": "authentication_error"
-                }
-            })),
-        )
-            .into_response();
+    let sess = match in_time(state.db.get_session(sid)).await {
+        Ok(Some(sess)) => sess,
+        Ok(None) => return unauthorized_response("Session not found"),
+        Err(e) => return not_looked_up(&e),
     };
 
     if !constant_time_eq(&sess.csrf_token, &header_token) {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(serde_json::json!({
-                "error": {
-                    "message": "Invalid CSRF token",
-                    "type": "csrf_error",
-                    "code": "csrf_error"
-                }
-            })),
-        )
-            .into_response();
+        return error(StatusCode::FORBIDDEN, "csrf_error", "Invalid CSRF token");
     }
 
     next.run(req).await
 }
 
-// ─── Permission middleware ────────────────────────────────────────────────────
-
-/// Check that the `KeyContext` contains the given permission.
-/// Returns 403 if the permission is missing, passes through otherwise.
-pub async fn check_permission(required: Permission, request: Request, next: Next) -> Response {
-    let ctx = request.extensions().get::<KeyContext>().cloned();
-    match ctx {
-        Some(ctx) if ctx.permissions.contains(&required) => next.run(request).await,
-        Some(_) => (
-            StatusCode::FORBIDDEN,
-            Json(serde_json::json!({
-                "error": {
-                    "message": format!("Permission '{}' required", required.as_str()),
-                    "type": "forbidden_permission",
-                    "code": "forbidden_permission"
-                }
-            })),
-        )
-            .into_response(),
-        None => (
-            StatusCode::UNAUTHORIZED,
-            Json(serde_json::json!({
-                "error": {
-                    "message": "Not authenticated",
-                    "type": "authentication_error",
-                    "code": "authentication_error"
-                }
-            })),
-        )
-            .into_response(),
-    }
-}
-
 // ─── Session helper ──────────────────────────────────────────────────────────
 
-/// Cookie security: set `litegen_session` and `litegen_csrf` cookies.
-/// Returns `(session_cookie_value, csrf_cookie_value)` as header values.
+/// Whether the cookies of a sign-in by `visitor` go over HTTPS only (`Secure`). A browser throws such a cookie away that
+/// came over plain HTTP, and the sign-in with it, so they don't where that protects nobody: on the browser's own
+/// computer, which no network lies in front of, and where the operator named a plain address for litegen themselves
+/// ([`AppConfig::signs_in_over_plain_http`](crate::config::AppConfig::signs_in_over_plain_http)).
+pub fn cookies_are_secure(config: &crate::config::AppConfig, visitor: &address_limit::Visitor) -> bool {
+    !visitor.on_their_own_computer && !config.signs_in_over_plain_http()
+}
+
+/// Cookie security: set `litegen_session` and `litegen_csrf` cookies, for HTTPS only when `secure`
+/// ([`cookies_are_secure`]). Returns `(session_cookie_value, csrf_cookie_value)` as header values.
 pub fn make_session_cookies(
     session_token: &str,
     csrf_token: &str,
+    secure: bool,
 ) -> (axum::http::HeaderValue, axum::http::HeaderValue) {
-    let secure = std::env::var("LITEGEN__COOKIE_INSECURE_DEV").as_deref() != Ok("true");
     let secure_str = if secure { "; Secure" } else { "" };
     let session_val = format!(
         "litegen_session={}; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800{}",
@@ -1053,12 +1071,19 @@ pub fn make_clear_session_cookies() -> (axum::http::HeaderValue, axum::http::Hea
     )
 }
 
-/// Create a session in the database and return the Set-Cookie header values.
+/// How long a sign-in lasts from its last use, to the day.
+const SESSION_DAYS: i64 = 7;
+
+/// Open a session for `user_id`, signed in from `visitor`: its tokens, and the `Set-Cookie` values that hand them over.
+/// `epoch` is the account's sign-in epoch read when the sign-in began, before the password was checked: a reset, a
+/// deactivation or a password change that committed meanwhile moved it on, and the session is refused. `None` takes the
+/// account's own, for one made in this request. `secure` is for the cookies ([`cookies_are_secure`]).
 pub async fn create_session_cookies(
     db: &Arc<dyn crate::db::DatabaseStore>,
     user_id: &str,
-    ip: Option<String>,
-    user_agent: Option<String>,
+    visitor: &address_limit::Visitor,
+    epoch: Option<i64>,
+    secure: bool,
 ) -> Result<(String, String, axum::http::HeaderValue, axum::http::HeaderValue), sqlx::Error> {
     use crate::auth::tokens::{generate_session_token, generate_csrf_token};
     use crate::types::Session;
@@ -1069,43 +1094,16 @@ pub async fn create_session_cookies(
         id: session_token.clone(),
         user_id: user_id.to_string(),
         created_at: chrono::Utc::now(),
-        expires_at: chrono::Utc::now() + chrono::Duration::days(7),
-        ip,
-        user_agent,
+        expires_at: chrono::Utc::now() + chrono::Duration::days(SESSION_DAYS),
+        ip: visitor.ip.map(|ip| ip.to_string()),
+        user_agent: visitor.user_agent.clone(),
         csrf_token: csrf_token.clone(),
     };
-    db.create_session(&sess).await?;
-    let (sc, cc) = make_session_cookies(&session_token, &csrf_token);
-    Ok((session_token, csrf_token, sc, cc))
-}
-
-/// [`create_session_cookies`] for a sign-in that began under `epoch` (the
-/// account's sign-in epoch read when it began): the session is refused if a
-/// reset, deactivation or password change committed meanwhile (review round
-/// 4, finding 2).
-pub async fn create_session_cookies_at(
-    db: &Arc<dyn crate::db::DatabaseStore>,
-    user_id: &str,
-    ip: Option<String>,
-    user_agent: Option<String>,
-    epoch: i64,
-) -> Result<(String, String, axum::http::HeaderValue, axum::http::HeaderValue), sqlx::Error> {
-    use crate::auth::tokens::{generate_session_token, generate_csrf_token};
-    use crate::types::Session;
-
-    let session_token = generate_session_token();
-    let csrf_token = generate_csrf_token();
-    let sess = Session {
-        id: session_token.clone(),
-        user_id: user_id.to_string(),
-        created_at: chrono::Utc::now(),
-        expires_at: chrono::Utc::now() + chrono::Duration::days(7),
-        ip,
-        user_agent,
-        csrf_token: csrf_token.clone(),
-    };
-    db.create_session_at_epoch(&sess, epoch).await?;
-    let (sc, cc) = make_session_cookies(&session_token, &csrf_token);
+    match epoch {
+        Some(epoch) => db.create_session_at_epoch(&sess, epoch).await?,
+        None => db.create_session(&sess).await?,
+    }
+    let (sc, cc) = make_session_cookies(&session_token, &csrf_token, secure);
     Ok((session_token, csrf_token, sc, cc))
 }
 
@@ -1132,6 +1130,7 @@ mod scope_grant_tests {
             org_id: Some("org-1".into()),
             app_id: Some("app-1".into()),
             oauth_grant_id: None,
+            owner_user_id: None,
         }
     }
 
@@ -1148,6 +1147,7 @@ mod scope_grant_tests {
             org_id: Some("org-1".into()),
             app_id: Some("app-1".into()),
             oauth_grant_id: None,
+            owner_user_id: None,
         }
     }
 
@@ -1206,13 +1206,16 @@ mod scope_grant_tests {
         assert!(grantable_scopes(&session_ctx(Role::Owner)).contains(&Scope::Admin));
     }
 
+    /// A key without `admin` gives only what it holds, so it can't make itself an admin key; one with it gives
+    /// what an Admin may.
     #[test]
-    fn bearer_key_can_only_grant_scopes_it_holds() {
-        // A generate+read key cannot escalate by minting an admin key.
-        let g = grantable_scopes(&bearer_ctx(vec![Scope::Generate, Scope::Read]));
-        assert!(!g.contains(&Scope::Admin));
-        // An admin-scope key may pass admin along.
-        assert!(grantable_scopes(&bearer_ctx(vec![Scope::Admin])).contains(&Scope::Admin));
+    fn a_key_grants_what_it_holds_and_an_admin_key_every_scope() {
+        for held in [vec![Scope::Generate, Scope::Read], vec![Scope::Read], vec![]] {
+            assert_eq!(grantable_scopes(&bearer_ctx(held.clone())), held);
+        }
+        for held in [vec![Scope::Admin], vec![Scope::Read, Scope::Admin]] {
+            assert_eq!(grantable_scopes(&bearer_ctx(held)), [Scope::Generate, Scope::Read, Scope::Admin]);
+        }
     }
 
     #[test]
@@ -1248,6 +1251,7 @@ mod deployment_reader_tests {
             org_id: org_id.map(str::to_string),
             app_id: None,
             oauth_grant_id: None,
+            owner_user_id: None,
         }
     }
 

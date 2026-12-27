@@ -4,41 +4,66 @@ use bytes::Bytes;
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 
 use crate::capabilities::*;
+use crate::providers::ProviderError;
+use crate::proxy::model3d_source::SourceError;
+use crate::proxy::ref_publish::PublishError;
 use crate::types::*;
+use crate::util::content::{base64_image_type, data_uri_mime, decode_base64, image_mime};
+use crate::util::room::{NoRoom, Room};
+use crate::util::ssrf::{self, FetchError};
+// Moved to `util::content`; kept at this path for the adapters.
+pub use crate::util::content::{base64_data_uri, image_content_type as sniff_image_mime, strip_data_prefix};
 
 #[derive(Debug, thiserror::Error)]
 pub enum MaterializeError {
     #[error("ref image: {0}")]
     Ref(String),
 
-    #[error("upload failed: {0}")]
-    Upload(String),
-
     #[error("fetch failed: {0}")]
     Fetch(String),
 
     #[error("decode failed: {0}")]
     Decode(String),
+
+    /// Nothing is wrong with it: there is no [`Room`] for it, or it can't be
+    /// stored for its vendor just now. Refused as any source of a request is.
+    #[error("{}", .0.message())]
+    Source(SourceError),
 }
 
-/// Where a conversion would park a reference image a vendor must fetch by URL,
-/// and the `Cleanup` guard deletes afterwards.
-///
-/// No conversion uses it today: an uploaded image bound for a URL-taking vendor
-/// travels inline as a `data:` URI instead. Parking it here only works for a
-/// store that mints publicly fetchable URLs AND for a vendor that fetches before
-/// the submit returns — and async vendors fetch later, after `Cleanup` has run.
-/// A future presigned-URL path must keep the object alive until the job ends.
-#[async_trait::async_trait]
-pub trait TempStorage: Send + Sync {
-    async fn put(&self, key: &str, bytes: Bytes, content_type: &str) -> Result<String, MaterializeError>;
-    async fn delete(&self, key: &str) -> Result<(), MaterializeError>;
+impl From<NoRoom> for MaterializeError {
+    fn from(why: NoRoom) -> Self {
+        Self::Source(why.into())
+    }
+}
+
+impl From<FetchError> for MaterializeError {
+    fn from(e: FetchError) -> Self {
+        match e {
+            FetchError::NoRoom(why) => why.into(),
+            e => Self::Fetch(e.to_string()),
+        }
+    }
+}
+
+impl From<PublishError> for MaterializeError {
+    fn from(e: PublishError) -> Self {
+        match e {
+            PublishError::Refused(why) => Self::Ref(why),
+            PublishError::NotNow => Self::Source(SourceError::Unavailable(e.to_string())),
+        }
+    }
 }
 
 #[derive(Debug, Default, Clone)]
 pub struct MaterializeContext {
     /// Blob field name → (bytes, content type). Populated by the multipart extractor.
     pub blob_parts: HashMap<String, (Bytes, String)>,
+    /// Where the files the request names are held, and each copy made of one.
+    pub room: Room,
+    /// How a mask among its images marks what to edit: white, unless the request
+    /// came the way OpenAI's clients send one.
+    pub marks: MaskConvention,
 }
 
 #[derive(Debug)]
@@ -56,52 +81,104 @@ pub enum MaterializedRefForm {
     MultipartField { field_name: String, bytes: Bytes, content_type: String },
 }
 
-#[derive(Default)]
-pub struct MaterializedRequest {
-    pub refs: Vec<MaterializedRef>,
-    /// Drop guard: cleans up temp-uploaded objects when this is dropped.
-    pub cleanup: Cleanup,
-}
+/// An image as a vendor's field takes it, whichever form it came in.
+impl MaterializedRefForm {
+    /// Whether it is a URL to fetch, not the image itself.
+    pub fn is_link(&self) -> bool {
+        matches!(self, Self::Url(url) if !url.starts_with("data:"))
+    }
 
-pub struct Cleanup {
-    storage: Option<Arc<dyn TempStorage>>,
-    keys: Vec<String>,
-}
+    /// How long the text is that carries the image itself: 0 for a link, and
+    /// for bytes, which every copy shares.
+    fn text_len(&self) -> usize {
+        match self {
+            Self::Url(text) | Self::Base64(text) if !self.is_link() => text.len(),
+            _ => 0,
+        }
+    }
 
-impl Cleanup {
-    pub fn empty() -> Self { Self { storage: None, keys: Vec::new() } }
-}
+    /// For a field that takes a URL: its own, or a `data:` URI of its bytes,
+    /// typed by what they are (PNG when they don't say).
+    pub fn to_url(&self) -> String {
+        match self {
+            Self::Url(url) => url.clone(),
+            Self::Base64(b64) => base64_data_uri(strip_data_prefix(b64), Some("image/png")),
+            Self::MultipartField { bytes, content_type, .. } => base64_data_uri(&B64.encode(bytes), Some(content_type)),
+        }
+    }
 
-impl Default for Cleanup {
-    fn default() -> Self { Self::empty() }
-}
+    /// For a field that takes either base64 or a URL.
+    pub fn to_base64(&self) -> String {
+        match self {
+            // A `data:` URI's base64; any other URL as it is.
+            Self::Url(text) | Self::Base64(text) => strip_data_prefix(text).to_string(),
+            Self::MultipartField { bytes, .. } => B64.encode(bytes),
+        }
+    }
 
-impl Drop for Cleanup {
-    fn drop(&mut self) {
-        if self.keys.is_empty() { return; }
-        let Some(storage) = self.storage.clone() else { return; };
-        let keys = std::mem::take(&mut self.keys);
-        tokio::spawn(async move {
-            for k in keys {
-                if let Err(e) = storage.delete(&k).await {
-                    tracing::warn!(error=%e, key=%k, "temp ref cleanup failed");
-                }
-            }
-        });
+    /// For a file field of a multipart form: a file called `name`, typed and
+    /// named as the image it is.
+    pub fn to_part(&self, name: &str) -> Result<reqwest::multipart::Part, ProviderError> {
+        let bytes = self.bytes().ok_or_else(|| ProviderError::InvalidRequest(format!("this model takes its images as files, and `{name}` is a URL")))?;
+        let mime: &str = match self {
+            Self::MultipartField { content_type, .. } => content_type,
+            _ => self.image_type().unwrap_or("image/png"),
+        };
+        reqwest::multipart::Part::stream(bytes)
+            .file_name(format!("{name}.{}", crate::store::image_format(mime)))
+            .mime_str(mime)
+            .map_err(|e| ProviderError::InvalidRequest(format!("`{name}` was sent as `{mime}`, which is no media type: {e}")))
+    }
+
+    /// Its bytes. `None` for a URL to fetch, and for base64 that isn't.
+    pub fn bytes(&self) -> Option<Bytes> {
+        match self {
+            link if link.is_link() => None,
+            Self::Url(text) | Self::Base64(text) => decode_base64(text).ok().map(Bytes::from),
+            Self::MultipartField { bytes, .. } => Some(bytes.clone()),
+        }
+    }
+
+    /// The size it is shown at ([`crate::util::content::shown_size`]), when its
+    /// bytes are at hand.
+    pub fn shown_size(&self) -> Option<(u32, u32)> {
+        crate::util::content::shown_size(&self.bytes()?)
+    }
+
+    /// Its type, as its first bytes say. `None` for a URL to fetch, and for
+    /// bytes that say none.
+    pub fn image_type(&self) -> Option<&'static str> {
+        match self {
+            Self::Url(url) => data_uri_mime(url).and_then(image_mime),
+            Self::Base64(b64) => base64_image_type(strip_data_prefix(b64)),
+            Self::MultipartField { bytes, .. } => sniff_image_mime(bytes),
+        }
     }
 }
 
+#[derive(Default)]
+pub struct MaterializedRequest {
+    pub refs: Vec<MaterializedRef>,
+}
+
+impl MaterializedRequest {
+    /// The role of each image.
+    pub fn roles(&self) -> Vec<&str> {
+        self.refs.iter().map(|r| r.role.as_str()).collect()
+    }
+}
+
+/// Puts each reference image of a request in the form its vendor takes.
+#[derive(Default)]
 pub struct Materializer {
-    storage: Arc<dyn TempStorage>,
-    http: reqwest::Client,
     /// Publishes an uploaded reference for a vendor that refuses `data:` URIs
     /// (`ref_inputs.data_uri: false`). Set once the asset store exists.
     publisher: std::sync::OnceLock<Arc<crate::proxy::ref_publish::RefPublisher>>,
 }
 
 impl Materializer {
-    pub fn new(storage: Arc<dyn TempStorage>, http: reqwest::Client) -> Self {
-        Self { storage, http, publisher: std::sync::OnceLock::new() }
+    pub fn new() -> Self {
+        Self::default()
     }
 
     /// The same materializer, publishing references with `publisher`.
@@ -124,14 +201,14 @@ impl Materializer {
     /// An uploaded reference as the URL a URL-taking vendor receives: inline
     /// as a `data:` URI where it takes one, else published at litegen's own
     /// URL (L4).
-    async fn as_url(&self, bytes: &[u8], mime: &str, data_uri: bool) -> Result<String, MaterializeError> {
+    async fn as_url(&self, bytes: &[u8], mime: &str, data_uri: bool, room: &Room) -> Result<String, MaterializeError> {
         if data_uri {
-            return Ok(format!("data:{mime};base64,{}", B64.encode(bytes)));
+            return Ok(room.base64_copy(&format!("data:{mime};base64,"), bytes)?);
         }
         let publisher = self.publisher.get().ok_or_else(|| {
             MaterializeError::Ref("this model fetches its references by URL and litegen cannot publish one here; send a public image URL".into())
         })?;
-        publisher.publish(bytes, mime).await.map_err(MaterializeError::Ref)
+        Ok(publisher.publish(bytes, mime).await?)
     }
 
     #[tracing::instrument(
@@ -145,10 +222,7 @@ impl Materializer {
         ctx: &MaterializeContext,
     ) -> Result<MaterializedRequest, MaterializeError> {
         let Some(ri) = schema.ref_inputs.as_ref() else {
-            return Ok(MaterializedRequest {
-                refs: Vec::new(),
-                cleanup: Cleanup { storage: None, keys: Vec::new() },
-            });
+            return Ok(MaterializedRequest::default());
         };
         let mut out_refs = Vec::with_capacity(refs.len());
         for r in refs {
@@ -156,16 +230,13 @@ impl Materializer {
                 .ok_or_else(|| MaterializeError::Ref("ref missing role".into()))?;
             let time_s = r.time_s;
             let form = self.convert(&role, r, &ri.provider_format, ri.data_uri, ctx).await?;
+            // An image that travels as text is held twice more while its
+            // vendor's request is written: in the JSON it is put into, and in
+            // the text of that, which is sent.
+            ctx.room.copy(2 * form.text_len() as u64)?;
             out_refs.push(MaterializedRef { role, form, time_s });
         }
-        // No conversion uploads anything any more (see the `→ Url` arms in
-        // `convert`), so there is nothing to clean up. The guard stays wired to
-        // the store so a future conversion that does upload is cleaned up
-        // without touching every caller.
-        Ok(MaterializedRequest {
-            refs: out_refs,
-            cleanup: Cleanup { storage: Some(self.storage.clone()), keys: Vec::new() },
-        })
+        Ok(MaterializedRequest { refs: out_refs })
     }
 
     async fn convert(
@@ -184,25 +255,23 @@ impl Materializer {
             ))),
             (RefImageKind::Url, RefProviderFormat::Url) => Ok(MaterializedRefForm::Url(r.value)),
             (RefImageKind::Base64, RefProviderFormat::Base64) => {
-                Ok(MaterializedRefForm::Base64(strip_data_prefix(&r.value).to_string()))
+                let mut text = r.value;
+                text.drain(..text.len() - strip_data_prefix(&text).len());
+                Ok(MaterializedRefForm::Base64(text))
             }
-            (RefImageKind::Blob, RefProviderFormat::Multipart(crate::capabilities::RefProviderFormatMultipart { field_map })) => {
+            (RefImageKind::Blob, RefProviderFormat::Multipart(form)) => {
                 let (bytes, ct) = ctx.blob_parts.get(&r.value).cloned().ok_or_else(|| {
                     MaterializeError::Ref(format!("blob part '{}' not present", r.value))
                 })?;
-                let fname = field_map.get(role).cloned()
-                    .ok_or_else(|| MaterializeError::Ref(format!("no field_map entry for role '{}'", role)))?;
-                Ok(MaterializedRefForm::MultipartField { field_name: fname, bytes, content_type: ct })
+                file_field(form, role, bytes, Some(&ct))
             }
             (RefImageKind::Url, RefProviderFormat::Base64) => {
-                let bytes = self.fetch_url(&r.value).await?;
-                Ok(MaterializedRefForm::Base64(B64.encode(&bytes)))
+                let (bytes, _) = self.fetch(&r.value, &ctx.room).await?;
+                Ok(MaterializedRefForm::Base64(ctx.room.base64("", bytes.into())?))
             }
-            (RefImageKind::Url, RefProviderFormat::Multipart(crate::capabilities::RefProviderFormatMultipart { field_map })) => {
-                let bytes = self.fetch_url(&r.value).await?;
-                let fname = field_map.get(role).cloned()
-                    .ok_or_else(|| MaterializeError::Ref(format!("no field_map entry for role '{}'", role)))?;
-                Ok(MaterializedRefForm::MultipartField { field_name: fname, bytes: bytes.into(), content_type: "application/octet-stream".into() })
+            (RefImageKind::Url, RefProviderFormat::Multipart(form)) => {
+                let (bytes, ct) = self.fetch(&r.value, &ctx.room).await?;
+                file_field(form, role, bytes.into(), ct.as_deref())
             }
             // An uploaded image bound for a URL-taking vendor travels INLINE, as a
             // `data:` URI. Uploading it to temp storage instead cannot work: the
@@ -212,24 +281,18 @@ impl Materializer {
             // its input only once a runner picks it up.
             // @see <https://fal.ai/docs/documentation/model-apis/fal-cdn> (data URIs)
             (RefImageKind::Base64, RefProviderFormat::Url) => {
-                let raw = strip_data_prefix(&r.value);
-                // Up to 25 MiB decoded: off the async workers (P15).
-                let bytes = crate::util::blocking::cpu_heavy(raw.len(), || B64.decode(raw)).map_err(|e| MaterializeError::Decode(e.to_string()))?;
+                let bytes = decode_base64(&r.value).map_err(|e| MaterializeError::Decode(e.to_string()))?;
                 if data_uri {
                     // The URI carries the caller's text, already in the form a
                     // data URI needs.
-                    return Ok(MaterializedRefForm::Url(base64_data_uri(raw, data_uri_mime(&r.value))));
+                    return Ok(MaterializedRefForm::Url(base64_data_uri(strip_data_prefix(&r.value).trim(), data_uri_mime(&r.value))));
                 }
                 let mime = sniff_image_mime(&bytes).or_else(|| data_uri_mime(&r.value)).unwrap_or("image/png");
-                Ok(MaterializedRefForm::Url(self.as_url(&bytes, mime, false).await?))
+                Ok(MaterializedRefForm::Url(self.as_url(&bytes, mime, false, &ctx.room).await?))
             }
-            (RefImageKind::Base64, RefProviderFormat::Multipart(crate::capabilities::RefProviderFormatMultipart { field_map })) => {
-                let raw = strip_data_prefix(&r.value);
-                // Up to 25 MiB decoded: off the async workers (P15).
-                let bytes = crate::util::blocking::cpu_heavy(raw.len(), || B64.decode(raw)).map_err(|e| MaterializeError::Decode(e.to_string()))?;
-                let fname = field_map.get(role).cloned()
-                    .ok_or_else(|| MaterializeError::Ref(format!("no field_map entry for role '{}'", role)))?;
-                Ok(MaterializedRefForm::MultipartField { field_name: fname, bytes: bytes.into(), content_type: "application/octet-stream".into() })
+            (RefImageKind::Base64, RefProviderFormat::Multipart(form)) => {
+                let bytes = decode_base64(&r.value).map_err(|e| MaterializeError::Decode(e.to_string()))?;
+                file_field(form, role, bytes.into(), data_uri_mime(&r.value))
             }
             // Inline for the same reason as a base64 upload above.
             (RefImageKind::Blob, RefProviderFormat::Url) => {
@@ -237,182 +300,34 @@ impl Materializer {
                     MaterializeError::Ref(format!("blob part '{}' not present", r.value))
                 })?;
                 let mime = sniff_image_mime(&bytes).or_else(|| image_mime(&ct)).unwrap_or("application/octet-stream");
-                Ok(MaterializedRefForm::Url(self.as_url(&bytes, mime, data_uri).await?))
+                Ok(MaterializedRefForm::Url(self.as_url(&bytes, mime, data_uri, &ctx.room).await?))
             }
             (RefImageKind::Blob, RefProviderFormat::Base64) => {
                 let (bytes, _ct) = ctx.blob_parts.get(&r.value).cloned().ok_or_else(|| {
                     MaterializeError::Ref(format!("blob part '{}' not present", r.value))
                 })?;
-                Ok(MaterializedRefForm::Base64(B64.encode(&bytes)))
+                Ok(MaterializedRefForm::Base64(ctx.room.base64_copy("", &bytes)?))
             }
         }
     }
 
-    pub(crate) async fn fetch_url(&self, url: &str) -> Result<Vec<u8>, MaterializeError> {
-        // SSRF guard: the URL comes straight from the request body
-        // (reference_images[].value). Reject non-public targets before issuing
-        // the request. The production client also disables redirect following
-        // (see main.rs) so a public host can't 3xx-redirect into a private one.
-        crate::util::ssrf::validate_public_url(url)
-            .await
-            .map_err(MaterializeError::Fetch)?;
-        let resp = self.http.get(url).send().await.map_err(|e| MaterializeError::Fetch(e.to_string()))?;
-        if !resp.status().is_success() {
-            return Err(MaterializeError::Fetch(format!("status {}", resp.status())));
-        }
-        read_body_capped(resp, MAX_REF_IMAGE_BYTES).await
+    /// The bytes at `url`, held in `room`, and the type its host gives them.
+    pub(crate) async fn fetch(&self, url: &str, room: &Room) -> Result<(Vec<u8>, Option<String>), MaterializeError> {
+        Ok(ssrf::fetch(url, MAX_REF_IMAGE_BYTES as u64, ssrf::time_for(MAX_REF_IMAGE_BYTES as u64), room).await?)
     }
 }
 
-/// Maximum size of a server-side reference-image fetch. The URL is caller-
-/// supplied, so an unbounded `resp.bytes()` would let a hostile or misbehaving
-/// host stream an arbitrarily large body straight into memory.
+/// An image as the file `form` has for its role, typed by its own bytes; where
+/// they don't say, as it was `declared`. OpenAI refuses an image it is sent as
+/// `application/octet-stream`, and PixVerse wants "an image MIME type, not
+/// application/octet-stream".
+/// @see <https://docs.platform.pixverse.ai/upload-image-13016631e0.md> (2026-12-23)
+fn file_field(form: &RefProviderFormatMultipart, role: &str, bytes: Bytes, declared: Option<&str>) -> Result<MaterializedRefForm, MaterializeError> {
+    let field_name = form.field_map.get(role).cloned().ok_or_else(|| MaterializeError::Ref(format!("no field_map entry for role '{role}'")))?;
+    let content_type = sniff_image_mime(&bytes).or(declared).unwrap_or("application/octet-stream").to_string();
+    Ok(MaterializedRefForm::MultipartField { field_name, bytes, content_type })
+}
+
+/// The largest image litegen is sent, or fetches, as a reference and sends on
+/// itself (docs/uploads.md).
 pub(crate) const MAX_REF_IMAGE_BYTES: usize = 20 * 1024 * 1024; // 20 MiB
-
-/// Read a response body into memory, aborting once it exceeds `max_bytes`.
-///
-/// The declared `Content-Length` is rejected up front (cheap), and the cap is
-/// re-enforced while streaming so a missing or dishonest length can't bypass it.
-async fn read_body_capped(
-    resp: reqwest::Response,
-    max_bytes: usize,
-) -> Result<Vec<u8>, MaterializeError> {
-    if let Some(len) = resp.content_length() {
-        if len > max_bytes as u64 {
-            return Err(MaterializeError::Fetch(format!(
-                "reference image too large: {len} bytes exceeds {max_bytes} limit"
-            )));
-        }
-    }
-    let mut resp = resp;
-    let mut buf: Vec<u8> = Vec::new();
-    while let Some(chunk) = resp
-        .chunk()
-        .await
-        .map_err(|e| MaterializeError::Fetch(e.to_string()))?
-    {
-        if buf.len() + chunk.len() > max_bytes {
-            return Err(MaterializeError::Fetch(format!(
-                "reference image exceeds {max_bytes} byte limit"
-            )));
-        }
-        buf.extend_from_slice(&chunk);
-    }
-    Ok(buf)
-}
-
-pub fn strip_data_prefix(s: &str) -> &str {
-    if let Some(rest) = s.strip_prefix("data:") {
-        if let Some(idx) = rest.find(',') {
-            return &rest[idx + 1..];
-        }
-    }
-    s
-}
-
-/// The MIME type of an image, read from its leading bytes. `None` for anything
-/// that is not PNG, JPEG, GIF or WebP.
-pub fn sniff_image_mime(bytes: &[u8]) -> Option<&'static str> {
-    match bytes {
-        [0x89, b'P', b'N', b'G', ..] => Some("image/png"),
-        [0xFF, 0xD8, 0xFF, ..] => Some("image/jpeg"),
-        [b'G', b'I', b'F', b'8', ..] => Some("image/gif"),
-        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => Some("image/webp"),
-        _ => None,
-    }
-}
-
-/// `ct` when it is one of the image types `sniff_image_mime` knows — a caller's
-/// claim is only trusted as far as a vendor will.
-fn image_mime(ct: &str) -> Option<&'static str> {
-    match ct.split(';').next().unwrap_or("").trim().to_ascii_lowercase().as_str() {
-        "image/png" => Some("image/png"),
-        "image/jpeg" | "image/jpg" => Some("image/jpeg"),
-        "image/gif" => Some("image/gif"),
-        "image/webp" => Some("image/webp"),
-        _ => None,
-    }
-}
-
-/// The MIME type a `data:` URI declares, when `s` is one.
-fn data_uri_mime(s: &str) -> Option<&str> {
-    let meta = s.strip_prefix("data:")?.split(',').next()?;
-    meta.split(';').next().filter(|m| !m.is_empty())
-}
-
-/// An inline `data:` URI for base64 image content (standard alphabet, no
-/// prefix) — the form a URL-taking vendor accepts for an uploaded image.
-///
-/// The MIME type comes from the bytes themselves; a caller-declared `hint` is
-/// used only when the bytes are not a recognised image, and only if it names
-/// one. Only the first 16 characters are decoded, which is enough for every
-/// signature `sniff_image_mime` checks.
-pub fn base64_data_uri(b64: &str, hint: Option<&str>) -> String {
-    let head: String = b64.chars().take(16).collect();
-    let sniffed = B64.decode(&head).ok().and_then(|b| sniff_image_mime(&b));
-    let mime = sniffed
-        .or_else(|| hint.and_then(image_mime))
-        .unwrap_or("application/octet-stream");
-    format!("data:{mime};base64,{b64}")
-}
-
-/// Adapter that wraps the existing storage backend with the TempStorage trait.
-pub struct StorageAdapter {
-    inner: Arc<dyn crate::store::ImageStorage>,
-}
-
-impl StorageAdapter {
-    pub fn new(inner: Arc<dyn crate::store::ImageStorage>) -> Self {
-        Self { inner }
-    }
-}
-
-#[async_trait::async_trait]
-impl TempStorage for StorageAdapter {
-    async fn put(&self, key: &str, bytes: Bytes, ct: &str) -> Result<String, MaterializeError> {
-        self.inner.put(key, &bytes, ct).await
-            .map_err(|e| MaterializeError::Upload(e.to_string()))
-    }
-    async fn delete(&self, key: &str) -> Result<(), MaterializeError> {
-        self.inner.delete(key).await
-            .map_err(|e| MaterializeError::Upload(e.to_string()))
-    }
-}
-
-#[cfg(test)]
-mod fetch_cap_tests {
-    use super::*;
-    use wiremock::matchers::method;
-    use wiremock::{Mock, MockServer, ResponseTemplate};
-
-    #[tokio::test]
-    async fn rejects_body_larger_than_cap() {
-        let server = MockServer::start().await;
-        let big = vec![b'x'; 5000];
-        Mock::given(method("GET"))
-            .respond_with(ResponseTemplate::new(200).set_body_bytes(big))
-            .mount(&server)
-            .await;
-
-        let resp = reqwest::Client::new().get(server.uri()).send().await.unwrap();
-        // A 5000-byte body must be rejected under a 1000-byte cap rather than
-        // being read fully into memory.
-        assert!(
-            read_body_capped(resp, 1000).await.is_err(),
-            "an over-cap reference body must be rejected, not buffered"
-        );
-    }
-
-    #[tokio::test]
-    async fn accepts_body_within_cap() {
-        let server = MockServer::start().await;
-        Mock::given(method("GET"))
-            .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![b'y'; 500]))
-            .mount(&server)
-            .await;
-
-        let resp = reqwest::Client::new().get(server.uri()).send().await.unwrap();
-        let body = read_body_capped(resp, 1000).await.expect("within-cap body should read");
-        assert_eq!(body.len(), 500);
-    }
-}

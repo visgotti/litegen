@@ -22,9 +22,9 @@ users supply only credentials.
 | `AuthSpec` | On the wire | `required_fields` | Dashboard `pool_field` | Used today by |
 |---|---|---|---|---|
 | `AuthSpec::bearer()` | `Authorization: Bearer <key>` | `api_key` | `api_keys` | luma image, runway image, recraft, minimax, bytedance, leonardo, kling (image and video, since 2026-11-03: "API Key authentication must be used to call Kling AI API"), tokenhub (image and video, since 2026-11-04: "鉴权方式为请求头 Authorization: Bearer YOUR_API_KEY"), alibaba (image and video; its `region` and a `workspace_id` in `extra` pick the host) |
-| `AuthSpec::raw_header("<name>")` | `<name>: <key>` | `api_key` | `api_keys` | bfl `x-key`, ideogram `Api-Key`, pixverse `API-KEY`, google video `x-goog-api-key` |
-| `AuthSpec::Header { name, value_prefix }` | `<name>: <prefix><key>` | `api_key` | `api_keys` | vidu `Authorization: Token <key>`. fal needs `Authorization: Key <key>`, which its adapters hand-write today |
-| `AuthSpec::QueryParam { name }` | `?<name>=<key>` | `api_key` | `api_keys` | google image `?key=` (hand-written today) |
+| `AuthSpec::raw_header("<name>")` | `<name>: <key>` | `api_key` | `api_keys` | bfl `x-key`, ideogram `Api-Key`, pixverse `API-KEY`, google (image and video) `x-goog-api-key` |
+| `AuthSpec::Header { name, value_prefix }` | `<name>: <prefix><key>` | `api_key` | `api_keys` | vidu `Authorization: Token <key>`, fal `Authorization: Key <key>` |
+| `AuthSpec::QueryParam { name }` | `?<name>=<key>` | `api_key` | `api_keys` | none, and avoid it: a key in the URL ends up in error text and logs |
 | `AuthSpec::AwsSigV4 { service, default_region }` | SigV4 over the body bytes | `key_id`, `key_secret`, `region` | `credential_sets` | bedrock |
 | `AuthSpec::TencentTc3 { service, default_region }` | TC3-HMAC-SHA256 over the body | `key_id`, `key_secret`, `region` | `credential_sets` | hunyuan |
 
@@ -38,101 +38,64 @@ injected host is a security bug. Alibaba's workspace host has two such parts:
 its region comes from a list, and its workspace must be one DNS label
 (`is_host_label` in `image/alibaba.rs`).
 
-**Legacy adapters hand-write their auth:** openai (image and video),
-replicate (image and video), fal (image, video and 3D), luma video,
-runway video and google image. Don't copy them. If you change one, migrating
-it to `AuthSpec` is welcome, behind a test that asserts the header. A vendor's
-image and video adapters can disagree today: Luma image uses `AuthSpec` while
-Luma video hand-writes the same header. When you add a family, match the
-spec, not the legacy sibling's code.
-
 ## The adapter pattern
 
-This is the shape every post-audit adapter uses (for example
-`image/bfl.rs` and `video/vidu.rs`):
+Every adapter that calls with a key holds one `VendorApi`
+(`providers/vendor_api.rs`): where the vendor's API is, with which key,
+through which client. It builds every request from that, and
+`vendor_call::send` sends it. `video/vidu.rs` and `model3d/runway.rs` are
+short examples.
 
 ```rust
 pub struct AcmeProvider {
-    config: Option<ProviderInstanceConfig>,
-    key_pool: Option<ApiKeyPool>,          // signing vendors: Option<CredentialPool>
-    auth: AuthSpec,
-    client: Client,
+    api: VendorApi,
 }
 
 impl AcmeProvider {
-    /// The client for the vendor's API, with the operator's `extra_headers`:
-    /// the shared client for this timeout and header set.
-    fn api_client(extra_headers: &std::collections::HashMap<String, String>) -> Client {
-        crate::providers::api_client(std::time::Duration::from_secs(60), extra_headers)
-    }
-
     pub fn new() -> Self {
-        Self {
-            config: None,
-            key_pool: None,
-            auth: AuthSpec::bearer(),     // the vendor's documented scheme
-            client: Self::api_client(&Default::default()),
-        }
-    }
-
-    /// The one place a base URL comes from.
-    fn api_base(&self) -> &str {
-        self.config
-            .as_ref()
-            .and_then(|c| c.api_base.as_deref())
-            .unwrap_or("https://api.acme.example")   // documented production base
-    }
-
-    /// The credential for THIS request: the next pooled key when a pool
-    /// exists, else the single configured credential.
-    fn creds(&self) -> Result<ProviderCredentials, ProviderError> {
-        let base = self
-            .config
-            .as_ref()
-            .map(|c| c.credentials.clone())
-            .ok_or_else(|| ProviderError::NotConfigured("acme".into()))?;
-        if let Some(pool) = &self.key_pool {
-            return Ok(base.with_api_key(pool.next().to_string()));
-            // signing: Ok(base.with_signing(pool.next()))
-        }
-        Ok(base)
+        // The provider's name, the documented production base, the documented
+        // scheme, and how long one call may take.
+        Self { api: VendorApi::new("acme", "https://api.acme.example", AuthSpec::bearer(), Duration::from_secs(60)) }
     }
 }
 
 // in `impl ImageProvider / VideoProvider / Model3dProvider for AcmeProvider`:
 fn configure(&mut self, config: ProviderInstanceConfig) {
-    // Guarded: `ApiKeyPool::shared` panics on an empty list, and configs with
-    // no pool are normal (a single key, a default config in tests).
-    if !config.api_keys.is_empty() {
-        self.key_pool = Some(ApiKeyPool::shared(config.api_keys.clone()));
-    }
-    // signing: if !config.credentials.credential_sets.is_empty() {
-    //     self.key_pool = Some(CredentialPool::shared(config.credentials.credential_sets.clone()));
-    // }
-    self.client = Self::api_client(&config.extra_headers);
-    self.config = Some(config);
+    self.api.configure(config);
 }
 
 fn is_configured(&self) -> bool {
-    self.config
-        .as_ref()
-        .is_some_and(|c| self.auth.is_satisfied_by(&c.credentials) || self.key_pool.is_some())
+    self.api.is_configured()
 }
 
 /// Whether the vendor takes the key (see "The key check").
 async fn check_key(&self) -> KeyCheck {
-    KEY_QUESTION.ask(&self.client, self.api_base(), &self.auth, self.creds()).await
+    self.api.check_key(&KEY_QUESTION).await
 }
 
-// each request:
-let creds = self.creds()?;
-let builder = crate::providers::auth::apply(
-    &self.auth,
-    &creds,
-    self.client.post(&url).json(&body),
-)?;
-let resp = crate::providers::inject_trace_headers(builder).send().await /* map_err… */;
+// each request, with `use crate::providers::vendor_call::{job_id, send, Call};`:
+let answer = send(self.api.post("v1/jobs")?.json(&body), "Acme", Call::Billed).await?.json()?;   // Call::Free for a poll
+let id = job_id(&answer, "/id", "Acme")?;
 ```
+
+`VendorApi` also has:
+
+- `get(path)` and `request(method, path)`. A vendor whose every call carries a
+  header of its own (Runway's API version) wraps `request` once;
+- `request_to(method, url)`, for a URL the vendor named for a job. The key
+  goes along, so check first that the URL is the vendor's own
+  (`same_origin_url`);
+- `wire_model(id, native)`, the operator's `model_mapping`;
+- `check_key_at(base, &KEY_QUESTION)`, for a vendor that answers the key
+  question at another address than its calls go to (MiniMax's v2 API, fal's
+  Platform API);
+- `base()`, `creds()` and `config()`, for what the others don't cover.
+
+A vendor whose requests are signed over their body (Bedrock, Tencent Cloud:
+see `video/hunyuan.rs`) has its adapter hold the parts itself: `config`,
+`auth`, `client` and an `Option<CredentialPool>`, whose key it takes with
+`base.with_signing(pool.next())`. There, `configure` builds the pool only from
+a list that isn't empty.
 
 Notes:
 
@@ -141,10 +104,24 @@ Notes:
   keyed by a credential fingerprint, so rotation survives the per-request
   rebuilds that BYO causes. With `::new` a weighted pool would always return
   its first key.
+- `next()` turns once per job, not per call. The core runs every call for one
+  job (its uploads, its submit, its polls, its cancel) in one
+  `JobKey::scope`, and `next()` answers the job's own key inside it
+  (`providers/key_pool.rs`). The row keeps a salted fingerprint of that key
+  (`metadata.vendor_key`), so a poll in another process finds it. So take the
+  key from the pool for each call and never store it on the adapter:
+  `whatever_an_adapter_sends_for_one_job_goes_out_on_one_key` checks it.
 - Vendor-specific auxiliary values, such as Bedrock video's `s3_output_uri`,
-  arrive in `ProviderCredentials.extra` (any other string key in the stored
-  JSON) or in `ProviderInstanceConfig.options`. Read both if you need one,
-  the way `video/bedrock.rs` does.
+  stand beside the key: `ProviderCredentials.extra` (any other string key in
+  the stored JSON), or among the operator's `options` where
+  `SETTINGS_AMONG_OPTIONS` (`providers/mod.rs`) says so. Read one with
+  `config.setting("…")`: an org's own credential never gets the operator's.
+  List it under `settings` in `provider_catalog()`, and say `needs_setting: …`
+  on each row that can't run without it. The listing, MCP, the quote and the
+  generation then refuse a key that lacks it. The adapter's own refusal stays
+  behind them, a `ProviderError::NotConfigured` that names the setting;
+  `a_row_says_which_setting_its_adapter_asks_for` (`proxy/config_conformance.rs`)
+  holds the two together.
 - Read keys through `config.credentials` (via `creds()` and the pool), never
   through `config.api_key`. The three config sources fill different fields:
   YAML and env fill both; BYO fills `credentials` and `api_keys`; the live-test
@@ -153,28 +130,30 @@ Notes:
   ignores a pool-only BYO key.
 - **The operator's provider config reaches every adapter** (checked for all
   of them by `proxy/config_conformance.rs`):
-  - `extra_headers`: build `client` with `Self::api_client(&config.extra_headers)`
-    in `configure` (each adapter has the helper; it wraps
-    `providers::api_client(timeout, extra_headers)`). Every request to the
-    vendor's API carries them; a header the request sets itself wins.
+  - `extra_headers`: `VendorApi::configure` puts them on its client (a signing
+    adapter builds its own with `providers::api_client(timeout,
+    &config.extra_headers)`). Every request to the vendor's API carries them;
+    a header the request sets itself wins.
     `providers::api_client` returns a shared, memoized client, one per
     timeout and header set (`util/http_clients.rs`), so the instance the
     registry builds for one BYO call, or the poller for one row, reuses the
     vendor connections. Never download a result, or upload
     to a vendor's presigned storage URL, with that client: use an asset
-    client (`image::fetch_result`, `model3d::download::fetch_asset`).
+    client (`image::fetch_result`, `model3d::download::ResultFiles`).
   - `model_mapping`: send the vendor's model id through
-    `providers::wire_model(self.config.as_ref(), &model.id, native)`. Only the
+    `self.api.wire_model(&model.id, native)`
+    (`providers::wire_model(self.config.as_ref(), …)` without a `VendorApi`),
+    for an operation on a mesh or a clip too. Only the
     string on the wire changes; params, price and endpoint choice stay the
     row's. A vendor with no model id on the wire goes in
     `providers::NO_MODEL_ID`, and startup warns about mappings it can't use.
-  - Submit errors: call `providers::rate_limited(...)` first in every non-2xx
-    branch (or read the answer with `read_vendor_json`), so a 429's
-    `Retry-After` reaches the retry policy.
+  - Redirects: that client follows one only within the vendor's own origin,
+    since the key and `extra_headers` would go along.
+  - A 429's `Retry-After` reaches the retry policy when the answer is read
+    through `vendor_call` (`Answer::json`).
 - Never attach credentials to a vendor's signed download URL. Those URLs
   often point at a CDN or object store that isn't the vendor's API host.
-  Send auth there only when the vendor documents that it's required, as
-  Veo's `video.uri` does.
+  Send auth there only when the vendor documents that it's required.
 
 ## The key check
 
@@ -242,6 +221,32 @@ the `@see` line, with the date.
 Then add the vendor's row to the table in `docs/provider-config.md`,
 "Checking a key": what the check asks for, and what it can't tell.
 
+## A call that fails for its key
+
+A provider may have several keys, and a request doesn't fail for one that can't
+be used: the router sends the same call out on the next one, and leaves the
+first alone for a while (`proxy/router/keys.rs`). `KeyTrouble::of`
+(`litegen-core/src/providers/key_trouble.rs`) tells it whether the key is the
+trouble. It goes by the vendor's own codes, and after them by the status: 401 is
+`Refused`, 402 `NoCredit`, 429 `Busy`. A 403 alone says nothing.
+
+So look up in the vendor's list of errors which status and code each of these has:
+
+| What the vendor says | `KeyTrouble` |
+|---|---|
+| the key is wrong, revoked, expired or blocked | `Refused` |
+| the account can't pay: no credit, an overdue bill, a spending limit | `NoCredit` |
+| the account may not use this model, or the key may not do this | `NotAllowed` |
+| the account was sent all it takes for now | `Busy` |
+
+Where the status alone tells it wrong (a 429 for an account without credit, a
+400 for a wrong key, HTTP 200 with a code of the vendor's), add an arm to
+`by_its_code` with the quotes, and a line for each code to
+`each_vendor_says_in_its_own_way_that_the_key_is_the_trouble`, with one of the
+vendor's refusals of a *request* beside them, which says `None`. When in doubt say
+nothing: a request that is refused for what it asks would go out, and may be
+billed, once a key.
+
 ## How a dashboard key reaches your adapter
 
 1. The Providers page renders one form per entry of `GET /v1/providers`
@@ -266,7 +271,7 @@ Then add the vendor's row to the table in `docs/provider-config.md`,
    reuse the instance that submitted the job (`VideoJob.provider`,
    `Model3dJob.provider`), so they carry the BYO key.
 5. Platform keys come from `litegen.yaml` (`providers.<p>`) or env vars mapped
-   in `load_provider_env_overrides`. A vendor's own variable beats the file,
+   in `VENDOR_VARIABLES`. A vendor's own variable beats the file,
    and a blank one counts as unset; a `LITEGEN__PROVIDERS__<P>__…` variable
    beats both (`docs/configuration.md`, "Which source wins").
    `init_from_config` skips a provider

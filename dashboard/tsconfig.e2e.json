@@ -1,0 +1,9 @@
+{
+  // The browser tests and their configs, which no build reads: `npm run lint` checks them.
+  "extends": "./tsconfig.node.json",
+  "compilerOptions": {
+    "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.e2e.tsbuildinfo",
+    "lib": ["ES2023", "DOM", "DOM.Iterable"]
+  },
+  "include": ["e2e*/**/*.ts", "playwright*.ts"]
+}

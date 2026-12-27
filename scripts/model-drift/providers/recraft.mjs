@@ -173,6 +173,7 @@ export default {
     },
     {
       key: 'models',
+      prices: true,
       url: `${DOCS}/agents.md`,
       expect: 'text',
       extract: (_md, body) => modelTableIds(body),

@@ -1,6 +1,5 @@
 //! Unit tests for the OAuth authorization server's rules.
 
-use std::net::IpAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -13,11 +12,10 @@ use serde_json::{json, Value};
 
 use super::assertion::{verify, AssertionError, KeyCache};
 use super::clients::{redirect_allowed, resolve_client, uses_refresh_tokens, ClientError, MetadataFetcher, PublicFetcher};
-use super::limit::{client_address, AddressLimiter};
 use super::store::{McpOAuthStore, OAuthClient, Registration};
-use crate::api::middleware::rate_limit::LimitRefusal;
+use crate::api::middleware::address_limit::AddressLimiter;
 use crate::db::DatabaseStore;
-use crate::shared::testing::{dead_redis, two_shared};
+use crate::shared::testing::dead_redis;
 
 // ─── Redirect URIs ────────────────────────────────────────────────────────────
 
@@ -126,6 +124,14 @@ async fn cimd_document_rules() {
         .unwrap();
     assert_eq!(keyed.client_name, "other.example.org");
 
+    // It is kept with each grant, and listed: as long as a URL may be anywhere, and no longer.
+    let of_length = |len: usize| format!("https://app.example.org/{}", "a".repeat(len - "https://app.example.org/".len()));
+    for (len, taken) in [(2048, true), (2049, false)] {
+        let doc = Stub::new(json!({ "client_id": of_length(len), "redirect_uris": cb }));
+        let client = resolve_client(store, &doc, &of_length(len), now).await;
+        assert_eq!((client.is_ok(), doc.calls()), (taken, usize::from(taken)), "{len} characters: {:?}", client.err());
+    }
+
     // Ids that are not documents are dynamic registrations, never fetched.
     let never = Stub::new(json!({}));
     for not_a_document in ["lgc_unknown", "http://insecure.example/client.json", "https://no-path.example", "https://no-path.example/"] {
@@ -145,85 +151,6 @@ async fn production_fetcher_refuses_private_addresses() {
 
 // ─── The per-address limit ────────────────────────────────────────────────────
 
-#[test]
-fn the_address_a_request_counts_against() {
-    use std::net::{IpAddr, SocketAddr};
-    let peer = |ip: &str| Some(SocketAddr::new(ip.parse().unwrap(), 4000));
-    let ip = |s: &str| s.parse::<IpAddr>().ok();
-    // A visitor counts as itself, whatever its X-Forwarded-For says.
-    assert_eq!(client_address(peer("203.0.113.5"), Some("198.51.100.7")), ip("203.0.113.5"));
-    // Behind a proxy on this machine or a private network: the address the
-    // proxy saw, which it put last.
-    for proxy in ["127.0.0.1", "10.1.2.3", "172.18.0.4", "192.168.1.10", "::1", "fd00::5", "::ffff:172.18.0.4"] {
-        assert_eq!(client_address(peer(proxy), Some("198.51.100.1, 203.0.113.5")), ip("203.0.113.5"), "{proxy}");
-        assert_eq!(client_address(peer(proxy), Some("203.0.113.5:4711")), ip("203.0.113.5"), "{proxy}: with a port");
-        assert!(client_address(peer(proxy), None).is_some(), "{proxy}: no header, the proxy itself");
-        assert_eq!(client_address(peer(proxy), Some("unknown")), client_address(peer(proxy), None), "{proxy}: nothing usable");
-    }
-    // IPv6 counts by /64, which one subscriber holds whole; IPv4-mapped as IPv4.
-    assert_eq!(client_address(peer("2001:db8:1:2:aaaa::1"), None), ip("2001:db8:1:2::"));
-    assert_eq!(client_address(peer("2001:db8:1:2:bbbb::9"), None), ip("2001:db8:1:2::"));
-    assert_eq!(client_address(peer("::ffff:203.0.113.5"), None), ip("203.0.113.5"));
-    assert_eq!(client_address(None, Some("203.0.113.5")), None, "no connection, nothing to count");
-}
-
-#[tokio::test]
-async fn an_address_gets_its_allowance_back_over_a_minute() {
-    let limiter = AddressLimiter::default();
-    let (a, b) = ("203.0.113.5".parse().unwrap(), "203.0.113.6".parse().unwrap());
-    let start = Instant::now();
-    assert!(limiter.try_take(a, 2, start).await.is_ok());
-    assert!(limiter.try_take(a, 2, start).await.is_ok());
-    let Err(LimitRefusal::Exceeded { retry_after_secs: wait }) = limiter.try_take(a, 2, start).await else {
-        panic!("a third request in the same instant is refused");
-    };
-    assert!((1..=30).contains(&wait), "two a minute: one back within 30 s, said {wait}");
-    assert!(limiter.try_take(b, 2, start).await.is_ok(), "each address has its own");
-    assert!(limiter.try_take(a, 2, start + Duration::from_secs(30)).await.is_ok(), "one back after half a minute");
-    assert!(limiter.try_take(a, 2, start + Duration::from_secs(30)).await.is_err());
-}
-
-// ─── The allowance shared across replicas ─────────────────────────────────────
-//
-// The ones on `two_shared` need `LITEGEN_REDIS_TEST_URL` and skip themselves
-// without it; the ones on `dead_redis` need no container.
-
-#[tokio::test]
-async fn two_limiters_share_an_address() {
-    let Some((sa, sb)) = two_shared().await else { return };
-    let (a, b) = (AddressLimiter::with_shared(sa), AddressLimiter::with_shared(sb));
-    let ip: IpAddr = "203.0.113.9".parse().unwrap();
-    assert!(a.try_take(ip, 2, Instant::now()).await.is_ok());
-    assert!(b.try_take(ip, 2, Instant::now()).await.is_ok());
-    let Err(LimitRefusal::Exceeded { retry_after_secs: wait }) = a.try_take(ip, 2, Instant::now()).await else {
-        panic!("the two replicas spent the address's two requests between them");
-    };
-    assert!((1..=30).contains(&wait), "two a minute: one back within 30 s, said {wait}");
-    assert!(matches!(b.try_take(ip, 2, Instant::now()).await, Err(LimitRefusal::Exceeded { .. })), "from either replica");
-    assert_eq!(a.tracked_addresses() + b.tracked_addresses(), 0, "Redis counted them, not the local maps");
-    let other: IpAddr = "203.0.113.10".parse().unwrap();
-    assert!(a.try_take(other, 2, Instant::now()).await.is_ok(), "each address has its own bucket");
-}
-
-#[tokio::test]
-async fn a_dead_redis_falls_back_to_this_replicas_count() {
-    let l = AddressLimiter::with_shared(dead_redis(false).await);
-    let ip: IpAddr = "203.0.113.10".parse().unwrap();
-    assert!(l.try_take(ip, 1, Instant::now()).await.is_ok());
-    assert!(matches!(l.try_take(ip, 1, Instant::now()).await, Err(LimitRefusal::Exceeded { .. })));
-    assert_eq!(l.tracked_addresses(), 1, "this replica's own map counted it");
-}
-
-#[tokio::test]
-async fn a_dead_redis_under_fail_closed_refuses_and_counts_nothing_here() {
-    let l = AddressLimiter::with_shared(dead_redis(true).await);
-    let ip: IpAddr = "203.0.113.11".parse().unwrap();
-    for _ in 0..3 {
-        assert_eq!(l.try_take(ip, 1, Instant::now()).await, Err(LimitRefusal::Unverifiable));
-    }
-    assert_eq!(l.tracked_addresses(), 0, "nothing was spent from this replica's own map");
-}
-
 /// Sign-in endpoints (`POST /oauth/register`, `GET /oauth/authorize`) behind
 /// `by_address`, which allows `per_minute` requests, drawing on `limiter`.
 async fn limited_endpoint(limiter: AddressLimiter, per_minute: u32) -> axum::Router {
@@ -233,21 +160,9 @@ async fn limited_endpoint(limiter: AddressLimiter, per_minute: u32) -> axum::Rou
     use crate::capabilities::CapabilityRegistry;
     use crate::config::{AppConfig, CacheGlobalConfig, DevFlags, Mode};
     use crate::proxy::cache::GenerationCache;
-    use crate::proxy::materializer::{MaterializeError, Materializer, TempStorage};
+    use crate::proxy::materializer::Materializer;
     use crate::proxy::registry::ProviderRegistry;
     use crate::proxy::router::ProxyRouter;
-    use crate::proxy::storage::LocalStore;
-
-    struct NoStorage;
-    #[async_trait]
-    impl TempStorage for NoStorage {
-        async fn put(&self, key: &str, _bytes: bytes::Bytes, _content_type: &str) -> Result<String, MaterializeError> {
-            Ok(format!("local://{key}"))
-        }
-        async fn delete(&self, _key: &str) -> Result<(), MaterializeError> {
-            Ok(())
-        }
-    }
 
     let mut config = AppConfig::default();
     config.mcp.oauth.rate_limit_per_minute = per_minute;
@@ -255,14 +170,13 @@ async fn limited_endpoint(limiter: AddressLimiter, per_minute: u32) -> axum::Rou
         Arc::new(ProviderRegistry::new()),
         Arc::new(GenerationCache::new(&CacheGlobalConfig::default())),
         Arc::new(config),
-        Arc::new(LocalStore),
     ));
     let state = Arc::new(AppState {
         router,
         db: Arc::new(crate::db::sqlite::SqliteDatabase::connect("sqlite::memory:").await.expect("in-memory sqlite")),
         master_key: None,
         registry: Arc::new(CapabilityRegistry::from_yaml_strs(&[]).expect("an empty catalog")),
-        materializer: Arc::new(Materializer::new(Arc::new(NoStorage), reqwest::Client::new())),
+        materializer: Arc::new(Materializer::new()),
         rate_limiter: Arc::new(RateLimiter::new()),
         in_flight: Arc::new(InFlightLimit::new(64)),
         oauth: crate::auth::oauth::OAuthConfig::default(),
@@ -296,7 +210,7 @@ async fn authorize_from_visitor(app: &axum::Router) -> axum::response::Response 
 
 #[tokio::test]
 async fn fail_closed_answers_a_sign_in_request_with_the_503() {
-    let app = limited_endpoint(AddressLimiter::with_shared(dead_redis(true).await), 30).await;
+    let app = limited_endpoint(AddressLimiter::new("signin", Some(dead_redis(true).await)), 30).await;
     let refused = register_from_visitor(&app).await;
     assert_eq!(refused.status(), axum::http::StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(refused.headers().get("retry-after").unwrap(), "1");
@@ -307,7 +221,7 @@ async fn fail_closed_answers_a_sign_in_request_with_the_503() {
 
 #[tokio::test]
 async fn fail_closed_shows_a_browser_a_page_with_the_503() {
-    let app = limited_endpoint(AddressLimiter::with_shared(dead_redis(true).await), 30).await;
+    let app = limited_endpoint(AddressLimiter::new("signin", Some(dead_redis(true).await)), 30).await;
     let refused = authorize_from_visitor(&app).await;
     assert_eq!(refused.status(), axum::http::StatusCode::SERVICE_UNAVAILABLE);
     let headers = refused.headers();
@@ -321,7 +235,7 @@ async fn fail_closed_shows_a_browser_a_page_with_the_503() {
 
 #[tokio::test]
 async fn a_dead_redis_keeps_the_429_answer_when_fail_closed_is_off() {
-    let app = limited_endpoint(AddressLimiter::with_shared(dead_redis(false).await), 1).await;
+    let app = limited_endpoint(AddressLimiter::new("signin", Some(dead_redis(false).await)), 1).await;
     assert_eq!(register_from_visitor(&app).await.status(), axum::http::StatusCode::CREATED);
     let refused = register_from_visitor(&app).await;
     assert_eq!(refused.status(), axum::http::StatusCode::TOO_MANY_REQUESTS);

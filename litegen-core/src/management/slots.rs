@@ -9,7 +9,7 @@
 //! - **Local** ([`ParallelSlot`], in `enforce`) without Redis, or while Redis
 //!   cannot be reached and fail-closed is off. The cap is then per replica.
 //!
-//! `enforce::begin` takes one per principal with a cap. `enforce` re-exports
+//! `enforce::admit` takes one per principal with a cap. `enforce` re-exports
 //! this module's public items, so the paths `enforce::SlotGuard` and
 //! `enforce::acquire_slot` work.
 

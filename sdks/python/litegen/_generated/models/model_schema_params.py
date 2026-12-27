@@ -8,7 +8,10 @@ T = TypeVar("T", bound="ModelSchemaParams")
 
 @_attrs_define
 class ModelSchemaParams:
-    """ """
+    """The parameters it takes, by name: the kind of each, its bounds or its
+    values, and its default.
+
+    """
 
     additional_properties: Dict[str, Any] = _attrs_field(init=False, factory=dict)
 

@@ -19,13 +19,16 @@ T = TypeVar("T", bound="ParamSpecSourceVideo")
 
 @_attrs_define
 class ParamSpecSourceVideo:
-    """`source_video` on a video operation (3D doc §5): the clips it works on.
+    """`source_video` on a video operation: the clips it works on.
 
     Attributes:
         description (Union[None, Unset, str]):
-        extend_output (Union[ExtendOutput, None, Unset]):
+        extend_output (Union[ExtendOutput, None, Unset]): An `extend` model's answer: the whole clip, or only the added
+            part.
         formats (Union[Unset, List[str]]): Containers the vendor accepts: `mp4`, `mov`, `webm`, `gif`.
         label (Union[None, Unset, str]):
+        max_bytes (Union[None, Unset, int]): The largest source it takes, in bytes: a larger one is refused before
+            it is read.
         max_duration_s (Union[None, Unset, float]): The longest source it takes, in seconds. One that runs a frame over
             (0.05 s) passes.
         min_duration_s (Union[None, Unset, float]): The shortest source it takes, in seconds.
@@ -37,6 +40,7 @@ class ParamSpecSourceVideo:
     extend_output: Union[ExtendOutput, None, Unset] = UNSET
     formats: Union[Unset, List[str]] = UNSET
     label: Union[None, Unset, str] = UNSET
+    max_bytes: Union[None, Unset, int] = UNSET
     max_duration_s: Union[None, Unset, float] = UNSET
     min_duration_s: Union[None, Unset, float] = UNSET
     own_generations_only: Union[Unset, bool] = UNSET
@@ -67,6 +71,12 @@ class ParamSpecSourceVideo:
         else:
             label = self.label
 
+        max_bytes: Union[None, Unset, int]
+        if isinstance(self.max_bytes, Unset):
+            max_bytes = UNSET
+        else:
+            max_bytes = self.max_bytes
+
         max_duration_s: Union[None, Unset, float]
         if isinstance(self.max_duration_s, Unset):
             max_duration_s = UNSET
@@ -92,6 +102,8 @@ class ParamSpecSourceVideo:
             field_dict["formats"] = formats
         if label is not UNSET:
             field_dict["label"] = label
+        if max_bytes is not UNSET:
+            field_dict["max_bytes"] = max_bytes
         if max_duration_s is not UNSET:
             field_dict["max_duration_s"] = max_duration_s
         if min_duration_s is not UNSET:
@@ -142,6 +154,15 @@ class ParamSpecSourceVideo:
 
         label = _parse_label(d.pop("label", UNSET))
 
+        def _parse_max_bytes(data: object) -> Union[None, Unset, int]:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            return cast(Union[None, Unset, int], data)
+
+        max_bytes = _parse_max_bytes(d.pop("max_bytes", UNSET))
+
         def _parse_max_duration_s(data: object) -> Union[None, Unset, float]:
             if data is None:
                 return data
@@ -167,6 +188,7 @@ class ParamSpecSourceVideo:
             extend_output=extend_output,
             formats=formats,
             label=label,
+            max_bytes=max_bytes,
             max_duration_s=max_duration_s,
             min_duration_s=min_duration_s,
             own_generations_only=own_generations_only,

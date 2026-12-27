@@ -1,17 +1,18 @@
 use crate::providers::key_check::Question;
-use crate::providers::auth::Authorize;
+use crate::providers::vendor_api::VendorApi;
+use crate::providers::auth::AuthSpec;
+use crate::providers::vendor_call::{job_id, send, with_json, Call};
 use async_trait::async_trait;
 use reqwest::Client;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
 use crate::capabilities::ModelSchema;
-use crate::proxy::materializer::{MaterializedRequest, MaterializedRefForm};
+use crate::proxy::materializer::MaterializedRequest;
 use crate::providers::{
-    ApiKeyPool, BaseGenerationRequest, GenerationOutput, ImageExtras,
-    ImageProvider, KeyCheck, ProviderError, ProviderInstanceConfig, build_cost_estimate,
+    BaseGenerationRequest, Failure, GenerationOutput, ImageExtras,
+    ImageProvider, KeyCheck, Made, ProviderError, ProviderInstanceConfig,
 };
-use crate::types::*;
 
 /// Replicate's free question about a token: whose it is.
 /// @see <https://api.replicate.com/openapi.json> (2026-12-23) — `GET /account`: "Returns information about the user or
@@ -110,11 +111,7 @@ pub(crate) fn check_safety_with_an_image(model: &str, extra: Option<&Value>, rol
 }
 
 pub struct ReplicateProvider {
-    config: Option<ProviderInstanceConfig>,
-    key_pool: Option<ApiKeyPool>,
-    client: Client,
-    /// How every request to the vendor's API is authenticated.
-    auth: crate::providers::auth::AuthSpec,
+    api: VendorApi,
     /// Result downloads: no redirects, so a URL that passed the public-address
     /// check cannot bounce into a private one.
     asset_client: Client,
@@ -124,56 +121,24 @@ pub struct ReplicateProvider {
 }
 
 impl ReplicateProvider {
-    /// The client for the vendor's API, carrying the operator's `extra_headers`
-    /// (result downloads use their own client and never carry them).
-    fn api_client(extra_headers: &std::collections::HashMap<String, String>) -> Client {
-        crate::providers::api_client(std::time::Duration::from_secs(300), extra_headers)
-    }
-
     pub fn new() -> Self {
         Self {
-            config: None,
-            key_pool: None,
-            client: Self::api_client(&Default::default()),
-            auth: crate::providers::auth::AuthSpec::bearer(),
-            asset_client: crate::util::ssrf::public_only_download_client(
-                std::time::Duration::from_secs(120),
-                std::time::Duration::from_secs(30),
-            ),
+            api: VendorApi::new("replicate", "https://api.replicate.com/v1", AuthSpec::bearer(), super::LONGEST_CALL),
+            asset_client: super::download_client(),
             public_assets_only: true,
         }
-    }
-
-    fn api_base(&self) -> &str {
-        self.config
-            .as_ref()
-            .and_then(|c| c.api_base.as_deref())
-            .unwrap_or("https://api.replicate.com/v1")
-    }
-
-    fn api_key(&self) -> Result<String, ProviderError> {
-        if let Some(pool) = &self.key_pool {
-            return Ok(pool.next().to_string());
-        }
-        self.config
-            .as_ref()
-            .map(|c| c.api_key.clone())
-            .ok_or_else(|| ProviderError::NotConfigured("replicate".into()))
     }
 
     /// Strip provider prefix and resolve to the Replicate owner/name (and optional version).
     /// Returns (owner/name, optional_version_hash).
     fn resolve_model_version(&self, model_id: &str) -> (String, Option<String>) {
-        if let Some(cfg) = &self.config {
-            if let Some(mapped) = cfg.mapped_model(model_id) {
-                let parts: Vec<&str> = mapped.splitn(2, ':').collect();
-                if parts.len() == 2 {
-                    return (parts[0].to_string(), Some(parts[1].to_string()));
-                }
-                return (mapped.to_string(), None);
-            }
+        match self.api.config().and_then(|c| c.mapped_model(model_id)) {
+            Some(mapped) => match mapped.split_once(':') {
+                Some((name, version)) => (name.to_string(), Some(version.to_string())),
+                None => (mapped.to_string(), None),
+            },
+            None => Self::native_model(model_id),
         }
-        Self::native_model(model_id)
     }
 
     /// The row's own model at Replicate, whatever the operator maps it to: it
@@ -208,15 +173,10 @@ impl ReplicateProvider {
         }
     }
 
-    /// Build the POST URL for creating a prediction.
-    /// Official models: /v1/models/{owner}/{name}/predictions
-    /// Versioned models: /v1/predictions
-    fn prediction_url(&self, owner_name: &str, version: &Option<String>) -> String {
-        if version.is_some() {
-            format!("{}/predictions", self.api_base())
-        } else {
-            format!("{}/models/{}/predictions", self.api_base(), owner_name)
-        }
+    /// Where a prediction is created: an official model's at
+    /// `models/{owner}/{name}/predictions`, one of a version at `predictions`.
+    fn prediction_path(owner_name: &str, version: &Option<String>) -> String {
+        if version.is_some() { "predictions".into() } else { format!("models/{owner_name}/predictions") }
     }
 
     /// The `(guidance, steps)` input field names of a Replicate model. Models
@@ -241,70 +201,32 @@ impl ReplicateProvider {
         }
     }
 
-    /// Poll a prediction to completion via `GET {api_base}/predictions/{id}`,
-    /// reading the `status` field (`succeeded` / `failed` / `canceled`).
+    /// Ask about a prediction (`GET {api_base}/predictions/{id}`): its answer
+    /// once it has succeeded.
     ///
     /// @see <https://replicate.com/docs/reference/http#predictions.get> — Get a prediction
-    async fn poll_prediction(
-        &self,
-        prediction_id: &str,
-        api_key: &str,
-    ) -> Result<Value, ProviderError> {
-        let poll_url = format!("{}/predictions/{}", self.api_base(), prediction_id);
-        // As long as litegen waits for this call (the vendor timeout,
-        // docs/gateway-settings.md); 240 s when called directly.
-        let started = std::time::Instant::now();
-        let mut budget = crate::providers::PollBudget::new(std::time::Duration::from_secs(240), std::time::Duration::from_secs(2));
-        while budget.next().await {
-
-            let resp = match crate::providers::inject_trace_headers(
-                self.client
-                    .get(&poll_url)
-                    .authorized(&self.auth, api_key)?,
-            )
-            .send()
-            .await
-            {
-                Ok(resp) => resp,
-                // The prediction is Replicate's now; a dropped poll is asked again.
-                Err(_) => continue,
-            };
-            // A 5xx or 429 is asked again; any other error status is the answer.
-            let result = match crate::providers::video::read_poll_json(resp, "replicate").await {
-                Ok(result) => result,
-                Err(ProviderError::RequestFailed { retryable: true, .. }) => continue,
-                Err(e) => return Err(e),
-            };
-
-            match result["status"].as_str() {
-                Some("succeeded") => return Ok(result),
-                Some("starting") | Some("processing") => continue,
-                // failed, canceled, aborted ("terminated before it started running").
-                Some(status @ ("failed" | "canceled" | "aborted")) => {
-                    let message = match result["error"].as_str().filter(|e| !e.is_empty()) {
-                        Some(e) => format!("Replicate prediction {status}: {e}"),
-                        None => format!("Replicate prediction {status}"),
-                    };
-                    return Err(ProviderError::RequestFailed {
-                        message,
-                        status_code: None,
-                        provider_error: Some(result),
-                        retryable: false,
-                    });
-                }
-                other => return Err(super::unknown_state("replicate", other)),
-            }
-        }
-
-        Err(ProviderError::Timeout { timeout_ms: budget.total_ms(started) })
+    async fn look(&self, id: &str) -> Result<Option<Value>, ProviderError> {
+        Self::succeeded(super::ask(self.api.get(&format!("predictions/{id}"))?, "Replicate").await?.json()?)
     }
 
-    /// Download the rendered image from the prediction `output` URL (a plain
-    /// HTTPS GET of the Replicate-hosted asset, not a REST endpoint).
-    ///
-    /// @see <https://replicate.com/docs/reference/http#predictions.get> — `output` URL field
-    async fn fetch_image_bytes(&self, url: &str) -> Result<Vec<u8>, ProviderError> {
-        super::fetch_result(&self.asset_client, url, self.public_assets_only, "replicate image").await
+    /// `prediction` once it has succeeded; `None` while it runs. "`aborted`
+    /// means the prediction was terminated before it started running": an
+    /// ending, as "`failed`" and "`canceled`" are.
+    /// @see <https://api.replicate.com/openapi.json> (2026-10-30)
+    fn succeeded(prediction: Value) -> Result<Option<Value>, ProviderError> {
+        match prediction["status"].as_str() {
+            Some("succeeded") => Ok(Some(prediction)),
+            Some("starting" | "processing") => Ok(None),
+            Some(status @ ("failed" | "canceled" | "aborted")) => {
+                let why = prediction["error"].as_str().filter(|e| !e.is_empty()).map(|e| format!(": {e}")).unwrap_or_default();
+                // "Canceled (started running): You pay for the time the
+                // prediction ran before it was canceled."
+                // @see <https://replicate.com/docs/topics/predictions/lifecycle> (2026-12-26)
+                let made = if status == "canceled" { Made::Maybe } else { Made::Nothing };
+                Err(super::failed(Failure::new(format!("Replicate prediction {status}{why}"), made), &prediction))
+            }
+            other => Err(super::unknown_state("replicate", other)),
+        }
     }
 }
 
@@ -317,7 +239,7 @@ impl Default for ReplicateProvider {
 impl ReplicateProvider {
     /// A finished job's result, as `generate` returns it: its image
     /// downloaded, with the vendor's ids.
-    async fn finish(&self, prediction_id: &str, final_result: Value) -> Result<GenerationOutput, ProviderError> {
+    async fn finish(&self, prediction_id: &str, final_result: Value) -> Result<GenerationOutput, super::NoImage> {
         // Extract output URL — Replicate returns output as array of URLs or a single URL
         let image_url = match &final_result["output"] {
             Value::Array(arr) => arr
@@ -327,29 +249,14 @@ impl ReplicateProvider {
             Value::String(s) => Some(s.clone()),
             _ => None,
         }
-        .ok_or_else(|| ProviderError::RequestFailed {
-            message: "Replicate output missing image URL".to_string(),
-            status_code: None,
-            provider_error: Some(final_result.clone()),
-            retryable: false,
-        })?;
-
-        let image_bytes = self.fetch_image_bytes(&image_url).await?;
-        // Label the bytes as what they are: SDXL's schema has no
-        // `output_format` to ask with.
+        .ok_or_else(|| super::failed("Replicate output missing image URL", &final_result))?;
+        // A plain GET of a file Replicate hosts, without the key.
+        // @see <https://replicate.com/docs/reference/http#predictions.get> — `output` URL field
+        let bytes = super::fetch_result(&self.asset_client, &image_url, self.public_assets_only, "replicate image").await?;
+        // SDXL's schema has no `output_format` to ask with.
         // @see <https://replicate.com/stability-ai/sdxl/versions> (2026-11-09)
-        let content_type = crate::proxy::materializer::sniff_image_mime(&image_bytes).unwrap_or("image/png");
-
-        let mut metadata = HashMap::new();
-        metadata.insert("prediction_id".to_string(), Value::String(prediction_id.to_string()));
-        metadata.insert("url".to_string(), Value::String(image_url));
-
-        Ok(GenerationOutput {
-            data: image_bytes,
-            content_type: content_type.to_string(),
-            metadata,
-            more: Vec::new(),
-        })
+        let metadata = HashMap::from([("prediction_id".to_string(), json!(prediction_id)), ("url".to_string(), json!(image_url))]);
+        Ok(super::output(bytes, "image/png", metadata))
     }
 }
 
@@ -360,17 +267,11 @@ impl ImageProvider for ReplicateProvider {
     }
 
     fn configure(&mut self, config: ProviderInstanceConfig) {
-        if !config.api_keys.is_empty() {
-            self.key_pool = Some(ApiKeyPool::shared(config.api_keys.clone()));
-        }
-        self.client = Self::api_client(&config.extra_headers);
-        self.config = Some(config);
+        self.api.configure(config);
     }
 
     fn is_configured(&self) -> bool {
-        self.config
-            .as_ref()
-            .is_some_and(|c| !c.api_key.is_empty() || self.key_pool.is_some())
+        self.api.is_configured()
     }
 
     /// What Replicate can't take, refused before anything is quoted,
@@ -411,12 +312,11 @@ impl ImageProvider for ReplicateProvider {
         extras: &ImageExtras,
         materialized: &MaterializedRequest,
     ) -> Result<GenerationOutput, ProviderError> {
-        let api_key = self.api_key()?;
         // The quote asked the same before anything was reserved.
-        let roles: Vec<&str> = materialized.refs.iter().map(|r| r.role.as_str()).collect();
+        let roles = materialized.roles();
         self.preflight(model, base, extras, &roles)?;
         let (owner_name, version) = self.resolve_model_version(&model.id);
-        let post_url = self.prediction_url(&owner_name, &version);
+        let path = Self::prediction_path(&owner_name, &version);
         // What the input takes is the row's, whatever model it is mapped to.
         let (native, _) = Self::native_model(&model.id);
 
@@ -433,10 +333,9 @@ impl ImageProvider for ReplicateProvider {
         // An exact size, for the models that take one, or a ratio. A size wins
         // where a model takes both, as its price does: width and height
         // "overrides aspect_ratio and resolution" (FLUX 3.1 Image).
-        let size = extras.size.as_deref().and_then(|s| s.split_once('x'));
-        if let Some((Ok(w), Ok(h))) = size.map(|(w, h)| (w.parse::<u64>(), h.parse::<u64>())) {
-            input["width"] = Value::Number(w.into());
-            input["height"] = Value::Number(h.into());
+        if let Some((w, h)) = super::asked_size(extras) {
+            input["width"] = json!(w);
+            input["height"] = json!(h);
         } else if let Some(ar) = extras.aspect_ratio.as_deref() {
             input["aspect_ratio"] = Value::String(ar.to_string());
         }
@@ -467,7 +366,7 @@ impl ImageProvider for ReplicateProvider {
 
         // The tier asked for, or the row's own, which the request was priced
         // at; an exact size stands in for either.
-        let own = || model.string_default("resolution").filter(|_| size.is_none());
+        let own = || model.string_default("resolution").filter(|_| extras.size.is_none());
         if let Some((field, tier)) = extras.resolution.as_deref().or_else(own).and_then(|t| tier_input(&native, t)) {
             input[field] = Value::String(tier.into());
         }
@@ -478,11 +377,7 @@ impl ImageProvider for ReplicateProvider {
         let image_input = image_input(&native);
         let mut images = Vec::new();
         for r in &materialized.refs {
-            let image = match &r.form {
-                MaterializedRefForm::Url(url) => url.clone(),
-                MaterializedRefForm::Base64(b64) => crate::proxy::materializer::base64_data_uri(b64, Some("image/png")),
-                _ => continue,
-            };
+            let image = r.form.to_url();
             match image_input {
                 _ if r.role == "mask" => input["mask"] = Value::String(image),
                 ImageInput::One(field) => input[field] = Value::String(image),
@@ -528,116 +423,46 @@ impl ImageProvider for ReplicateProvider {
             })
         };
 
-        let resp = crate::providers::inject_trace_headers(
-            self.client
-                .post(&post_url)
-                .authorized(&self.auth, &api_key)?
-                .header("Content-Type", "application/json")
-                .json(&body),
-        )
-        .send()
-        .await
-        .map_err(|e| ProviderError::RequestFailed {
-            message: format!("Replicate request failed: {e}"),
-            status_code: e.status().map(|s| s.as_u16()),
-            provider_error: None,
-            // Only a connection that never opened is safe to retry: a request
-            // that timed out may have created, and billed, a prediction.
-            retryable: e.is_connect(),
-        })?;
-
-        let status = resp.status();
-        let retry_after = crate::providers::retry_after_ms(resp.headers());
-        let text = resp.text().await.unwrap_or_default();
-        if !status.is_success() {
-            let prediction: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-            let err = prediction["detail"].as_str().map(str::to_string).unwrap_or_else(|| text.chars().take(200).collect());
-            if let Some(e) = crate::providers::rate_limited("replicate", status, retry_after, &format!("Replicate API error: {err}"), Some(&prediction)) {
-                return Err(e);
-            }
-            return Err(ProviderError::RequestFailed {
-                message: format!("Replicate API error: {err}"),
-                status_code: Some(status.as_u16()),
-                provider_error: Some(prediction),
-                // Turned away, not run: "If you hit a limit, you will receive a
-                // response with status `429`".
-                // @see <https://replicate.com/docs/topics/predictions/rate-limits>
-                retryable: status.as_u16() == 429 || status.is_server_error(),
-            });
-        }
-        let prediction: Value = serde_json::from_str(&text).map_err(|e| ProviderError::RequestFailed {
-            message: format!("Failed to parse Replicate response: {e}"),
-            status_code: Some(status.as_u16()),
-            provider_error: None,
-            retryable: false,
-        })?;
-
-        // Get prediction ID and poll for result
-        let prediction_id = prediction["id"]
-            .as_str()
-            .ok_or_else(|| ProviderError::RequestFailed {
-                message: "Replicate prediction missing ID".to_string(),
-                status_code: None,
-                provider_error: Some(prediction.clone()),
-                retryable: false,
-            })?
-            .to_string();
+        // "If you hit a limit, you will receive a response with status `429`":
+        // turned away, not run.
+        // @see <https://replicate.com/docs/topics/predictions/rate-limits>
+        let prediction = send(with_json(self.api.post(&path)?, body), "Replicate", Call::Billed).await?.json()?;
+        let id = job_id(&prediction, "/id", "Replicate")?;
         // Accepted: from here on a failure must not re-send the job (L1).
-        extras.vendor_job.record(prediction_id.clone());
+        extras.vendor_job.record(&id);
 
-        // If already succeeded (webhooks / fast models), skip polling
-        let final_result = if prediction["status"].as_str() == Some("succeeded") {
-            prediction
-        } else {
-            self.poll_prediction(&prediction_id, &api_key).await?
-        };
-        self.finish(&prediction_id, final_result).await
+        // A fast model can be done in its first answer.
+        if prediction["status"] == "succeeded" {
+            return super::delivered(self.finish(&id, prediction).await);
+        }
+        super::wait_for(super::ASK_EVERY, || self.look(&id), |result| self.finish(&id, result)).await
     }
 
     fn resumable(&self, _model: &ModelSchema) -> bool {
         true
     }
 
-    /// One look at an accepted job, read as `generate`'s own poll loop reads it.
+    /// One look at an accepted job, read as `generate` reads it.
     async fn poll_job(&self, _model: &str, job: &str, _resume: Option<&Value>) -> Result<crate::providers::ImageJobPoll, ProviderError> {
-        let api_key = self.api_key()?;
-        match super::poll_once(self.poll_prediction(job, &api_key)).await {
-            Ok(Some(result)) => self.finish(job, result).await.map(crate::providers::ImageJobPoll::Done),
-            Ok(None) => Ok(crate::providers::ImageJobPoll::Running),
-            Err(e) => super::job_failed(e),
-        }
-    }
-
-    async fn estimate_cost(
-        &self,
-        model: &ModelSchema,
-        _request: &ImageGenerationRequest,
-    ) -> Result<CostEstimate, ProviderError> {
-        Ok(build_cost_estimate(
-            model.pricing.base_cost_usd,
-            0.0,
-            CostSource::Estimated,
-            Some(json!({ "model": model.id })),
-        ))
+        super::look_again(self.look(job), |result| self.finish(job, result)).await
     }
 
     async fn check_key(&self) -> KeyCheck {
-        KEY_QUESTION.ask(&self.client, self.api_base(), &self.auth, self.api_key()).await
+        self.api.check_key(&KEY_QUESTION).await
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::*;
+    use crate::proxy::materializer::MaterializedRefForm;
     use wiremock::{MockServer, Mock, ResponseTemplate};
     use wiremock::matchers::{method, path};
 
     #[cfg(test)]
     fn ref_schema(id: &str) -> crate::capabilities::ModelSchema {
-        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        p.pop();
-        p.push("models");
-        let r = crate::capabilities::CapabilityRegistry::from_dir(&p).expect("load");
+        let r = crate::capabilities::CapabilityRegistry::shipped();
         r.get(id).expect("model").clone()
     }
 
@@ -645,7 +470,6 @@ mod tests {
     fn empty_materialized() -> crate::proxy::materializer::MaterializedRequest {
         crate::proxy::materializer::MaterializedRequest {
             refs: vec![],
-            cleanup: crate::proxy::materializer::Cleanup::empty(),
         }
     }
 
@@ -944,7 +768,6 @@ mod tests {
                 form: MaterializedRefForm::Base64(base64::engine::general_purpose::STANDARD.encode([0xFF, 0xD8, 0xFF, 0xE0, 0, 16])),
                 time_s: None,
             }],
-            cleanup: crate::proxy::materializer::Cleanup::empty(),
         };
         let _ = make_provider(&server.uri())
             .generate(&ref_schema("replicate/flux-dev"), &make_base("a red kite", "replicate/flux-dev"), &extras, &refs)
@@ -969,11 +792,11 @@ mod tests {
             .mount(&slow)
             .await;
         let mut p = make_provider(&slow.uri());
-        p.client = reqwest::Client::builder().timeout(std::time::Duration::from_millis(100)).build().unwrap();
+        p.api.client = reqwest::Client::builder().timeout(std::time::Duration::from_millis(100)).build().unwrap();
         let schema = ref_schema("replicate/flux-dev");
         let base = make_base("x", "replicate/flux-dev");
         let err = p.generate(&schema, &base, &make_extras(), &empty_materialized()).await.unwrap_err();
-        assert!(matches!(err, ProviderError::RequestFailed { retryable: false, .. }), "{err:?}");
+        assert!(matches!(err, ProviderError::Lost { .. }), "{err:?}");
 
         let throttled = MockServer::start().await;
         Mock::given(method("POST"))
@@ -1004,7 +827,7 @@ mod tests {
             .generate(&ref_schema("replicate/flux-dev"), &make_base("x", "replicate/flux-dev"), &make_extras(), &empty_materialized())
             .await
             .unwrap_err();
-        assert!(matches!(&err, ProviderError::RequestFailed { retryable: false, message, .. } if message.contains("aborted")), "{err:?}");
+        assert!(matches!(&err, ProviderError::Verdict { message, .. } if message.contains("aborted")), "{err:?}");
         assert!(started.elapsed() < std::time::Duration::from_secs(10), "polled past an aborted prediction");
     }
 
@@ -1027,7 +850,7 @@ mod tests {
             .generate(&ref_schema("replicate/flux-dev"), &make_base("x", "replicate/flux-dev"), &make_extras(), &empty_materialized())
             .await
             .unwrap_err();
-        assert!(matches!(err, ProviderError::RequestFailed { retryable: false, .. }), "{err:?}");
+        assert!(matches!(err, ProviderError::Lost { unwell: false, .. }), "{err:?}");
         assert!(cdn.received_requests().await.unwrap().is_empty(), "a private address was fetched");
     }
 
@@ -1106,7 +929,6 @@ mod tests {
                 .iter()
                 .map(|u| crate::proxy::materializer::MaterializedRef { role: "init".into(), form: MaterializedRefForm::Url((*u).into()), time_s: None })
                 .collect(),
-            cleanup: crate::proxy::materializer::Cleanup::empty(),
         };
         let mut base = make_base("a red kite", "replicate/flux-3-image");
         base.seed = None;
@@ -1155,7 +977,6 @@ mod tests {
                     time_s: None,
                 })
                 .collect(),
-            cleanup: crate::proxy::materializer::Cleanup::empty(),
         }
     }
 
@@ -1350,7 +1171,7 @@ mod tests {
         for (id, field) in [("replicate/flux-3-image", None), ("replicate/flux-3.1-image", Some("mode"))] {
             let server = refusing_server().await;
             let mut provider = make_provider(&server.uri());
-            let mut cfg = provider.config.clone().unwrap();
+            let mut cfg = provider.api.config().cloned().unwrap();
             cfg.model_mapping = [(id.to_string(), "acme/tuned-flux".to_string())].into_iter().collect();
             provider.configure(cfg);
             let _ = provider.generate(&ref_schema(id), &make_base("x", id), &bare_extras(), &url_refs(&["init", "init"])).await;

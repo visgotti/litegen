@@ -1,7 +1,11 @@
-import type { ReactNode } from 'react';
+import { useId, type ReactNode } from 'react';
 import { X, Plus, RefreshCw } from 'lucide-react';
+import { extensionOf } from '../components/model3d-assets';
+import { sourceLimits } from '../components/model-detail';
+import { useAction } from '../hooks/useAction';
 import { boxOf, wireValue } from './params';
 import { useRecentGenerations } from './useRecentGenerations';
+import { useUploads } from './useUploads';
 
 type AnySpec = { kind: string; [k: string]: unknown };
 type Draft = Record<string, unknown>;
@@ -232,19 +236,50 @@ function AnimationsControl({ tid, spec, value, onChange }: Props) {
   );
 }
 
+/** The clip or mesh an operation works on: a generation of theirs, a URL, or a file of this computer. */
 function SourceControl({ tid, spec, value, onChange }: Props) {
   const isVideo = spec.kind === 'source_video';
+  const limits = sourceLimits(spec);
   const draft = asDraft(value);
-  const type = draft.type === 'url' ? 'url' : 'generation';
-  const formats = list(spec.formats);
+  const type = draft.type === 'url' || draft.type === 'upload' ? draft.type : 'generation';
   const recent = useRecentGenerations(isVideo ? 'video' : 'model3d', type === 'generation');
+  const uploads = useUploads();
+  const file = useId();
+  const send = useAction();
+
+  const pick = (picked: File | undefined) => picked && send.run(async () => {
+    const named: Draft = { type: 'upload', value: '', name: picked.name };
+    onChange(named);
+    try {
+      const upload = await uploads.send(file, picked);
+      // A mesh as text (obj, stl, …) can't be told apart by its bytes: then its name says what it is.
+      if (upload) onChange({ ...named, value: upload.id, format: upload.format || extensionOf(picked.name) });
+    } catch (e) {
+      onChange({ type: 'upload', value: '' });
+      throw e;
+    }
+  });
+  const choose = (kind: string) => {
+    uploads.stop(file);
+    send.setError('');
+    onChange({ type: kind, value: '' });
+  };
+  // What the vendor reads, and what the file is: litegen converts between them.
+  const formats = [...new Set([str(draft.format), ...list(spec.formats)])].filter(Boolean);
+  const format = (
+    <select className="input" data-testid={`${tid}-format`} aria-label="Source format" value={str(draft.format) || formats[0] || ''}
+      onChange={e => onChange({ ...draft, type, format: e.target.value })}>
+      {formats.map(f => <option key={f} value={f}>{f}</option>)}
+    </select>
+  );
+
   return (
     <div className="pg-structured">
       <div className="pg-structured-row">
-        <select className="input" data-testid={`${tid}-type`} aria-label="Source kind" value={type}
-          onChange={e => onChange({ type: e.target.value, value: '' })}>
+        <select className="input" data-testid={`${tid}-type`} aria-label="Source kind" value={type} onChange={e => choose(e.target.value)}>
           <option value="generation">a generation of mine</option>
           <option value="url">a URL</option>
+          <option value="upload">a file from this computer</option>
         </select>
         {type === 'generation' && (
           <button type="button" className="btn btn-secondary" data-testid={`${tid}-refresh`} title="Reload my recent generations"
@@ -253,28 +288,46 @@ function SourceControl({ tid, spec, value, onChange }: Props) {
           </button>
         )}
       </div>
-      {type === 'generation' ? (
+      {limits && <span className="pg-param-description" data-testid={`${tid}-limits`}>{limits}</span>}
+      {type === 'generation' && (
         <>
           <select className="input" data-testid={`${tid}-pick`} aria-label={`Pick a completed ${isVideo ? 'video' : '3D'} generation`}
             value={recent.items.some(g => g.id === draft.value) ? str(draft.value) : ''}
             onChange={e => onChange({ type: 'generation', value: e.target.value })}>
-            <option value="">{recent.loading ? 'loading…' : recent.items.length ? 'pick a completed generation' : 'no completed generations yet'}</option>
+            <option value="">{recent.loading ? 'loading…' : recent.error ? 'could not be read' : recent.items.length ? 'pick a completed generation' : 'no completed generations yet'}</option>
             {recent.items.map(g => (
               <option key={g.id} value={g.id}>{`${g.model} · ${new Date(g.created_at).toLocaleString()} · ${g.id.slice(0, 8)}`}</option>
             ))}
           </select>
+          {recent.error && <span className="pg-ref-error" role="alert" data-testid={`${tid}-error`}>{recent.error}</span>}
           <input className="input" data-testid={`${tid}-value`} aria-label="Generation id" placeholder="or paste a generation id"
             value={str(draft.value)} onChange={e => onChange({ type: 'generation', value: e.target.value })} />
         </>
-      ) : (
+      )}
+      {type === 'url' && (
         <div className="pg-structured-row">
           <input type="url" className="input" data-testid={`${tid}-value`} aria-label="Source URL" placeholder="https://…"
             value={str(draft.value)} onChange={e => onChange({ ...draft, type: 'url', value: e.target.value })} />
-          <select className="input" data-testid={`${tid}-format`} aria-label="Source format" value={str(draft.format) || formats[0] || ''}
-            onChange={e => onChange({ ...draft, type: 'url', format: e.target.value })}>
-            {formats.map(f => <option key={f} value={f}>{f}</option>)}
-          </select>
+          {format}
         </div>
+      )}
+      {type === 'upload' && (
+        <>
+          <div className="pg-structured-row">
+            <label className="btn btn-secondary pg-ref-upload" aria-disabled={send.busy}>
+              {draft.value ? 'Another file' : 'Choose a file'}
+              <input type="file" className="pg-ref-file" data-testid={`${tid}-file`} accept={isVideo ? 'video/*,image/gif' : undefined} disabled={send.busy}
+                aria-label="Source file" onChange={e => { void pick(e.target.files?.[0]); e.target.value = ''; }} />
+            </label>
+            {draft.value ? format : null}
+          </div>
+          {(draft.name || draft.value) && (
+            <span className="pg-param-description" data-testid={`${tid}-uploaded`} aria-live="polite">
+              {str(draft.name) || 'an uploaded file'}{draft.value ? '' : ' · sending…'}
+            </span>
+          )}
+          {send.error && <span className="pg-ref-error" role="alert" data-testid={`${tid}-error`}>{send.error}</span>}
+        </>
       )}
     </div>
   );

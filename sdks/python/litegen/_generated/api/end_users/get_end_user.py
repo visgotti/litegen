@@ -13,16 +13,11 @@ from ...types import UNSET, Response, Unset
 def _get_kwargs(
     end_user_id: str,
     *,
-    org_id: Union[None, Unset, str] = UNSET,
+    org_id: Union[Unset, str] = UNSET,
 ) -> Dict[str, Any]:
     params: Dict[str, Any] = {}
 
-    json_org_id: Union[None, Unset, str]
-    if isinstance(org_id, Unset):
-        json_org_id = UNSET
-    else:
-        json_org_id = org_id
-    params["org_id"] = json_org_id
+    params["org_id"] = org_id
 
     params = {k: v for k, v in params.items() if v is not UNSET and v is not None}
 
@@ -44,6 +39,10 @@ def _parse_response(
         response_200 = EndUserView.from_dict(response.json())
 
         return response_200
+    if response.status_code == 401:
+        response_401 = ErrorResponse.from_dict(response.json())
+
+        return response_401
     if response.status_code == 404:
         response_404 = ErrorResponse.from_dict(response.json())
 
@@ -69,13 +68,14 @@ def sync_detailed(
     end_user_id: str,
     *,
     client: Union[AuthenticatedClient, Client],
-    org_id: Union[None, Unset, str] = UNSET,
+    org_id: Union[Unset, str] = UNSET,
 ) -> Response[Union[EndUserView, ErrorResponse]]:
-    """GET /v1/end-users/{end_user_id}
+    """GET /v1/end-users/{end_user_id} — One end user: whether it is blocked, when
+    it was last seen, and its limits.
 
     Args:
         end_user_id (str):
-        org_id (Union[None, Unset, str]):
+        org_id (Union[Unset, str]):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -101,13 +101,14 @@ def sync(
     end_user_id: str,
     *,
     client: Union[AuthenticatedClient, Client],
-    org_id: Union[None, Unset, str] = UNSET,
+    org_id: Union[Unset, str] = UNSET,
 ) -> Optional[Union[EndUserView, ErrorResponse]]:
-    """GET /v1/end-users/{end_user_id}
+    """GET /v1/end-users/{end_user_id} — One end user: whether it is blocked, when
+    it was last seen, and its limits.
 
     Args:
         end_user_id (str):
-        org_id (Union[None, Unset, str]):
+        org_id (Union[Unset, str]):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -128,13 +129,14 @@ async def asyncio_detailed(
     end_user_id: str,
     *,
     client: Union[AuthenticatedClient, Client],
-    org_id: Union[None, Unset, str] = UNSET,
+    org_id: Union[Unset, str] = UNSET,
 ) -> Response[Union[EndUserView, ErrorResponse]]:
-    """GET /v1/end-users/{end_user_id}
+    """GET /v1/end-users/{end_user_id} — One end user: whether it is blocked, when
+    it was last seen, and its limits.
 
     Args:
         end_user_id (str):
-        org_id (Union[None, Unset, str]):
+        org_id (Union[Unset, str]):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -158,13 +160,14 @@ async def asyncio(
     end_user_id: str,
     *,
     client: Union[AuthenticatedClient, Client],
-    org_id: Union[None, Unset, str] = UNSET,
+    org_id: Union[Unset, str] = UNSET,
 ) -> Optional[Union[EndUserView, ErrorResponse]]:
-    """GET /v1/end-users/{end_user_id}
+    """GET /v1/end-users/{end_user_id} — One end user: whether it is blocked, when
+    it was last seen, and its limits.
 
     Args:
         end_user_id (str):
-        org_id (Union[None, Unset, str]):
+        org_id (Union[Unset, str]):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

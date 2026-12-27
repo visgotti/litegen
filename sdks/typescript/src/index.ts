@@ -10,12 +10,17 @@ export {
   type LiteGenResponseMeta,
   type LiteGenResponseInfo,
   type JobSubmission,
+  type RequestOptions,
+  type AttributionOptions,
   type IdempotencyOptions,
   type KeepOutputsOptions,
+  type QuoteOptions,
+  type PollOptions,
   type ImageGenerateOptions,
   type ImageSubmitOptions,
   type ImageGenerationAccepted,
   type ImageSubmitResult,
+  type ImageGenerationState,
   isAccepted,
   type JobGenerateOptions,
   type ListModelsOptions,
@@ -25,7 +30,10 @@ export {
   type LiteGenClientOptions,
   type FetchLike,
   type AuditLogEntry,
+  type KeyIdentity,
+  type StoredKeyCheck,
   type PaginatedResponse,
+  type PagedList,
   type Generation,
   type CancelledGeneration,
   type GenerationAsset,
@@ -35,6 +43,9 @@ export {
   type TestWebhookResponse,
   type PatchKeyBody,
   type CreateKeyBody,
+  type ListKeysOptions,
+  type ListGenerationsOptions,
+  type ListAdminModelsOptions,
   type ListAuditLogOptions,
   type ExportAuditLogOptions,
   type GetLogsOptions,
@@ -57,6 +68,7 @@ export {
 export {
   LiteGenError,
   LiteGenAPIError,
+  LiteGenConnectionError,
   LiteGenTimeoutError,
   LiteGenPollingTimeoutError,
 } from "./errors";
@@ -71,6 +83,7 @@ export {
   MODEL3D_DEFAULT_TIMEOUT_MS,
   type WaitForCompletionOptions,
 } from "./polling";
+export { verifyWebhook } from "./webhooks";
 export { VERSION } from "./version";
 
 // Re-export raw schema types for advanced use.
@@ -101,6 +114,7 @@ export const CostSource = {
 } as const;
 export type CostSource = (typeof CostSource)[keyof typeof CostSource];
 
+/** What a model route's `strategy` takes (`RouteSpec`). */
 export const RoutingStrategy = {
   Fallback: "fallback",
   WeightedRoundRobin: "weighted_round_robin",
@@ -346,9 +360,33 @@ export type RequestLog = components["schemas"]["RequestLog"];
 /** One entry of `health.check()`: a provider, the `modality` it checked, and how it answered. */
 export type ProviderHealth = components["schemas"]["ProviderHealth"];
 export type ApiKeyInfo = components["schemas"]["ApiKeyInfo"];
+export type ApiKeyDetail = components["schemas"]["ApiKeyDetail"];
+/** A new key, with its secret: shown only in the answer that made it. */
 export type ApiKeyCreatedResponse = components["schemas"]["ApiKeyCreatedResponse"];
+export type RotatedKeyResponse = components["schemas"]["RotatedKeyResponse"];
+export type RevokeKeyResponse = components["schemas"]["RevokeKeyResponse"];
+export type CacheClearedResponse = components["schemas"]["CacheClearedResponse"];
 export type HealthResponse = components["schemas"]["HealthResponse"];
 export type LivenessResponse = components["schemas"]["LivenessResponse"];
+export type ReadinessResponse = components["schemas"]["ReadinessResponse"];
+
+// Accounts and signing in (`auth`, `account`, `users`).
+export type SignupRequest = components["schemas"]["SignupRequest"];
+export type LoginRequest = components["schemas"]["LoginRequest"];
+export type AuthResponse = components["schemas"]["AuthResponse"];
+export type CsrfResponse = components["schemas"]["CsrfResponse"];
+export type PasswordResetRequestBody = components["schemas"]["PasswordResetRequestBody"];
+export type PasswordResetConfirmBody = components["schemas"]["PasswordResetConfirmBody"];
+/** An invitation as the page that accepts it shows it (`auth.getInvitation`). */
+export type InvitationView = components["schemas"]["InvitationView"];
+export type AcceptInvitationRequest = components["schemas"]["AcceptInvitationRequest"];
+export type AccountUser = components["schemas"]["AccountUser"];
+export type PatchAccountRequest = components["schemas"]["PatchAccountRequest"];
+export type SessionInfo = components["schemas"]["SessionInfo"];
+export type PublicUser = components["schemas"]["PublicUser"];
+export type InviteRequest = components["schemas"]["InviteRequest"];
+export type PatchUserRequest = components["schemas"]["PatchUserRequest"];
+export type TransferOwnerRequest = components["schemas"]["TransferOwnerRequest"];
 
 // Tenancy (orgs / apps / members / provider credentials).
 export type OrgView = components["schemas"]["OrgView"];
@@ -369,9 +407,9 @@ export type MeOrg = components["schemas"]["MeOrg"];
 /** The account in `auth.me()`; its `role` is the account's own, not what it may do in an organization. */
 export type MeUser = components["schemas"]["MeUser"];
 export type MemberView = components["schemas"]["MemberView"];
-export type Organization = components["schemas"]["Organization"];
 export type Application = components["schemas"]["Application"];
-export type OrganizationMember = components["schemas"]["OrganizationMember"];
+/** An application as `orgs.apps.list` has it: `left_out` names what is cut there. */
+export type ListedApplication = components["schemas"]["ListedApplication"];
 export type ProviderCredentialInfo = components["schemas"]["ProviderCredentialInfo"];
 export type AppStorageInfo = components["schemas"]["AppStorageInfo"];
 export type PutAppStorageRequest = components["schemas"]["PutAppStorageRequest"];
@@ -456,6 +494,7 @@ export type LimitsInput = components["schemas"]["LimitsInput"];
 export type KeyActiveResponse = components["schemas"]["KeyActiveResponse"];
 export type DeletedResponse = components["schemas"]["DeletedResponse"];
 export type EndUser = components["schemas"]["EndUser"];
+export type OrgCapView = components["schemas"]["OrgCapView"];
 export type EndUserView = components["schemas"]["EndUserView"];
 export type CreateEndUserRequest = components["schemas"]["CreateEndUserRequest"];
 export type UpdateEndUserRequest = components["schemas"]["UpdateEndUserRequest"];
@@ -486,6 +525,7 @@ export type GatewaySettingLimits = components["schemas"]["GatewaySettingLimits"]
 export type SettingRange = components["schemas"]["SettingRange"];
 export type {
   ListLimitsOptions,
+  PageOptions,
   EndUserOptions,
   SpendFilterOptions,
   SpendReportOptions,

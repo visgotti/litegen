@@ -24,14 +24,14 @@ POST /v1/{images|videos|models3d}/generations
       ref roles, extra_allowlist
       strict=true → 4xx param_unsupported · strict=false → drop + X-Litegen-Dropped-Params
   → materializer: refs → url | base64 | multipart    proxy/materializer.rs
-  → {Image,Video,Model3d}Extras                       api/handlers/mod.rs
+  → {Image,Video,Model3d}Extras                       api/middleware/validator.rs
   → org BYO credential, or the platform instance      proxy/registry.rs
-  → router: 120 s per attempt, up to 2 retries,       proxy/router.rs
+  → router: 120 s per attempt, up to 2 retries,       proxy/router/
       bills pricing.base_cost_usd (images: × images delivered;
       video and 3D: once, at submit)
   → YOUR ADAPTER: generate()                          providers/{image,video,model3d}/<p>.rs
   → video and 3D only: poll_status_gated() (by default poll_status()), from
-    client polls and from the background poller (proxy/poller.rs); its
+    client polls and from the background poller (proxy/poller/); its
     delivery gate lets one observer download; 3D files are re-hosted in that tick
 ```
 
@@ -39,8 +39,10 @@ Three facts about this path shape every adapter:
 
 - The validator enforces the YAML, and the adapter trusts it. Anything the
   YAML lets through has to be something the vendor accepts.
-- After a retryable error or a timeout, the router calls `generate()` again.
-  That is a new vendor job, and the vendor bills it.
+- After a retryable error the router calls `generate()` again, there or at the
+  next deployment of a route. That is a new vendor job, and the vendor bills
+  it. After a timeout, or an answer that was lost (`ProviderError::Lost`), it
+  never does: the vendor may have taken the job.
 - The dashboard has no provider-specific code. It renders credential forms
   from `GET /v1/providers` (`provider_catalog()` in `proxy/registry.rs`) and
   every model control from `GET /v1/models`. Get the registry and the YAML
@@ -126,17 +128,16 @@ explain each one in more depth.
    itself fetches only its definitions' `sources`. A verbatim quote lets a
    reviewer confirm a mapping without redoing the research, and the date
    shows how old the evidence is.
-3. **The price is what the router bills.** The router bills
-   `pricing.base_cost_usd`, plus markup, whatever the adapter says. For
-   images it multiplies by the number of images delivered. For video and 3D
-   it bills once, at submit, and the quota is settled then, so a job that
-   later fails is still charged. Set `base_cost_usd` to the vendor's price for the model's
-   *default* request (default duration, resolution and size). Show the
-   arithmetic in the comment, and record conditional multipliers in
-   `variable_pricing` as documentation only. `estimate_cost` returns the same
-   flat number. If some allowed params change the vendor price a lot (4K,
-   10 s, ×3 for textures), say so in your report. Flat billing under-charges
-   those requests, and the fix is the user's call. Details are in
+3. **The price is what the catalog says.** litegen quotes, reserves and
+   charges `pricing.base_cost_usd` with the row's `variable_pricing` rules,
+   plus markup, whatever the adapter says. For images it multiplies by the
+   number of images delivered. For video and 3D it charges once, at submit,
+   and refunds a job that later fails. Set `base_cost_usd` to the vendor's
+   price for the model's *default* request (default duration, resolution and
+   size), show the arithmetic in the comment, and give every variant the
+   vendor prices differently a rule. If an allowed param changes the vendor's
+   price in a way no rule can say, say so in your report: the fix is the
+   user's call. Details are in `references/catalog-yaml.md` and
    `references/drift-and-pricing.md`.
 
 ### Auth, credentials and URLs
@@ -147,11 +148,10 @@ explain each one in more depth.
    BYO lookup key. A second family
    for an existing vendor reuses the same name, so the customer's existing
    key works for it with no new setup. Never add a name like `<vendor>-video`.
-5. **Declare auth instead of hand-writing headers.** Give the adapter an
-   `auth: AuthSpec` field set in `new()`. Apply it with
-   `crate::providers::auth::apply(&self.auth, &creds, builder)`, or, where the
-   adapter picked a key from its own pool, the `.authorized(&self.auth,
-   &key)?` step (`auth::Authorize`). Never write an `Authorization` header by
+5. **Declare auth instead of hand-writing headers.** An adapter holds a
+   `VendorApi` (`providers/vendor_api.rs`), made in `new()` with the vendor's
+   scheme (`AuthSpec`), and builds each request from it:
+   `self.api.post("v1/jobs")?`. Never write an `Authorization` header by
    hand: `no_adapter_writes_its_own_auth_header` fails the build. For signing
    schemes, call `sigv4::sign` or `tc3::sign` with the final body bytes
    instead. Every adapter for a vendor uses the same scheme and credential
@@ -162,17 +162,22 @@ explain each one in more depth.
 6. **Credentials arrive as pools.** The dashboard stores `{"api_keys":[…]}` or
    `{"credential_sets":[…]}` through
    `POST /v1/orgs/{org_id}/provider-credentials`, usually with no single
-   `api_key`. In `configure()`, build `ApiKeyPool::shared` or
-   `CredentialPool::shared`, but only when the list is non-empty. Pick a
-   credential per request. Make `is_configured()` true only when a credential
+   `api_key`. `VendorApi` takes them as they come. An adapter that signs
+   its requests builds a `CredentialPool::shared` in `configure()`, but only
+   when the list is non-empty. Ask for the credential at each call (`next()`,
+   which `VendorApi` does), and never keep
+   one: every call for one job gets the same key, since the core scopes them
+   (`providers::JobKey`, recorded on the job's row). A vendor knows a job,
+   and a file it was sent, on the account that made it, and a pool's keys may
+   be of several. Make `is_configured()` true only when a credential
    can actually be reached. The registry builds a fresh instance for every
    BYO request, from the registered config (or a default one) plus the org's
    credential. That credential may carry an empty pool, and tests build
    instances from a bare default config. So `new()` and `configure()` must be
    cheap and must never panic.
-7. **Build every URL from `api_base()`.** One function returns
-   `config.api_base` when it is set, and otherwise the vendor's documented
-   production base. Build submit, poll, upload and key-check URLs from it.
+7. **Build every URL from the one base,** `VendorApi`'s `base()`: it is
+   `config.api_base` when that is set, and otherwise the vendor's documented
+   production base. Submit, poll, upload and key-check URLs all start with it.
    Use URLs the vendor hands back (`polling_url`, `status_url`, signed
    downloads) as given. Operators point `api_base` at regional hosts (MiniMax
    `.io` vs `.com`, BytePlus vs Volcengine) and at proxies, and tests point it
@@ -225,8 +230,19 @@ explain each one in more depth.
 
 ### Responses, errors and time
 
-13. **Retry only what is safe to repeat.** What `retryable` means depends on
-    where the error comes from.
+13. **Retry only what is safe to repeat.** Say what each call does, and one
+    rule decides the rest: `vendor_call::send(request, "Acme", Call::Billed)`
+    for a submit, `Call::Free` for a poll, a lookup, an upload or a cancel
+    (`providers/vendor_call.rs`). Read what comes back through its `Answer`:
+    `.json()`, or `.json_unless(|answer| …)` for a vendor with refusals of its
+    own (a code in a 200's body, a header that says "try again"): a `Refusal`,
+    whose `Refused` is `ForGood`, `ForNow`, `Unsaid` for a code that doesn't say
+    whether the call was taken, or `Taken` for work that was taken and then
+    given up or withheld, where the vendor bills it or doesn't say that it
+    won't. Then
+    `job_id(&json, "/data/task_id", "Acme")`. Never read a
+    `reqwest::Response` yourself. What `retryable` means depends on where the
+    error comes from.
     - **Before any vendor call**, refuse with `InvalidRequest` (a request the
       vendor can't take), `ModelNotSupported`, `PricingUnavailable` or
       `NotConfigured` (no credential you can use). These four mean nothing
@@ -237,45 +253,72 @@ explain each one in more depth.
       nothing. So never return one once the vendor has been called: an
       answer you can't read is `RequestFailed`, as in Leonardo's init-image
       upload.
-    - In `generate()`, the router calls `generate()` again after a
-      retryable error or a 120 s attempt timeout, which submits a new
-      vendor job. Mark errors retryable only when you know the vendor didn't
-      accept the job: a connect error (nothing was sent), a 429, or a 5xx on
-      submit. A timeout or dropped connection *after* the request went out
-      is ambiguous, because the vendor may have accepted and billed it. Treat
-      it as non-retryable unless the vendor supports idempotency keys.
+    - In `generate()`, a retryable error makes the router submit the job
+      again. Mark errors retryable only when you know the vendor didn't
+      accept the job: a connect error (nothing was sent), a 408, a 429, or a
+      5xx on submit, unless the vendor's pages leave open whether such a 5xx
+      had taken the call (`Unsaid`: Kling's 5000 and 5002, Tripo's all but 503,
+      MiniMax's 1024 and 2066, a gateway's 504 or 524 in front of fal, and
+      Meshy, which says not to send it again). A dropped connection *after* the request went out, or a
+      2xx whose body breaks off, isn't JSON or names no job, is ambiguous,
+      because the vendor may have accepted and billed it. That is
+      `ProviderError::Lost`, which ends the request, as the 120 s attempt
+      timeout does: it goes to no other vendor either. `Call::Billed` and
+      `job_id` do all of this.
       Once the vendor has accepted the job, any later error inside
       `generate()` is non-retryable (an image adapter's internal polling,
       its result fetch, its download). Otherwise you pay for the job twice.
+      What became of work the vendor took is `Verdict` when the vendor says
+      that it made nothing, and `Lost` when nobody can say
+      (`image::failed(Failure::by_vendor(..), &answer)`, or words alone). After
+      a `Verdict` a route goes on to its next vendor, within the caller's one
+      wait; after a `Lost` it never does.
     - In `poll_status()` (video and 3D), a **vendor verdict is `Ok`, not
       `Err`**. That covers failed, cancelled, moderated and expired jobs,
       and a job that finished but whose result can no longer be fetched.
-      Return them as `Ok(… status: Failed, error: Some(reason) …)`. That takes
-      the normal terminal path, which fires the webhook. `Err` means "we
-      don't know yet":
+      Return them as `Ok(… status: Failed, error: Some(failure) …)`. That takes
+      the normal terminal path, which fires the webhook. The `Failure`
+      (`providers/failure.rs`) says whose word it is: `by_vendor` for the
+      vendor's own that it made nothing, or nothing that it bills, words alone
+      for everything it may bill all the same. The caller is charged for
+      neither; the second counts against what the gateway's operator lets the
+      organization use. So look up, and quote beside the code, what the vendor
+      bills of failed, withheld and cancelled work: BFL, Vidu and TokenHub don't
+      bill what they withhold, and fal, OpenAI, xAI and MiniMax do or may.
+      `every_jobs_end_says_what_its_vendor_made`
+      (`proxy/config_conformance.rs`) fails for a clip or 3D vendor that it
+      doesn't know: add yours.
+      `Err` means "we don't know yet":
       - Make it retryable when asking again can help (5xx, 408, 429,
-        connection errors); the poller retries next tick.
+        connection errors, an answer that breaks off or is some web page);
+        the poller retries next tick. `Call::Free` does.
       - Make it non-retryable only when the job's state can never be learned
-        (a 401 or 404 on the status call, a malformed handle). The poller
+        (a 404 on the status call, a malformed handle). The poller
         then *reaps* the row: failed, refunded and webhooked, with the poll
-        error as its only reason.
+        error as its only reason. A 401 is non-retryable too, and yet never
+        ends a job: the poller sees that the key is the trouble
+        (`KeyTrouble::of`) and waits for one that is taken.
 
     Any other 4xx is non-retryable. Note that `ProviderError::Timeout` and
     `RateLimited` are retryable *by type*. So once the vendor has accepted a
     job inside `generate()`, never return them (a poll loop running out of
     attempts included). Return `RequestFailed { retryable: false, .. }`
-    instead. For polls, `providers::video::read_poll_json` implements the
-    poll-side policy; reuse it. In every case, set `status_code`, put the
-    vendor body in `provider_error`, and parse the vendor's message out of
-    every error envelope it documents. Never `unwrap` vendor JSON.
+    instead. (An image whose job is on record may time out, and
+    `image::wait_for` ends so: the router never re-sends a recorded job.) An
+    `Answer`'s errors carry the status, the vendor's body in
+    `provider_error`, a 429's `Retry-After`, and the vendor's own words: add an
+    error envelope it doesn't know to `vendor_call::vendor_words`. A key that the
+    vendor repeats in them is taken out, as long as `auth::apply` put it on the
+    request. Never `unwrap` vendor JSON.
 14. **Map every documented status.** List the vendor's status enum and map
     each terminal state explicitly. Cancelled, expired, moderated and
     content-filtered all map to `Failed` with the vendor's reason, never to
     `Pending`. A state the docs don't list fails the job at once, naming it
-    (`video::unknown_state`, `image::unknown_state`); a poll that fails on the
-    way (a dropped connection, a 5xx, 408 or 429) is asked again inside the
-    poll budget, never the end of a job the vendor accepted. Report honest `progress`: the vendor's percentage if it gives
-    one, otherwise a fixed mid value, and 100 once terminal.
+    (`video::unknown_state`, `video::unknown_state_message` for 3D,
+    `image::unknown_state`); a poll that fails on the way (a dropped
+    connection, a 5xx, 408 or 429) is asked again, never the end of a job the
+    vendor accepted. Report honest `progress`: the vendor's percentage if it
+    gives one, otherwise a fixed mid value, and 100 once terminal.
 15. **Keep polling stateless.** `poll_status` receives only its handle, and
     may run on a different instance from the submit, possibly after a
     restart. Video and 3D client polls reuse the submitting instance, and
@@ -285,15 +328,19 @@ explain each one in more depth.
     accurate `content_type`, a video URL a client can fetch without vendor
     auth, and 3D bytes ready for re-hosting. Download vendor URLs promptly,
     because many expire within minutes. Check the HTTP status and cap the
-    download size. A URL that came from a response is untrusted input, so
-    pass it through `crate::util::ssrf::validate_public_url` before you
-    fetch it server-side, as the fal 3D downloads do.
+    download size. A URL that came from a response is untrusted input: fetch
+    it from public addresses only, with no key and no redirect, through the
+    family's own helper (`image::fetch_result`, `ResultFiles` in
+    `model3d/download.rs`; a video's link is downloaded by the core). A file
+    only the key can fetch goes through `vendor_call::ask_for_file` and
+    `clip_within`, which put it on disk as it arrives, up to a cap.
 17. **Fit the time budget.** On direct dispatch, `generate()` gets the
     vendor timeout per attempt (120 s by default; `vendor_timeout_seconds`,
     `docs/gateway-settings.md`). Video and 3D adapters only submit inside
-    `generate()`. Image adapters that poll internally poll with `PollBudget`,
-    which ends at that deadline.
-18. **Propagate traces.** Wrap every outbound request builder in
+    `generate()`. Image adapters that poll internally wait with
+    `image::wait_for`, which ends at that deadline.
+18. **Propagate traces.** `vendor_call::send` does it. A request you send any
+    other way (a file only the key can fetch) goes through
     `crate::providers::inject_trace_headers(...)`.
 
 ### The key check
@@ -334,8 +381,6 @@ The following is required every time. Templates and commands are in
   when credentials exist and the user is fine with the spend. Inspect the
   output: decode the image, fetch the video URL, check the mesh structure. If
   you didn't run it, write "not verified live" in the report, plainly.
-- An update to `docs/superpowers/param-mapping-matrix.md` for every param ×
-  provider cell you touched. Tick a cell ✅ only when a named test proves it.
 
 ## Model drift: keep changes detectable
 
@@ -414,8 +459,7 @@ Bring these to the user instead of choosing:
 ## Reference files
 
 - `references/touchpoints.md`: every file to touch for each type of change,
-  the consistency sweep, and downstream surfaces (landing, README, SDKs,
-  price-api).
+  the consistency sweep, and downstream surfaces (landing, README, SDKs).
 - `references/auth-and-credentials.md`: the schemes, the adapter credential
   pattern, how a dashboard key reaches the adapter, and the tests that prove
   "it just works".

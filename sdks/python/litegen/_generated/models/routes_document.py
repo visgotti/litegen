@@ -17,7 +17,7 @@ class RoutesDocument:
     """Body and response for `GET`/`PUT /v1/admin/routes`.
 
     Attributes:
-        routes (List['RouteSpec']):
+        routes (List['RouteSpec']): Every route, in order: a model is served by the first whose pattern has it.
         source (Union[None, Unset, str]): `config` while the routes come from litegen.yaml, `runtime` once replaced
             through the API.
     """

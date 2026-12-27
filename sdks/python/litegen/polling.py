@@ -1,8 +1,9 @@
 """Polling helpers for LiteGen's async jobs (video and 3D generation).
 
 There is no SSE on the wire: a job is submitted, then its status endpoint is
-polled until the job reaches a terminal status. :func:`poll_job` (and its async
-twin :func:`apoll_job`) is the one implementation of that loop. The per-family
+polled until the job reaches a terminal status. :func:`poll_job` and its async
+twin :func:`apoll_job` are that loop, and :class:`_Wait` everything they decide:
+they differ only in how they read and sleep. The per-family
 helpers (``poll_video``, ``poll_model3d``, …) are thin instantiations of it that
 fix only the word a timeout reports and, for 3D, the default timeout, so a new
 async media family gets polling by wrapping it the same way.
@@ -10,12 +11,16 @@ async media family gets polling by wrapping it the same way.
 from __future__ import annotations
 
 import asyncio
+import math
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import (
     Any,
     AsyncIterator,
     Awaitable,
     Callable,
+    Generic,
     Iterator,
     Mapping,
     TypeVar,
@@ -24,8 +29,9 @@ from typing import (
 
 import httpx
 
+from ._waits import SHORTEST_PAUSE, pause_after
 from .errors import LiteGenAPIError, LiteGenPollingTimeoutError, LiteGenTimeoutError
-from .types import Model3dGenerationResponse
+from .types import Model3dGenerationResponse, VideoGenerationResponse
 
 _TERMINAL = {"completed", "failed", "cancelled"}
 
@@ -69,11 +75,80 @@ def _retry_delay(err: Exception, failures: int, interval: float) -> float | None
     return min(interval * 2 ** (failures - 1), _MAX_RETRY_DELAY)
 
 
+# When the poll that is reading a status now ends (`time.monotonic`).
+_READING_UNTIL: ContextVar[float | None] = ContextVar("litegen_reading_until", default=None)
+
+
+def reading_for_a_poll() -> bool:
+    """Whether a poll's status read is under way: the poll reads again itself
+    when it fails, so the client doesn't."""
+    return _READING_UNTIL.get() is not None
+
+
+def time_left() -> float | None:
+    """Seconds left to the poll whose status read is under way, or ``None``
+    outside one and in one without end. The clients cut the read's own timeout
+    to it, so that a read which hangs can't outlast the poll."""
+    until = _READING_UNTIL.get()
+    return None if until is None or until == math.inf else max(0.0, until - time.monotonic())
+
+
+class _Wait(Generic[_JobT]):
+    """One wait for a job: when it ends, its last update, and the status reads
+    that failed in a row."""
+
+    def __init__(self, job_id: str, *, interval: float | None, timeout: float, kind: str) -> None:
+        self._job_id = job_id
+        self._interval = interval
+        self._kind = kind
+        self._began = time.monotonic()
+        self._ends = self._began + timeout
+        self._last: _JobT | None = None
+        self._failures = 0
+        self._last_error: Exception | None = None
+
+    @contextmanager
+    def reading(self) -> Iterator[None]:
+        """Around one status read: raises when the time is up, and gives the
+        read no longer than what is left."""
+        if time.monotonic() > self._ends:
+            raise LiteGenPollingTimeoutError(
+                self._job_id, _status_value(self._last), kind=self._kind
+            ) from self._last_error
+        token = _READING_UNTIL.set(self._ends)
+        try:
+            yield
+        finally:
+            _READING_UNTIL.reset(token)
+
+    def failed(self, err: Exception) -> float:
+        """Seconds to wait before the next read, after one that raised ``err``;
+        raises ``err`` when another read wouldn't help."""
+        self._failures += 1
+        delay = _retry_delay(err, self._failures, SHORTEST_PAUSE if self._interval is None else self._interval)
+        if delay is None or self._failures > _MAX_POLL_RETRIES:
+            raise err
+        self._last_error = err
+        return min(delay, max(0.0, self._ends - time.monotonic()))
+
+    def got(self, update: _JobT) -> bool:
+        """Keep an update; whether it is the job's last."""
+        self._last, self._failures, self._last_error = update, 0, None
+        return _status_value(update) in _TERMINAL
+
+    def pause(self) -> float:
+        """Seconds until the next read, after one that found the job still running."""
+        if self._interval is not None:
+            return self._interval
+        now = time.monotonic()
+        return pause_after(now - self._began, self._ends - now)
+
+
 def poll_job(
     job_id: str,
     get_status: Callable[[str], _JobT],
     *,
-    interval: float = 2.0,
+    interval: float | None = None,
     timeout: float = JOB_DEFAULT_TIMEOUT,
     kind: str = "job",
 ) -> Iterator[_JobT]:
@@ -93,74 +168,57 @@ def poll_job(
 
     Raises :class:`~litegen.errors.LiteGenPollingTimeoutError`, naming ``kind``
     in its message, once ``timeout`` seconds pass without a terminal status.
-    That stops the polling, not the job.
+    That stops the polling, not the job. A client's status read is given no
+    longer than what is left of ``timeout``.
+
+    ``interval`` is how many seconds pass between two reads. Left out, they are
+    2 for the first 20 seconds, and then a tenth of the time waited so far, at
+    most 10: a job of ten minutes is read some 77 times.
     """
-    deadline = time.monotonic() + timeout
-    last: _JobT | None = None
-    failures = 0
-    last_error: Exception | None = None
-    while True:
-        if time.monotonic() > deadline:
-            raise LiteGenPollingTimeoutError(
-                job_id, _status_value(last), kind=kind
-            ) from last_error
+    wait: _Wait[_JobT] = _Wait(job_id, interval=interval, timeout=timeout, kind=kind)
+    done = False
+    while not done:
         try:
-            last = get_status(job_id)
+            with wait.reading():
+                update = get_status(job_id)
         except Exception as e:
-            failures += 1
-            delay = _retry_delay(e, failures, interval)
-            if delay is None or failures > _MAX_POLL_RETRIES:
-                raise
-            last_error = e
-            time.sleep(min(delay, max(0.0, deadline - time.monotonic())))
+            time.sleep(wait.failed(e))
             continue
-        failures, last_error = 0, None
-        yield last
-        if _status_value(last) in _TERMINAL:
-            return
-        time.sleep(interval)
+        done = wait.got(update)
+        yield update
+        if not done:
+            time.sleep(wait.pause())
 
 
 async def apoll_job(
     job_id: str,
     get_status: Callable[[str], Awaitable[_JobT]],
     *,
-    interval: float = 2.0,
+    interval: float | None = None,
     timeout: float = JOB_DEFAULT_TIMEOUT,
     kind: str = "job",
 ) -> AsyncIterator[_JobT]:
     """Async version of :func:`poll_job`: drive it with ``async for``."""
-    deadline = time.monotonic() + timeout
-    last: _JobT | None = None
-    failures = 0
-    last_error: Exception | None = None
-    while True:
-        if time.monotonic() > deadline:
-            raise LiteGenPollingTimeoutError(
-                job_id, _status_value(last), kind=kind
-            ) from last_error
+    wait: _Wait[_JobT] = _Wait(job_id, interval=interval, timeout=timeout, kind=kind)
+    done = False
+    while not done:
         try:
-            last = await get_status(job_id)
+            with wait.reading():
+                update = await get_status(job_id)
         except Exception as e:
-            failures += 1
-            delay = _retry_delay(e, failures, interval)
-            if delay is None or failures > _MAX_POLL_RETRIES:
-                raise
-            last_error = e
-            await asyncio.sleep(min(delay, max(0.0, deadline - time.monotonic())))
+            await asyncio.sleep(wait.failed(e))
             continue
-        failures, last_error = 0, None
-        yield last
-        if _status_value(last) in _TERMINAL:
-            return
-        await asyncio.sleep(interval)
+        done = wait.got(update)
+        yield update
+        if not done:
+            await asyncio.sleep(wait.pause())
 
 
 def wait_for_job(
     job_id: str,
     get_status: Callable[[str], _JobT],
     *,
-    interval: float = 2.0,
+    interval: float | None = None,
     timeout: float = JOB_DEFAULT_TIMEOUT,
     kind: str = "job",
 ) -> _JobT:
@@ -178,7 +236,7 @@ async def async_wait_for_job(
     job_id: str,
     get_status: Callable[[str], Awaitable[_JobT]],
     *,
-    interval: float = 2.0,
+    interval: float | None = None,
     timeout: float = JOB_DEFAULT_TIMEOUT,
     kind: str = "job",
 ) -> _JobT:
@@ -197,11 +255,11 @@ async def async_wait_for_job(
 
 def poll_video(
     video_id: str,
-    get_status: Callable[[str], dict[str, Any]],
+    get_status: Callable[[str], VideoGenerationResponse],
     *,
-    interval: float = 2.0,
+    interval: float | None = None,
     timeout: float = JOB_DEFAULT_TIMEOUT,
-) -> Iterator[dict[str, Any]]:
+) -> Iterator[VideoGenerationResponse]:
     """Yield each status update for a video job, including the terminal one.
 
     Drive it with a ``for`` loop::
@@ -219,33 +277,33 @@ def poll_video(
 
 def apoll_video(
     video_id: str,
-    get_status: Callable[[str], Awaitable[dict[str, Any]]],
+    get_status: Callable[[str], Awaitable[VideoGenerationResponse]],
     *,
-    interval: float = 2.0,
+    interval: float | None = None,
     timeout: float = JOB_DEFAULT_TIMEOUT,
-) -> AsyncIterator[dict[str, Any]]:
+) -> AsyncIterator[VideoGenerationResponse]:
     """Async version of :func:`poll_video` — drive with ``async for``."""
     return apoll_job(video_id, get_status, interval=interval, timeout=timeout, kind="video")
 
 
 def wait_for_video_completion(
     video_id: str,
-    get_status: Callable[[str], dict[str, Any]],
+    get_status: Callable[[str], VideoGenerationResponse],
     *,
-    interval: float = 2.0,
+    interval: float | None = None,
     timeout: float = JOB_DEFAULT_TIMEOUT,
-) -> dict[str, Any]:
+) -> VideoGenerationResponse:
     """Synchronously poll until the video reaches a terminal status."""
     return wait_for_job(video_id, get_status, interval=interval, timeout=timeout, kind="video")
 
 
 async def async_wait_for_video_completion(
     video_id: str,
-    get_status: Callable[[str], Awaitable[dict[str, Any]]],
+    get_status: Callable[[str], Awaitable[VideoGenerationResponse]],
     *,
-    interval: float = 2.0,
+    interval: float | None = None,
     timeout: float = JOB_DEFAULT_TIMEOUT,
-) -> dict[str, Any]:
+) -> VideoGenerationResponse:
     """Async version of `wait_for_video_completion`."""
     return await async_wait_for_job(
         video_id, get_status, interval=interval, timeout=timeout, kind="video"
@@ -259,7 +317,7 @@ def poll_model3d(
     generation_id: str,
     get_status: Callable[[str], Model3dGenerationResponse],
     *,
-    interval: float = 2.0,
+    interval: float | None = None,
     timeout: float = MODEL3D_DEFAULT_TIMEOUT,
 ) -> Iterator[Model3dGenerationResponse]:
     """Yield each status update for a 3D generation, including the terminal one::
@@ -267,8 +325,9 @@ def poll_model3d(
         for update in client.models3d.poll(job["id"]):
             print(update["status"], update["progress"])
 
-    This is :func:`poll_job` with the 3D defaults: a 30-minute timeout
-    (:data:`MODEL3D_DEFAULT_TIMEOUT`), reported as a "3D generation" when hit.
+    This is :func:`poll_job` with the 3D defaults: a timeout of 2 hours 5
+    minutes (:data:`MODEL3D_DEFAULT_TIMEOUT`), reported as a "3D generation"
+    when hit.
     """
     return poll_job(
         generation_id, get_status, interval=interval, timeout=timeout, kind=_MODEL3D_KIND
@@ -279,7 +338,7 @@ def apoll_model3d(
     generation_id: str,
     get_status: Callable[[str], Awaitable[Model3dGenerationResponse]],
     *,
-    interval: float = 2.0,
+    interval: float | None = None,
     timeout: float = MODEL3D_DEFAULT_TIMEOUT,
 ) -> AsyncIterator[Model3dGenerationResponse]:
     """Async version of :func:`poll_model3d`: drive it with ``async for``."""
@@ -292,7 +351,7 @@ def wait_for_model3d_completion(
     generation_id: str,
     get_status: Callable[[str], Model3dGenerationResponse],
     *,
-    interval: float = 2.0,
+    interval: float | None = None,
     timeout: float = MODEL3D_DEFAULT_TIMEOUT,
 ) -> Model3dGenerationResponse:
     """Poll until the 3D generation reaches a terminal status; return the final update."""
@@ -305,7 +364,7 @@ async def async_wait_for_model3d_completion(
     generation_id: str,
     get_status: Callable[[str], Awaitable[Model3dGenerationResponse]],
     *,
-    interval: float = 2.0,
+    interval: float | None = None,
     timeout: float = MODEL3D_DEFAULT_TIMEOUT,
 ) -> Model3dGenerationResponse:
     """Async version of :func:`wait_for_model3d_completion`."""

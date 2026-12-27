@@ -11,20 +11,19 @@ paths:
 # `mesh` stays a standalone library
 
 `litegen-core/src/mesh/` is the 3D format-conversion library: bytes in, bytes
-out. It lives inside the `litegen` crate for now, but it must stay liftable into
-its own crate by moving the folder and writing a `Cargo.toml`, with no code
-changes. Every edit keeps that true.
+out. It is a crate of its own, `litegen-mesh`, whose manifest is
+`packages/3d-converter/mesh/Cargo.toml` (`[lib] path` points here). litegen-core
+takes it as `crate::mesh`, and the npm and PyPI packages take the same crate. Its
+tests run in `packages/3d-converter`: `cargo test -p litegen-mesh`.
 
-`mesh/isolation_tests.rs` enforces part of this in CI. Follow every rule below
-whether or not the test would catch the break.
+`mesh/isolation_tests.rs` enforces part of the rules in CI. Follow every rule
+below whether or not a test would catch the break.
 
 ## Inside `src/mesh/`
 
 - **No path into the rest of litegen.** No `crate::` at all, not even
-  `crate::mesh::`. Use `super::`. Don't let `super::` climb out of the module
-  either: from `mod.rs`, `super::` is the crate root, and from a codec file,
-  `super::super::` is. The test catches `crate::` but not a `super::` that
-  escapes.
+  `crate::mesh::`. Use `super::`. The test catches `crate::`; a `super::` that
+  climbs out of the folder doesn't compile.
 - **Only these dependencies:** std, `serde_json` (glb.rs, matrix_tests.rs),
   `miniz_oxide` (zip.rs, fbx.rs), `quick_xml` (xml.rs), `image`
   (normalize.rs), `draco_core` (draco.rs only; the user's decision D2 in
@@ -33,10 +32,10 @@ whether or not the test would catch the break.
   decision D3 in mesh-gaps item 3, pinned `=0.9.1`, `default-features =
   false`, `["std"]`). Nothing else: no serde derives, `tracing`,
   `thiserror`, `anyhow`, `tokio`, `bytes`, `async-trait`, `utoipa` or
-  `reqwest`. The test only checks *where* the listed crates appear. It does not
-  reject other crates, so a `tracing::warn!` or a `#[derive(Serialize)]` passes
-  CI. Write errors as plain enums with a hand-written `Display`. Adding a crate
-  to the list is the user's call, never a drive-by.
+  `reqwest`. The test checks *where* the listed crates appear, and
+  `packages/3d-converter/core/tests/mesh_crate.rs` holds the manifest to the
+  list. Write errors as plain enums with a hand-written `Display`. Adding a
+  crate to the list is the user's call, never a drive-by.
 - **No I/O, no async** outside `#[cfg(test)]`: no `std::fs`, `std::net`,
   `std::env` and no `async fn`. Sidecar files arrive through the `Sidecars` trait
   in `package.rs` (`MemorySidecars`, `NoSidecars`), never as paths.
@@ -48,8 +47,8 @@ whether or not the test would catch the break.
   `CARGO_MANIFEST_DIR` path or files from `litegen-core/tests/`.
 - **A new `.rs` file** goes into both `mod.rs` and `MODULE_FILES` in
   `isolation_tests.rs`.
-- **Anything litegen calls is `pub`, not `pub(crate)`.** After extraction,
-  `pub(crate)` items are invisible to litegen.
+- **Anything litegen calls is `pub`, not `pub(crate)`,** which litegen doesn't
+  see.
 
 ## Outside `src/mesh/` (the callers)
 
@@ -59,8 +58,8 @@ whether or not the test would catch the break.
   `impl MeshFormat { … }` in litegen code.
 - Don't implement a foreign trait for a mesh type unless a litegen type appears
   in the trait's parameters. For example, `impl utoipa::ToSchema for MeshFormat`,
-  `impl serde::Deserialize for Axis` and `impl Display for MeshFormat` all stop
-  compiling once mesh is its own crate (orphan rule). `impl From<MeshFormat> for
+  `impl serde::Deserialize for Axis` and `impl Display for MeshFormat` don't
+  compile (orphan rule). `impl From<MeshFormat> for
   types::Foo` is fine. For OpenAPI or YAML, use a litegen-side type or newtype and
   convert it.
 

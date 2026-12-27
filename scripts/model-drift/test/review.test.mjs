@@ -119,6 +119,19 @@ test('formatReview caps a long section and says how to read the rest', () => {
   assert.match(text, /row 2\n {2}… 7 more lines: sed -n '1,11p'/);
 });
 
+test('review.mjs refuses a provider with no snapshots, instead of saying nothing differs', () => {
+  const REVIEW = join(dirname(fileURLToPath(import.meta.url)), '..', 'review.mjs');
+  const { baselineDir, freshDir } = trees({ 'acme/docs.txt': '## page\nrow 0\n' }, { 'acme/docs.txt': '## page\nrow 1\n' });
+  const cli = (...args) => spawnSync(process.execPath, [REVIEW, '--fresh', freshDir, '--baseline', baselineDir, ...args], { encoding: 'utf8' });
+  for (const name of ['nosuchvendor', '']) {
+    const r = cli('--provider', name);
+    assert.equal(r.status, 2, `${JSON.stringify(name)}: ${r.stdout}`);
+    assert.equal(r.stdout, '');
+    assert.match(r.stderr, /provider[\s\S]*usage: /);
+  }
+  assert.match(cli('--provider', 'acme').stdout, /row 1/);
+});
+
 test('review.mjs refuses a --max-lines that is not a whole number, instead of printing every section with no lines', () => {
   const REVIEW = join(dirname(fileURLToPath(import.meta.url)), '..', 'review.mjs');
   const { baselineDir, freshDir } = trees({ 'acme/docs.txt': '## page\nrow 0\n' }, { 'acme/docs.txt': '## page\nrow 1\n' });

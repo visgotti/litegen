@@ -5,13 +5,13 @@ use std::collections::HashMap;
 
 use crate::capabilities::ModelSchema;
 use crate::proxy::materializer::MaterializedRequest;
-use crate::providers::auth::{AuthSpec, ProviderCredentials};
-use crate::providers::video::vidu::{ref_image, token_auth, API_BASE};
+use crate::providers::vendor_api::VendorApi;
+use crate::providers::vendor_call::{job_id, send, with_json, Call};
+use crate::providers::video::vidu::{token_auth, API_BASE};
 use crate::providers::{
-    ApiKeyPool, BaseGenerationRequest, GenerationOutput, ImageExtras, ImageProvider, KeyCheck, ProviderError,
-    ProviderInstanceConfig, build_cost_estimate,
+    BaseGenerationRequest, Failure, GenerationOutput, ImageExtras, ImageProvider, KeyCheck, ProviderError,
+    ProviderInstanceConfig,
 };
-use crate::types::*;
 
 /// What litegen itself sends to `POST /ent/v2/reference2image`; `extra` cannot replace it.
 const OWNED_FIELDS: &[&str] = &["model", "images", "prompt", "seed", "aspect_ratio", "resolution"];
@@ -31,10 +31,7 @@ const TIERS: [(&str, &str); 3] = [("1K", "1080p"), ("2K", "2K"), ("4K", "4K")];
 /// @see <https://platform.vidu.com/docs/api-reference/image-generation.md> (2026-12-23)
 ///   Verbatim: "`viduq2`: Supports text-to-image, image editing, and reference-to-image `viduq1`: Supports reference-to-image"
 pub struct ViduImageProvider {
-    config: Option<ProviderInstanceConfig>,
-    key_pool: Option<ApiKeyPool>,
-    auth: AuthSpec,
-    client: Client,
+    api: VendorApi,
     /// Result downloads: no redirects, so a URL that passed the public-address
     /// check cannot bounce into a private one.
     asset_client: Client,
@@ -44,40 +41,12 @@ pub struct ViduImageProvider {
 }
 
 impl ViduImageProvider {
-    /// The client for the vendor's API, carrying the operator's `extra_headers`
-    /// (result downloads use their own client and never carry them).
-    fn api_client(extra_headers: &std::collections::HashMap<String, String>) -> Client {
-        crate::providers::api_client(std::time::Duration::from_secs(120), extra_headers)
-    }
-
     pub fn new() -> Self {
         Self {
-            config: None,
-            key_pool: None,
-            auth: token_auth(),
-            client: Self::api_client(&Default::default()),
-            asset_client: crate::util::ssrf::public_only_download_client(
-                std::time::Duration::from_secs(120),
-                std::time::Duration::from_secs(30),
-            ),
+            api: VendorApi::new("vidu", API_BASE, token_auth(), super::LONGEST_CALL),
+            asset_client: super::download_client(),
             public_assets_only: true,
         }
-    }
-
-    fn api_base(&self) -> &str {
-        self.config.as_ref().and_then(|c| c.api_base.as_deref()).unwrap_or(API_BASE)
-    }
-
-    fn creds(&self) -> Result<ProviderCredentials, ProviderError> {
-        let base = self
-            .config
-            .as_ref()
-            .map(|c| c.credentials.clone())
-            .ok_or_else(|| ProviderError::NotConfigured("vidu".into()))?;
-        if let Some(pool) = &self.key_pool {
-            return Ok(base.with_api_key(pool.next().to_string()));
-        }
-        Ok(base)
     }
 
     /// Vidu's id for a row (`vidu/viduq2` is the video model of the same
@@ -91,63 +60,31 @@ impl ViduImageProvider {
         }
     }
 
-    /// The task's answer once it is done: "`created` … `queueing` …
+    /// Ask about a task: its answer once it is done. "`created` … `queueing` …
     /// `processing` … `success` … `failed`".
     /// @see <https://platform.vidu.com/docs/api-reference/image-generation.md> (2026-12-23)
-    async fn poll_task(&self, id: &str) -> Result<Value, ProviderError> {
-        let creds = self.creds()?;
-        let url = format!("{}/ent/v2/tasks/{id}/creations", self.api_base());
-        // As long as litegen waits for this call (the vendor timeout,
-        // docs/gateway-settings.md); 180 s when called directly.
-        let started = std::time::Instant::now();
-        let mut budget = crate::providers::PollBudget::new(std::time::Duration::from_secs(180), std::time::Duration::from_secs(2));
-        while budget.next().await {
-            let builder = crate::providers::auth::apply(&self.auth, &creds, self.client.get(&url))?;
-            let resp = match crate::providers::inject_trace_headers(builder).send().await {
-                Ok(resp) => resp,
-                // The task is Vidu's now (and billed); a dropped poll is asked again.
-                Err(_) => continue,
-            };
-            // The status first: a gateway's 5xx page, a 408 or a 429 is asked
-            // again; any other error status is the answer.
-            let data = match crate::providers::video::read_poll_json(resp, "vidu").await {
-                Ok(data) => data,
-                Err(ProviderError::RequestFailed { retryable: true, .. }) => continue,
-                Err(e) => return Err(e),
-            };
-            match data["state"].as_str() {
-                Some("success") => return Ok(data),
-                Some("failed") => {
-                    let why = data["err_code"].as_str().filter(|s| !s.is_empty()).unwrap_or("no reason given").to_string();
-                    return Err(ProviderError::RequestFailed {
-                        message: format!("Vidu image task failed: {why}"),
-                        status_code: None,
-                        provider_error: Some(data),
-                        retryable: false,
-                    });
-                }
-                Some("created" | "queueing" | "processing") => continue,
-                other => return Err(super::unknown_state("vidu", other)),
+    async fn look(&self, id: &str) -> Result<Option<Value>, ProviderError> {
+        let task = super::ask(self.api.get(&format!("ent/v2/tasks/{id}/creations"))?, "Vidu").await?.json()?;
+        match task["state"].as_str() {
+            Some("success") => Ok(Some(task)),
+            Some("created" | "queueing" | "processing") => Ok(None),
+            Some("failed") => {
+                // Whatever failed it, it isn't billed: `video/vidu.rs` quotes Vidu.
+                let why = task["err_code"].as_str().filter(|s| !s.is_empty()).unwrap_or("no reason given");
+                Err(super::failed(Failure::by_vendor(format!("Vidu image task failed: {why}")), &task))
             }
+            other => Err(super::unknown_state("vidu", other)),
         }
-        Err(ProviderError::Timeout { timeout_ms: budget.total_ms(started) })
     }
 
     /// A finished task's result, as `generate` returns it: its image
     /// downloaded, with the vendor's ids.
-    async fn finish(&self, id: &str, task: Value) -> Result<GenerationOutput, ProviderError> {
-        let url = task["creations"][0]["url"].as_str().filter(|u| !u.is_empty()).map(String::from).ok_or_else(|| ProviderError::RequestFailed {
-            message: "Vidu reported success without a creation URL".to_string(),
-            status_code: None,
-            provider_error: Some(task.clone()),
-            retryable: false,
-        })?;
-        let bytes = super::fetch_result(&self.asset_client, &url, self.public_assets_only, "vidu image").await?;
-        let content_type = crate::proxy::materializer::sniff_image_mime(&bytes).unwrap_or("image/png");
-        let mut metadata = HashMap::new();
-        metadata.insert("id".to_string(), Value::String(id.to_string()));
-        metadata.insert("url".to_string(), Value::String(url));
-        Ok(GenerationOutput { data: bytes, content_type: content_type.to_string(), metadata, more: Vec::new() })
+    async fn finish(&self, id: &str, task: Value) -> Result<GenerationOutput, super::NoImage> {
+        let url = task["creations"][0]["url"].as_str().filter(|u| !u.is_empty());
+        let url = url.ok_or_else(|| super::failed("Vidu reported success without a creation URL", &task))?;
+        let bytes = super::fetch_result(&self.asset_client, url, self.public_assets_only, "vidu image").await?;
+        let metadata = HashMap::from([("id".to_string(), json!(id)), ("url".to_string(), json!(url))]);
+        Ok(super::output(bytes, "image/png", metadata))
     }
 }
 
@@ -164,17 +101,11 @@ impl ImageProvider for ViduImageProvider {
     }
 
     fn configure(&mut self, config: ProviderInstanceConfig) {
-        if !config.api_keys.is_empty() {
-            self.key_pool = Some(ApiKeyPool::shared(config.api_keys.clone()));
-        }
-        self.client = Self::api_client(&config.extra_headers);
-        self.config = Some(config);
+        self.api.configure(config);
     }
 
     fn is_configured(&self) -> bool {
-        self.config
-            .as_ref()
-            .is_some_and(|c| self.auth.is_satisfied_by(&c.credentials) || self.key_pool.is_some())
+        self.api.is_configured()
     }
 
     /// What Vidu's image task can't make, refused before anything is quoted,
@@ -198,18 +129,17 @@ impl ImageProvider for ViduImageProvider {
         extras: &ImageExtras,
         materialized: &MaterializedRequest,
     ) -> Result<GenerationOutput, ProviderError> {
-        let creds = self.creds()?;
         // The quote asked the same before anything was reserved.
-        let roles: Vec<&str> = materialized.refs.iter().map(|r| r.role.as_str()).collect();
+        let roles = materialized.roles();
         self.preflight(model, base, extras, &roles)?;
         let native = Self::resolve_model(&model.id).ok_or_else(|| ProviderError::ModelNotSupported { model: model.id.clone(), provider: "vidu".into() })?;
 
         let mut body = json!({
-            "model": crate::providers::wire_model(self.config.as_ref(), &model.id, native),
+            "model": self.api.wire_model(&model.id, native),
             "prompt": base.prompt,
         });
         // In the request's order.
-        let images: Vec<String> = materialized.refs.iter().filter_map(|r| ref_image(&r.form)).collect();
+        let images: Vec<String> = materialized.refs.iter().map(|r| r.form.to_url()).collect();
         if !images.is_empty() {
             body["images"] = json!(images);
         }
@@ -232,65 +162,32 @@ impl ImageProvider for ViduImageProvider {
             }
         }
 
-        let url = format!("{}/ent/v2/reference2image", self.api_base());
-        let builder = crate::providers::auth::apply(
-            &self.auth,
-            &creds,
-            self.client.post(&url).header("Content-Type", "application/json").json(&body),
-        )?;
-        let resp = crate::providers::inject_trace_headers(builder)
-            .send()
-            .await
-            .map_err(|e| ProviderError::RequestFailed {
-                message: format!("Vidu image request failed: {e}"),
-                status_code: e.status().map(|s| s.as_u16()),
-                provider_error: None,
-                retryable: crate::providers::may_resend_after(&e, true),
-            })?;
-
-        // The status before the body (read_vendor_json): a 429, a 408 or a
-        // 5xx turned the call away and is retried, after any `Retry-After`
-        // (docs/gateway-settings.md); any other error status is Vidu's refusal.
-        let submit = crate::providers::read_vendor_json(resp, "Vidu").await?;
-        let id = submit["task_id"].as_str().filter(|id| !id.is_empty()).ok_or_else(|| ProviderError::RequestFailed {
-            message: "Vidu response missing task_id".to_string(),
-            status_code: None,
-            provider_error: Some(submit.clone()),
-            retryable: false,
-        })?;
+        let submit = send(with_json(self.api.post("ent/v2/reference2image")?, body), "Vidu", Call::Billed).await?.json()?;
+        let id = job_id(&submit, "/task_id", "Vidu")?;
         // Accepted: from here on a failure must not re-send the job (L1).
-        extras.vendor_job.record(id);
-
-        let task = self.poll_task(id).await?;
-        self.finish(id, task).await
+        extras.vendor_job.record(&id);
+        super::wait_for(super::ASK_EVERY, || self.look(&id), |task| self.finish(&id, task)).await
     }
 
     fn resumable(&self, _model: &ModelSchema) -> bool {
         true
     }
 
-    /// One look at an accepted job, read as `generate`'s own poll loop reads it.
+    /// One look at an accepted job, read as `generate` reads it.
     async fn poll_job(&self, _model: &str, job: &str, _resume: Option<&Value>) -> Result<crate::providers::ImageJobPoll, ProviderError> {
-        match super::poll_once(self.poll_task(job)).await {
-            Ok(Some(task)) => self.finish(job, task).await.map(crate::providers::ImageJobPoll::Done),
-            Ok(None) => Ok(crate::providers::ImageJobPoll::Running),
-            Err(e) => super::job_failed(e),
-        }
-    }
-
-    async fn estimate_cost(&self, model: &ModelSchema, _request: &ImageGenerationRequest) -> Result<CostEstimate, ProviderError> {
-        Ok(build_cost_estimate(model.pricing.base_cost_usd, 0.0, CostSource::Estimated, Some(json!({ "model": model.id }))))
+        super::look_again(self.look(job), |task| self.finish(job, task)).await
     }
 
     async fn check_key(&self) -> KeyCheck {
-        crate::providers::video::vidu::KEY_QUESTION.ask(&self.client, self.api_base(), &self.auth, self.creds()).await
+        self.api.check_key(&crate::providers::video::vidu::KEY_QUESTION).await
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::proxy::materializer::{Cleanup, MaterializedRef, MaterializedRefForm};
+    use crate::types::*;
+    use crate::proxy::materializer::{MaterializedRef, MaterializedRefForm};
     use serde_json::{json, Value};
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -299,10 +196,7 @@ mod tests {
     const Q1: &str = "vidu/image-viduq1";
 
     fn catalog() -> crate::capabilities::CapabilityRegistry {
-        let mut dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        dir.pop();
-        dir.push("models");
-        crate::capabilities::CapabilityRegistry::from_dir(&dir).expect("load")
+        crate::capabilities::CapabilityRegistry::shipped()
     }
 
     fn ref_schema(id: &str) -> ModelSchema {
@@ -343,7 +237,6 @@ mod tests {
     fn images(urls: &[&str]) -> MaterializedRequest {
         MaterializedRequest {
             refs: urls.iter().map(|u| MaterializedRef { role: "init".into(), form: MaterializedRefForm::Url(u.to_string()), time_s: None }).collect(),
-            cleanup: Cleanup::empty(),
         }
     }
 
@@ -459,13 +352,16 @@ mod tests {
     /// @see <https://platform.vidu.com/docs/api-reference/image-generation.md> (2026-12-23)
     #[tokio::test]
     async fn a_failed_task_says_why_and_is_not_sent_again() {
-        for (answer, says) in [
-            (json!({ "state": "failed", "err_code": "CreationPolicyViolation" }), "CreationPolicyViolation"),
-            (json!({ "state": "success", "creations": [] }), "creation URL"),
+        use crate::providers::Made;
+        for (answer, says, made) in [
+            // "Currently, we will return the credit cost after moderate generations."
+            (json!({ "state": "failed", "err_code": "CreationPolicyViolation" }), "CreationPolicyViolation", Made::Nothing),
+            (json!({ "state": "success", "creations": [] }), "creation URL", Made::Maybe),
         ] {
             let server = vidu(&[answer]).await;
             let err = make_provider(&server.uri()).generate(&ref_schema(Q2), &make_base("x", Q2), &make_extras(), &images(&[])).await.unwrap_err();
             assert!(!err.is_retryable() && err.to_string().contains(says), "{err:?}");
+            assert_eq!(err.made(true), made, "{err:?}");
         }
     }
 

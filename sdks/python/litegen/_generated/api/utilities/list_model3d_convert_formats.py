@@ -5,6 +5,7 @@ import httpx
 
 from ... import errors
 from ...client import AuthenticatedClient, Client
+from ...models.error_response import ErrorResponse
 from ...models.model_3d_convert_formats import Model3DConvertFormats
 from ...types import Response
 
@@ -20,11 +21,15 @@ def _get_kwargs() -> Dict[str, Any]:
 
 def _parse_response(
     *, client: Union[AuthenticatedClient, Client], response: httpx.Response
-) -> Optional[Model3DConvertFormats]:
+) -> Optional[Union[ErrorResponse, Model3DConvertFormats]]:
     if response.status_code == 200:
         response_200 = Model3DConvertFormats.from_dict(response.json())
 
         return response_200
+    if response.status_code == 401:
+        response_401 = ErrorResponse.from_dict(response.json())
+
+        return response_401
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
     else:
@@ -33,7 +38,7 @@ def _parse_response(
 
 def _build_response(
     *, client: Union[AuthenticatedClient, Client], response: httpx.Response
-) -> Response[Model3DConvertFormats]:
+) -> Response[Union[ErrorResponse, Model3DConvertFormats]]:
     return Response(
         status_code=HTTPStatus(response.status_code),
         content=response.content,
@@ -45,7 +50,7 @@ def _build_response(
 def sync_detailed(
     *,
     client: Union[AuthenticatedClient, Client],
-) -> Response[Model3DConvertFormats]:
+) -> Response[Union[ErrorResponse, Model3DConvertFormats]]:
     """GET /v1/utils/models3d/formats — Containers the standalone converter reads and writes.
 
     Raises:
@@ -53,7 +58,7 @@ def sync_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Model3DConvertFormats]
+        Response[Union[ErrorResponse, Model3DConvertFormats]]
     """
 
     kwargs = _get_kwargs()
@@ -68,7 +73,7 @@ def sync_detailed(
 def sync(
     *,
     client: Union[AuthenticatedClient, Client],
-) -> Optional[Model3DConvertFormats]:
+) -> Optional[Union[ErrorResponse, Model3DConvertFormats]]:
     """GET /v1/utils/models3d/formats — Containers the standalone converter reads and writes.
 
     Raises:
@@ -76,7 +81,7 @@ def sync(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Model3DConvertFormats
+        Union[ErrorResponse, Model3DConvertFormats]
     """
 
     return sync_detailed(
@@ -87,7 +92,7 @@ def sync(
 async def asyncio_detailed(
     *,
     client: Union[AuthenticatedClient, Client],
-) -> Response[Model3DConvertFormats]:
+) -> Response[Union[ErrorResponse, Model3DConvertFormats]]:
     """GET /v1/utils/models3d/formats — Containers the standalone converter reads and writes.
 
     Raises:
@@ -95,7 +100,7 @@ async def asyncio_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Model3DConvertFormats]
+        Response[Union[ErrorResponse, Model3DConvertFormats]]
     """
 
     kwargs = _get_kwargs()
@@ -108,7 +113,7 @@ async def asyncio_detailed(
 async def asyncio(
     *,
     client: Union[AuthenticatedClient, Client],
-) -> Optional[Model3DConvertFormats]:
+) -> Optional[Union[ErrorResponse, Model3DConvertFormats]]:
     """GET /v1/utils/models3d/formats — Containers the standalone converter reads and writes.
 
     Raises:
@@ -116,7 +121,7 @@ async def asyncio(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Model3DConvertFormats
+        Union[ErrorResponse, Model3DConvertFormats]
     """
 
     return (

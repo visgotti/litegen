@@ -14,19 +14,19 @@ import { UNIFORM_FLOATS, type BackendInit, type FlowBackend } from './types';
 const CLEAR = { r: 0.043, g: 0.047, b: 0.071, a: 1 } as const;
 
 export async function createWebGPUBackend(init: BackendInit): Promise<FlowBackend | null> {
-  const { canvas, lowPower, onLost, signal } = init;
+  const { canvas, onLost, signal } = init;
   if (typeof navigator === 'undefined' || !navigator.gpu) return null;
   if (signal?.aborted) return null;
 
   let adapter: GPUAdapter | null = null;
   try {
-    adapter = await navigator.gpu.requestAdapter(
-      lowPower ? { powerPreference: 'low-power' } : undefined,
-    );
+    // A decoration doesn't wake a laptop's second graphics card.
+    adapter = await navigator.gpu.requestAdapter({ powerPreference: 'low-power' });
   } catch {
     return null;
   }
-  if (!adapter || signal?.aborted) return null;
+  // A fallback adapter draws with the processor (budget.ts, drawnByProcessor).
+  if (!adapter || adapter.info?.isFallbackAdapter || signal?.aborted) return null;
 
   let device: GPUDevice;
   try {

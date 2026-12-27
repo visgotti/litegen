@@ -13,7 +13,7 @@
   { "id": "xai", "name": "xAI" },
   { "id": "alibaba", "name": "Alibaba Cloud" },
   { "id": "bedrock", "name": "Amazon Bedrock", "logo": "amazon-bedrock.png" },
-  { "id": "hunyuan", "name": "Tencent Hunyuan", "logo": "tencent-hunyuan.svg" },
+  { "id": "hunyuan", "name": "Tencent Hunyuan" },
   { "id": "tokenhub", "name": "Tencent TokenHub" },
   { "id": "vidu", "name": "Vidu", "logo": "vidu.png" },
   { "id": "pixverse", "name": "PixVerse", "logo": "pixverse.png" },

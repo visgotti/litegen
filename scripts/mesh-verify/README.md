@@ -15,7 +15,8 @@ node verify.mjs /tmp/matrix /tmp/report                        # render, compare
 open /tmp/report/report.html
 ```
 
-`--fixtures textured,skinned` and `--formats glb,fbx,usdz` narrow a run.
+`--fixtures textured,skinned` and `--formats glb,fbx,usdz` narrow a run; a name the matrix
+lacks, or a pair that leaves no case, is refused (exit 2) before anything is written.
 `cargo run --example mesh_matrix -- /tmp/m --fixtures none --import <dir>` runs third-party
 files instead (each read with the format its extension names), and adds a **native** check:
 the original rendered by its own loader against our reading of it (geom and albedo, each
@@ -828,9 +829,8 @@ To re-check the layered.cz entry, decode each meshopt view twice and compare: fo
 `MeshoptDecoder.decodeGltfBuffer(target, count, byteStride, stream, mode, filter)` once
 on `node_modules/three/examples/jsm/libs/meshopt_decoder.module.js` (after `await
 MeshoptDecoder.ready`) and once on the reference decoder, and count differing bytes
-(`task5/compare-decoders.mjs`, a local script in item 2's git-ignored ledger,
-`.superpowers/sdd/2026-11-04-mesh-compressed-gltf-input/`, does exactly that over
-`gltfpack/*.c.glb *.cc.glb *.cz.glb`: on 2026-11-08, 137 views, 136 identical,
+(done so over `gltfpack/*.c.glb *.cc.glb *.cz.glb` on 2026-11-08, by a script that
+wasn't kept: 137 views, 136 identical,
 `layered.cz.glb view 3 ATTRIBUTES NONE count 72 stride 8 header 0xa1: 60 of 576 bytes
 differ`). When a newer three decodes that view like the reference, drop the entry.
 
@@ -850,9 +850,8 @@ not draw); usdrecord's camera, footprints and colours 0. The oracle's frames
 agree everywhere: of USD stages within 6.2e-6° and 3.8e-7 (eye), of assimp's readings
 within 9.4e-5° and 6.3e-6.
 
-**Unnamed nodes** (Ruling R25; `harness/unnamed/unnamed.glb`, a local file in item 5's
-git-ignored ledger, `.superpowers/sdd/2026-11-04-mesh-lights-cameras/`: `staged` with
-the names of its nodes, cameras and lights stripped, imported as a glTF original): all 114 cases
+**Unnamed nodes** (Ruling R25; `staged` with the names of its nodes, cameras and lights
+stripped, imported as a glTF original; the file wasn't kept): all 114 cases
 pass, with the same numbers as `staged`. Each judge found the unnamed cameras and lights
 under its reader's name for them (SceneKit `node3` or `node_3`, usdrecord's prim
 `node_3` or `node3`, assimp `nodes[3]`, `node3` or `node_3`, as the file was written),
@@ -861,7 +860,7 @@ one of its 45 files, at rest and at the six sample times, and the native passes 
 pixels apart with both sides' cameras and lights paired as `node 3` … `node 7`.
 
 **The `--import` set** (2026-11-06, debug, the follow-up round's final code; local only,
-never committed, in `.superpowers/sdd/2026-11-04-mesh-lights-cameras/import/`): six
+never committed): six
 Khronos glTF-Sample-Assets samples at 8f492390 (Cameras, DirectionalLight,
 PointLightIntensityTest, LightsPunctualLamp, PlaysetLightTest, LightVisibility; task 6b
 chose and fetched them) and the spec's Blender-exported FBX and USD of a lit, camera'd
@@ -874,10 +873,8 @@ model is its own matrix: 798 of 798 cases pass, no native file differs, and ever
 camera and light pairs; LightVisibility is refused by name, as it must be (glTF
 `extensionsRequired` `KHR_node_visibility`). Every skip carries its citation.
 
-**Controls** (made by `harness/make-controls.py`, and the native one by
-`harness/make-native-control.py`: local scripts in item 5's git-ignored ledger,
-`.superpowers/sdd/2026-11-04-mesh-lights-cameras/`, never committed): each output
-altered as a writer bug would alter it fails its judge:
+**Controls** (made by two local scripts that weren't kept): each output altered as a
+writer bug would alter it fails its judge:
 
 | control | fails |
 |---|---|
@@ -1015,11 +1012,10 @@ picture depends on whether the expected picture's points can be told apart at 25
   count, one moved fails the centroid of centres and the box. Measured on the drill, in all
   15 usdrecord frames (1024 px) and 7 SceneKit frames and the native check's: precision 0 of
   32,518 covered pixels outside for usdrecord and 0 of 6,325 for SceneKit, occupancy 0 of 178
-  cells missing and 0 extra. Their reach, from `dense-checks.mjs` (render.js's own functions
-  on a cloud made of the drill's real vertices, projected to 256 px: 10,051 covered pixels,
-  206 cells; run `node dense-checks.mjs`) and `stat.mjs` (compares the candidate centroids:
-  pixels, cells, hull), both in `.superpowers/sdd/2026-11-04-mesh-points-lines/harness/`, the
-  git-ignored ledger:
+  cells missing and 0 extra. Their reach, from two local scripts that weren't kept (one ran
+  render.js's own functions on a cloud made of the drill's real vertices, projected to 256 px:
+  10,051 covered pixels, 206 cells; the other compared the candidate centroids: pixels, cells,
+  hull):
   the same cloud as 1 px dots (77,692 pixels at 1024) or as round 4 px dots passes; the last
   12 % of its length erased fails occupancy (17 of 206 cells missing) and the box; a band from
   30 to 40 % and one from 45 to 60 % of its length erased fail occupancy only (5 and 3 cells
@@ -1101,9 +1097,8 @@ pass, 69 refused, 0 fail (the seven cases now read 64 px / 4 blobs against 16 px
 1 px, centroid 0.25 px), every fixture 1140 of 1140, `import` 501 pass and 69 refused of 570 (0 fail),
 `import-modes` 228 of 228, `import-drill` 45 pass and 69 refused (0 fail), `import-usd` 114 of 114.
 
-Stanford's drill, before and after (task 6b's `--import`, 114 cases; before = `report-drill`,
-after = `report-drill6`, the final one, both under
-`.superpowers/sdd/2026-11-04-mesh-points-lines/harness/`, a git-ignored ledger): before, 23
+Stanford's drill, before and after (task 6b's `--import`, 114 cases; the reports weren't
+kept): before, 23
 pass, 22 fail on a point judge or on assimp, 1 native check (SceneKit's `wire`) differs and 69
 refusals are reported as failures; after, **45 pass, 69 refused by name, 0 fail, native check
 ok**, with 38 point comparisons skipped with a citation (three.js 15, SceneKit 23) and 7 assimp
@@ -1212,9 +1207,8 @@ own (8-bit, not interlaced; grey, grey and alpha, RGB, RGBA and palette), and
 a pair that is not one KTX2 and one PNG, is still `texture-image`. `pixel-digest.test.mjs`
 runs this on committed bytes (`node --test scripts/mesh-verify/pixel-digest.test.mjs`).
 
-**The import set** is local, never committed (the models' licences are theirs):
-`.superpowers/sdd/2026-11-04-mesh-ktx2-textures/import/`, one folder per model with
-`SHA256SUMS`, `fetch.json` and the licence files. Khronos `glTF-Sample-Assets` at commit
+**The import set** is local, never committed (the models' licences are theirs), one folder
+per model with its licence file. Khronos `glTF-Sample-Assets` at commit
 `8f492390ddc7a2ae221a1369ef560589cf8c70fb`, the `glTF-KTX-BasisU` variant of FlightHelmet
 (CC0 1.0), ChronographWatch, StainedGlassLamp and AnisotropyBarnLamp (CC BY 4.0), and the
 `glTF-KTX-BasisU-Draco` variant of CarConcept (CC BY 4.0, Draco and KTX2 in one file), and
@@ -1282,7 +1276,7 @@ whole file on any `<morph>`. Under `dae_morphs: keep` (`WriteOptions.dae_morphs`
 them: NORMALIZED morph controllers, weight animation and skin over morph, in the form a
 SceneKit spike measured playing (`docs/superpowers/3d-format-conversion.md` §7).
 `mesh_matrix --dae-keep` puts that output through the harness. Ruling IDs "DM3", "DM6", "DM7",
-"DM10" and "DM15" are this item's controller rulings (`.superpowers/sdd/2026-11-04-mesh-dae-morph-output/`).
+"DM10" and "DM15" name decisions taken while this was built; each stands beside what it decided.
 
 **The cases.** With the flag, and `dae` among the formats, every fixture gets one more case for
 each direction into Collada, its file written with `DaeMorphs::Keep` and named `dae-keep`:
@@ -1626,7 +1620,7 @@ instead, since three.js alone cannot judge them.
 `node read-gltf.mjs <file.glb>` reads one glTF or GLB with `@gltf-transform/core`, a reader
 that shares no code with litegen, and prints what a consumer of the file sees as JSON: each
 animation's name, channel count and last key time, the skins' joint names, and the
-extensions the file requires. The 3D chain test (`litegen-core/tests/model3d_chain.rs`) runs
+extensions the file requires. The 3D chain test (`litegen-core/tests/api/model3d_chain.rs`) runs
 it on the final animated GLB after `npm ci` here.
 
 ## `meshopt-vectors.mjs`

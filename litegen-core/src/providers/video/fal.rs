@@ -5,32 +5,41 @@
 // models fal resells from ByteDance, Kling, Google, Alibaba, MiniMax, PixVerse, Vidu, xAI, Meta, Luma, Sand AI,
 // Kandinsky Lab, HeyGen and TBC.
 
-use crate::providers::auth::Authorize;
 use async_trait::async_trait;
-use reqwest::Client;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
+use std::time::Duration;
 
 use crate::capabilities::{ModelSchema, ParamSpec};
-use crate::proxy::materializer::{MaterializedRef, MaterializedRequest, MaterializedRefForm};
+use crate::proxy::materializer::MaterializedRequest;
+use crate::providers::vendor_api::VendorApi;
+use crate::providers::vendor_call::{job_id, send, with_json, Call, Refusal, Refused};
 use crate::providers::{
-    ApiKeyPool, BaseGenerationRequest, ProviderError, ProviderInstanceConfig,
-    CancelOutcome, VideoExtras, VideoGenerationHandle, VideoGenerationPollResult, VideoProvider, build_cost_estimate,
+    BaseGenerationRequest, Failure, ProviderError, ProviderInstanceConfig, CancelOutcome, VideoExtras, VideoGenerationHandle,
+    VideoGenerationPollResult, VideoProvider,
 };
 use crate::providers::model3d::fal::{
-    fal_error_message, needs_retry, queue_app, same_origin_url, transient, QueueReply,
+    fal_error_message, fal_refusal, fal_result_refusal, made_by_its_type, made_by_the_run, queue_app, queue_cancel, same_origin_url,
 };
 use crate::types::*;
 
 mod models;
-use models::{Endpoint, FalModel, Length, References, Resolution, SourceClip, Tiers, MODELS};
+use models::{Endpoint, FalModel, Length, Loops, References, Resolution, SourceClip, Tiers, MODELS};
 
 /// What litegen itself sends in a submit body; `extra` cannot replace it.
 const OWNED_FIELDS: &[&str] = &[
     "prompt", "negative_prompt", "duration", "num_frames", "frames_per_second", "resolution", "upscale_factor", "fps", "aspect_ratio", "seed", "loop",
     "image_url", "start_image_url", "first_frame_url", "first_image_url", "end_image_url", "last_frame_url",
-    "keyframes", "image_urls", "reference_image_urls", "image_references", "video_url", "video_urls",
+    "keyframes", "image_urls", "reference_image_urls", "image_references", "video_url", "video_urls", "start_time", "retake_mode",
 ];
+
+/// How far into its clip a retake may start, in seconds: LTX's `start_time` is
+/// "0–20". Its longest window is the row's (`max_window_s`).
+const RETAKE_STARTS_BY: f64 = 20.0;
+/// How many frames of a clip LTX makes again: "at most 505 frames at the input
+/// video's frame rate (about 21 seconds at 24fps)".
+/// @see <https://docs.ltx.io/api-documentation/api-reference/async-video-generation/submit-retake.md> (2026-12-27)
+const RETAKE_FRAMES: f64 = 505.0;
 
 /// Fal.ai video generation provider: each catalog row's endpoints and fields
 /// are its entry in [`MODELS`].
@@ -41,11 +50,7 @@ const OWNED_FIELDS: &[&str] = &[
 /// @see <https://fal.ai/explore> — the model index (fal.ai/models 308-redirects here;
 ///   2026-11-09): per-model API pages documenting each endpoint's input schema
 pub struct FalVideoProvider {
-    config: Option<ProviderInstanceConfig>,
-    key_pool: Option<ApiKeyPool>,
-    client: Client,
-    /// How every request to the vendor's API is authenticated.
-    auth: crate::providers::auth::AuthSpec,
+    api: VendorApi,
 }
 
 /// What the images a request sends ask for, which chooses its endpoint
@@ -62,6 +67,9 @@ enum Shape {
     Keyframes(Vec<u32>),
     /// Reference images, with frames beside them where the endpoint takes both.
     References,
+    /// A clip that runs on into its start, from a first frame or from none, at
+    /// an endpoint of its own ([`Loops::Apart`]).
+    Loop,
 }
 
 impl Shape {
@@ -74,6 +82,7 @@ impl Shape {
             Shape::Last => "a last frame alone",
             Shape::Keyframes(_) => "keyframes",
             Shape::References => "reference images",
+            Shape::Loop => "a loop",
         }
     }
 }
@@ -88,38 +97,10 @@ fn any_of<S: AsRef<str>>(items: &[S]) -> String {
 }
 
 impl FalVideoProvider {
-    /// The client for the vendor's API, carrying the operator's `extra_headers`
-    /// (result downloads use their own client and never carry them).
-    fn api_client(extra_headers: &std::collections::HashMap<String, String>) -> Client {
-        crate::providers::api_client(std::time::Duration::from_secs(600), extra_headers)
-    }
-
     pub fn new() -> Self {
         Self {
-            config: None,
-            key_pool: None,
-            client: Self::api_client(&Default::default()),
-            auth: crate::providers::model3d::fal::fal_auth(),
+            api: VendorApi::new("fal", "https://queue.fal.run", crate::providers::model3d::fal::fal_auth(), Duration::from_secs(600)),
         }
-    }
-
-    fn api_key(&self) -> Result<String, ProviderError> {
-        if let Some(pool) = &self.key_pool {
-            return Ok(pool.next().to_string());
-        }
-        self.config
-            .as_ref()
-            .map(|c| c.api_key.clone())
-            .ok_or_else(|| ProviderError::NotConfigured("fal".into()))
-    }
-
-    /// The base URL (defaults to https://queue.fal.run, overridable for tests).
-    fn api_base(&self) -> &str {
-        self.config
-            .as_ref()
-            .and_then(|c| c.api_base.as_deref())
-            .unwrap_or("https://queue.fal.run")
-            .trim_end_matches('/')
     }
 
 
@@ -131,7 +112,7 @@ impl FalVideoProvider {
     /// @see <https://fal.ai/docs/documentation/model-apis/inference/queue> — Verbatim: "A URL that
     ///   contains the endpoint path, for example `fal-ai/flux/schnell/requests/...`, returns `405`."
     fn queue_urls(&self, job: &Value) -> (String, String, String) {
-        let base = self.api_base();
+        let base = self.api.base();
         let rebuilt = format!(
             "{base}/{}/requests/{}",
             queue_app(job["endpoint"].as_str().unwrap_or("")),
@@ -150,23 +131,13 @@ impl FalVideoProvider {
         MODELS.iter().find(|m| m.id == model)
     }
 
-    /// A reference as a URL fal can fetch: its URL, or its bytes as a data URI.
-    fn image_url(r: &MaterializedRef) -> Option<String> {
-        match &r.form {
-            MaterializedRefForm::Url(u) => Some(u.clone()),
-            MaterializedRefForm::Base64(b64) => Some(format!("data:image/png;base64,{b64}")),
-            _ => None,
-        }
-    }
-
     /// The clip an operation works on, as a `data:` URI: fal takes one as a
     /// file input, and a clip litegen stores isn't reachable from fal in every
     /// deployment. A source the endpoint doesn't take is refused here, before
     /// any call: only its bytes say what it is, and a stored one its container.
     /// @see <https://fal.ai/docs/documentation/model-apis/fal-cdn> (2026-12-23) — Verbatim: "Models
     ///   also accept base64-encoded data URIs"
-    fn source_uri(model: &ModelSchema, takes: &SourceClip, extras: &VideoExtras) -> Result<String, ProviderError> {
-        use base64::Engine;
+    fn source_uri(model: &ModelSchema, extras: &VideoExtras) -> Result<String, ProviderError> {
         let refuse = |why: String| ProviderError::InvalidRequest(format!("{}: {why}", model.id));
         let source = extras.source.as_ref().ok_or_else(|| refuse("needs a source_video to work on".into()))?;
         let formats: Vec<String> = match model.params.get("source_video") {
@@ -178,13 +149,36 @@ impl FalVideoProvider {
             .find(|(format, mime)| formats.iter().any(|f| f == format) && source.content_type.starts_with(mime))
             .map(|(_, mime)| mime)
             .ok_or_else(|| refuse(format!("takes an {} source, not {}", any_of(&formats), source.content_type)))?;
-        if source.bytes.len() as u64 > takes.max_bytes {
-            return Err(refuse(format!("takes a source of at most 50 MB; this one is {} MB", source.bytes.len() / 1_000_000)));
+        Ok(crate::util::content::data_uri(mime, &source.bytes))
+    }
+
+    /// Refuse an edit whose length only cuts its source ("truncates from the
+    /// start") more seconds than the source has: they would be charged for, and
+    /// can't be made. And a retake of more frames than its model makes again.
+    /// Known only once the clip has been read.
+    fn check_length(model: &ModelSchema, spec: &FalModel, extras: &VideoExtras) -> Result<(), ProviderError> {
+        if let (true, Some(window), Some(fps)) = (spec.retakes, extras.time_range, extras.source.as_ref().and_then(|clip| clip.fps)) {
+            let seconds = window.end_s - window.start_s;
+            // A frame's grace, for a window's ends and a rate that aren't whole.
+            if seconds * fps > RETAKE_FRAMES + 1.0 {
+                // Rounded down, so that the length it names is taken.
+                let most = (RETAKE_FRAMES / fps * 10.0).floor() / 10.0;
+                let [fps, seconds] = [fps, seconds].map(|n| (n * 100.0).round() / 100.0);
+                return Err(ProviderError::InvalidRequest(format!(
+                    "{}: makes at most {RETAKE_FRAMES} frames again: {most} s of a clip at {fps} frames a second, not {seconds} s",
+                    model.id
+                )));
+            }
         }
-        if takes.cut_to_length && extras.duration_seconds > source.duration_s.ceil() {
-            return Err(refuse(format!("edits no more than the source has: {} s asked of {} s", extras.duration_seconds, source.duration_s)));
+        match (&spec.source, &extras.source) {
+            (Some(SourceClip { cut_to_length: true, .. }), Some(source)) if extras.duration_seconds > source.duration_s.ceil() => {
+                Err(ProviderError::InvalidRequest(format!(
+                    "{}: edits no more than the source has: {} s asked of {} s",
+                    model.id, extras.duration_seconds, source.duration_s
+                )))
+            }
+            _ => Ok(()),
         }
-        Ok(format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(&source.bytes)))
     }
 
     /// The endpoint a request goes to, chosen by its images' roles, and what
@@ -202,18 +196,27 @@ impl FalVideoProvider {
         keyframe_times: &[Option<f64>],
     ) -> Result<(Endpoint, Shape), ProviderError> {
         let refuse = |why: String| ProviderError::InvalidRequest(format!("{}: {why}", row.id));
-        let (endpoint, shape) = Self::by_images(spec, roles, keyframe_times).map_err(refuse)?;
+        let looped = extras.r#loop == Some(true) && !matches!(spec.loops, Loops::None);
+        let (endpoint, shape) = Self::by_images(spec, roles, keyframe_times, looped).map_err(refuse)?;
         Self::within_limits(row, spec, &endpoint, &shape, base, extras).map_err(refuse)?;
         Ok((endpoint, shape))
     }
 
     /// The endpoint for these images: keyframes, references, a first and a last
-    /// frame, one frame, or none.
-    fn by_images(spec: &FalModel, roles: &[&str], keyframe_times: &[Option<f64>]) -> Result<(Endpoint, Shape), String> {
+    /// frame, one frame, or none; or a loop's, where it has one of its own.
+    fn by_images(spec: &FalModel, roles: &[&str], keyframe_times: &[Option<f64>], looped: bool) -> Result<(Endpoint, Shape), String> {
         // The start frame is any other image: `first_frame`, or `init` on the
         // rows that took one before first_frame existed.
         let first = roles.iter().any(|r| Self::starts_the_clip(r));
         let last = roles.contains(&"last_frame");
+        if looped {
+            if roles.iter().any(|r| !Self::starts_the_clip(r)) {
+                return Err("a loop takes no image but a first frame".into());
+            }
+            if let Loops::Apart { text, image, .. } = spec.loops {
+                return Ok((if first { *image } else { *text }, Shape::Loop));
+            }
+        }
         if roles.contains(&"keyframe") {
             let (endpoint, fps) = spec.keyframes.ok_or("takes no keyframes")?;
             if first || last {
@@ -337,9 +340,15 @@ impl FalVideoProvider {
                 return Err(format!("makes HDR at {} only, not {r}", any_of(spec.hdr_at)));
             }
         }
-        if let Some(only) = spec.loop_seconds.filter(|_| extras.r#loop == Some(true)) {
-            if seconds != f64::from(only) || matches!(shape, Shape::FirstLast | Shape::Last) {
-                return Err(format!("a loop is a {only} s clip with no last frame"));
+        if spec.retakes {
+            let window = extras.time_range.ok_or("needs a time_range: the window to make again")?;
+            if window.start_s > RETAKE_STARTS_BY {
+                return Err(format!("a retake starts at most {RETAKE_STARTS_BY} s into the clip, not at {} s", window.start_s));
+            }
+        }
+        if let (Loops::Apart { seconds: only, .. }, Shape::Loop) = (spec.loops, shape) {
+            if !only.contains(&seconds) {
+                return Err(format!("a loop lasts {} s, not {seconds} s", any_of(&only.iter().map(f64::to_string).collect::<Vec<_>>())));
             }
         }
         Ok(())
@@ -355,20 +364,20 @@ impl FalVideoProvider {
     fn images(endpoint: &Endpoint, shape: &Shape, materialized: &MaterializedRequest) -> Vec<(&'static str, Value)> {
         let of = |role: &'static str| materialized.refs.iter().filter(move |r| r.role == role);
         if let Shape::Keyframes(at) = shape {
-            let mut pinned: Vec<(u32, String)> = of("keyframe").zip(at).filter_map(|(r, frame)| Some((*frame, Self::image_url(r)?))).collect();
+            let mut pinned: Vec<(u32, String)> = of("keyframe").zip(at).map(|(r, frame)| (*frame, r.form.to_url())).collect();
             pinned.sort_by_key(|(frame, _)| *frame);
             let keyframes = pinned.into_iter().map(|(frame_index, image_url)| json!({ "frame_index": frame_index, "image_url": image_url })).collect();
             return vec![("keyframes", Value::Array(keyframes))];
         }
         let mut fields = Vec::new();
-        let first = materialized.refs.iter().filter(|r| Self::starts_the_clip(&r.role)).find_map(Self::image_url);
-        let last = of("last_frame").find_map(Self::image_url);
+        let first = materialized.refs.iter().find(|r| Self::starts_the_clip(&r.role)).map(|r| r.form.to_url());
+        let last = of("last_frame").next().map(|r| r.form.to_url());
         for (field, url) in [(endpoint.first, first), (endpoint.last, last)] {
             if let Some(url) = url.filter(|_| !field.is_empty()) {
                 fields.push((field, Value::String(url)));
             }
         }
-        let references: Vec<String> = of("reference").filter_map(Self::image_url).collect();
+        let references: Vec<String> = of("reference").map(|r| r.form.to_url()).collect();
         if !references.is_empty() {
             match endpoint.references {
                 References::None => {}
@@ -443,8 +452,19 @@ impl FalVideoProvider {
         if let Some(negative) = base.negative_prompt.as_deref().filter(|n| !n.is_empty()) {
             set("negative_prompt", json!(negative));
         }
-        if let Some(looped) = extras.r#loop.filter(|_| spec.loop_seconds.is_some()) {
+        if let Some(looped) = extras.r#loop.filter(|_| matches!(spec.loops, Loops::Switch)) {
             set("loop", json!(looped));
+        }
+        if let Some(window) = extras.time_range.filter(|_| spec.retakes) {
+            set("start_time", json!(window.start_s));
+            // To the millisecond: 3.3 less 1.3 is a hair under the 2 s fal takes at least.
+            set("duration", json!(((window.end_s - window.start_s) * 1000.0).round() / 1000.0));
+            let track = match extras.replace.as_deref().or(row.string_default("replace")) {
+                Some("video") => "replace_video",
+                Some("audio") => "replace_audio",
+                _ => "replace_audio_and_video",
+            };
+            set("retake_mode", json!(track));
         }
         for (field, value) in images {
             set(field, value);
@@ -489,18 +509,16 @@ impl VideoProvider for FalVideoProvider {
         "fal"
     }
 
+    fn inlines_source(&self) -> bool {
+        true
+    }
+
     fn configure(&mut self, config: ProviderInstanceConfig) {
-        if !config.api_keys.is_empty() {
-            self.key_pool = Some(ApiKeyPool::shared(config.api_keys.clone()));
-        }
-        self.client = Self::api_client(&config.extra_headers);
-        self.config = Some(config);
+        self.api.configure(config);
     }
 
     fn is_configured(&self) -> bool {
-        self.config
-            .as_ref()
-            .is_some_and(|c| !c.api_key.is_empty() || self.key_pool.is_some())
+        self.api.is_configured()
     }
 
     /// What fal would refuse, or doesn't price, on the endpoint the images
@@ -510,6 +528,7 @@ impl VideoProvider for FalVideoProvider {
         let Some(spec) = Self::resolve_spec(&model.id) else { return Ok(()) };
         let times: Vec<Option<f64>> =
             base.reference_images.iter().filter(|r| r.role.as_deref() == Some("keyframe")).map(|r| r.time_s).collect();
+        Self::check_length(model, spec, extras)?;
         Self::route(model, spec, base, extras, roles, &times).map(drop)
     }
 
@@ -526,72 +545,26 @@ impl VideoProvider for FalVideoProvider {
         extras: &VideoExtras,
         materialized: &MaterializedRequest,
     ) -> Result<VideoGenerationHandle, ProviderError> {
-        let api_key = self.api_key()?;
         let spec = Self::resolve_spec(&model.id)
             .ok_or_else(|| ProviderError::ModelNotSupported { model: model.id.clone(), provider: "fal".into() })?;
 
         // The endpoint the images' roles choose, refused as the quote refused
         // it, and the images as its fields.
-        let roles: Vec<&str> = materialized.refs.iter().map(|r| r.role.as_str()).collect();
+        let roles = materialized.roles();
         let times: Vec<Option<f64>> = materialized.refs.iter().filter(|r| r.role == "keyframe").map(|r| r.time_s).collect();
+        Self::check_length(model, spec, extras)?;
         let (endpoint, shape) = Self::route(model, spec, base, extras, &roles, &times)?;
         let mut body = Self::body(model, spec, base, extras, Self::images(&endpoint, &shape, materialized));
         if let Some(takes) = &spec.source {
-            let clip = Value::String(Self::source_uri(model, takes, extras)?);
+            let clip = Value::String(Self::source_uri(model, extras)?);
             let (field, clip) = if takes.listed { ("video_urls", json!([clip])) } else { ("video_url", clip) };
             body.insert(field.to_string(), clip);
         }
         // fal names the model by its endpoint: a mapping replaces the path.
-        let endpoint = crate::providers::wire_model(self.config.as_ref(), &model.id, endpoint.path);
-        let url = format!("{}/{}", self.api_base(), endpoint);
-
-        let resp = crate::providers::inject_trace_headers(
-            self.client
-                .post(&url)
-                .authorized(&self.auth, &api_key)?
-                .header("Content-Type", "application/json")
-                .json(&body),
-        )
-        .send()
-        .await
-        .map_err(|e| ProviderError::RequestFailed {
-            message: format!("Fal video request failed: {e}"),
-            status_code: None,
-            provider_error: None,
-            // Only a connection that never opened was surely not received.
-            retryable: e.is_connect(),
-        })?;
-
-        let retry = needs_retry(resp.headers());
-        let reply = QueueReply::read(resp).await.map_err(|e| ProviderError::RequestFailed {
-            message: format!("Fal video response could not be read: {e}"),
-            status_code: None,
-            provider_error: None,
-            retryable: false,
-        })?;
-        if !reply.status.is_success() {
-            let message = format!("Fal video API error: {}", reply.describe());
-            if let Some(e) = reply.rate_limited(&message) {
-                return Err(e);
-            }
-            return Err(ProviderError::RequestFailed {
-                message,
-                status_code: Some(reply.status.as_u16()),
-                retryable: retry.unwrap_or_else(|| transient(reply.status)),
-                provider_error: reply.json,
-            });
-        }
-        let resp_json = reply.json.unwrap_or(Value::Null);
-
-        let request_id = resp_json["request_id"]
-            .as_str()
-            .ok_or_else(|| ProviderError::RequestFailed {
-                message: "Fal video response missing request_id".to_string(),
-                status_code: None,
-                provider_error: Some(resp_json.clone()),
-                retryable: false,
-            })?
-            .to_string();
+        let endpoint = self.api.wire_model(&model.id, endpoint.path);
+        let request = with_json(self.api.post(endpoint)?, Value::Object(body));
+        let resp_json = send(request, "fal", Call::Billed).await?.json_unless(fal_refusal)?;
+        let request_id = job_id(&resp_json, "/request_id", "fal")?;
 
         // Store request_id, endpoint, and optional status/response URLs for polling
         let job_data = json!({
@@ -622,10 +595,9 @@ impl VideoProvider for FalVideoProvider {
         &self,
         handle: &VideoGenerationHandle,
     ) -> Result<VideoGenerationPollResult, ProviderError> {
-        let api_key = self.api_key()?;
         let job_data: Value = serde_json::from_str(&handle.provider_job_id).unwrap_or_default();
         let (status_url, response_url, _) = self.queue_urls(&job_data);
-        let failed = |error: String| VideoGenerationPollResult {
+        let failed = |error: Failure| VideoGenerationPollResult {
             status: GenerationStatus::Failed,
             progress: 0,
             video_url: None,
@@ -635,20 +607,8 @@ impl VideoProvider for FalVideoProvider {
             metadata: HashMap::new(),
         };
 
-        let resp = crate::providers::inject_trace_headers(
-            self.client
-                .get(&status_url)
-                .authorized(&self.auth, &api_key)?,
-        )
-        .send()
-        .await
-        .map_err(|e| ProviderError::RequestFailed {
-            message: e.to_string(),
-            status_code: None,
-            provider_error: None,
-            retryable: true,
-        })?;
-        let data = super::read_poll_json(resp, "fal").await?;
+        let request = self.api.request_to(reqwest::Method::GET, &status_url)?;
+        let data = send(request, "fal", Call::Free).await?.json_unless(fal_refusal)?;
 
         let status = match data["status"].as_str() {
             Some("COMPLETED") => GenerationStatus::Completed,
@@ -669,44 +629,18 @@ impl VideoProvider for FalVideoProvider {
             });
         }
         if let Some(err) = data["error"].as_str() {
-            return Ok(failed(match data["error_type"].as_str() {
+            let why = match data["error_type"].as_str() {
                 Some(kind) => format!("{err} ({kind})"),
                 None => err.to_string(),
-            }));
+            };
+            return Ok(failed(Failure::new(why, made_by_its_type(&data))));
         }
 
-        let result_resp = crate::providers::inject_trace_headers(
-            self.client
-                .get(&response_url)
-                .authorized(&self.auth, &api_key)?,
-        )
-        .send()
-        .await
-        .map_err(|e| ProviderError::RequestFailed {
-            message: e.to_string(),
-            status_code: None,
-            provider_error: None,
-            retryable: true,
-        })?;
-        let reply = QueueReply::read(result_resp).await.map_err(|e| ProviderError::RequestFailed {
-            message: format!("fal video result could not be read: {e}"),
-            status_code: None,
-            provider_error: None,
-            retryable: true,
-        })?;
-        if !reply.status.is_success() {
-            let message = format!("fal video result answered HTTP {}: {}", reply.status.as_u16(), reply.describe());
-            if reply.is_verdict() {
-                return Ok(failed(message));
-            }
-            return Err(ProviderError::RequestFailed {
-                message,
-                status_code: Some(reply.status.as_u16()),
-                provider_error: reply.json,
-                retryable: true,
-            });
+        let answer = send(self.api.request_to(reqwest::Method::GET, &response_url)?, "fal", Call::Free).await?;
+        if let Some(Refusal { why, refused: Refused::ForGood }) = fal_result_refusal(&answer) {
+            return Ok(failed(Failure::new(format!("fal video result answered HTTP {}: {why}", answer.status.as_u16()), made_by_the_run(&answer))));
         }
-        let result = reply.json.unwrap_or(Value::Null);
+        let result = answer.json_unless(fal_result_refusal)?;
 
         // Video URL is in various locations depending on the model
         let video_url = result["video"]["url"]
@@ -716,11 +650,10 @@ impl VideoProvider for FalVideoProvider {
             .or_else(|| result["output"]["url"].as_str())
             .map(String::from);
         let Some(video_url) = video_url else {
-            let message = match result.get("detail") {
-                Some(_) => fal_error_message(&result),
-                None => format!("fal reported COMPLETED but the result has no video URL: {result}"),
-            };
-            return Ok(failed(message));
+            return Ok(failed(match result.get("detail") {
+                Some(_) => Failure::new(fal_error_message(&result), made_by_its_type(&result)),
+                None => format!("fal reported COMPLETED but the result has no video URL: {result}").into(),
+            }));
         };
         Ok(VideoGenerationPollResult {
             status: GenerationStatus::Completed,
@@ -733,57 +666,16 @@ impl VideoProvider for FalVideoProvider {
         })
     }
 
-    async fn estimate_cost(
-        &self,
-        model: &ModelSchema,
-        _request: &VideoGenerationRequest,
-    ) -> Result<CostEstimate, ProviderError> {
-        Ok(build_cost_estimate(
-            model.pricing.base_cost_usd,
-            0.0,
-            CostSource::Estimated,
-            Some(json!({ "model": model.id })),
-        ))
-    }
-
     /// Cancel a request (`PUT .../requests/{id}/cancel`, under the
-    /// `response_url` the submit returned): a queued request is removed and
-    /// never runs; a running one is signalled and may still finish.
-    ///
-    /// @see <https://fal.ai/docs/documentation/model-apis/inference/queue> (Cancel a Request:
-    /// 200 `OK`, 202 `CANCELLATION_REQUESTED`, 400 `ALREADY_COMPLETED`, 404 `NOT_FOUND`)
+    /// `response_url` the submit returned: [`queue_cancel`]).
     async fn cancel(&self, handle: &VideoGenerationHandle) -> Result<CancelOutcome, ProviderError> {
-        let api_key = self.api_key()?;
         let job: Value = serde_json::from_str(&handle.provider_job_id).unwrap_or_default();
         let (_, _, url) = self.queue_urls(&job);
-        let resp = crate::providers::inject_trace_headers(
-            self.client.put(&url).authorized(&self.auth, &api_key)?,
-        )
-        .send()
-        .await
-        .map_err(|e| ProviderError::RequestFailed {
-            message: format!("fal video cancel failed: {e}"),
-            status_code: None,
-            provider_error: None,
-            retryable: true,
-        })?;
-        let status = resp.status();
-        let body: Value = resp.json().await.unwrap_or(Value::Null);
-        match (status.as_u16(), body["status"].as_str()) {
-            (200..=299, _) => Ok(CancelOutcome::Requested),
-            (400, Some("ALREADY_COMPLETED")) => Ok(CancelOutcome::AlreadyFinished),
-            (404, _) => Ok(CancelOutcome::NotFound),
-            _ => Err(ProviderError::RequestFailed {
-                message: format!("fal video cancel answered {status}"),
-                status_code: Some(status.as_u16()),
-                provider_error: Some(body),
-                retryable: status.is_server_error(),
-            }),
-        }
+        queue_cancel(self.api.request_to(reqwest::Method::PUT, url.as_str())?).await
     }
 
     async fn check_key(&self) -> crate::providers::KeyCheck {
-        crate::providers::model3d::fal::check_key(&self.client, self.config.as_ref(), self.api_key()).await
+        crate::providers::model3d::fal::check_key(&self.api).await
     }
 }
 
@@ -797,10 +689,7 @@ mod tests {
     /// rather than billed as another model.
     #[test]
     fn every_catalog_row_resolves_and_an_unknown_id_does_not() {
-        let mut dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        dir.pop();
-        dir.push("models");
-        let catalog = crate::capabilities::CapabilityRegistry::from_dir(&dir).unwrap();
+        let catalog = crate::capabilities::CapabilityRegistry::shipped();
         for m in catalog.for_provider("fal").filter(|m| m.media_type == crate::capabilities::MediaType::Video) {
             assert!(FalVideoProvider::resolve_spec(&m.id).is_some(), "{} has no entry in MODELS", m.id);
         }
@@ -815,17 +704,13 @@ mod tests {
     }
 
     fn ref_schema(id: &str) -> crate::capabilities::ModelSchema {
-        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        p.pop();
-        p.push("models");
-        let r = crate::capabilities::CapabilityRegistry::from_dir(&p).expect("load");
+        let r = crate::capabilities::CapabilityRegistry::shipped();
         r.get(id).expect("model").clone()
     }
 
     fn empty_materialized() -> crate::proxy::materializer::MaterializedRequest {
         crate::proxy::materializer::MaterializedRequest {
             refs: vec![],
-            cleanup: crate::proxy::materializer::Cleanup::empty(),
         }
     }
 
@@ -937,7 +822,6 @@ mod tests {
                 ),
                 time_s: None,
             }],
-            cleanup: crate::proxy::materializer::Cleanup::empty(),
         };
 
         provider
@@ -1012,7 +896,6 @@ mod tests {
                 ),
                 time_s: None,
             }],
-            cleanup: crate::proxy::materializer::Cleanup::empty(),
         }
     }
 
@@ -1186,7 +1069,8 @@ mod tests {
         use crate::providers::CancelOutcome;
         use wiremock::matchers::header;
         let cases = [
-            (ResponseTemplate::new(200).set_body_json(serde_json::json!({ "status": "OK" })), CancelOutcome::Requested),
+            (ResponseTemplate::new(200).set_body_json(serde_json::json!({ "status": "OK" })), CancelOutcome::NeverRan),
+            (ResponseTemplate::new(200), CancelOutcome::Requested),
             (ResponseTemplate::new(202).set_body_json(serde_json::json!({ "status": "CANCELLATION_REQUESTED" })), CancelOutcome::Requested),
             (ResponseTemplate::new(400).set_body_json(serde_json::json!({ "status": "ALREADY_COMPLETED" })), CancelOutcome::AlreadyFinished),
             (ResponseTemplate::new(404).set_body_json(serde_json::json!({ "status": "NOT_FOUND" })), CancelOutcome::NotFound),
@@ -1262,10 +1146,15 @@ mod tests {
         let job = json!({ "request_id": "r1", "endpoint": "fal-ai/ltx-video", "status_url": "", "response_url": "" });
         let poll = make_provider(&server.uri()).poll_status(&job_handle("fal/video", job)).await.unwrap();
         assert_eq!((poll.status, poll.error.as_deref()), (GenerationStatus::Failed, Some("prompt flagged (content_policy_violation)")));
+        use crate::providers::Made;
+        assert_eq!(poll.error.unwrap().made(), Made::Maybe, "a runner may have been at work, and is billed then");
 
+        let flagged = json!({ "detail": [{ "loc": ["body", "prompt"], "msg": "flagged", "type": "content_policy_violation" }] });
         for (answer, verdict) in [
-            (ResponseTemplate::new(422).set_body_json(json!({ "detail": [{ "loc": ["body", "prompt"], "msg": "field required", "type": "missing" }] })), Some("body.prompt: field required")),
-            (ResponseTemplate::new(500).set_body_json(json!({ "detail": "the model crashed", "error_type": "internal_error" })), Some("the model crashed (internal_error)")),
+            (ResponseTemplate::new(422).set_body_json(json!({ "detail": [{ "loc": ["body", "prompt"], "msg": "field required", "type": "missing" }] })), Some(("body.prompt: field required", Made::Nothing))),
+            (ResponseTemplate::new(422).set_body_json(&flagged), Some(("body.prompt: flagged", Made::Maybe))),
+            (ResponseTemplate::new(200).set_body_json(&flagged), Some(("body.prompt: flagged", Made::Maybe))),
+            (ResponseTemplate::new(500).set_body_json(json!({ "detail": "the model crashed", "error_type": "internal_error" })), Some(("the model crashed (internal_error)", Made::Nothing))),
             (ResponseTemplate::new(502).set_body_string("<html>Bad Gateway</html>"), None),
         ] {
             let server = MockServer::start().await;
@@ -1278,10 +1167,11 @@ mod tests {
             let job = json!({ "request_id": "r2", "endpoint": "fal-ai/ltx-2.3/text-to-video", "status_url": "", "response_url": "" });
             let got = make_provider(&server.uri()).poll_status(&job_handle("fal/ltx-2.3", job)).await;
             match verdict {
-                Some(says) => {
+                Some((says, made)) => {
                     let poll = got.unwrap();
                     assert_eq!(poll.status, GenerationStatus::Failed, "{says}");
                     assert!(poll.error.as_deref().unwrap_or("").contains(says), "{says}: {:?}", poll.error);
+                    assert_eq!(poll.error.unwrap().made(), made, "{says}");
                 }
                 None => assert!(matches!(got, Err(ProviderError::RequestFailed { retryable: true, .. })), "{got:?}"),
             }
@@ -1317,7 +1207,7 @@ mod tests {
     }
 
     fn with_refs(refs: Vec<crate::proxy::materializer::MaterializedRef>) -> crate::proxy::materializer::MaterializedRequest {
-        crate::proxy::materializer::MaterializedRequest { refs, cleanup: crate::proxy::materializer::Cleanup::empty() }
+        crate::proxy::materializer::MaterializedRequest { refs }
     }
 
     /// Each request's JSON body, by the path it was sent to.
@@ -1550,7 +1440,7 @@ mod tests {
     }
 
     fn clip(bytes: Vec<u8>, content_type: &str) -> crate::providers::VideoSource {
-        crate::providers::VideoSource { bytes: bytes.into(), content_type: content_type.into(), duration_s: 6.0, width: Some(1280), height: Some(720), fps: Some(24.0), vendor_job_id: None }
+        crate::providers::VideoSource { bytes: bytes.into(), content_type: content_type.into(), duration_s: 6.0, width: Some(1280), height: Some(720), fps: Some(24.0) }
     }
 
     /// FLUX 3's extend-video on fal continues a source clip: the clip goes as
@@ -1590,8 +1480,9 @@ mod tests {
         );
     }
 
-    /// "MP4, under 50 MB": a source of another kind, a larger one, and none at
-    /// all are refused before any call.
+    /// "MP4, under 50 MB": a source of another kind, and none at all, are
+    /// refused before any call (the core holds a larger one to the row's
+    /// `max_bytes`).
     /// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3/extend-video> (2026-12-23)
     #[tokio::test]
     async fn flux_3_extend_video_on_fal_refuses_a_source_it_does_not_take() {
@@ -1600,7 +1491,6 @@ mod tests {
         for id in ["fal/flux-3-extend-video", "fal/flux-3-extend-video-draft"] {
             for (source, says) in [
                 (Some(clip(b"GIF".to_vec(), "image/gif")), "takes an MP4 source"),
-                (Some(clip(vec![0; 52_428_801], "video/mp4")), "MB"),
                 (None, "needs a source_video"),
             ] {
                 let e = VideoExtras { source, ..make_extras() };
@@ -1708,6 +1598,23 @@ mod tests {
         (path, serde_json::from_slice(&received[0].body).unwrap())
     }
 
+    /// An uploaded frame goes to fal as the type its bytes are, which a `data:`
+    /// URI has to say: a JPEG and a WebP were both called PNGs.
+    #[tokio::test]
+    async fn an_uploaded_frame_is_labelled_by_its_own_bytes() {
+        use base64::Engine;
+        let b64 = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
+        let (jpeg, webp) = (b64(b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01"), b64(b"RIFF\x00\x00\x00\x00WEBPVP8 "));
+        let upload = |role: &str, b64: &str| crate::proxy::materializer::MaterializedRef {
+            form: crate::proxy::materializer::MaterializedRefForm::Base64(b64.to_string()),
+            ..frame(role, "", None)
+        };
+        let id = "fal/seedance-2.6";
+        let (_, body) = submitted(id, &make_base("a canyon", id), &make_extras(), with_refs(vec![upload("first_frame", &jpeg), upload("last_frame", &webp)])).await;
+        assert_eq!(body["image_url"], format!("data:image/jpeg;base64,{jpeg}"));
+        assert_eq!(body["end_image_url"], format!("data:image/webp;base64,{webp}"));
+    }
+
     /// `cases` of one row: the images, the path under `at` and the whole body.
     async fn sends(id: &str, prompt: &str, extras: &VideoExtras, cases: Vec<(crate::proxy::materializer::MaterializedRequest, &str, Value)>) {
         for (refs, path, body) in cases {
@@ -1780,6 +1687,7 @@ mod tests {
         sends("fal/kling-video-v4.5-preview", "x", &five, vec![
             (empty_materialized(), "kling/v4.5-preview/text-to-video", json!({ "prompt": "x", "duration": 5, "resolution": "1080p" })),
             (both_ends(), "kling/v4.5-preview/image-to-video", json!({ "prompt": "x", "duration": 5, "resolution": "1080p", "start_image_url": A, "end_image_url": Z })),
+            (two_references(), "kling/v4.5-preview/reference-to-video", json!({ "prompt": "x", "duration": 5, "resolution": "1080p", "image_urls": [R1, R2] })),
         ])
         .await;
     }
@@ -1931,6 +1839,15 @@ mod tests {
             ])
             .await;
         }
+        // H3 Max's loops have endpoints of their own; asked not to loop, it says nothing of it.
+        let looped = lasting(8.5, |e| e.r#loop = Some(true));
+        sends("fal/minimax-h3-max", "x", &looped, vec![
+            (empty_materialized(), "minimax/h3-max/text-to-video/loop", json!({ "prompt": "x", "duration": 8.5, "resolution": "768P" })),
+            (first(), "minimax/h3-max/image-to-video/loop", json!({ "prompt": "x", "duration": 8.5, "resolution": "768P", "image_url": A })),
+        ])
+        .await;
+        let once = lasting(8.5, |e| e.r#loop = Some(false));
+        sends("fal/minimax-h3-max", "x", &once, vec![(first(), "minimax/h3-max/image-to-video", json!({ "prompt": "x", "duration": 8.5, "resolution": "768P", "image_url": A }))]).await;
         let ten = lasting(10.0, |e| e.extra = Some(json!({ "prompt_optimizer": false })));
         sends("fal/hailuo-2.3-standard", "x", &ten, vec![
             (empty_materialized(), "fal-ai/minimax/hailuo-2.3/standard/text-to-video", json!({ "prompt": "x", "duration": "10", "prompt_optimizer": false })),
@@ -2142,9 +2059,16 @@ mod tests {
             ("fal/vidu-q3-turbo", base("fal/vidu-q3-turbo"), at("360p"), both_ends(), "makes 540p, 720p or 1080p only with a first and a last frame, not 360p"),
             ("fal/grok-imagine-video-1.5", base("fal/grok-imagine-video-1.5"), at("1080p"), two_references(), "makes 480p or 720p only with reference images, not 1080p"),
             ("fal/grok-imagine-video", base("fal/grok-imagine-video"), lasting(11.0, |_| {}), two_references(), "makes clips of 1 to 10 s with reference images, not 11 s"),
-            ("fal/luma-ray-3.2", base("fal/luma-ray-3.2"), lasting(10.0, |_| {}), first(), "makes 5 s clips only with a first frame alone, not 10 s"),
-            ("fal/luma-ray-3.2", base("fal/luma-ray-3.2"), lasting(10.0, |e| e.r#loop = Some(true)), empty_materialized(), "a loop is a 5 s clip with no last frame"),
-            ("fal/luma-ray-3.2", base("fal/luma-ray-3.2"), lasting(5.0, |e| e.r#loop = Some(true)), both_ends(), "a loop is a 5 s clip with no last frame"),
+            ("fal/luma-ray-3.2", base("fal/luma-ray-3.2"), lasting(5.0, |e| e.r#loop = Some(true)), both_ends(), "a loop takes no image but a first frame"),
+            ("fal/minimax-h3-max", base("fal/minimax-h3-max"), lasting(8.5, |e| e.r#loop = Some(true)), two_references(), "a loop takes no image but a first frame"),
+            ("fal/minimax-h3-max", base("fal/minimax-h3-max"), lasting(5.0, |e| e.r#loop = Some(true)), empty_materialized(), "a loop lasts 2.125, 4.25, 6.375, 8.5, 10.625 or 12.75 s, not 5 s"),
+            (
+                "fal/minimax-h3-max",
+                base("fal/minimax-h3-max"),
+                lasting(8.5, |e| (e.r#loop, e.audio) = (Some(true), Some(false))),
+                first(),
+                "takes no audio with a loop",
+            ),
             ("fal/ltx-2.3-quality", base("fal/ltx-2.3-quality"), lasting(12.0, |_| {}), empty_materialized(), "makes clips over 11 s only at 480p"),
             ("fal/ltx-2.3-quality", base("fal/ltx-2.3-quality"), lasting(6.0, |e| e.resolution = Some("1080p".into())), empty_materialized(), "makes clips over 5 s only at 480p or 720p"),
         ];
@@ -2330,6 +2254,77 @@ mod tests {
         ] {
             let err = nowhere.generate(&ref_schema(id), &make_base("x", id), &e, &none()).await.expect_err(says);
             assert!(matches!(&err, ProviderError::InvalidRequest(said) if said == &format!("{id}: {says}")), "{err:?}");
+        }
+    }
+
+    /// LTX takes the window of a retake as its start and its length, and names
+    /// the track in words of its own. A window of 2 s is one, whatever its ends'
+    /// fractions leave of it in binary.
+    /// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/ltx-2.3/retake-video> (2026-12-27)
+    #[tokio::test]
+    async fn a_retake_sends_its_window_and_the_track_it_makes_again() {
+        let id = "fal/ltx-2.3-retake-video";
+        let on = |start_s: f64, end_s: f64, replace: Option<&str>| {
+            let mut e = make_extras();
+            e.source = Some(clip(b"MP4".to_vec(), "video/mp4"));
+            e.time_range = Some(crate::types::TimeRange { start_s, end_s });
+            e.replace = replace.map(str::to_string);
+            e
+        };
+        for (e, start, seconds, mode) in [
+            (on(0.0, 5.0, None), 0.0, 5.0, "replace_audio_and_video"),
+            (on(1.3, 3.3, Some("both")), 1.3, 2.0, "replace_audio_and_video"),
+            (on(2.5, 6.0, Some("video")), 2.5, 3.5, "replace_video"),
+            (on(20.0, 40.0, Some("audio")), 20.0, 20.0, "replace_audio"),
+        ] {
+            let (path, body) = submitted(id, &make_base("x", id), &e, empty_materialized()).await;
+            assert_eq!(path, "fal-ai/ltx-2.3/retake-video");
+            assert_eq!(body, json!({ "prompt": "x", "start_time": start, "duration": seconds, "retake_mode": mode, "video_url": "data:video/mp4;base64,TVA0" }));
+        }
+        // Asked at the quote too.
+        let p = make_provider("http://127.0.0.1:9");
+        let late = on(20.5, 23.0, None);
+        let says = format!("{id}: a retake starts at most 20 s into the clip, not at 20.5 s");
+        for err in [
+            p.preflight(&ref_schema(id), &make_base("x", id), &late, &[]).expect_err("too late a start"),
+            p.generate(&ref_schema(id), &make_base("x", id), &late, &empty_materialized()).await.expect_err("too late a start"),
+        ] {
+            assert!(matches!(&err, ProviderError::InvalidRequest(said) if *said == says), "{err:?}");
+        }
+    }
+
+    /// "The edited section can be at most 505 frames at the input video's frame
+    /// rate (about 21 seconds at 24fps)": of a clip at 30 frames a second, 16.8 s.
+    /// The clip says how many it has, so this is refused once it has been read,
+    /// which the quote does too.
+    /// @see <https://docs.ltx.io/api-documentation/api-reference/async-video-generation/submit-retake.md> (2026-12-27)
+    #[tokio::test]
+    async fn a_retake_takes_no_more_frames_than_ltx_makes_again() {
+        let id = "fal/ltx-2.3-retake-video";
+        let on = |fps: Option<f64>, seconds: f64| {
+            let mut e = make_extras();
+            e.source = Some(crate::providers::VideoSource { fps, duration_s: 30.0, ..clip(b"MP4".to_vec(), "video/mp4") });
+            e.time_range = Some(crate::types::TimeRange { start_s: 1.0, end_s: 1.0 + seconds });
+            e
+        };
+        for (fps, seconds) in [(Some(24.0), 20.0), (Some(30.0), 16.8), (Some(60.0), 8.0), (None, 20.0)] {
+            let (_, body) = submitted(id, &make_base("x", id), &on(fps, seconds), empty_materialized()).await;
+            assert_eq!(body["duration"], json!(seconds), "{fps:?}");
+        }
+        let p = make_provider("http://127.0.0.1:9");
+        for (fps, seconds, says) in [
+            (30.0, 17.0, "makes at most 505 frames again: 16.8 s of a clip at 30 frames a second, not 17 s"),
+            (59.94, 20.0, "makes at most 505 frames again: 8.4 s of a clip at 59.94 frames a second, not 20 s"),
+            // NTSC's own rate, as a clip measures it. Its 505 frames last 16.85 s: 16.9 would be refused as well.
+            (30_000.0 / 1001.0, 17.1, "makes at most 505 frames again: 16.8 s of a clip at 29.97 frames a second, not 17.1 s"),
+        ] {
+            let e = on(Some(fps), seconds);
+            for err in [
+                p.preflight(&ref_schema(id), &make_base("x", id), &e, &[]).expect_err(says),
+                p.generate(&ref_schema(id), &make_base("x", id), &e, &empty_materialized()).await.expect_err(says),
+            ] {
+                assert!(matches!(&err, ProviderError::InvalidRequest(said) if *said == format!("{id}: {says}")), "{err:?}");
+            }
         }
     }
 

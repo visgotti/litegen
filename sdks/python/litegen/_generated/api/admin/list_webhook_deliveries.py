@@ -16,8 +16,8 @@ from ...types import UNSET, Response, Unset
 def _get_kwargs(
     id: UUID,
     *,
-    page: Union[Unset, int] = UNSET,
-    per_page: Union[Unset, int] = UNSET,
+    page: Union[Unset, int] = 1,
+    per_page: Union[Unset, int] = 50,
 ) -> Dict[str, Any]:
     params: Dict[str, Any] = {}
 
@@ -45,10 +45,22 @@ def _parse_response(
         response_200 = PaginatedResponseWebhookDelivery.from_dict(response.json())
 
         return response_200
+    if response.status_code == 401:
+        response_401 = ErrorResponse.from_dict(response.json())
+
+        return response_401
+    if response.status_code == 403:
+        response_403 = ErrorResponse.from_dict(response.json())
+
+        return response_403
     if response.status_code == 404:
         response_404 = ErrorResponse.from_dict(response.json())
 
         return response_404
+    if response.status_code == 503:
+        response_503 = ErrorResponse.from_dict(response.json())
+
+        return response_503
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
     else:
@@ -70,8 +82,8 @@ def sync_detailed(
     id: UUID,
     *,
     client: Union[AuthenticatedClient, Client],
-    page: Union[Unset, int] = UNSET,
-    per_page: Union[Unset, int] = UNSET,
+    page: Union[Unset, int] = 1,
+    per_page: Union[Unset, int] = 50,
 ) -> Response[Union[ErrorResponse, PaginatedResponseWebhookDelivery]]:
     r"""GET /v1/keys/{id}/webhook-deliveries — List webhook deliveries for a key (admin scope).
     Live: `curl https://app.litegen.ai/api/v1/keys/{id}/webhook-deliveries -H \"Authorization: Bearer
@@ -79,8 +91,8 @@ def sync_detailed(
 
     Args:
         id (UUID):
-        page (Union[Unset, int]):
-        per_page (Union[Unset, int]):
+        page (Union[Unset, int]):  Default: 1.
+        per_page (Union[Unset, int]):  Default: 50.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -107,8 +119,8 @@ def sync(
     id: UUID,
     *,
     client: Union[AuthenticatedClient, Client],
-    page: Union[Unset, int] = UNSET,
-    per_page: Union[Unset, int] = UNSET,
+    page: Union[Unset, int] = 1,
+    per_page: Union[Unset, int] = 50,
 ) -> Optional[Union[ErrorResponse, PaginatedResponseWebhookDelivery]]:
     r"""GET /v1/keys/{id}/webhook-deliveries — List webhook deliveries for a key (admin scope).
     Live: `curl https://app.litegen.ai/api/v1/keys/{id}/webhook-deliveries -H \"Authorization: Bearer
@@ -116,8 +128,8 @@ def sync(
 
     Args:
         id (UUID):
-        page (Union[Unset, int]):
-        per_page (Union[Unset, int]):
+        page (Union[Unset, int]):  Default: 1.
+        per_page (Union[Unset, int]):  Default: 50.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -139,8 +151,8 @@ async def asyncio_detailed(
     id: UUID,
     *,
     client: Union[AuthenticatedClient, Client],
-    page: Union[Unset, int] = UNSET,
-    per_page: Union[Unset, int] = UNSET,
+    page: Union[Unset, int] = 1,
+    per_page: Union[Unset, int] = 50,
 ) -> Response[Union[ErrorResponse, PaginatedResponseWebhookDelivery]]:
     r"""GET /v1/keys/{id}/webhook-deliveries — List webhook deliveries for a key (admin scope).
     Live: `curl https://app.litegen.ai/api/v1/keys/{id}/webhook-deliveries -H \"Authorization: Bearer
@@ -148,8 +160,8 @@ async def asyncio_detailed(
 
     Args:
         id (UUID):
-        page (Union[Unset, int]):
-        per_page (Union[Unset, int]):
+        page (Union[Unset, int]):  Default: 1.
+        per_page (Union[Unset, int]):  Default: 50.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -174,8 +186,8 @@ async def asyncio(
     id: UUID,
     *,
     client: Union[AuthenticatedClient, Client],
-    page: Union[Unset, int] = UNSET,
-    per_page: Union[Unset, int] = UNSET,
+    page: Union[Unset, int] = 1,
+    per_page: Union[Unset, int] = 50,
 ) -> Optional[Union[ErrorResponse, PaginatedResponseWebhookDelivery]]:
     r"""GET /v1/keys/{id}/webhook-deliveries — List webhook deliveries for a key (admin scope).
     Live: `curl https://app.litegen.ai/api/v1/keys/{id}/webhook-deliveries -H \"Authorization: Bearer
@@ -183,8 +195,8 @@ async def asyncio(
 
     Args:
         id (UUID):
-        page (Union[Unset, int]):
-        per_page (Union[Unset, int]):
+        page (Union[Unset, int]):  Default: 1.
+        per_page (Union[Unset, int]):  Default: 50.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

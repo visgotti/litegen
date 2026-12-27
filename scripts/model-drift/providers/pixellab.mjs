@@ -73,6 +73,7 @@ export default {
     },
     {
       key: 'prices',
+      prices: true,
       index: true,
       url: 'https://www.pixellab.ai/pixellab-api',
       expect: 'html',

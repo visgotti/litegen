@@ -10,22 +10,23 @@ paths:
 
 ## Run the Postgres tests for real
 
-Unless `LITEGEN_PG_TEST_URL` is set, the Postgres tests skip themselves, so a
-plain `cargo test` never runs any Postgres SQL. Three modules are gated this
-way: `db::postgres_tests`, `management::store_tests` and
-`mcp::oauth::store_tests`.
+Unless `LITEGEN_PG_TEST_URL` is set, the tests that need Postgres skip
+themselves, so a plain `cargo test` never runs any Postgres SQL. Some are in the
+library, some in the suites:
+`grep -rl LITEGEN_PG_TEST_URL litegen-core/src litegen-core/tests` lists them.
 
-Before you call a Postgres SQL change done, run these tests against a real
-database. A throwaway container is enough. Other containers may be running, so
-pick a free port:
+Before you call a Postgres SQL change done, run them against a real database.
+`scripts/ci/services.sh` starts a throwaway one in Docker, on a port of its own,
+with the Redis and the S3 server that other tests need:
 
 ```sh
-docker run -d --rm --name litegen-pg-test -e POSTGRES_PASSWORD=pw \
-  -e POSTGRES_DB=litegen_test -p 127.0.0.1:55439:5432 postgres:16-alpine
-LITEGEN_PG_TEST_URL=postgres://postgres:pw@127.0.0.1:55439/litegen_test \
-  CARGO_INCREMENTAL=0 cargo test --lib   # all three gated modules are lib tests
-docker stop litegen-pg-test
+eval "$(scripts/ci/services.sh up)"
+CARGO_INCREMENTAL=0 cargo test --manifest-path litegen-core/Cargo.toml   # with --lib the suites are left out
+scripts/ci/services.sh down
 ```
+
+Two runs at once on one database take each other's rows: a test that claims jobs
+and is red then passes by itself.
 
 ## Migrations
 

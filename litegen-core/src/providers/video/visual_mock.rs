@@ -1,4 +1,5 @@
 use image::codecs::gif::{GifEncoder, Repeat};
+use crate::util::content::decode_image;
 use image::{Delay, Frame, ImageBuffer, Rgba};
 use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
@@ -121,15 +122,12 @@ pub fn generate_visual_video_gif(prompt: &str) -> Vec<u8> {
 /// No external model API — inputs are decoded/resized and frames encoded
 /// locally with the `image` crate.
 ///
-/// @see <https://docs.rs/image/latest/image/fn.load_from_memory.html> — `image::load_from_memory` (decode keyframes)
 /// @see <https://docs.rs/image/latest/image/codecs/gif/struct.GifEncoder.html> — `GifEncoder` (encode blend)
 pub fn generate_keyframe_blend_gif(first: &[u8], last: &[u8], prompt: &str) -> Vec<u8> {
     use image::{imageops::FilterType, GenericImageView};
 
     let canvas = (256u32, 256u32);
-    let decoded_first = image::load_from_memory(first);
-    let decoded_last = image::load_from_memory(last);
-    let (first_img, last_img) = match (decoded_first, decoded_last) {
+    let (first_img, last_img) = match (decode_image(first), decode_image(last)) {
         (Ok(a), Ok(b)) => (
             a.resize_exact(canvas.0, canvas.1, FilterType::Triangle).to_rgba8(),
             b.resize_exact(canvas.0, canvas.1, FilterType::Triangle).to_rgba8(),
@@ -212,7 +210,7 @@ pub fn generate_timed_keyframes_gif(keyframes: &[(f64, Vec<u8>)], duration_s: f6
     type Pinned = Vec<(usize, ImageBuffer<Rgba<u8>, Vec<u8>>)>;
     let decoded: Option<Pinned> = keyframes
         .iter()
-        .map(|(t, bytes)| image::load_from_memory(bytes).ok().map(|img| ((t * fps as f64).round() as usize, img.to_rgba8())))
+        .map(|(t, bytes)| decode_image(bytes).ok().map(|img| ((t * fps as f64).round() as usize, img.to_rgba8())))
         .collect();
     let Some(mut pinned) = decoded.filter(|d| !d.is_empty()) else {
         return generate_visual_video_gif(prompt);

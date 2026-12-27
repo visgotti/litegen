@@ -61,7 +61,7 @@ test("the sign-up, invitation and account forms take the password's length from 
   await page.goto('/account');
   await expect(page.getByTestId('account-password-hint')).toContainText('at least 4 characters');
   await page.getByTestId('account-current-password').fill(PW);
-  await page.getByTestId('account-new-password').fill(SHORT);
+  await page.getByTestId('account-password').fill(SHORT);
   await page.getByTestId('account-confirm-password').fill(SHORT);
   said = await refusalOf(page, 'PATCH', /^\/v1\/account$/, () => page.getByTestId('account-change-password-submit').click());
   await expect(page.getByTestId('account-password-error')).toContainText(said);

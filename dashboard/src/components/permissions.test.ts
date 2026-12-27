@@ -1,64 +1,95 @@
 import { describe, expect, it } from 'vitest';
-import type { MeOrg } from '@litegen/sdk';
-import { offerFor, servedPermissions } from './permissions';
+import type { KeyIdentity, MeOrg } from '@litegen/sdk';
+import { holds, keepsAccount, missingFor, outranks, startOf, type PageNeeds, type Who } from './permissions';
 
-// What a session is offered is what `GET /v1/auth/me` serves for the org it
-// acts in (FU-ME): each org's `permissions`, by the rule the server's checks
-// use (the role there; the deployment's own six only in a single-tenant
-// deployment's default org, never in hosted mode). The lists are the binary's
-// own answers (F3's probe, a single-tenant first signup and a second org of
-// its; hosted, the same). The server still enforces every permission.
+// What a sign-in is offered: what the server says it may do. A person's
+// permissions and outranked roles are those of the org they act in
+// (`GET /v1/auth/me`), an API key's its own (`GET /v1/auth/key`).
 
-/** An Owner's list in any org but a single-tenant deployment's default one (38). */
-const OWNER_ANYWHERE = [
-  'app:delete', 'app:read', 'app:write', 'audit:read', 'generation:cancel:any', 'generation:cancel:own',
-  'generation:create', 'generation:delete:any', 'generation:delete:own', 'generation:read:any',
-  'generation:read:own', 'invitation:revoke', 'invitation:send', 'key:delete:any', 'key:delete:own',
-  'key:read:any', 'key:read:own', 'key:test_webhook:any', 'key:test_webhook:own', 'key:write:any',
-  'key:write:own', 'member:invite', 'member:read', 'member:remove', 'member:write', 'org:delete', 'org:read',
-  'org:transfer_owner', 'org:write', 'provider_cred:delete', 'provider_cred:read', 'provider_cred:write',
-  'session:revoke:any', 'session:revoke:own', 'storage_cred:delete', 'storage_cred:read',
-  'storage_cred:write', 'user:read:self',
-];
-/** The deployment's own permissions, served only for a single-tenant deployment's default org. */
-const DEPLOYMENT_OWN = ['cache:clear', 'system:config', 'system:transfer_owner', 'user:delete:any', 'user:read:any', 'user:write:any'];
-const DEFAULT_ORG = '00000000-0000-0000-0000-000000000001';
+const org = (role: string, permissions: string[], below: string[] = []): MeOrg => ({ id: 'acme', name: 'Acme', role, permissions, outranks: below });
+const person = (o: MeOrg | null): Who => ({ kind: 'person', org: o });
+const key = (permissions: string[], more: Partial<KeyIdentity> = {}): Who => ({
+  kind: 'key', id: 'k1', name: 'Web app', scopes: ['generate'], org: { id: 'acme', name: 'Acme' }, app: { id: 'web', name: 'Web' }, permissions, operator: false, ...more,
+});
+const GATEWAY = ['system:config', 'cache:clear', 'audit:read', 'org:read'];
+const hostedMaster = key([...GATEWAY, 'user:read:any'], { id: null, name: null, org: null, app: null, operator: true });
+const singleMaster = key([...GATEWAY, 'user:read:any', 'key:read:any', 'generation:create'], { id: null, name: null, operator: true });
+const singleAdminKey = key([...GATEWAY, 'key:read:any', 'generation:create'], { name: 'Ops', operator: true });
 
-const org = (id: string, role: string, permissions: string[]): MeOrg => ({ id, name: id, role, permissions });
-
-describe('the permissions served for the active org', () => {
-  const orgs = [org(DEFAULT_ORG, 'owner', [...OWNER_ANYWHERE, ...DEPLOYMENT_OWN]), org('side', 'owner', OWNER_ANYWHERE)];
-
-  it("are that org's own list: a single-tenant Owner holds the deployment's permissions only in its default org", () => {
-    expect([...servedPermissions(orgs, DEFAULT_ORG)].sort()).toEqual([...OWNER_ANYWHERE, ...DEPLOYMENT_OWN].sort());
-    expect(servedPermissions(orgs, 'side')).toEqual(OWNER_ANYWHERE);
-    for (const p of DEPLOYMENT_OWN) expect(servedPermissions(orgs, 'side'), p).not.toContain(p);
+describe('a person', () => {
+  it("is offered the active org's served permissions, whatever the role says", () => {
+    expect(holds(person(org('viewer', ['generation:create'])), 'generation:create')).toBe(true);
+    expect(holds(person(org('owner', [])), 'org:write')).toBe(false);
+    expect(holds(person(org('owner', ['org:write'])), 'system:config'), 'a hosted Owner').toBe(false);
   });
 
-  it("hold none of the deployment's own for a hosted Owner", () => {
-    const can = offerFor({ master: false, orgs: [org('acme', 'owner', OWNER_ANYWHERE)], activeOrg: 'acme' });
-    for (const p of DEPLOYMENT_OWN) expect(can(p), p).toBe(false);
-    expect(can('org:write')).toBe(true);
-    expect(can('key:write:any')).toBe(true);
+  it('is offered nothing without an org, or before anyone is known', () => {
+    expect(holds(person(null), 'user:read:self')).toBe(false);
+    expect(holds(null, 'org:read')).toBe(false);
+    expect(outranks(person(null))).toEqual([]);
   });
 
-  it('decide, whatever the role says', () => {
-    const viewerWhoGenerates = offerFor({ master: false, orgs: [org('a', 'viewer', ['generation:create'])], activeOrg: 'a' });
-    expect(viewerWhoGenerates('generation:create')).toBe(true);
-    const ownerWithNothing = offerFor({ master: false, orgs: [org('a', 'owner', [])], activeOrg: 'a' });
-    expect(ownerWithNothing('org:write')).toBe(false);
+  it('keeps their account in no org on a hosted gateway, not where the one org was the gateway’s', () => {
+    expect([true, null, false].map(hosted => keepsAccount(person(null), hosted)), 'offered until the gateway says').toEqual([true, true, false]);
+    expect(keepsAccount(person(org('viewer', [])), false)).toBe(true);
+    expect(keepsAccount(singleMaster, false), 'a key has none').toBe(false);
   });
 
-  it('are none with no active org, or one the person is not in', () => {
-    expect(servedPermissions(orgs, null)).toEqual([]);
-    expect(servedPermissions(orgs, 'an-org-it-left')).toEqual([]);
-    expect(offerFor({ master: false, orgs: [], activeOrg: null })('user:read:self')).toBe(false);
+  it('acts on the roles the server says they outrank', () => {
+    expect(outranks(person(org('admin', [], ['member', 'viewer'])))).toEqual(['member', 'viewer']);
+    expect(outranks(person(org('member', [])))).toEqual([]);
   });
 });
 
-describe('the master key', () => {
-  it('(the API-key login) is offered everything, in any org or none, as before', () => {
-    const can = offerFor({ master: true, orgs: [], activeOrg: null });
-    for (const p of ['system:config', 'key:write:any', 'org:write', 'generation:create']) expect(can(p), p).toBe(true);
+describe('an API key', () => {
+  it('is offered what the server says of it, the gateway’s operator too', () => {
+    expect(holds(key(['generation:create']), 'generation:create')).toBe(true);
+    expect(holds(key(['generation:create']), 'org:read')).toBe(false);
+    expect(holds(hostedMaster, 'system:config')).toBe(true);
+    expect(holds(hostedMaster, 'generation:create'), 'it acts in no organization').toBe(false);
+  });
+
+  it('acts on people only as the gateway’s operator', () => {
+    expect(outranks(singleMaster)).toEqual(['admin', 'member', 'viewer']);
+    expect(outranks(key(['org:read']))).toEqual([]);
+  });
+});
+
+describe('which pages are offered', () => {
+  const pages: Array<PageNeeds & { path: string }> = [
+    { path: '/', needs: 'org', perm: 'org:read' }, { path: '/models' }, { path: '/keys', needs: 'org', perm: ['key:read:own', 'key:read:any'] },
+    { path: '/playground', needs: 'org', perm: 'generation:create' }, { path: '/audit', perm: 'audit:read' }, { path: '/spend', perm: 'org:read' }, { path: '/gateway', perm: 'system:config' },
+    { path: '/members', needs: 'account' }, { path: '/users', perm: 'user:read:any', mode: 'single_tenant' },
+  ];
+  const offered = (who: Who, hosted: boolean | null) => pages.filter(p => missingFor(p, who, hosted) === null).map(p => p.path);
+
+  it("a hosted gateway's master key acts in no org: only the pages that need none, or show them all", () => {
+    expect(offered(hostedMaster, true)).toEqual(['/models', '/audit', '/spend', '/gateway']);
+    expect(missingFor(pages.find(p => p.path === '/')!, hostedMaster, true)).toBe('org');
+    expect(missingFor(pages.find(p => p.path === '/members')!, hostedMaster, true)).toBe('account');
+  });
+
+  it("a single-tenant gateway's master key acts in the deployment's org, its admin keys too, but for the accounts", () => {
+    expect(offered(singleMaster, false)).toEqual(['/', '/models', '/keys', '/playground', '/audit', '/spend', '/gateway', '/users']);
+    expect(offered(singleAdminKey, false)).toEqual(['/', '/models', '/keys', '/playground', '/audit', '/spend', '/gateway']);
+  });
+
+  it('a key by what it may do, whatever its organization is', () => {
+    expect(offered(key(['generation:create', 'generation:read:any']), true)).toEqual(['/models', '/playground']);
+    expect(offered(key(['org:read', 'generation:read:any']), true)).toEqual(['/', '/models', '/spend']);
+  });
+
+  it('a person by their permissions, and the Users page only in single-tenant mode, once that is known', () => {
+    const owner = person(org('owner', ['org:read', 'key:read:own', 'audit:read', 'system:config', 'user:read:any']));
+    expect(offered(owner, false)).toEqual(['/', '/models', '/keys', '/audit', '/spend', '/gateway', '/members', '/users']);
+    expect(offered(owner, null)).not.toContain('/users');
+    expect(offered(person(org('viewer', ['org:read', 'key:read:own'])), true)).toEqual(['/', '/models', '/keys', '/spend', '/members']);
+  });
+
+  it('start on the first that says something to whoever it is', () => {
+    expect(startOf(offered(person(org('viewer', ['org:read'])), true))).toBe('/');
+    expect(startOf(offered(hostedMaster, true)), 'a hosted gateway’s operator').toBe('/spend');
+    expect(startOf(offered(key(['generation:create']), true)), 'a key that only generates').toBe('/playground');
+    expect(startOf(offered(key([]), true))).toBe('/models');
   });
 });

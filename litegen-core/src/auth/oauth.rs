@@ -6,8 +6,8 @@
 pub struct OAuthConfig {
     pub github: Option<ProviderConfig>,
     pub google: Option<ProviderConfig>,
-    /// Base URL used to build the redirect_uri for callbacks.
-    /// E.g. `https://app.example.com` → callbacks at `{base}/v1/auth/oauth/github/callback`.
+    /// The API's public base: GitHub and Google send the browser back to
+    /// `{base}/auth/redirect`, the address to register with them.
     pub callback_base: Option<String>,
 
     // ── Test overrides ─────────────────────────────────────────────────────

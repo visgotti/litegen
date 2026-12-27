@@ -11,11 +11,11 @@ class LatencyPercentiles:
     """Latency percentiles for the last N minutes.
 
     Attributes:
-        p50_ms (float):
-        p95_ms (float):
-        p99_ms (float):
-        sample_count (int):
-        window_minutes (int):
+        p50_ms (float): Half of the requests took no longer than this.
+        p95_ms (float): 95 of 100 took no longer than this.
+        p99_ms (float): 99 of 100 took no longer than this.
+        sample_count (int): How many requests that comes from.
+        window_minutes (int): How many minutes back they were made.
     """
 
     p50_ms: float

@@ -1,8 +1,10 @@
 # Image adapter template
 
 This is an annotated skeleton for an async-polling image vendor, the most
-involved image flow. If your vendor is synchronous, drop the polling and
-download steps and decode the response instead. "Acme" is a placeholder:
+involved image flow. If your vendor answers in the call itself, there is no
+`look` and nothing to record: send the call as `Call::Billed` and read the
+image with `super::image_at` or `super::inline_image` (`image/bytedance.rs`,
+`image/xai.rs`). "Acme" is a placeholder:
 replace every URL, field and status with what the vendor's docs actually say,
 and quote them in the `@see … Verbatim:` lines. Adapt it rather than pasting
 it whole. For a real file in the same style, read `providers/image/bfl.rs`.
@@ -18,18 +20,21 @@ it whole. For a real file in the same style, read `providers/image/bfl.rs`.
 
 ```rust
 use async_trait::async_trait;
-use reqwest::Client;
+use reqwest::{Client, Method};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
 use crate::capabilities::ModelSchema;
-use crate::proxy::materializer::{MaterializedRefForm, MaterializedRequest};
-use crate::providers::auth::{AuthSpec, ProviderCredentials};
+use crate::proxy::materializer::MaterializedRequest;
+use crate::providers::auth::AuthSpec;
 use crate::providers::{
-    build_cost_estimate, ApiKeyPool, BaseGenerationRequest, GenerationOutput,
-    ImageExtras, ImageProvider, KeyCheck, ProviderError, ProviderInstanceConfig,
+    BaseGenerationRequest, Failure, GenerationOutput, ImageExtras,
+    ImageJobPoll, ImageProvider, KeyCheck, ProviderError,
+    ProviderInstanceConfig,
 };
 use crate::providers::key_check::Question;
+use crate::providers::vendor_api::VendorApi;
+use crate::providers::vendor_call::{job_id, send, with_json, Call};
 use crate::types::*;
 
 /// Acme's free question about a key, which every Acme adapter asks (rule 19):
@@ -41,16 +46,6 @@ pub(crate) const KEY_QUESTION: Question = Question::get("Acme", "/v2/credits", |
     a.body["credits"].as_f64().is_some_and(|credits| credits <= 0.0).then(|| a.no_credit())
 });
 
-/// How long to poll when litegen sets no deadline (the adapter called
-/// directly, as in tests). Under the router, `PollBudget` polls until
-/// litegen's own deadline for the call instead: the attempt's start plus the
-/// vendor timeout (`providers::with_deadline`, docs/gateway-settings.md), so
-/// an operator who raises the timeout for a slow model gives this adapter the
-/// time too.
-const POLL_BUDGET: std::time::Duration = std::time::Duration::from_secs(90);
-const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
-/// Largest image we'll buffer from a vendor URL.
-const MAX_IMAGE_BYTES: u64 = 50 * 1024 * 1024;
 /// The vendor's API host. Our key never goes to any other host, except the
 /// configured `api_base` host.
 const ACME_API_HOST: &str = "api.acme.example";
@@ -72,17 +67,14 @@ const OWNED_FIELDS: &[&str] = &["model", "prompt", "output_format", "seed", "neg
 ///   Verbatim: "status: one of queued, running, ready, failed, moderated"
 /// @see <https://docs.acme.example/errors> — error envelope `{"error": {"code", "message"}}`
 pub struct AcmeImageProvider {
-    config: Option<ProviderInstanceConfig>,
-    key_pool: Option<ApiKeyPool>,
-    auth: AuthSpec,
-    client: Client,
-    /// Downloads vendor-returned URLs: no redirects, and only to public
-    /// addresses (SSRF).
-    download_client: Client,
-    /// Refuse download URLs that don't resolve to a public address. True in
-    /// production. Tests turn it off to download from wiremock on 127.0.0.1,
-    /// and one test proves the refusal (`model3d/fal.rs` uses the same switch).
-    public_downloads_only: bool,
+    /// Where Acme's API is, and the key and client it is called with.
+    api: VendorApi,
+    /// Result downloads (`super::fetch_result`).
+    asset_client: Client,
+    /// Whether a result URL must resolve to a public address. Only the tests,
+    /// whose mock vendor runs on loopback, turn it off, and one test proves
+    /// the refusal.
+    pub(crate) public_assets_only: bool,
 }
 
 impl Default for AcmeImageProvider {
@@ -92,28 +84,13 @@ impl Default for AcmeImageProvider {
 }
 
 impl AcmeImageProvider {
-    /// The client for Acme's API, carrying the operator's `extra_headers`
-    /// (result downloads use their own client and never carry them).
-    /// `providers::api_client` returns a shared, memoized client, one per
-    /// timeout and header set (`util/http_clients.rs`), so an instance built
-    /// for a single BYO call reuses the vendor connections.
-    fn api_client(extra_headers: &std::collections::HashMap<String, String>) -> Client {
-        crate::providers::api_client(std::time::Duration::from_secs(30), extra_headers)
-    }
-
     pub fn new() -> Self {
         Self {
-            config: None,
-            key_pool: None,
-            auth: AuthSpec::bearer(),
-            client: Self::api_client(&Default::default()),
-            // Shared like the API client: 120 s caps the transfer, 30 s of
-            // silence fails a stalled one (as bfl.rs).
-            download_client: crate::util::ssrf::public_only_download_client(
-                std::time::Duration::from_secs(120),
-                std::time::Duration::from_secs(30),
-            ),
-            public_downloads_only: true,
+            // Waits as long as an operator can let a call run, so litegen's
+            // own limit is the one that ends a slow image.
+            api: VendorApi::new("acme", "https://api.acme.example", AuthSpec::bearer(), super::LONGEST_CALL),
+            asset_client: super::download_client(),
+            public_assets_only: true,
         }
     }
 
@@ -122,29 +99,9 @@ impl AcmeImageProvider {
     fn is_trusted_api_url(&self, url: &str) -> bool {
         let host = |u: &str| reqwest::Url::parse(u).ok().and_then(|u| u.host_str().map(str::to_string));
         match host(url) {
-            Some(h) => h == ACME_API_HOST || Some(h) == host(self.api_base()),
+            Some(h) => h == ACME_API_HOST || Some(h) == host(self.api.base()),
             None => false,
         }
-    }
-
-    /// The only place a base URL comes from.
-    fn api_base(&self) -> &str {
-        self.config
-            .as_ref()
-            .and_then(|c| c.api_base.as_deref())
-            .unwrap_or("https://api.acme.example")
-    }
-
-    fn creds(&self) -> Result<ProviderCredentials, ProviderError> {
-        let base = self
-            .config
-            .as_ref()
-            .map(|c| c.credentials.clone())
-            .ok_or_else(|| ProviderError::NotConfigured("acme".into()))?;
-        if let Some(pool) = &self.key_pool {
-            return Ok(base.with_api_key(pool.next().to_string()));
-        }
-        Ok(base)
     }
 
     /// Maps a catalog id to the `model` value Acme documents. There is one
@@ -174,6 +131,7 @@ impl AcmeImageProvider {
     /// written afterwards and wins. `n` is never forwarded: litegen returns
     /// and bills one image.
     fn build_body(
+        &self,
         native: &str,
         model: &ModelSchema,
         base: &BaseGenerationRequest,
@@ -186,7 +144,7 @@ impl AcmeImageProvider {
                 .collect(),
         );
         // The operator's `model_mapping` may rename the model on the wire.
-        body["model"] = json!(crate::providers::wire_model(self.config.as_ref(), &model.id, native));
+        body["model"] = json!(self.api.wire_model(&model.id, native));
         body["prompt"] = json!(base.prompt);
         // We ask for PNG, so `content_type: image/png` below is true.
         body["output_format"] = json!("png");
@@ -200,16 +158,13 @@ impl AcmeImageProvider {
             body["aspect_ratio"] = json!(ar); // the YAML `allowed` list IS the vendor enum
         }
 
+        // `to_base64` for a field that takes base64, `to_url` for one that takes
+        // a URL or a data URI: whichever form the image came in.
         let mut styles = Vec::new();
         for r in &materialized.refs {
-            let MaterializedRefForm::Base64(b64) = &r.form else {
-                return Err(ProviderError::InvalidRequest(format!(
-                    "{}: reference '{}' did not arrive as base64", model.id, r.role
-                )));
-            };
             match r.role.as_str() {
-                "init" => body["image"] = json!(b64), // CreateImageRequest.image (image-to-image)
-                "style" => styles.push(json!(b64)),   // CreateImageRequest.style_images
+                "init" => body["image"] = json!(r.form.to_base64()), // CreateImageRequest.image (image-to-image)
+                "style" => styles.push(json!(r.form.to_base64())),   // CreateImageRequest.style_images
                 other => {
                     return Err(ProviderError::InvalidRequest(format!(
                         "{}: unsupported reference role '{other}'", model.id
@@ -223,104 +178,41 @@ impl AcmeImageProvider {
         Ok(body)
     }
 
-    /// Polls until the job is ready. Every error from here on is
-    /// non-retryable: Acme has accepted (and will bill) the job, and a router
-    /// retry would submit a second one.
-    async fn wait_for_result(
-        &self,
-        creds: &ProviderCredentials,
-        polling_url: &str,
-        job_id: &str,
-    ) -> Result<Value, ProviderError> {
-        let fail = |message: String, status_code: Option<u16>, body: Option<Value>| {
-            ProviderError::RequestFailed { message, status_code, provider_error: body, retryable: false }
-        };
-        // Sleeps the interval before each poll, never past the deadline.
-        let mut budget = crate::providers::PollBudget::new(POLL_BUDGET, POLL_INTERVAL);
-        while budget.next().await {
-            let builder = crate::providers::auth::apply(&self.auth, creds, self.client.get(polling_url))?;
-            let resp = crate::providers::inject_trace_headers(builder)
-                .send()
-                .await
-                .map_err(|e| fail(format!("Acme poll for job {job_id} failed: {e}"), None, None))?;
-            let http = resp.status();
-            let text = resp.text().await.unwrap_or_default();
-            let data: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-            if !http.is_success() {
-                return Err(fail(
-                    format!("Acme poll for job {job_id} returned HTTP {http}: {}", acme_error_message(&data, &text)),
-                    Some(http.as_u16()),
-                    Some(data),
-                ));
+    /// Ask about a job: its answer once it is ready, `None` while it is still
+    /// being made. A final error is Acme's word on the job, or a state the docs
+    /// don't list. An answer that says nothing (a dropped connection, a 5xx, a
+    /// 429) comes back as an error that may pass: the wait asks again.
+    /// @see <https://docs.acme.example/reference/get-image>
+    async fn look(&self, polling_url: &str) -> Result<Option<Value>, ProviderError> {
+        // For a path of the API: `self.api.get(&format!("v2/images/{job}"))?`.
+        let question = self.api.request_to(Method::GET, polling_url)?;
+        let data = super::ask(question, "Acme").await?.json()?;
+        match data["status"].as_str() {
+            Some("ready") => Ok(Some(data)),
+            Some("queued" | "running") => Ok(None),
+            // By Acme's word it made nothing, and bills nothing for either (its
+            // pricing page, quoted here). An ending it bills is words alone:
+            // `super::failed("…", &data)`.
+            Some(ending @ ("failed" | "moderated")) => {
+                let why = data["error"]["message"].as_str().unwrap_or("no reason given");
+                Err(super::failed(Failure::by_vendor(format!("Acme job {ending}: {why}")), &data))
             }
-            match data["status"].as_str() {
-                Some("ready") => return Ok(data),
-                Some("queued") | Some("running") => continue,
-                Some(s @ ("failed" | "moderated")) => {
-                    return Err(fail(
-                        format!("Acme job {job_id} {s}: {}", acme_error_message(&data, &text)),
-                        None,
-                        Some(data),
-                    ))
-                }
-                // A state the docs don't list is an error, not "still running".
-                other => {
-                    return Err(fail(format!("Acme job {job_id} reported an unknown status {other:?}"), None, Some(data)))
-                }
-            }
+            other => Err(super::unknown_state("acme", other)),
         }
-        // Out of budget. Non-retryable: a router retry would submit and bill
-        // a second job. Name the vendor job so support can find it.
-        Err(fail(format!("Acme job {job_id} was not ready by litegen's deadline"), None, None))
     }
 
-    /// Downloads the signed result URL with no auth header, because it points
-    /// at Acme's CDN, not the API. The URL came from a response, so it is
-    /// checked for a public address first and fetched without following
-    /// redirects.
-    async fn download(&self, url: &str) -> Result<(Vec<u8>, Option<String>), ProviderError> {
-        let fail = |message: String, status_code: Option<u16>| ProviderError::RequestFailed {
-            message,
-            status_code,
-            provider_error: None,
-            retryable: false,
-        };
-        if self.public_downloads_only {
-            crate::util::ssrf::validate_public_url(url)
-                .await
-                .map_err(|why| fail(format!("Acme result URL refused: {why}"), None))?;
+    /// A finished job's image, downloaded without the key: `result.url` is a
+    /// signed link to Acme's CDN. `generate` and a later look both end here.
+    async fn finish(&self, job: &str, done: Value) -> Result<GenerationOutput, super::NoImage> {
+        let url = done["result"]["url"].as_str().ok_or_else(|| super::failed("Acme's job is ready but names no result.url", &done))?;
+        let bytes = super::fetch_result(&self.asset_client, url, self.public_assets_only, "acme image").await?;
+        let mut metadata = HashMap::from([("acme_job_id".to_string(), json!(job))]);
+        if let Some(rp) = done["result"]["revised_prompt"].as_str() {
+            metadata.insert("revised_prompt".to_string(), json!(rp)); // the router surfaces this key
         }
-        let resp = self.download_client.get(url).send().await.map_err(|e| fail(format!("Acme image download failed: {e}"), None))?;
-        let status = resp.status();
-        if !status.is_success() {
-            return Err(fail(format!("Acme image download returned HTTP {status}"), Some(status.as_u16())));
-        }
-        if resp.content_length().is_some_and(|n| n > MAX_IMAGE_BYTES) {
-            return Err(fail("Acme image is over the size cap".into(), None));
-        }
-        let content_type = resp
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.split(';').next().unwrap_or(s).trim().to_string());
-        let bytes = resp.bytes().await.map_err(|e| fail(format!("Acme image body failed: {e}"), None))?;
-        if bytes.len() as u64 > MAX_IMAGE_BYTES {
-            return Err(fail("Acme image is over the size cap".into(), None));
-        }
-        Ok((bytes.to_vec(), content_type))
+        // Typed by its bytes; `image/png` only if they don't say.
+        Ok(super::output(bytes, "image/png", metadata))
     }
-}
-
-/// Acme returns `{"error": {"message"}}`, and its gateway returns
-/// `{"detail": "…"}`. Reading only one shape turns a precise vendor message
-/// into a generic one exactly when someone needs it.
-/// @see <https://docs.acme.example/errors>
-fn acme_error_message(body: &Value, raw: &str) -> String {
-    body["error"]["message"]
-        .as_str()
-        .or_else(|| body["detail"].as_str())
-        .map(str::to_string)
-        .unwrap_or_else(|| raw.chars().take(300).collect())
 }
 
 #[async_trait]
@@ -330,19 +222,11 @@ impl ImageProvider for AcmeImageProvider {
     }
 
     fn configure(&mut self, config: ProviderInstanceConfig) {
-        // Guarded: ApiKeyPool::shared panics on an empty list, and configs
-        // without a pool are normal (a single BYO key, or a test default).
-        if !config.api_keys.is_empty() {
-            self.key_pool = Some(ApiKeyPool::shared(config.api_keys.clone()));
-        }
-        self.client = Self::api_client(&config.extra_headers);
-        self.config = Some(config);
+        self.api.configure(config);
     }
 
     fn is_configured(&self) -> bool {
-        self.config
-            .as_ref()
-            .is_some_and(|c| self.auth.is_satisfied_by(&c.credentials) || self.key_pool.is_some())
+        self.api.is_configured()
     }
 
     async fn generate(
@@ -352,96 +236,50 @@ impl ImageProvider for AcmeImageProvider {
         extras: &ImageExtras,
         materialized: &MaterializedRequest,
     ) -> Result<GenerationOutput, ProviderError> {
-        let creds = self.creds()?;
         let native = Self::resolve_model(&model.id)?;
-        let body = Self::build_body(native, model, base, extras, materialized)?;
+        let body = self.build_body(native, model, base, extras, materialized)?;
 
-        let url = format!("{}/v2/images", self.api_base());
-        let builder = crate::providers::auth::apply(&self.auth, &creds, self.client.post(&url).json(&body))?;
-        let resp = crate::providers::inject_trace_headers(builder)
-            .send()
-            .await
-            .map_err(|e| ProviderError::RequestFailed {
-                message: format!("Acme request failed: {e}"),
-                status_code: e.status().map(|s| s.as_u16()),
-                provider_error: None,
-                // Only a connect failure proves nothing was sent. After the
-                // request went out, a timeout may hide a job Acme already
-                // accepted and billed, so retrying would pay twice.
-                retryable: e.is_connect(),
-            })?;
-        let status = resp.status();
-        let retry_after = crate::providers::retry_after_ms(resp.headers());
-        let text = resp.text().await.unwrap_or_default();
-        let data: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-        if !status.is_success() {
-            let message = format!("Acme API error (HTTP {status}): {}", acme_error_message(&data, &text));
-            // A 429 that names its wait keeps it for the retry.
-            if let Some(e) = crate::providers::rate_limited("acme", status, retry_after, &message, Some(&data)) {
-                return Err(e);
-            }
-            return Err(ProviderError::RequestFailed {
-                message,
-                status_code: Some(status.as_u16()),
-                provider_error: Some(data),
-                // Rate limits and server errors on submit are safe to retry; 4xx is not.
-                retryable: status.is_server_error() || status.as_u16() == 429,
-            });
-        }
-
-        let job_id = data["id"].as_str().ok_or_else(|| ProviderError::RequestFailed {
-            message: "Acme response is missing `id`".into(),
-            status_code: Some(status.as_u16()),
-            provider_error: Some(data.clone()),
-            retryable: false,
-        })?;
+        // `with_json` writes a body with pictures in it off the async workers.
+        let submit = with_json(self.api.post("v2/images")?, &body);
+        // `Billed`: once it may have arrived it is never sent again, and only a
+        // status that turned it away (429, 408, 5xx) may be. `send` reads the
+        // answer whole, adds the trace headers and keeps a 429's `Retry-After`.
+        // A vendor that refuses in a 200 of its own: `json_unless(refusal)`.
+        let taken = send(submit, "Acme", Call::Billed).await?.json()?;
+        let id = job_id(&taken, "/id", "Acme")?;
         // Prefer the URL Acme hands back, but only if our key may go there;
         // otherwise use the documented path on our own api_base.
-        let polling_url = data["polling_url"]
+        let polling_url = taken["polling_url"]
             .as_str()
             .filter(|u| self.is_trusted_api_url(u))
             .map(str::to_string)
-            .unwrap_or_else(|| format!("{}/v2/images/{job_id}", self.api_base()));
-
-        let result = self.wait_for_result(&creds, &polling_url, job_id).await?;
-        let image_url = result["result"]["url"].as_str().ok_or_else(|| ProviderError::RequestFailed {
-            message: format!("Acme job {job_id} is ready but has no result.url"),
-            status_code: None,
-            provider_error: Some(result.clone()),
-            retryable: false,
-        })?;
-        let (bytes, content_type) = self.download(image_url).await?;
-
-        let mut metadata = HashMap::new();
-        metadata.insert("acme_job_id".to_string(), json!(job_id));
-        if let Some(rp) = result["result"]["revised_prompt"].as_str() {
-            metadata.insert("revised_prompt".to_string(), json!(rp)); // the router surfaces this key
-        }
-        Ok(GenerationOutput {
-            data: bytes,
-            content_type: content_type.filter(|c| c.starts_with("image/")).unwrap_or_else(|| "image/png".into()),
-            metadata,
-        })
+            .unwrap_or_else(|| format!("{}/v2/images/{id}", self.api.base()));
+        // On record at once: from here on the router never sends it again, and
+        // an image that outlasts the call is delivered later. `record(&id)` is
+        // enough when the id alone finds the job.
+        extras.vendor_job.record_resumable(id.clone(), json!({ "polling_url": polling_url }));
+        // Every call asks the pool, which gives one job one key: a pool's keys
+        // may be of different accounts.
+        super::wait_for(super::ASK_EVERY, || self.look(&polling_url), |done| self.finish(&id, done)).await
     }
 
-    async fn estimate_cost(
-        &self,
-        model: &ModelSchema,
-        _request: &ImageGenerationRequest,
-    ) -> Result<CostEstimate, ProviderError> {
-        // Exactly what the router bills: the catalog's flat base price.
-        Ok(build_cost_estimate(
-            model.pricing.base_cost_usd,
-            0.0,
-            CostSource::Estimated,
-            Some(json!({ "model": model.id })),
-        ))
+    fn resumable(&self, _model: &ModelSchema) -> bool {
+        true
+    }
+
+    /// One look at an accepted job, read as `generate` reads it.
+    async fn poll_job(&self, _model: &str, job: &str, resume: Option<&Value>) -> Result<ImageJobPoll, ProviderError> {
+        let polling_url = resume
+            .and_then(|r| r["polling_url"].as_str())
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("{}/v2/images/{job}", self.api.base()));
+        super::look_again(self.look(&polling_url), |done| self.finish(job, done)).await
     }
 
     /// One line in each of the vendor's adapters. A vendor that already has a
     /// `KEY_QUESTION` in another family's adapter: ask that one.
     async fn check_key(&self) -> KeyCheck {
-        KEY_QUESTION.ask(&self.client, self.api_base(), &self.auth, self.creds()).await
+        self.api.check_key(&KEY_QUESTION).await
     }
 }
 ```
@@ -453,7 +291,7 @@ impl ImageProvider for AcmeImageProvider {
 mod tests {
     use super::*;
     use crate::capabilities::{CapabilityRegistry, MediaType};
-    use crate::proxy::materializer::{Cleanup, MaterializedRef};
+    use crate::proxy::materializer::{MaterializedRef, MaterializedRefForm};
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -473,7 +311,7 @@ mod tests {
         let mut cfg = ProviderInstanceConfig { api_base: Some(api_base.into()), ..Default::default() };
         cfg.credentials.api_key = Some("acme-key".into());
         p.configure(cfg);
-        p.public_downloads_only = false; // wiremock serves downloads from 127.0.0.1
+        p.public_assets_only = false; // wiremock serves downloads from 127.0.0.1
         p
     }
 
@@ -493,20 +331,17 @@ mod tests {
 
     fn make_extras() -> ImageExtras {
         ImageExtras {
-            size: None,
-            aspect_ratio: None,
-            quality: None,
-            style: None,
-            steps: None,
-            guidance_scale: None,
-            strength: None,
-            response_format: "url".into(),
-            extra: None,
+            vendor_job: Default::default(),
+            size: None, resolution: None, aspect_ratio: None, quality: None, style: None, steps: None,
+            guidance_scale: None, strength: None, response_format: "url".into(), extra: None,
+            edit: None, views: Vec::new(), output_format: None, background: None,
+            expand: None, layout: None, mask_prompt: None, preserve_unmasked: None, feather_px: None,
+            palette: None, directions: None,
         }
     }
 
     fn no_refs() -> MaterializedRequest {
-        MaterializedRequest { refs: vec![], cleanup: Cleanup::empty() }
+        MaterializedRequest { refs: vec![] }
     }
 
     /// submit → poll (ready) → download, all on one mock server.
@@ -584,7 +419,7 @@ mod tests {
                 crate::providers::ProviderCredentials::from_json(&json!({ "api_keys": [{ "key": "pooled" }] })),
             ),
         );
-        p.public_downloads_only = false;
+        p.public_assets_only = false;
         assert!(p.is_configured(), "a pool-only BYO credential must configure the adapter");
         p.generate(&ref_schema("acme/photo-2"), &make_base("acme/photo-2"), &make_extras(), &no_refs())
             .await
@@ -622,8 +457,7 @@ mod tests {
         let server = MockServer::start().await;
         mount_happy_path(&server).await;
         let refs = MaterializedRequest {
-            refs: vec![MaterializedRef { role: "init".into(), form: MaterializedRefForm::Base64("QUJD".into()) }],
-            cleanup: Cleanup::empty(),
+            refs: vec![MaterializedRef { role: "init".into(), form: MaterializedRefForm::Base64("QUJD".into()), time_s: None }],
         };
         make_provider(&server.uri())
             .generate(&ref_schema("acme/photo-2"), &make_base("acme/photo-2"), &make_extras(), &refs)
@@ -684,7 +518,7 @@ mod tests {
         let server = MockServer::start().await;
         mount_happy_path(&server).await; // its result.url points at 127.0.0.1
         let mut p = make_provider(&server.uri());
-        p.public_downloads_only = true; // production behaviour
+        p.public_assets_only = true; // production behaviour
         let err = p
             .generate(&ref_schema("acme/photo-2"), &make_base("acme/photo-2"), &make_extras(), &no_refs())
             .await
@@ -710,11 +544,11 @@ mod tests {
 }
 ```
 
-Each polling test waits one `POLL_INTERVAL`, which is 2 s. To test the end
-of the budget, run the call inside `providers::with_deadline` with a
-deadline a few seconds out, and bound the test with `tokio::time::timeout`
-so a budget that ignores the deadline fails fast, as bfl's
-`an_endless_pending_ends_at_litegens_deadline` does.
+Each polling test waits one `super::ASK_EVERY`, which is 2 s. What a wait does
+with a passing failure, a deadline or a download that breaks off is
+`image/mod.rs`'s, and tested there; the sweeps in
+`proxy/config_conformance.rs` hold your adapter to it once its answers are in
+their tables.
 
 ## Catalog row (`models/acme.yaml`)
 
@@ -780,4 +614,4 @@ async fn live_acme_image() {
 ```
 
 Also add `ACME_API_KEY=` to `litegen-core/.env.example`, and map the env var
-in `load_provider_env_overrides`.
+in `VENDOR_VARIABLES`.

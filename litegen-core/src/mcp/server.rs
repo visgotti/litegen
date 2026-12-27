@@ -13,10 +13,13 @@ use rmcp::{ErrorData as McpError, RoleServer, ServerHandler};
 use tracing::Instrument;
 
 use super::auth::Caller;
+use super::catalog::Http;
+use super::dispatch::Rooms;
 use super::registry::{SpecKind, ToolSpec};
 use super::schema::ArgPlan;
 use super::wait::{self, ProgressSink};
-use super::{content, dispatch, gate, McpShared, Surface};
+use super::{content, dispatch, gate, replace, McpShared, Surface};
+use crate::api::middleware::turns;
 
 /// How long a client may cache `tools/list`. The list depends on the caller's
 /// credential, so only that caller's client may cache it.
@@ -33,23 +36,42 @@ pub struct LiteGenMcp {
 
 impl LiteGenMcp {
     /// Replay one HTTP-backed tool call through the API router.
-    async fn run_http(&self, spec: &ToolSpec, plan: &ArgPlan, caller: &Caller, args: &JsonObject) -> CallToolResult {
-        let args = match dispatch::with_named_image(&self.shared, caller, spec, dispatch::with_defaults(spec, args)).await {
+    async fn run_http(&self, spec: &ToolSpec, plan: &ArgPlan, caller: &Caller, args: JsonObject) -> CallToolResult {
+        let args = dispatch::with_defaults(spec, plan, caller, args);
+        let mut args = match dispatch::with_named_image(&self.shared, caller, spec, args).await {
             Ok(args) => args,
             Err(message) => return CallToolResult::error(vec![ContentBlock::text(message)]),
         };
-        let args = &args;
         let request = if plan.binary_in {
-            match dispatch::upload_bytes(&self.shared, args).await {
-                Ok(bytes) => dispatch::build_upload(spec, plan, caller, args, bytes),
+            match dispatch::named_mesh(&self.shared, caller, &mut args).await {
+                Ok(bytes) => dispatch::build_upload(spec, plan, caller, &args, bytes),
                 Err(message) => Err(message),
             }
         } else {
-            dispatch::build_request(spec, plan, caller, args)
+            dispatch::build_request(spec, plan, caller, &args)
         };
+        let args = &args;
         match request {
-            Ok(req) => {
-                let reply = dispatch::send(&self.shared.api, req).await;
+            Ok(mut req) => {
+                if let Some(refused) = replace::refusal(&self.shared, caller, spec, plan, args, req.uri()).await {
+                    return refused;
+                }
+                let _turn = if spec.def.method == Http::Get && turns::LISTS.contains(&spec.def.path) {
+                    let Some(turn) = turns::for_a_list(&self.shared.state, Some(&caller.ctx)).await else {
+                        let full = dispatch::at_capacity();
+                        return content::error_result(spec, &full, serde_json::from_slice(&full.body).ok());
+                    };
+                    req.extensions_mut().insert(turns::InTurn);
+                    Some(turn)
+                } else {
+                    None
+                };
+                // A read or a conversion that finds no room can be asked for
+                // again. What any other call did is done, and may be paid for:
+                // its reply is read whatever room there is.
+                let asked_again = spec.def.method == Http::Get || plan.binary_in;
+                let rooms = if asked_again { caller.rooms.clone() } else { Rooms::default() };
+                let reply = dispatch::send(&self.shared.api, req, &rooms, content::MAX_EMBEDDED_BYTES as u64).await;
                 tracing::debug!(status = reply.status.as_u16(), "mcp tool replied");
                 content::to_result(&self.shared, caller, spec, args, &reply).await
             }
@@ -123,10 +145,11 @@ impl ServerHandler for LiteGenMcp {
         let tool: &'static str = spec.map(|s| s.def.name).unwrap_or("unknown");
         let span = tracing::info_span!(
             "mcp.tool",
-            tool,
-            surface,
+            %tool,
+            %surface,
             caller = ?caller.kind,
-            requested = tracing::field::Empty
+            requested = tracing::field::Empty,
+            generation_id = tracing::field::Empty
         );
         if spec.is_none() {
             // At most 64 characters of what was asked for, so a tracing
@@ -140,7 +163,7 @@ impl ServerHandler for LiteGenMcp {
                 Some(spec) => match &spec.kind {
                     SpecKind::Wait => wait::run(&self.shared, &caller, spec, &args, progress.as_ref()).await,
                     SpecKind::Http(plan) => {
-                        let work = self.run_http(spec, plan, &caller, &args);
+                        let work = self.run_http(spec, plan, &caller, args);
                         match &progress {
                             Some(sink) => with_heartbeat(sink, work).await,
                             None => work.await,
@@ -149,6 +172,11 @@ impl ServerHandler for LiteGenMcp {
                 },
             };
             let outcome = if result.is_error == Some(true) { "error" } else { "ok" };
+            if outcome == "error" {
+                // To HTTP it is a 200, so nothing else says it (`api::requests`).
+                let code = result.structured_content.as_ref().and_then(|said| said["error"]["code"].as_str()).unwrap_or("-");
+                tracing::info!(%code, "an MCP tool call was refused, or failed");
+            }
             metrics::counter!("litegen_mcp_tool_calls_total", "tool" => tool, "surface" => surface, "outcome" => outcome).increment(1);
             Ok(result.into())
         }

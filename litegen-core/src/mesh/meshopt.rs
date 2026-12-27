@@ -89,9 +89,9 @@ pub enum Filter {
 /// Decodes one compressed view: `count` elements of `stride` bytes from
 /// `data`, the extension's own byte range.
 ///
-/// Callers charge their decode budget for `count × stride` bytes first. Once
-/// the arguments pass the checks, this allocates exactly that many. glb.rs
-/// charges them to `MAX_DECODED_VALUES`, four bytes a value.
+/// Callers charge their budget for `count × stride` bytes first. Once the
+/// arguments pass the checks, this allocates exactly that many. glb.rs
+/// charges them as `Cost::Values`, four bytes a value.
 pub fn decode_view(data: &[u8], count: usize, stride: usize, mode: Mode, filter: Filter) -> Result<Vec<u8>, MeshError> {
     check_layout(count, stride, mode, filter)?;
     let Some(&header) = data.first() else {

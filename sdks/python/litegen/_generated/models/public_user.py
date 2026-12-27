@@ -19,6 +19,8 @@ class PublicUser:
         is_active (bool):
         role (str):
         last_login_at (Union[None, Unset, str]):
+        left_out (Union[Unset, List[str]]): In a list, `email` when it has more than 256 characters and is cut here.
+            Absent otherwise.
     """
 
     created_at: str
@@ -27,6 +29,7 @@ class PublicUser:
     is_active: bool
     role: str
     last_login_at: Union[None, Unset, str] = UNSET
+    left_out: Union[Unset, List[str]] = UNSET
     additional_properties: Dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
@@ -46,6 +49,10 @@ class PublicUser:
         else:
             last_login_at = self.last_login_at
 
+        left_out: Union[Unset, List[str]] = UNSET
+        if not isinstance(self.left_out, Unset):
+            left_out = self.left_out
+
         field_dict: Dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -59,6 +66,8 @@ class PublicUser:
         )
         if last_login_at is not UNSET:
             field_dict["last_login_at"] = last_login_at
+        if left_out is not UNSET:
+            field_dict["left_out"] = left_out
 
         return field_dict
 
@@ -84,6 +93,8 @@ class PublicUser:
 
         last_login_at = _parse_last_login_at(d.pop("last_login_at", UNSET))
 
+        left_out = cast(List[str], d.pop("left_out", UNSET))
+
         public_user = cls(
             created_at=created_at,
             email=email,
@@ -91,6 +102,7 @@ class PublicUser:
             is_active=is_active,
             role=role,
             last_login_at=last_login_at,
+            left_out=left_out,
         )
 
         public_user.additional_properties = d

@@ -4,7 +4,7 @@ mod tests {
     use uuid::Uuid;
     use crate::db::sqlite::SqliteDatabase;
     use crate::db::traits::DatabaseStore;
-    use crate::types::{AuditLogEntry, AuditLogFilter, GenerationStatus, Invitation, PasswordReset, RequestArtifact, Role, Session, UpdateApiKeyRequest, User};
+    use crate::types::{AuditLogEntry, GenerationStatus, Invitation, PasswordReset, RequestArtifact, Role, Session, UpdateApiKeyRequest, User};
     use crate::db::sqlite::compute_percentiles;
     use crate::auth::tokens::{generate_csrf_token, generate_session_token, token_hash};
 
@@ -109,6 +109,125 @@ mod tests {
     #[tokio::test]
     async fn uploads_hold_room_until_they_are_deleted() {
         crate::db::conformance::uploads_hold_room_until_they_are_deleted(&in_memory_db().await, "sqlite").await;
+    }
+
+    #[tokio::test]
+    async fn a_kept_file_is_known_by_its_place() {
+        crate::db::conformance::a_kept_file_is_known_by_its_place(&in_memory_db().await, "sqlite").await;
+    }
+
+    #[tokio::test]
+    async fn text_from_outside_is_stored_without_nul() {
+        crate::db::conformance::text_from_outside_is_stored_without_nul(&in_memory_db().await, "sqlite").await;
+    }
+
+    #[tokio::test]
+    async fn the_last_minutes_requests_are_counted_by_provider() {
+        crate::db::conformance::the_last_minutes_requests_are_counted_by_provider(&in_memory_db().await, "sqlite").await;
+    }
+
+    #[tokio::test]
+    async fn a_key_reads_back_any_limit_it_was_given() {
+        crate::db::conformance::a_key_reads_back_any_limit_it_was_given(&in_memory_db().await, "sqlite").await;
+    }
+
+    #[tokio::test]
+    async fn a_deleted_tenant_leaves_no_budget_and_no_webhook_attempt() {
+        crate::db::conformance::a_deleted_tenant_leaves_no_budget_and_no_webhook_attempt(&in_memory_db().await, "sqlite").await;
+    }
+
+    /// SQLite has one writer at a time, and deleting an app or an org held it for as long as its log was long: 3 s for
+    /// 100,000 requests, while every other request's writes waited. Its log goes a batch at a time, and others write in between.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn others_write_while_a_large_app_or_org_is_deleted() {
+        use sqlx::Connection;
+        let dir = tempfile::tempdir().unwrap();
+        let url = format!("sqlite:{}?mode=rwc", dir.path().join("litegen.db").display());
+        let db = std::sync::Arc::new(SqliteDatabase::connect(&url).await.unwrap());
+        for by_app in [true, false] {
+            let org = make_org(&Uuid::new_v4().to_string(), &format!("large-{by_app}"));
+            db.create_organization(&org).await.unwrap();
+            let app = make_app(&Uuid::new_v4().to_string(), &org.id, &format!("large-app-{by_app}"));
+            db.create_application(&app).await.unwrap();
+            sqlx::query(
+                "INSERT INTO request_logs (id, model, provider, status, org_id, app_id) \
+                 WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 20000) SELECT ?1 || i, 'm', 'mock', 'completed', ?1, ?2 FROM n",
+            )
+            .bind(&org.id)
+            .bind(&app.id)
+            .execute(db.pool())
+            .await
+            .unwrap();
+            let deleting = {
+                let (db, app, org) = (db.clone(), app.id.clone(), org.id.clone());
+                tokio::spawn(async move { if by_app { db.delete_application(&app).await } else { db.delete_organization(&org, None).await } })
+            };
+            // Another writer: how much of the log it finds left each time it gets its turn.
+            let mut other = sqlx::SqliteConnection::connect(&url).await.unwrap();
+            let mut found = std::collections::BTreeSet::new();
+            while !deleting.is_finished() {
+                sqlx::raw_sql("BEGIN IMMEDIATE").execute(&mut other).await.expect("its turn comes");
+                let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM request_logs WHERE org_id = ? AND app_id = ?").bind(&org.id).bind(&app.id).fetch_one(&mut other).await.unwrap();
+                sqlx::raw_sql("COMMIT").execute(&mut other).await.unwrap();
+                found.insert(left);
+                // SQLite's waiting for the lock has no queue: a writer that never lets go keeps it.
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            assert!(deleting.await.unwrap().unwrap());
+            assert!(found.iter().any(|left| (1..20_000).contains(left)), "nobody else wrote until it was over: {found:?}");
+            assert!(db.get_application(&app.id).await.unwrap().is_none());
+            let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM request_logs WHERE org_id = ?").bind(&org.id).fetch_one(db.pool()).await.unwrap();
+            assert_eq!(left, 0, "all of it went");
+        }
+    }
+
+    /// A database in a file, as deployments have it: one in memory has other locks.
+    async fn db_in(dir: &tempfile::TempDir) -> std::sync::Arc<SqliteDatabase> {
+        let url = format!("sqlite:{}?mode=rwc", dir.path().join("litegen.db").display());
+        std::sync::Arc::new(SqliteDatabase::connect(&url).await.unwrap())
+    }
+
+    async fn log_a_picture(db: &SqliteDatabase, id: &str) -> Result<(), sqlx::Error> {
+        db.log_request(id, "mock/image-gen", "mock", "completed", "image", 0.04, 5, None, None, None, None).await
+    }
+
+    /// Somebody reads a long list while others generate. Whoever read held up whoever wrote, who gave up after 5 s: the
+    /// picture was made and paid for, and its log row was lost.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_long_read_holds_up_nobodys_write() {
+        use futures::TryStreamExt;
+        let dir = tempfile::tempdir().unwrap();
+        let db = db_in(&dir).await;
+        sqlx::query(
+            "INSERT INTO request_logs (id, model, provider, status) \
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5000) SELECT 'r-' || i, 'm', 'mock', 'completed' FROM n",
+        )
+        .execute(db.pool())
+        .await
+        .unwrap();
+        let mut reading = sqlx::query("SELECT id FROM request_logs").fetch(db.pool());
+        reading.try_next().await.unwrap().expect("the first of many rows");
+        let began = std::time::Instant::now();
+        log_a_picture(&db, "meanwhile").await.expect("written while somebody reads");
+        assert!(began.elapsed() < std::time::Duration::from_secs(2), "{:?}", began.elapsed());
+        assert!(reading.try_next().await.unwrap().is_some(), "and the reader reads on");
+    }
+
+    /// SQLite takes one writer at a time and has no queue for the others: each asked again and again for 5 s, and then gave
+    /// up with `database is locked`, whatever it had to write.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn whoever_writes_gets_their_turn_however_long_another_takes() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = db_in(&dir).await;
+        let mut another = db.pool().begin().await.unwrap();
+        sqlx::query("UPDATE organizations SET updated_at = datetime('now')").execute(&mut *another).await.unwrap();
+        let logging = tokio::spawn({
+            let db = db.clone();
+            async move { log_a_picture(&db, "waited").await }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(5500)).await;
+        another.commit().await.unwrap();
+        logging.await.unwrap().expect("its turn came");
     }
 
     /// Migration 044 deletes the sessions stored before it, which were kept
@@ -313,102 +432,6 @@ mod tests {
         assert!(result.is_none());
     }
 
-    // ─── list_generations / count_generations ─────────────────────────────────
-
-    #[tokio::test]
-    async fn list_generations_owned_rows_visible_to_key() {
-        let db = in_memory_db().await;
-        let key1 = db.create_api_key("k1", "h1", "lg-1", None, None, "generate,read", None).await.unwrap();
-        let key2 = db.create_api_key("k2", "h2", "lg-2", None, None, "generate,read", None).await.unwrap();
-
-        // key1 owns gen-1; key2 owns gen-2; gen-3 has no key (master-key row)
-        db.insert_generation("lg-gen-1", Some(&key1.id), "mock/v", "mock", "video", None, 0.0, None, None).await.unwrap();
-        db.insert_generation("lg-gen-2", Some(&key2.id), "mock/v", "mock", "video", None, 0.0, None, None).await.unwrap();
-        db.insert_generation("lg-gen-3", None, "mock/v", "mock", "video", None, 0.0, None, None).await.unwrap();
-
-        // key1 should see gen-1 AND gen-3 (NULL key_id rows are always visible)
-        let rows = db.list_generations(Some(&key1.id), 1, 50).await.unwrap();
-        let ids: Vec<&str> = rows.iter().map(|g| g.id.as_str()).collect();
-        assert!(ids.contains(&"lg-gen-1"), "key1 should see own row");
-        assert!(ids.contains(&"lg-gen-3"), "key1 should see master-key rows");
-        assert!(!ids.contains(&"lg-gen-2"), "key1 should NOT see key2 rows");
-
-        let count = db.count_generations(Some(&key1.id)).await.unwrap();
-        assert_eq!(count, 2);
-    }
-
-    #[tokio::test]
-    async fn list_generations_master_key_sees_all() {
-        let db = in_memory_db().await;
-        let key1 = db.create_api_key("k1", "h1", "lg-1", None, None, "generate,read", None).await.unwrap();
-        db.insert_generation("lg-all-1", Some(&key1.id), "mock/v", "mock", "video", None, 0.0, None, None).await.unwrap();
-        db.insert_generation("lg-all-2", None, "mock/v", "mock", "video", None, 0.0, None, None).await.unwrap();
-
-        // master key (None) sees all
-        let rows = db.list_generations(None, 1, 50).await.unwrap();
-        assert_eq!(rows.len(), 2);
-        let count = db.count_generations(None).await.unwrap();
-        assert_eq!(count, 2);
-    }
-
-    // ─── cancel_generation ────────────────────────────────────────────────────
-
-    #[tokio::test]
-    async fn cancel_generation_on_pending_succeeds() {
-        let db = in_memory_db().await;
-        db.insert_generation("lg-cancel-1", None, "mock/v", "mock", "video", None, 0.0, None, None).await.unwrap();
-
-        let result = db.cancel_generation("lg-cancel-1").await.unwrap();
-        assert!(result.is_some(), "cancel should return the updated row");
-        let gen = result.unwrap();
-        assert_eq!(gen.status, GenerationStatus::Cancelled);
-        assert!(gen.completed_at.is_some());
-    }
-
-    #[tokio::test]
-    async fn cancel_generation_on_completed_returns_none() {
-        let db = in_memory_db().await;
-        db.insert_generation("lg-cancel-2", None, "mock/v", "mock", "video", None, 0.0, None, None).await.unwrap();
-        db.update_generation_status("lg-cancel-2", "completed", 100, None, None, Some(chrono::Utc::now())).await.unwrap();
-
-        let result = db.cancel_generation("lg-cancel-2").await.unwrap();
-        assert!(result.is_none(), "cancel on completed should return None (409 condition)");
-    }
-
-    // ─── get_request_logs_filtered ────────────────────────────────────────────
-
-    #[tokio::test]
-    async fn logs_filtered_by_model() {
-        let db = in_memory_db().await;
-        db.log_request("id1", "openai/dall-e-3", "openai", "completed", "image", 0.01, 100, None, None, None, None).await.unwrap();
-        db.log_request("id2", "mock/image-gen", "mock", "completed", "image", 0.0, 50, None, None, None, None).await.unwrap();
-        db.log_request("id3", "mock/image-gen", "mock", "failed", "image", 0.0, 20, Some("err"), None, None, None).await.unwrap();
-
-        let filters = crate::types::LogFilters {
-            model: Some("mock/image-gen".to_string()),
-            ..Default::default()
-        };
-        let (logs, total) = db.get_request_logs_filtered(&filters, 1, 50).await.unwrap();
-        assert_eq!(total, 2, "should return 2 mock logs");
-        assert!(logs.iter().all(|l| l.model == "mock/image-gen"));
-    }
-
-    #[tokio::test]
-    async fn logs_filtered_by_status() {
-        let db = in_memory_db().await;
-        db.log_request("s1", "openai/dall-e-3", "openai", "completed", "image", 0.01, 100, None, None, None, None).await.unwrap();
-        db.log_request("s2", "mock/image-gen", "mock", "failed", "image", 0.0, 50, Some("err"), None, None, None).await.unwrap();
-        db.log_request("s3", "mock/image-gen", "mock", "completed", "image", 0.0, 50, None, None, None, None).await.unwrap();
-
-        let filters = crate::types::LogFilters {
-            status: Some("failed".to_string()),
-            ..Default::default()
-        };
-        let (logs, total) = db.get_request_logs_filtered(&filters, 1, 50).await.unwrap();
-        assert_eq!(total, 1);
-        assert_eq!(logs[0].id, "s2");
-    }
-
     // ─── update_request_log_status ──────────────────────────────────────────
 
     #[tokio::test]
@@ -473,6 +496,7 @@ mod tests {
         let entry = AuditLogEntry {
             id: format!("audit-{}", Uuid::new_v4()),
             actor_key_id: Some("key-id-1".to_string()),
+            actor_user_id: None,
             actor_label: "test-key".to_string(),
             action: "key.create".to_string(),
             target_type: "api_key".to_string(),
@@ -481,16 +505,13 @@ mod tests {
             after_json: Some(r#"{"name":"test"}"#.to_string()),
             created_at: chrono::Utc::now(),
             org_id: None,
+            left_out: Vec::new(),
         };
 
         db.insert_audit_log(&entry).await.unwrap();
 
-        // List all entries — should have 1.
-        let (entries, total) = db
-            .list_audit_log(&AuditLogFilter::default(), 1, 50)
-            .await
-            .unwrap();
-        assert_eq!(total, 1);
+        let entries = db.audit_log(crate::api::middleware::DEFAULT_ORG_ID).await;
+        assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].action, "key.create");
         assert_eq!(entries[0].target_id, "target-key-id");
     }
@@ -504,6 +525,7 @@ mod tests {
         let entry = |id: &str, org_id: Option<&str>| AuditLogEntry {
             id: id.to_string(),
             actor_key_id: None,
+            actor_user_id: None,
             actor_label: "master-key".to_string(),
             action: "settings.update".to_string(),
             target_type: "settings".to_string(),
@@ -512,11 +534,12 @@ mod tests {
             after_json: None,
             created_at: chrono::Utc::now(),
             org_id: org_id.map(str::to_string),
+            left_out: Vec::new(),
         };
         db.insert_audit_log(&entry("a-none", None)).await.unwrap();
         db.insert_audit_log(&entry("a-default", Some(crate::api::middleware::DEFAULT_ORG_ID))).await.unwrap();
 
-        let (entries, _) = db.list_audit_log(&AuditLogFilter::default(), 1, 50).await.unwrap();
+        let entries = db.audit_log(crate::api::middleware::DEFAULT_ORG_ID).await;
         let org_of = |id: &str| entries.iter().find(|e| e.id == id).expect("stored").org_id.clone();
         assert_eq!(org_of("a-none"), None, "an entry that names no org");
         assert_eq!(org_of("a-default").as_deref(), Some(crate::api::middleware::DEFAULT_ORG_ID));
@@ -527,6 +550,7 @@ mod tests {
         AuditLogEntry {
             id: id.to_string(),
             actor_key_id: actor_key_id.map(str::to_string),
+            actor_user_id: None,
             actor_label: actor_label.to_string(),
             action: action.to_string(),
             target_type: target_type.to_string(),
@@ -535,6 +559,7 @@ mod tests {
             after_json: None,
             created_at: chrono::Utc::now(),
             org_id: org_id.map(str::to_string),
+            left_out: Vec::new(),
         }
     }
 
@@ -593,7 +618,8 @@ mod tests {
         let actions = ["provider.configure", "settings.update", "user.update"];
 
         let moved = db.move_master_key_audit_entries_to_no_org(DEFAULT_ORG_ID, &actions).await.unwrap();
-        let (entries, _) = db.list_audit_log(&AuditLogFilter::default(), 1, 50).await.unwrap();
+        let mut entries = db.audit_log(DEFAULT_ORG_ID).await;
+        entries.extend(db.audit_log("org-b").await);
         let org_of = |id: &str| entries.iter().find(|e| e.id == id).expect("stored").org_id.clone();
         for entry in &rows {
             let expected = match entry.id.as_str() {
@@ -628,7 +654,7 @@ mod tests {
             ).await.unwrap();
         }
 
-        let p = db.latency_percentiles(60).await.unwrap();
+        let p = db.get_stats_for_tenant(crate::api::middleware::DEFAULT_ORG_ID, None, &[], 30).await.unwrap().latency_percentiles;
 
         assert_eq!(p.sample_count, 100, "should have 100 samples");
 
@@ -671,7 +697,7 @@ mod tests {
             db.log_request(id, "mock/v", "mock", "failed", "image", 0.0, lat, Some("err"), None, None, None).await.unwrap();
         }
 
-        let p = db.latency_percentiles(60).await.unwrap();
+        let p = db.get_stats_for_tenant(crate::api::middleware::DEFAULT_ORG_ID, None, &[], 30).await.unwrap().latency_percentiles;
         assert_eq!(p.sample_count, 5, "failed requests should be excluded");
         assert!(p.p99_ms <= 50.0, "p99 should not include failed request latencies");
     }
@@ -787,6 +813,7 @@ mod tests {
         let make_entry = |id: &str, action: &str| AuditLogEntry {
             id: id.to_string(),
             actor_key_id: None,
+            actor_user_id: None,
             actor_label: "master-key".to_string(),
             action: action.to_string(),
             target_type: "api_key".to_string(),
@@ -795,17 +822,15 @@ mod tests {
             after_json: None,
             created_at: chrono::Utc::now(),
             org_id: None,
+            left_out: Vec::new(),
         };
 
         db.insert_audit_log(&make_entry("a1", "key.create")).await.unwrap();
         db.insert_audit_log(&make_entry("a2", "key.revoke")).await.unwrap();
         db.insert_audit_log(&make_entry("a3", "key.create")).await.unwrap();
 
-        let filter = AuditLogFilter {
-            action: Some("key.create".to_string()),
-            ..Default::default()
-        };
-        let (entries, total) = db.list_audit_log(&filter, 1, 50).await.unwrap();
+        let filter = crate::db::TenantAuditFilter { action: Some("key.create"), ..Default::default() };
+        let (entries, total) = db.list_audit_log_for_tenant_filtered(crate::db::AuditLogOrg::NoOrg, &filter, 1, 50).await.unwrap();
         assert_eq!(total, 2);
         assert!(entries.iter().all(|e| e.action == "key.create"));
     }
@@ -906,7 +931,7 @@ mod tests {
         }
         assert_eq!(won, 1, "one first Owner");
         assert_eq!(db.count_users().await.unwrap(), 1);
-        let owners = db.list_org_members(DEFAULT_ORG_ID).await.unwrap().into_iter().filter(|m| m.role == Role::Owner).count();
+        let owners = db.list_org_members(DEFAULT_ORG_ID, 1, 100).await.unwrap().0.into_iter().filter(|m| m.role == Role::Owner).count();
         assert_eq!(owners, 1);
     }
 
@@ -945,35 +970,23 @@ mod tests {
         // A signup whose app can't be written leaves no account and no org.
         let signer = make_user("signer@example.com", Role::Owner);
         let (org, app) = org_and_app("Signer", Some("no-such-org"));
-        assert!(db.create_org_with_owner(&org, &app, OrgOwner::New(&signer)).await.is_err(), "the app's org must exist");
+        assert!(db.create_org_with_owner(&org, &app, OrgOwner::New(&signer), None).await.is_err(), "the app's org must exist");
         assert!(db.get_user_by_email("signer@example.com").await.unwrap().is_none(), "no account left behind");
         assert!(db.get_organization(&org.id).await.unwrap().is_none(), "no org left behind");
 
         // An org whose Owner can't be made a member leaves no org.
         let (org, app) = org_and_app("Orphan", None);
-        assert!(db.create_org_with_owner(&org, &app, OrgOwner::Existing("no-such-user")).await.is_err(), "the owner must exist");
+        assert!(db.create_org_with_owner(&org, &app, OrgOwner::Existing("no-such-user"), Some(0.0)).await.is_err(), "the owner must exist");
         assert!(db.get_organization(&org.id).await.unwrap().is_none(), "no org left behind");
 
         // Made: the account, the org, the Owner membership, the app.
         let (org, app) = org_and_app("Signer", None);
-        db.create_org_with_owner(&org, &app, OrgOwner::New(&signer)).await.unwrap();
+        db.create_org_with_owner(&org, &app, OrgOwner::New(&signer), Some(2.5)).await.unwrap();
         assert!(db.get_user_by_id(&signer.id).await.unwrap().is_some());
         assert_eq!(db.get_membership(&org.id, &signer.id).await.unwrap(), Some(Role::Owner));
-        assert_eq!(db.list_apps_for_org(&org.id).await.unwrap().into_iter().map(|a| a.id).collect::<Vec<_>>(), [app.id]);
-    }
-
-    #[tokio::test]
-    async fn transfer_owner_demotes_old_and_promotes_new() {
-        let db = in_memory_db().await;
-        let owner = make_user("owner@example.com", Role::Owner);
-        let admin = make_user("admin@example.com", Role::Admin);
-        db.create_user(&owner).await.unwrap();
-        db.create_user(&admin).await.unwrap();
-        db.transfer_owner(&admin.id).await.unwrap();
-        let got_owner = db.get_user_by_id(&owner.id).await.unwrap().unwrap();
-        let got_admin = db.get_user_by_id(&admin.id).await.unwrap().unwrap();
-        assert_eq!(got_owner.role, Role::Admin, "old owner should become admin");
-        assert_eq!(got_admin.role, Role::Owner, "promoted user should be owner");
+        assert_eq!(db.list_apps_for_org(&org.id, 1, 100).await.unwrap().0.into_iter().map(|a| a.row.id).collect::<Vec<_>>(), [app.id]);
+        let cap = crate::management::store::ManagementStore::get_limits(&db, crate::management::types::EntityType::OrgCap, &org.id).await.unwrap().unwrap();
+        assert_eq!((cap.max_budget_usd, cap.org_id.as_deref(), cap.follows_default, cap.spend_usd), (Some(2.5), Some(org.id.as_str()), false, 0.0));
     }
 
     #[tokio::test]
@@ -1007,16 +1020,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn login_attempts_recent_filter() {
-        let db = in_memory_db().await;
-        db.record_login_attempt("joe@x.com", false).await.unwrap();
-        db.record_login_attempt("joe@x.com", true).await.unwrap();
-        let since = chrono::Utc::now() - chrono::Duration::minutes(15);
-        let fails = db.recent_failed_login_attempts("joe@x.com", since).await.unwrap();
-        assert_eq!(fails.len(), 1, "only failed attempts should be returned");
-    }
-
-    #[tokio::test]
     async fn invitation_create_get_use() {
         let db = in_memory_db().await;
         let inv = Invitation {
@@ -1034,9 +1037,9 @@ mod tests {
         let got = db.get_invitation(&inv.token).await.unwrap().unwrap();
         assert_eq!(got.email, inv.email);
         assert!(got.used_at.is_none());
-        db.mark_invitation_used(&inv.token).await.unwrap();
+        assert_eq!(db.accept_for_a_new_account(&inv.token).await.unwrap(), crate::db::Accepted::Joined);
         let after = db.get_invitation(&inv.token).await.unwrap().unwrap();
-        assert!(after.used_at.is_some(), "used_at should be set after mark_invitation_used");
+        assert!(after.used_at.is_some(), "used_at should be set once it is accepted");
     }
 
     /// An org's invitations not yet accepted, newest first; one is revoked
@@ -1075,9 +1078,9 @@ mod tests {
         for inv in [&older, &newer, &used, &theirs] {
             db.create_invitation(inv).await.unwrap();
         }
-        assert!(db.mark_invitation_used(&used.token).await.unwrap());
+        assert_eq!(db.accept_for_a_new_account(&used.token).await.unwrap(), crate::db::Accepted::Joined);
 
-        let listed: Vec<String> = db.list_unused_invitations(DEFAULT_ORG_ID).await.unwrap().into_iter().map(|i| i.id).collect();
+        let listed: Vec<String> = db.list_unused_invitations(DEFAULT_ORG_ID, chrono::Utc::now(), 1, 100).await.unwrap().0.into_iter().map(|i| i.row.id).collect();
         assert_eq!(listed, [newer.id.clone(), older.id.clone()]);
         assert!(db.revoke_invitation(DEFAULT_ORG_ID, &theirs.id).await.unwrap().is_none(), "another org's");
         assert!(db.revoke_invitation(DEFAULT_ORG_ID, &used.id).await.unwrap().is_none(), "an accepted one");
@@ -1336,12 +1339,12 @@ mod tests {
             db.touch_last_login(&user.id).await.unwrap();
             assert!(db.get_password_reset(&token).await.unwrap().is_some(), "{what}: signing in keeps the link");
             match n {
-                0 => db.update_member_role(DEFAULT_ORG_ID, &user.id, Role::Viewer).await.unwrap(),
+                0 => assert!(db.change_member_role(DEFAULT_ORG_ID, &user.id, Role::Member, Role::Viewer).await.unwrap().is_some()),
                 1 => assert!(db.update_user(&user.id, Some(Role::Admin), None, None).await.unwrap().is_some()),
-                2 => assert!(db.accept_invitation("join-other", None, &user.id, &other.id, Role::Member).await.unwrap()),
-                3 => db.transfer_org_owner(&other.id, &user.id).await.unwrap(),
-                4 => db.transfer_owner(&user.id).await.unwrap(),
-                5 => db.remove_org_member(DEFAULT_ORG_ID, &user.id).await.unwrap(),
+                2 => assert_eq!(db.accept_invitation("join-other", None, &user.id).await.unwrap(), crate::db::Accepted::Joined),
+                3 => assert!(db.transfer_org_owner(&other.id, &user.id).await.unwrap()),
+                4 => assert!(db.update_user(&user.id, Some(Role::Owner), None, None).await.unwrap().is_some()),
+                5 => assert!(db.remove_org_member(DEFAULT_ORG_ID, &user.id, Role::Viewer).await.unwrap().is_some()),
                 6 => db.add_org_member(DEFAULT_ORG_ID, &user.id, Role::Member).await.unwrap(),
                 _ => assert!(db.update_user(&user.id, None, Some(false), None).await.unwrap().is_some()),
             }
@@ -1373,7 +1376,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(db.get_invitation("legacy-token").await.unwrap().map(|i| i.id).as_deref(), Some("old-inv"), "a pre-041 row");
-        assert!(db.mark_invitation_used("legacy-token").await.unwrap());
+        assert_eq!(db.accept_for_a_new_account("legacy-token").await.unwrap(), crate::db::Accepted::Joined);
     }
 
     /// Review A6: accepting consumes the invitation first, in the same
@@ -1387,7 +1390,7 @@ mod tests {
         db.create_invitation(&inv).await.unwrap();
         assert!(db.revoke_invitation(DEFAULT_ORG_ID, &inv.id).await.unwrap().is_some());
         let newcomer = make_user("newcomer@example.com", Role::Member);
-        assert!(!db.accept_invitation("revoked-token", Some(&newcomer), &newcomer.id, DEFAULT_ORG_ID, Role::Member).await.unwrap());
+        assert_eq!(db.accept_invitation("revoked-token", Some(&newcomer), &newcomer.id).await.unwrap(), crate::db::Accepted::Unusable);
         assert!(db.get_user_by_id(&newcomer.id).await.unwrap().is_none(), "no account");
         assert!(db.get_membership(DEFAULT_ORG_ID, &newcomer.id).await.unwrap().is_none(), "no membership");
     }
@@ -1409,7 +1412,7 @@ mod tests {
                 let (db, start, newcomer) = (db.clone(), start.clone(), newcomer.clone());
                 tokio::spawn(async move {
                     start.wait().await;
-                    db.accept_invitation(&token, Some(&newcomer), &newcomer.id, DEFAULT_ORG_ID, Role::Member).await
+                    db.accept_invitation(&token, Some(&newcomer), &newcomer.id).await
                 })
             };
             let revoke = {
@@ -1419,7 +1422,7 @@ mod tests {
                     db.revoke_invitation(DEFAULT_ORG_ID, &id).await
                 })
             };
-            let accepted = accept.await.unwrap().expect("accept");
+            let accepted = accept.await.unwrap().expect("accept") == crate::db::Accepted::Joined;
             let revoked = revoke.await.unwrap().expect("revoke").is_some();
             let member = db.get_membership(DEFAULT_ORG_ID, &newcomer.id).await.unwrap().is_some();
             let account = db.get_user_by_id(&newcomer.id).await.unwrap().is_some();
@@ -1462,7 +1465,7 @@ mod tests {
 
         let begun = db.sign_in_epoch(&user.id).await.unwrap().unwrap();
         db.create_session(&session_for(&user.id, "kept")).await.unwrap();
-        assert_eq!(db.change_own_password(&user.id, "newer-hash", "new-hash", &token_hash("kept")).await.unwrap(), crate::db::PasswordChange::Done);
+        assert_eq!(db.change_own_password(&user.id, "newer-hash", "new-hash", &token_hash("kept")).await.unwrap(), crate::db::OwnChange::Done);
         db.create_session_at_epoch(&session_for(&user.id, "across-password-change"), begun).await.unwrap();
         assert!(db.get_session_with_user("across-password-change").await.unwrap().is_none(), "a login begun before a password change");
         assert!(db.get_session_with_user("kept").await.unwrap().is_some(), "the session that changed it stays valid");
@@ -1508,14 +1511,14 @@ mod tests {
         let link = |target: &str, token: &str, issuer: Option<&str>| PasswordReset { issued_by: issuer.map(str::to_string), ..reset_for(target, token) };
 
         let promoted = member_of(&db, "promoted@example.com", Role::Member).await;
-        db.update_member_role(DEFAULT_ORG_ID, &promoted.id, Role::Admin).await.unwrap();
+        db.change_member_role(DEFAULT_ORG_ID, &promoted.id, Role::Member, Role::Admin).await.unwrap().unwrap();
         db.create_password_reset(&link(&promoted.id, "late-insert", Some(&admin.id))).await.unwrap();
         assert_eq!(db.confirm_password_reset("late-insert", "h", Mode::SingleTenant).await.unwrap(), ResetConfirm::IssuerRevoked, "the target now ranks with the issuer");
         assert!(db.get_password_reset("late-insert").await.unwrap().is_some_and(|r| r.used_at.is_none()), "nothing changed");
 
         let member = member_of(&db, "member@example.com", Role::Member).await;
         let demoted = member_of(&db, "demoted@example.com", Role::Admin).await;
-        db.update_member_role(DEFAULT_ORG_ID, &demoted.id, Role::Member).await.unwrap();
+        db.change_member_role(DEFAULT_ORG_ID, &demoted.id, Role::Admin, Role::Member).await.unwrap().unwrap();
         db.create_password_reset(&link(&member.id, "by-demoted", Some(&demoted.id))).await.unwrap();
         assert_eq!(db.confirm_password_reset("by-demoted", "h", Mode::SingleTenant).await.unwrap(), ResetConfirm::IssuerRevoked, "a demoted issuer");
 
@@ -1555,8 +1558,8 @@ mod tests {
             let token = format!("link-{what}");
             db.create_password_reset(&link(&token, &issuer.id)).await.unwrap();
             match n {
-                0 => db.update_member_role(DEFAULT_ORG_ID, &issuer.id, Role::Member).await.unwrap(),
-                1 => db.remove_org_member(DEFAULT_ORG_ID, &issuer.id).await.unwrap(),
+                0 => assert!(db.change_member_role(DEFAULT_ORG_ID, &issuer.id, Role::Admin, Role::Member).await.unwrap().is_some()),
+                1 => assert!(db.remove_org_member(DEFAULT_ORG_ID, &issuer.id, Role::Admin).await.unwrap().is_some()),
                 _ => assert!(db.update_user(&issuer.id, None, Some(false), None).await.unwrap().is_some()),
             }
             assert!(db.get_password_reset(&token).await.unwrap().is_none(), "an issuer {what}: its link goes");
@@ -1571,7 +1574,7 @@ mod tests {
     #[tokio::test]
     async fn a_password_change_checked_before_a_reset_does_not_overwrite_it() {
         use crate::config::Mode;
-        use crate::db::{PasswordChange, ResetConfirm};
+        use crate::db::{OwnChange, ResetConfirm};
         let db = in_memory_db().await;
         let user = make_user("racing@example.com", Role::Member);
         db.create_user(&user).await.unwrap();
@@ -1579,19 +1582,19 @@ mod tests {
         let verified = user.password_hash.clone().expect("a password");
         db.create_password_reset(&reset_for(&user.id, "rescue")).await.unwrap();
         assert!(matches!(db.confirm_password_reset("rescue", "reset-hash", Mode::SingleTenant).await.unwrap(), ResetConfirm::Done { .. }));
-        assert_eq!(db.change_own_password(&user.id, "thief-hash", &verified, &token_hash("thief-session")).await.unwrap(), PasswordChange::SignInEnded);
+        assert_eq!(db.change_own_password(&user.id, "thief-hash", &verified, &token_hash("thief-session")).await.unwrap(), OwnChange::SignInEnded);
         assert_eq!(password_hash_of(&db, &user.id).await.as_deref(), Some("reset-hash"), "the reset's password stays");
 
         db.create_session(&session_for(&user.id, "owner-session")).await.unwrap();
         let owner_session = token_hash("owner-session");
-        assert_eq!(db.change_own_password(&user.id, "stale-check", &verified, &owner_session).await.unwrap(), PasswordChange::SignInEnded, "checked against a hash that moved");
-        assert_eq!(db.change_own_password(&user.id, "owners-new", "reset-hash", &owner_session).await.unwrap(), PasswordChange::Done, "a change checked now");
+        assert_eq!(db.change_own_password(&user.id, "stale-check", &verified, &owner_session).await.unwrap(), OwnChange::SignInEnded, "checked against a hash that moved");
+        assert_eq!(db.change_own_password(&user.id, "owners-new", "reset-hash", &owner_session).await.unwrap(), OwnChange::Done, "a change checked now");
         assert_eq!(password_hash_of(&db, &user.id).await.as_deref(), Some("owners-new"));
         db.update_user(&user.id, None, Some(false), None).await.unwrap();
         db.update_user(&user.id, None, Some(true), None).await.unwrap();
         db.create_session(&session_for(&user.id, "after-deactivation")).await.unwrap();
         db.update_user(&user.id, None, Some(false), None).await.unwrap();
-        assert_eq!(db.change_own_password(&user.id, "while-inactive", "owners-new", &token_hash("after-deactivation")).await.unwrap(), PasswordChange::SignInEnded, "an inactive account");
+        assert_eq!(db.change_own_password(&user.id, "while-inactive", "owners-new", &token_hash("after-deactivation")).await.unwrap(), OwnChange::SignInEnded, "an inactive account");
     }
 
     /// Review round 5, finding 2 (the reactivation half): a session stamped
@@ -1620,7 +1623,7 @@ mod tests {
     #[tokio::test]
     async fn ending_an_accounts_sign_ins_deletes_the_links_it_issued_and_a_reset_revokes_its_invitations() {
         use crate::config::Mode;
-        use crate::db::{PasswordChange, ResetConfirm};
+        use crate::db::{OwnChange, ResetConfirm};
         let db = in_memory_db().await;
         let admin = member_of(&db, "stolen-admin@example.com", Role::Admin).await;
         let member = member_of(&db, "target@example.com", Role::Member).await;
@@ -1641,7 +1644,7 @@ mod tests {
         let second = Invitation { invited_by: Some(admin.id.clone()), ..invitation_with("kept-invite") };
         db.create_invitation(&second).await.unwrap();
         db.create_session(&session_for(&admin.id, "admins-session")).await.unwrap();
-        assert_eq!(db.change_own_password(&admin.id, "newer-admin-hash", "new-admin-hash", &token_hash("admins-session")).await.unwrap(), PasswordChange::Done);
+        assert_eq!(db.change_own_password(&admin.id, "newer-admin-hash", "new-admin-hash", &token_hash("admins-session")).await.unwrap(), OwnChange::Done);
         assert!(db.get_password_reset("before-password-change").await.unwrap().is_none(), "a password change deletes them too");
         assert!(db.get_invitation("kept-invite").await.unwrap().is_some(), "a routine password change keeps the invitations");
     }
@@ -1689,7 +1692,7 @@ mod tests {
         db.create_user(&user).await.unwrap();
         db.create_session_at_epoch(&session_for(&user.id, "old-epoch"), -1).await.unwrap();
         db.create_session(&session_for(&user.id, "current")).await.unwrap();
-        let listed: Vec<String> = db.list_user_sessions(&user.id).await.unwrap().into_iter().map(|s| s.id).collect();
+        let listed: Vec<String> = db.list_user_sessions(&user.id, 1, 100).await.unwrap().0.into_iter().map(|s| s.id).collect();
         assert_eq!(listed, [token_hash("current")], "by its stored id");
     }
 
@@ -1828,24 +1831,17 @@ mod tests {
         let db = in_memory_db().await;
         let org = crate::api::middleware::DEFAULT_ORG_ID;
         let admin = member_of(&db, "admin@example.com", Role::Admin).await;
-        let (user, _) = db.update_user_with_revoked(&admin.id, Some(Role::Member), None, None, Some(org)).await.unwrap().expect("the account");
+        let (user, _) = db.update_user_with_revoked(&admin.id, Some(Role::Member), None, None, Some((org, Some(Role::Admin)))).await.unwrap().expect("the account");
         assert_eq!((user.role, db.get_membership(org, &admin.id).await.unwrap()), (Role::Member, Some(Role::Member)), "both moved");
         let owner = member_of(&db, "owner@example.com", Role::Owner).await;
-        assert!(db.update_user_with_revoked(&owner.id, Some(Role::Member), None, None, Some(org)).await.is_err(), "an Owner's role isn't changed");
+        assert!(db.update_user_with_revoked(&owner.id, Some(Role::Member), None, None, Some((org, Some(Role::Owner)))).await.is_err(), "an Owner's role isn't changed");
         let after = db.get_user_by_id(&owner.id).await.unwrap().unwrap();
         assert_eq!((after.role, db.get_membership(org, &owner.id).await.unwrap()), (Role::Owner, Some(Role::Owner)), "nothing written");
     }
 
     #[tokio::test]
-    async fn link_oauth_and_get_user_by_oauth() {
-        let db = in_memory_db().await;
-        let user = make_user("oauth@example.com", Role::Member);
-        db.create_user(&user).await.unwrap();
-        let gh_id = "github-id-12345";
-        db.link_oauth(&user.id, "github", gh_id).await.unwrap();
-        let found = db.get_user_by_oauth("github", gh_id).await.unwrap();
-        assert!(found.is_some(), "should find user by oauth id");
-        assert_eq!(found.unwrap().id, user.id);
+    async fn an_account_is_found_by_the_login_linked_to_it() {
+        crate::db::conformance::an_account_is_found_by_the_login_linked_to_it(&in_memory_db().await, "sqlite").await;
     }
 
     #[tokio::test]
@@ -2492,7 +2488,7 @@ mod tests {
         let got_app = db.get_application(&app.id).await.unwrap().expect("app exists");
         assert_eq!(got_app.org_id, org.id);
         assert_eq!(got_app.slug, "web");
-        let apps = db.list_apps_for_org(&org.id).await.unwrap();
+        let apps = db.list_apps_for_org(&org.id, 1, 100).await.unwrap().0;
         assert_eq!(apps.len(), 1);
 
         // Create two users and add them as members.
@@ -2509,17 +2505,17 @@ mod tests {
         assert_eq!(db.get_membership(&org.id, "nobody").await.unwrap(), None);
 
         // list_org_members includes the joined email.
-        let members = db.list_org_members(&org.id).await.unwrap();
+        let members = db.list_org_members(&org.id, 1, 100).await.unwrap().0;
         assert_eq!(members.len(), 2);
         assert!(members.iter().any(|m| m.email == "orgowner@example.com" && m.role == Role::Owner));
         assert!(members.iter().any(|m| m.email == "orgadmin@example.com" && m.role == Role::Admin));
 
-        // update_member_role.
-        db.update_member_role(&org.id, &admin.id, Role::Viewer).await.unwrap();
+        // change_member_role.
+        db.change_member_role(&org.id, &admin.id, Role::Admin, Role::Viewer).await.unwrap().unwrap();
         assert_eq!(db.get_membership(&org.id, &admin.id).await.unwrap(), Some(Role::Viewer));
 
         // list_orgs_for_user returns the org + role.
-        let orgs = db.list_orgs_for_user(&owner.id).await.unwrap();
+        let orgs = db.list_orgs_for_user(&owner.id, None, 1, 100).await.unwrap().0;
         assert_eq!(orgs.len(), 1);
         assert_eq!(orgs[0].0.id, org.id);
         assert_eq!(orgs[0].1, Role::Owner);
@@ -2540,7 +2536,7 @@ mod tests {
         assert_eq!(renamed.name, "Renamed Inc");
 
         // remove_org_member.
-        db.remove_org_member(&org.id, &owner.id).await.unwrap();
+        db.remove_org_member(&org.id, &owner.id, Role::Admin).await.unwrap().unwrap();
         assert_eq!(db.get_membership(&org.id, &owner.id).await.unwrap(), None);
 
         // delete_application removes the app.
@@ -2550,7 +2546,7 @@ mod tests {
         // delete_organization removes a (fresh, empty) org and reports success.
         let empty_org = make_org(&Uuid::new_v4().to_string(), "to-delete");
         db.create_organization(&empty_org).await.unwrap();
-        assert!(db.delete_organization(&empty_org.id).await.unwrap());
+        assert!(db.delete_organization(&empty_org.id, None).await.unwrap());
         assert!(db.get_organization(&empty_org.id).await.unwrap().is_none());
     }
 
@@ -2572,22 +2568,22 @@ mod tests {
         db.insert_generation("gen-b", None, "mock/v", "mock", "video", None, 0.0, Some(&org_b.id), Some(&app_b.id)).await.unwrap();
 
         // org A + app A sees only A's row.
-        let rows = db.list_generations_for_tenant(&org_a.id, Some(&app_a.id), 1, 50).await.unwrap();
+        let (rows, total) = db.list_generations_page(&org_a.id, Some(&app_a.id), &crate::db::GenerationFilter::default(), 1, 50).await.unwrap();
         assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].id, "gen-a");
-        assert_eq!(db.count_generations_for_tenant(&org_a.id, Some(&app_a.id)).await.unwrap(), 1);
+        assert_eq!(rows[0].id(), "gen-a");
+        assert_eq!(total, 1);
 
         // org A without app filter still only sees A's row (never B's).
-        let rows = db.list_generations_for_tenant(&org_a.id, None, 1, 50).await.unwrap();
+        let (rows, _) = db.list_generations_page(&org_a.id, None, &crate::db::GenerationFilter::default(), 1, 50).await.unwrap();
         assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].id, "gen-a");
-        assert!(rows.iter().all(|g| g.id != "gen-b"));
+        assert_eq!(rows[0].id(), "gen-a");
+        assert!(rows.iter().all(|g| g.id() != "gen-b"));
 
         // org B sees only B's row.
-        let rows = db.list_generations_for_tenant(&org_b.id, None, 1, 50).await.unwrap();
+        let (rows, total) = db.list_generations_page(&org_b.id, None, &crate::db::GenerationFilter::default(), 1, 50).await.unwrap();
         assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].id, "gen-b");
-        assert_eq!(db.count_generations_for_tenant(&org_b.id, None).await.unwrap(), 1);
+        assert_eq!(rows[0].id(), "gen-b");
+        assert_eq!(total, 1);
     }
 
     #[tokio::test]
@@ -2616,7 +2612,7 @@ mod tests {
         assert!(fetched.is_active);
 
         // list_api_keys_for_app returns it.
-        let app_keys = db.list_api_keys_for_app(&app.id).await.unwrap();
+        let app_keys = db.list_api_keys_for_app(&app.id, &Default::default(), 1, 100).await.unwrap().0;
         assert_eq!(app_keys.len(), 1);
         assert_eq!(app_keys[0].id, key.id);
     }
@@ -2671,31 +2667,23 @@ mod tests {
 
     // ─── Stats on an empty DB / tenant ────────────────────────────────────────
 
-    /// Regression: `get_stats` / `get_stats_for_tenant` over a DB/tenant with NO
-    /// request_logs must return zeroes, not a SQLx decode error. The success/failed
+    /// Regression: `get_stats_for_tenant` over a tenant with NO request_logs must return zeroes, not a SQLx decode error. The success/failed
     /// columns use SUM(CASE ...), which returns NULL over an empty row set; without
     /// a COALESCE that NULL fails to decode into i64 ("error occurred while decoding
     /// column 1: unexpected null"). This is the crash a freshly-created org hit on
     /// the dashboard Overview page right after logging in.
     #[tokio::test]
-    async fn stats_on_empty_db_and_tenant_returns_zeroes() {
+    async fn stats_of_an_empty_tenant_are_zeroes() {
         let db = in_memory_db().await;
 
-        // Global stats over an empty request_logs table.
-        let global = db.get_stats().await.expect("get_stats must not error on empty table");
-        assert_eq!(global.total_requests, 0);
-        assert_eq!(global.successful_requests, 0);
-        assert_eq!(global.failed_requests, 0);
-        assert_eq!(global.total_cost_usd, 0.0);
-
-        // Tenant-scoped stats for a brand-new org/app with no logs (the Overview path).
+        // A brand-new org and app with no logs (the Overview path).
         let org = make_org(&Uuid::new_v4().to_string(), "empty-stats");
         db.create_organization(&org).await.unwrap();
         let app = make_app(&Uuid::new_v4().to_string(), &org.id, "empty-app");
         db.create_application(&app).await.unwrap();
 
         let by_org = db
-            .get_stats_for_tenant(&org.id, None, &[])
+            .get_stats_for_tenant(&org.id, None, &[], 30)
             .await
             .expect("get_stats_for_tenant (org only) must not error with no logs");
         assert_eq!(by_org.total_requests, 0);
@@ -2703,35 +2691,12 @@ mod tests {
         assert_eq!(by_org.failed_requests, 0);
 
         let by_app = db
-            .get_stats_for_tenant(&org.id, Some(&app.id), &[])
+            .get_stats_for_tenant(&org.id, Some(&app.id), &[], 30)
             .await
             .expect("get_stats_for_tenant (org+app) must not error with no logs");
         assert_eq!(by_app.total_requests, 0);
         assert_eq!(by_app.successful_requests, 0);
         assert_eq!(by_app.failed_requests, 0);
-    }
-
-    #[tokio::test]
-    async fn mark_invitation_used_is_atomic_single_use() {
-        let db = in_memory_db().await;
-        let token = generate_session_token();
-        let inv = Invitation {
-            id: Uuid::new_v4().to_string(),
-            email: "alice@x.com".into(),
-            role: Role::Member,
-            token: token.clone(),
-            invited_by: None,
-            org_id: crate::api::middleware::DEFAULT_ORG_ID.to_string(),
-            expires_at: chrono::Utc::now() + chrono::Duration::days(7),
-            used_at: None,
-            created_at: chrono::Utc::now(),
-        };
-        db.create_invitation(&inv).await.unwrap();
-
-        assert!(db.mark_invitation_used(&token).await.unwrap(), "first consume must win");
-        let after = db.get_invitation(&token).await.unwrap().unwrap();
-        assert!(after.used_at.is_some(), "used_at should be set after first mark_invitation_used");
-        assert!(!db.mark_invitation_used(&token).await.unwrap(), "second consume must lose (already used)");
     }
 
     // ─── Credential resolution round-trip ────────────────────────────────────
@@ -2820,53 +2785,83 @@ mod tests {
         assert_eq!(total_after, 2, "the from-cutoff must exclude the backdated row via a DB timestamp comparison");
     }
 
+    /// A person's list is what they made, signed in or with a key of theirs.
     #[tokio::test]
-    async fn list_generations_for_owner_filters_and_counts_at_db() {
-        // A read-own member must see their complete history via a DB-level
-        // ownership filter + count — not an in-memory filter over a truncated
-        // window (which silently drops older rows and mis-reports the total).
+    async fn a_persons_list_is_what_they_and_their_keys_made() {
+        crate::db::conformance::a_persons_list_is_what_they_and_their_keys_made(&in_memory_db().await, "sqlite").await;
+    }
+
+    #[tokio::test]
+    async fn a_key_is_made_with_all_it_has() {
+        crate::db::conformance::a_key_is_made_with_all_it_has(&in_memory_db().await, "sqlite").await;
+    }
+
+    #[tokio::test]
+    async fn a_key_is_found_and_says_when_it_was_used() {
+        crate::db::conformance::a_key_is_found_and_says_when_it_was_used(&in_memory_db().await, "sqlite").await;
+    }
+
+    #[tokio::test]
+    async fn an_entry_is_found_by_who_did_it_and_to_what() {
+        crate::db::conformance::an_entry_is_found_by_who_did_it_and_to_what(&in_memory_db().await, "sqlite").await;
+    }
+
+    #[tokio::test]
+    async fn a_request_is_found_by_whose_it_was() {
+        crate::db::conformance::a_request_is_found_by_whose_it_was(&in_memory_db().await, "sqlite").await;
+    }
+
+    #[tokio::test]
+    async fn a_list_names_what_it_left_out() {
+        crate::db::conformance::a_list_names_what_it_left_out(&in_memory_db().await, "sqlite").await;
+    }
+
+    #[tokio::test]
+    async fn a_sweep_is_told_the_files_of_each_job() {
+        crate::db::conformance::a_sweep_is_told_the_files_of_each_job(&in_memory_db().await, "sqlite").await;
+    }
+
+    #[tokio::test]
+    async fn a_suspension_is_told_with_whoever_acts_there() {
+        crate::db::conformance::a_suspension_is_told_with_whoever_acts_there(&in_memory_db().await, "sqlite").await;
+    }
+
+    #[tokio::test]
+    async fn the_disks_sweeps_are_told_whose_a_file_is() {
         let db = in_memory_db().await;
-        let org = make_org(&Uuid::new_v4().to_string(), "own-org");
-        db.create_organization(&org).await.unwrap();
-        let app = make_app(&Uuid::new_v4().to_string(), &org.id, "own-app");
-        db.create_application(&app).await.unwrap();
-
-        let key_a = db
-            .create_api_key_scoped(&org.id, &app.id, "pk_a", "ka", "hash_a", "lg-a", None, None, "generate", None, None)
+        assert_eq!(db.first_generation_at().await.unwrap(), None, "a new database speaks for no time");
+        crate::db::conformance::the_disks_sweeps_are_told_whose_a_file_is(&db, "sqlite").await;
+        // The rows whose files are gone, in time most of them, are not read.
+        let plan: Vec<(i64, i64, i64, String)> = sqlx::query_as("EXPLAIN QUERY PLAN SELECT id FROM generations WHERE files_deleted_at IS NULL AND id > '' ORDER BY id LIMIT 500")
+            .fetch_all(db.pool())
             .await
             .unwrap();
-        let key_b = db
-            .create_api_key_scoped(&org.id, &app.id, "pk_b", "kb", "hash_b", "lg-b", None, None, "generate", None, None)
-            .await
-            .unwrap();
+        assert!(plan.iter().any(|(.., step)| step.contains("idx_generations_files_kept")), "{plan:?}");
+    }
 
-        // 3 generations for A, 2 for B.
-        for i in 0..3 {
-            db.insert_generation(&format!("gen-a-{i}"), Some(&key_a.id), "mock/v", "mock", "video", None, 0.0, Some(&org.id), Some(&app.id)).await.unwrap();
-        }
-        for i in 0..2 {
-            db.insert_generation(&format!("gen-b-{i}"), Some(&key_b.id), "mock/v", "mock", "video", None, 0.0, Some(&org.id), Some(&app.id)).await.unwrap();
-        }
+    #[tokio::test]
+    async fn jobs_are_taken_without_what_was_asked_for() {
+        crate::db::conformance::jobs_are_taken_without_what_was_asked_for(&in_memory_db().await, "sqlite").await;
+    }
 
-        let (rows, total) = db
-            .list_generations_for_owner(&org.id, None, &[key_a.id], 1, 50)
-            .await
-            .unwrap();
-        assert_eq!(total, 3, "total must count only A's generations at the DB layer");
-        assert_eq!(rows.len(), 3);
-        assert!(rows.iter().all(|g| g.key_id == Some(key_a.id)), "must return only A's rows");
+    #[tokio::test]
+    async fn every_list_has_pages() {
+        crate::db::conformance::every_list_has_pages(&in_memory_db().await, "sqlite").await;
+    }
 
-        // Pagination is applied at the DB, and total still reflects the full match.
-        let (page2, total2) = db
-            .list_generations_for_owner(&org.id, None, &[key_a.id], 2, 2)
-            .await
-            .unwrap();
-        assert_eq!(total2, 3);
-        assert_eq!(page2.len(), 1, "page 2 of size 2 over 3 rows holds the last row");
+    #[tokio::test]
+    async fn an_export_is_its_list_in_batches() {
+        crate::db::conformance::an_export_is_its_list_in_batches(&in_memory_db().await, "sqlite").await;
+    }
 
-        // No owned keys => nothing.
-        let (empty, zero) = db.list_generations_for_owner(&org.id, None, &[], 1, 50).await.unwrap();
-        assert!(empty.is_empty() && zero == 0);
+    #[tokio::test]
+    async fn an_alert_waits_in_the_outbox() {
+        crate::db::conformance::an_alert_waits_in_the_outbox(&in_memory_db().await, "sqlite").await;
+    }
+
+    #[tokio::test]
+    async fn a_deleted_generations_request_leaves_the_webhook_log() {
+        crate::db::conformance::a_deleted_generations_request_leaves_the_webhook_log(&in_memory_db().await, "sqlite").await;
     }
 
     #[tokio::test]
@@ -2959,6 +2954,29 @@ mod tests {
         assert!(perpetual.expires_at.is_none(), "no expiry requested => never expires");
     }
 
+    /// What a delete takes in batches is over. A job that still runs goes with
+    /// its app, in one transaction: gone before it, the job could end while the
+    /// app still stood, and the files it had just stored were then recorded
+    /// nowhere, so nothing deleted them.
+    #[tokio::test]
+    async fn a_running_job_goes_with_its_app_and_not_before() {
+        use crate::db::sqlite::Tenant;
+        let db = in_memory_db().await;
+        let org = make_org(&Uuid::new_v4().to_string(), "running-org");
+        db.create_organization(&org).await.unwrap();
+        let app = make_app(&Uuid::new_v4().to_string(), &org.id, "running-app");
+        db.create_application(&app).await.unwrap();
+        for (id, status) in [("a-done", "completed"), ("b-stopped", "cancelled"), ("c-broken", "failed"), ("d-running", "processing"), ("e-waiting", "pending")] {
+            db.insert_generation(id, None, "mock/v", "mock", "video", None, 0.0, Some(&org.id), Some(&app.id)).await.unwrap();
+            sqlx::query("UPDATE generations SET status = ? WHERE id = ?").bind(status).bind(id).execute(db.pool()).await.unwrap();
+        }
+        let left = async || sqlx::query_scalar::<_, String>("SELECT id FROM generations ORDER BY id").fetch_all(db.pool()).await.unwrap();
+        db.delete_in_batches(Tenant::App(&org.id, &app.id)).await.unwrap();
+        assert_eq!(left().await, ["d-running", "e-waiting"], "the app still stands");
+        assert!(db.delete_application(&app.id).await.unwrap());
+        assert!(left().await.is_empty(), "and they go with it");
+    }
+
     #[tokio::test]
     async fn delete_application_cascades_child_rows() {
         // Deleting an app must remove the rows that reference it. On Postgres
@@ -2995,7 +3013,7 @@ mod tests {
 
         // ...and must not leave orphaned child rows behind.
         assert!(
-            db.list_api_keys_for_app(&app.id).await.unwrap().is_empty(),
+            db.list_api_keys_for_app(&app.id, &Default::default(), 1, 100).await.unwrap().0.is_empty(),
             "api_keys referencing the deleted app must be removed"
         );
         assert!(
@@ -3004,7 +3022,7 @@ mod tests {
         );
     }
 
-    // ─── merge-on-write metadata and stage claims ─────────────────────────
+    // ─── merge-on-write metadata ──────────────────────────────────────────
 
     async fn active_row(db: &SqliteDatabase, id: &str) {
         db.insert_generation(id, None, "mock/mesh-3d", "mock", "model3d", Some("job"), 0.0, None, None).await.unwrap();
@@ -3026,7 +3044,7 @@ mod tests {
             "g-merge", "completed", 100, Some("https://x/model.glb"), None, Some(chrono::Utc::now()),
             Some(&serde_json::json!({ "assets": [{ "kind": "mesh" }] })),
         ).await.unwrap();
-        assert!(w.owns_outcome());
+        assert_eq!(w, crate::db::GenerationWrite::Written);
         let m = metadata_of(&db, "g-merge").await;
         assert_eq!(m["request"]["prompt"], "a red chair", "{m}");
         assert_eq!(m["requested_formats"], serde_json::json!(["glb"]), "{m}");
@@ -3058,42 +3076,6 @@ mod tests {
         assert!(metadata_of(&db, "g-done").await.get("late").is_none());
         let missing = db.merge_generation_metadata_if_active("g-nope", &serde_json::json!({ "x": 1 })).await.unwrap();
         assert_eq!(missing, crate::db::GenerationWrite::Missing);
-    }
-
-    #[tokio::test]
-    async fn a_stage_is_claimed_once() {
-        let db = in_memory_db().await;
-        active_row(&db, "g-claim").await;
-        assert!(db.claim_generation_stage("g-claim", "rig", "poller").await.unwrap());
-        assert!(!db.claim_generation_stage("g-claim", "rig", "client").await.unwrap(), "a second claimant loses");
-        assert!(db.claim_generation_stage("g-claim", "refine", "client").await.unwrap(), "another stage is its own claim");
-        let m = metadata_of(&db, "g-claim").await;
-        assert_eq!(m["stage_claims"]["rig"]["by"], "poller", "{m}");
-        assert!(m["stage_claims"]["rig"]["at"].is_string(), "{m}");
-    }
-
-    #[tokio::test]
-    async fn racing_claimants_produce_exactly_one_winner() {
-        let db = std::sync::Arc::new(in_memory_db().await);
-        active_row(&db, "g-race").await;
-        let mut tasks = Vec::new();
-        for i in 0..8 {
-            let db = db.clone();
-            tasks.push(tokio::spawn(async move { db.claim_generation_stage("g-race", "rig", &format!("o{i}")).await.unwrap() }));
-        }
-        let mut wins = 0;
-        for t in tasks {
-            if t.await.unwrap() { wins += 1; }
-        }
-        assert_eq!(wins, 1);
-    }
-
-    #[tokio::test]
-    async fn a_terminal_row_cannot_be_claimed() {
-        let db = in_memory_db().await;
-        active_row(&db, "g-term").await;
-        db.update_generation_if_active("g-term", "cancelled", 0, None, None, Some(chrono::Utc::now()), None).await.unwrap();
-        assert!(!db.claim_generation_stage("g-term", "rig", "poller").await.unwrap());
     }
 
     /// The poller's skip warning (migration 035): each 10-minute mark of a
@@ -3156,8 +3138,7 @@ mod tests {
     }
 
     /// A terminal row's work is done, and is never leased. A generation with
-    /// no row yet is: its insert is spawned at submit, a fast poll can outrun
-    /// it, and no poller works on a row it cannot list.
+    /// no row is: no poller works on one it can't list.
     #[tokio::test]
     async fn a_terminal_row_is_never_leased_and_a_missing_one_always_is() {
         let db = in_memory_db().await;
@@ -3319,14 +3300,14 @@ mod tests {
         }).await.unwrap();
         assert_eq!(db.apps_with_retention().await.unwrap(), vec![(a.id.clone(), 1)]);
         let later = chrono::Utc::now() + chrono::Duration::days(2);
-        let ids = |rows: Vec<crate::types::Generation>| rows.into_iter().map(|g| g.id).collect::<Vec<_>>();
+        let ids = |rows: Vec<crate::db::FilesDue>| rows.into_iter().map(|g| g.id).collect::<Vec<_>>();
         assert_eq!(ids(db.generations_due_for_retention(Some(&a.id), later, 10).await.unwrap()), ["g-a"], "finished ones only");
         let mut rest = ids(db.generations_due_for_retention(None, later, 10).await.unwrap());
         rest.sort();
         assert_eq!(rest, ["g-b", "g-none"], "every app without its own retention, and none");
         assert!(db.generations_due_for_retention(Some(&a.id), chrono::Utc::now() - chrono::Duration::days(1), 10).await.unwrap().is_empty(), "none older than that");
         assert_eq!(db.generations_due_for_retention(None, later, 1).await.unwrap().len(), 1, "the limit");
-        db.mark_files_deleted("g-a", chrono::Utc::now(), "retention").await.unwrap();
+        db.mark_files_deleted("g-a", chrono::Utc::now(), "retention", 0).await.unwrap();
         assert!(db.generations_due_for_retention(Some(&a.id), later, 10).await.unwrap().is_empty(), "swept once");
         let g = db.get_generation("g-a").await.unwrap().unwrap();
         assert!(g.files_deleted_at.is_some());
@@ -3347,7 +3328,7 @@ mod tests {
             db.update_generation_if_active(id, "completed", 100, None, None, Some(chrono::Utc::now()), None).await.unwrap();
             sqlx::query("UPDATE generations SET created_at = datetime('now', ?) WHERE id = ?").bind(made).bind(id).execute(db.pool()).await.unwrap();
         }
-        let ids = |rows: Vec<crate::types::Generation>| rows.into_iter().map(|g| g.id).collect::<Vec<_>>();
+        let ids = |rows: Vec<crate::db::FilesDue>| rows.into_iter().map(|g| g.id).collect::<Vec<_>>();
         let later = chrono::Utc::now();
         assert_eq!(ids(db.generations_due_for_retention(Some(&app.id), later, 1).await.unwrap()), ["g-old"], "oldest first");
 
@@ -3425,7 +3406,7 @@ mod tests {
         let app2 = make_app(&Uuid::new_v4().to_string(), &org.id, "web2");
         db.create_application(&app2).await.unwrap();
         db.put_app_file_access(&AppFileAccessUpsert { app_id: app2.id.clone(), ..put(Some("private"), None, None) }).await.unwrap();
-        assert!(db.delete_organization(&org.id).await.unwrap());
+        assert!(db.delete_organization(&org.id, None).await.unwrap());
         assert!(db.get_app_file_access(&app2.id).await.unwrap().is_none());
     }
 
@@ -3735,7 +3716,7 @@ mod tests {
             if by_app {
                 assert!(db.delete_application(&app.id).await.unwrap());
             } else {
-                assert!(db.delete_organization(&org.id).await.unwrap());
+                assert!(db.delete_organization(&org.id, None).await.unwrap());
             }
             assert_eq!(db.webhook_outbox_of(&id).await.unwrap(), None, "deleting the {tag} took its delivery");
         }
@@ -3773,6 +3754,7 @@ mod tests {
                 created_at: chrono::Utc::now(),
                 // A delivery sent from memory has an id of its own, in no outbox row.
                 delivery_id: Some(format!("whd-{}", Uuid::new_v4())),
+                left_out: Vec::new(),
             };
             db.insert_webhook_delivery(&attempt).await.unwrap();
             let tenant: (Option<String>, Option<String>) =
@@ -3782,7 +3764,7 @@ mod tests {
             if by_app {
                 assert!(db.delete_application(&app.id).await.unwrap());
             } else {
-                assert!(db.delete_organization(&org.id).await.unwrap());
+                assert!(db.delete_organization(&org.id, None).await.unwrap());
             }
             let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM webhook_deliveries WHERE id = ?").bind(&attempt.id).fetch_one(db.pool()).await.unwrap();
             assert_eq!(left, 0, "deleting the {tag} took the attempt");
@@ -3831,6 +3813,7 @@ mod tests {
                 payload_json: String::new(),
                 created_at: chrono::Utc::now(),
                 delivery_id: None,
+                left_out: Vec::new(),
             };
             db.insert_webhook_delivery(&attempt).await.unwrap();
             sqlx::query("UPDATE webhook_deliveries SET created_at = datetime('now', ?) WHERE id = ?").bind(format!("-{days} days")).bind(&attempt.id).execute(db.pool()).await.unwrap();
@@ -3963,7 +3946,7 @@ mod tests {
         finished_with(&db, "g-nothing", &org.id, &app.id, Some(vendor), Some(serde_json::json!({ "keep_outputs": false }))).await;
         let swept = format!("{store}/g-swept/model.glb");
         finished_with(&db, "g-swept", &org.id, &app.id, Some(&swept), meta(&[(&swept, true)])).await;
-        db.mark_files_deleted("g-swept", chrono::Utc::now(), "retention").await.unwrap();
+        db.mark_files_deleted("g-swept", chrono::Utc::now(), "retention", 0).await.unwrap();
         let broken = format!("{store}/g-broken/model.glb");
         finished_with(&db, "g-broken", &org.id, &app.id, None, None).await;
         sqlx::query("UPDATE generations SET metadata = 'not json', result_url = ? WHERE id = 'g-broken'").bind(&broken).execute(db.pool()).await.unwrap();
@@ -4000,7 +3983,7 @@ mod tests {
             orgs.push(org);
         }
 
-        assert!(db.delete_organization(&orgs[0].id).await.unwrap());
+        assert!(db.delete_organization(&orgs[0].id, None).await.unwrap());
 
         let row = |gen: &str| ("org".to_string(), orgs[0].id.clone(), gen.to_string(), format!("{store}/{gen}/model.glb"));
         assert_eq!(claimed_files(&db, None).await, vec![row("g-going-0"), row("g-going-1")]);
@@ -4073,16 +4056,16 @@ mod tests {
             let app = make_app(&Uuid::new_v4().to_string(), &org.id, &format!("tags-{tag}-app"));
             db.create_application(&app).await.unwrap();
             let id = format!("req-tagged-{tag}");
-            db.log_request(&id, "mock/x", "mock", "completed", "image", 1.0, 5, None, None, Some(&org.id), Some(&app.id)).await.unwrap();
             let tags = crate::management::types::Attribution { tags: vec!["campaign".into(), format!("client-{tag}")], ..Default::default() };
-            db.management().unwrap().attribute_request_log(&id, &tags).await.unwrap();
+            let request = crate::db::LoggedRequest { id: &id, model: "mock/x", provider: "mock", status: "completed", media_type: "image", org_id: Some(&org.id), app_id: Some(&app.id), attributed: Some(&tags), ..Default::default() };
+            db.log(&request).await.unwrap();
             let count = || sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM request_log_tags WHERE request_id = ?").bind(id.clone()).fetch_one(db.pool());
             assert_eq!(count().await.unwrap(), 2, "{tag}: tagged");
 
             if by_app {
                 assert!(db.delete_application(&app.id).await.unwrap());
             } else {
-                assert!(db.delete_organization(&org.id).await.unwrap());
+                assert!(db.delete_organization(&org.id, None).await.unwrap());
             }
             assert_eq!(count().await.unwrap(), 0, "deleting the {tag} took its requests' tags");
         }
@@ -4091,9 +4074,9 @@ mod tests {
     /// Request `id`'s log row, with two spend tags and its artifact, all
     /// made `days` days ago.
     async fn logged_request(db: &SqliteDatabase, id: &str, days: i64) {
-        db.log_request(id, "mock/x", "mock", "completed", "image", 1.0, 5, None, None, None, None).await.unwrap();
         let tags = crate::management::types::Attribution { tags: vec!["campaign".into(), "client".into()], ..Default::default() };
-        db.management().unwrap().attribute_request_log(id, &tags).await.unwrap();
+        let request = crate::db::LoggedRequest { id, model: "mock/x", provider: "mock", status: "completed", media_type: "image", attributed: Some(&tags), ..Default::default() };
+        db.log(&request).await.unwrap();
         let artifact = RequestArtifact {
             request_id: id.to_string(),
             media_type: "image".to_string(),

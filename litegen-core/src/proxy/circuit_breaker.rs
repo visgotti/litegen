@@ -6,8 +6,9 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use tokio::sync::RwLock;
 
-/// Where a [`CircuitBreaker`] keeps each provider's failure streak and the
-/// time its breaker opened. [`LocalBreakerStore`] keeps them in this process.
+/// Where a [`CircuitBreaker`] keeps each streak of failures and the time its
+/// breaker opened, by name: a model at a provider, or the gateway's own key
+/// there (`ProxyRouter::let_be`). [`LocalBreakerStore`] keeps them in this process.
 /// The server can supply a store that several replicas share (`docs/scaling.md`);
 /// the engine neither knows nor names it.
 ///
@@ -21,23 +22,31 @@ use tokio::sync::RwLock;
 /// - `record_success` clears the streak and a window that has ended. While a
 ///   window of `open_for` is running it changes nothing: the success is from
 ///   a request sent before the breaker opened, and says nothing about the
-///   provider now (a vendor that sheds new requests while it finishes the
+///   vendor now (a vendor that sheds new requests while it finishes the
 ///   ones it accepted would otherwise make the breaker flap). So an open
 ///   window always runs its full length.
 /// - `is_open` is true while a window is running.
 /// - `open_remaining` is how long the running window has left, `None` when
-///   none runs.
+///   none runs, and `open` has every name whose window runs.
 #[async_trait]
 pub trait BreakerStore: Send + Sync {
-    async fn is_open(&self, provider: &str, open_for: Duration) -> bool;
-    async fn record_success(&self, provider: &str, open_for: Duration);
-    async fn record_failure(&self, provider: &str, threshold: u32, open_for: Duration);
+    async fn is_open(&self, name: &str, open_for: Duration) -> bool;
 
-    /// How long the window running for `provider` has left: `None` when none
+    /// Whether this closed a breaker: its window had ended, and nothing had
+    /// gone well since.
+    async fn record_success(&self, name: &str, open_for: Duration) -> bool;
+
+    /// How long the streak is, if this opened a window.
+    async fn record_failure(&self, name: &str, threshold: u32, open_for: Duration) -> Option<u32>;
+
+    /// Every name whose window runs now, with how long each has left.
+    async fn open(&self, open_for: Duration) -> Vec<(String, Duration)>;
+
+    /// How long the window running for `name` has left: `None` when none
     /// runs. A store that can only say whether one runs answers the whole
     /// window, an upper bound.
-    async fn open_remaining(&self, provider: &str, open_for: Duration) -> Option<Duration> {
-        self.is_open(provider, open_for).await.then_some(open_for)
+    async fn open_remaining(&self, name: &str, open_for: Duration) -> Option<Duration> {
+        self.is_open(name, open_for).await.then_some(open_for)
     }
 }
 
@@ -76,41 +85,48 @@ pub struct LocalBreakerStore {
 
 #[async_trait]
 impl BreakerStore for LocalBreakerStore {
-    async fn is_open(&self, provider: &str, open_for: Duration) -> bool {
+    async fn is_open(&self, name: &str, open_for: Duration) -> bool {
         let state = self.state.read().await;
-        state.get(provider).map(|s| s.is_open(open_for)).unwrap_or(false)
+        state.get(name).map(|s| s.is_open(open_for)).unwrap_or(false)
     }
 
-    async fn open_remaining(&self, provider: &str, open_for: Duration) -> Option<Duration> {
+    async fn open_remaining(&self, name: &str, open_for: Duration) -> Option<Duration> {
         let state = self.state.read().await;
-        state.get(provider).and_then(|s| s.remaining(open_for))
+        state.get(name).and_then(|s| s.remaining(open_for))
     }
 
-    async fn record_success(&self, provider: &str, open_for: Duration) {
+    async fn open(&self, open_for: Duration) -> Vec<(String, Duration)> {
+        let state = self.state.read().await;
+        state.iter().filter_map(|(name, s)| Some((name.clone(), s.remaining(open_for)?))).collect()
+    }
+
+    async fn record_success(&self, name: &str, open_for: Duration) -> bool {
         let mut state = self.state.write().await;
-        let entry = state.entry(provider.to_string()).or_insert_with(BreakerState::new);
+        let entry = state.entry(name.to_string()).or_insert_with(BreakerState::new);
         // A success during a window ends nothing (see the trait's rules).
         if entry.is_open(open_for) {
-            return;
+            return false;
         }
         entry.consecutive_failures = 0;
-        entry.opened_at = None;
+        entry.opened_at.take().is_some()
     }
 
-    async fn record_failure(&self, provider: &str, threshold: u32, open_for: Duration) {
+    async fn record_failure(&self, name: &str, threshold: u32, open_for: Duration) -> Option<u32> {
         let mut state = self.state.write().await;
-        let entry = state.entry(provider.to_string()).or_insert_with(BreakerState::new);
+        let entry = state.entry(name.to_string()).or_insert_with(BreakerState::new);
         entry.consecutive_failures += 1;
         // Opens when the streak is long enough and no window is running: none
         // yet, or the last one ended (a failed half-open probe opens it again).
         if entry.consecutive_failures >= threshold && entry.opened_at.is_none_or(|t| t.elapsed() >= open_for) {
             entry.opened_at = Some(Instant::now());
+            return Some(entry.consecutive_failures);
         }
+        None
     }
 }
 
-/// Tracks per-provider failure streaks and opens the circuit after `threshold`
-/// consecutive failures, preventing calls for `open_for` duration.
+/// Tracks streaks of failures by name and opens that one's circuit after
+/// `threshold` failures in a row, preventing calls for `open_for`.
 pub struct CircuitBreaker {
     store: Arc<dyn BreakerStore>,
     /// Both live: gateway settings change them (`docs/gateway-settings.md`).
@@ -134,7 +150,7 @@ impl CircuitBreaker {
     }
 
     /// New settings: the threshold counts from the next failure, the open
-    /// time from the next check, for providers already tracked too.
+    /// time from the next check, for streaks already tracked too.
     pub fn reconfigure(&self, threshold: u32, open_for: Duration) {
         self.threshold.store(threshold, Ordering::SeqCst);
         self.open_for_ms.store(open_for.as_millis() as u64, Ordering::SeqCst);
@@ -144,32 +160,37 @@ impl CircuitBreaker {
         Duration::from_millis(self.open_for_ms.load(Ordering::SeqCst))
     }
 
-    /// Returns `true` if the breaker for this provider is open (skip the call).
-    pub async fn is_open(&self, provider: &str) -> bool {
-        self.store.is_open(provider, self.open_for()).await
+    /// Returns `true` if the breaker of this name is open (skip the call).
+    pub async fn is_open(&self, name: &str) -> bool {
+        self.store.is_open(name, self.open_for()).await
     }
 
-    /// How long the breaker for this provider stays open: `None` when it is
+    /// How long the breaker of this name stays open: `None` when it is
     /// closed (make the call). One check, like [`Self::is_open`].
-    pub async fn open_remaining(&self, provider: &str) -> Option<Duration> {
-        self.store.open_remaining(provider, self.open_for()).await
+    pub async fn open_remaining(&self, name: &str) -> Option<Duration> {
+        self.store.open_remaining(name, self.open_for()).await
+    }
+
+    /// Every name whose breaker is open, with how long each stays so.
+    pub async fn open(&self) -> Vec<(String, Duration)> {
+        self.store.open(self.open_for()).await
     }
 
     /// Call after a successful provider response. Resets the failure counter,
     /// unless a window is running: a request sent before the breaker opened
-    /// that comes back fine during the window ends nothing.
-    pub async fn record_success(&self, provider: &str) {
-        self.store.record_success(provider, self.open_for()).await;
+    /// that comes back fine during the window ends nothing. Whether this closed
+    /// a breaker that had opened.
+    pub async fn record_success(&self, name: &str) -> bool {
+        self.store.record_success(name, self.open_for()).await
     }
 
     /// Call after a failed provider response. Opens the breaker once threshold
     /// is hit. A failure after an open window has ended (half-open) opens it
     /// again, since the streak is still over the threshold; a failure while the
-    /// window is running does not extend it.
-    pub async fn record_failure(&self, provider: &str) {
-        self.store
-            .record_failure(provider, self.threshold.load(Ordering::SeqCst), self.open_for())
-            .await;
+    /// window is running does not extend it. How many failures there were in a
+    /// row, if this opened the breaker.
+    pub async fn record_failure(&self, name: &str) -> Option<u32> {
+        self.store.record_failure(name, self.threshold.load(Ordering::SeqCst), self.open_for()).await
     }
 }
 

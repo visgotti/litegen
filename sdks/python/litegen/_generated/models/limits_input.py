@@ -19,17 +19,28 @@ T = TypeVar("T", bound="LimitsInput")
 @_attrs_define
 class LimitsInput:
     """Request body for `PUT …/limits`. A full replacement of the configurable
-    fields: an omitted field is cleared. Accumulated spend is kept unless the
-    budget window changes, which starts a fresh window from now.
+    fields: an omitted field is cleared. Accumulated spend is kept unless
+    `budget_duration` changes, which starts a fresh window from now, with
+    nothing spent.
 
         Attributes:
-            allowed_models (Union[List[str], None, Unset]):
-            budget_duration (Union[None, Unset, str]):
-            max_budget_usd (Union[None, Unset, float]):
-            max_parallel_requests (Union[None, Unset, int]):
-            metadata (Union[Unset, Any]):
-            rpm_limit (Union[None, Unset, int]):
-            soft_budget_usd (Union[None, Unset, float]):
+            allowed_models (Union[List[str], None, Unset]): The only models it may generate with, by id. Without them, any.
+            budget_duration (Union[None, Unset, str]): How long the budget lasts before its spend counts from 0 again:
+                `30s`,
+                `30m`, `12h`, `30d`, `1w` or `1mo`. Without one it never does.
+            max_budget_usd (Union[None, Unset, float]): The budget, in USD. `null` is none. For an end user, and for what
+                the
+                gateway lets an organization use (`/v1/admin/orgs/{id}/limits`), say
+                which: while the gateway has a default budget for them, a request that
+                leaves this out is refused.
+            max_parallel_requests (Union[None, Unset, int]): How many generations may run at once, at least 1. Without it,
+                any number.
+            metadata (Union[Unset, Any]): Your own notes on it, as a JSON object of at most 16 KiB. litegen keeps them and
+                reads nothing in them.
+            rpm_limit (Union[None, Unset, int]): Requests a minute, at least 1. Without it, any number.
+            soft_budget_usd (Union[None, Unset, float]): Say so once the spend passes this, in USD: in the audit log and
+                through
+                the gateway's alert webhook, once a window. It stops nothing.
     """
 
     allowed_models: Union[List[str], None, Unset] = UNSET

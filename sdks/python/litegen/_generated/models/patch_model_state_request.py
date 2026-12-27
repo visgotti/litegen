@@ -11,7 +11,7 @@ class PatchModelStateRequest:
     """Request body for `PATCH /v1/admin/models/{id}`.
 
     Attributes:
-        disabled (bool):
+        disabled (bool): `true` takes the model off the list and refuses it, `false` brings it back.
     """
 
     disabled: bool

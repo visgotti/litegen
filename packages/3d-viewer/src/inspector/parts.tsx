@@ -5,6 +5,7 @@
 import { useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import { Check, Copy, TriangleAlert } from 'lucide-react';
 import { copyToClipboard } from '../format';
+import { PlainLink, type FileLinkComponent } from '../link';
 // The parts are styled by the inspector's sheet, wherever they render.
 import './inspector.css';
 
@@ -151,27 +152,30 @@ export interface Thumbnail {
   /** Shown under the image: the texture's or preview's kind or name. */
   label: string;
   alt: string;
+  /** What the full file is saved as; the label, unless said. */
+  fileName?: string;
 }
 
 const PlainImage = ({ src, alt }: { src: string; alt: string }) => <img src={src} alt={alt} loading="lazy" />;
 
 /** The model's textures and 2D preview as small images, each a link to the
- *  full file. `image` draws one, for a caller whose files need fetching
- *  first (the dashboard's private file route). */
-export function Thumbnails({ items, testId, image: Image = PlainImage }: {
+ *  full file. `image` draws one, and `link` its link, for a caller whose files
+ *  need fetching first (the dashboard's private file route). */
+export function Thumbnails({ items, testId, image: Image = PlainImage, link: Link = PlainLink }: {
   items: Thumbnail[];
   testId: string;
   image?: ComponentType<{ src: string; alt: string }>;
+  link?: FileLinkComponent;
 }) {
   if (items.length === 0) return null;
   return (
     <ul className="mp-thumbs" data-testid={`${testId}-thumbs`} aria-label="Preview and textures">
       {items.map((t, i) => (
-        <li key={`${i}:${t.url}`}>
-          <a href={t.url} target="_blank" rel="noreferrer" data-testid={`${testId}-thumb-${i}`}>
+        <li key={i}>
+          <Link href={t.url} fileName={t.fileName ?? t.label} opens testId={`${testId}-thumb-${i}`}>
             <Image src={t.url} alt={t.alt} />
             <span aria-hidden="true">{t.label}</span>
-          </a>
+          </Link>
         </li>
       ))}
     </ul>

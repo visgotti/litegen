@@ -4,10 +4,11 @@
 // left open across a deploy: the old chunk names are deleted, and the server
 // answers them with index.html. The mesh stays downloadable.
 import { Component, type ReactNode } from 'react';
+import FileLink from './FileLink';
 
 interface Props {
   /** The mesh, still downloadable when the viewer is not. */
-  meshUrl?: string;
+  mesh?: { url: string; format?: string };
   /** The viewer's test ID; the fallback's is `${testId}-fallback`. */
   testId?: string;
   children: ReactNode;
@@ -22,7 +23,7 @@ export default class ViewerBoundary extends Component<Props, { failed: boolean }
 
   render() {
     if (!this.state.failed) return this.props.children;
-    const { meshUrl, testId } = this.props;
+    const { mesh, testId } = this.props;
     return (
       <div
         role="alert"
@@ -35,19 +36,8 @@ export default class ViewerBoundary extends Component<Props, { failed: boolean }
         }}
       >
         <span>The 3D viewer could not be loaded — reload the page to try again.</span>
-        {meshUrl && (
-          // target=_blank: the URL is absolute and usually cross-origin, where
-          // `download` is ignored, and must not navigate the dashboard away.
-          <a
-            href={meshUrl}
-            download
-            target="_blank"
-            rel="noopener noreferrer"
-            data-testid={testId ? `${testId}-fallback-link` : undefined}
-            style={{ color: '#58a6ff' }}
-          >
-            Download mesh
-          </a>
+        {mesh && (
+          <FileLink url={mesh.url} name={`mesh.${mesh.format?.toLowerCase() || 'glb'}`} testid={testId && `${testId}-fallback-link`}>Download mesh</FileLink>
         )}
       </div>
     );

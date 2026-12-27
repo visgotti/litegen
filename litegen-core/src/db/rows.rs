@@ -1,17 +1,125 @@
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+use super::listed::{names, texts, Listed};
 use crate::types::*;
 
 /// Full column list for api_keys selects — avoids repetition.
 pub(super) const API_KEY_COLS: &str = "id, name, key_hash, key_prefix, created_at, expires_at, is_active, \
-    token_quota, tokens_used, rpm_limit, scopes, webhook_url, owner_user_id, org_id, app_id, public_id";
+    token_quota, tokens_used, rpm_limit, scopes, webhook_url, owner_user_id, org_id, app_id, public_id, revoked_at";
 
 /// Full column list for request_logs selects — shared across backends.
 pub(crate) const REQUEST_LOG_COLS: &str =
-    "id, model, provider, status, media_type, cost_usd, latency_ms, error, metadata, created_at, cache_hit";
+    "id, model, provider, status, media_type, cost_usd, latency_ms, error, metadata, created_at, cache_hit, key_id, user_id, end_user";
+
+/// Full column list for generations selects.
+pub(crate) const GENERATION_COLS: &str = "id, key_id, model, provider, media_type, status, progress, \
+    provider_job_id, result_url, error_message, cost_usd, created_at, completed_at, metadata, \
+    org_id, app_id, files_deleted_at, files_deleted_reason, files_left";
+
+/// What a list has of each of its rows: what the row reads as, and the names of
+/// what the list cut in it.
+macro_rules! listed_rows {
+    ($($name:ident: $row:ty => $from:path => $made:ty;)+) => {$(
+        pub(crate) fn $name(mut r: $row) -> Listed<$made> {
+            let left_out = names(r.left_out.take());
+            Listed { row: $from(r), left_out }
+        }
+    )+};
+}
+listed_rows! {
+    listed_user: UserRow => user_from_row => User;
+    listed_invitation: InvitationRow => invitation_from_row => Invitation;
+    listed_application: ApplicationRow => application_from_row => Application;
+    listed_org_member: OrgMemberRow => org_member_from_row => OrganizationMember;
+}
+
+/// An API key, as [`listed_rows!`] has a row, and when it was used last.
+pub(crate) fn listed_api_key(mut r: ApiKeyRow) -> ListedApiKey {
+    let (left_out, last_used_at) = (names(r.left_out.take()), r.last_used_at);
+    ListedApiKey { key: Listed { row: api_key_from_row(r), left_out }, last_used_at }
+}
+
+/// An organization, as [`listed_rows!`] has a row, and the person's role in it.
+pub(crate) fn listed_org_with_role(mut r: OrgWithRoleRow) -> (Listed<Organization>, Role) {
+    let left_out = names(r.left_out.take());
+    let (row, role) = org_with_role_from_row(r);
+    (Listed { row, left_out }, role)
+}
+
+// ─── What litegen reads of many jobs for itself ─────────────────────────────
+
+/// A generation's `metadata` without what was asked for (`request`), which is
+/// most of a large row, as each database takes it out. It does so only where the
+/// row is large ([`MOST_LISTED`](super::listed::MOST_LISTED)): one that Postgres
+/// couldn't read as JSON would fail the whole statement, and with it a poller's
+/// claim, so it is handed as few of them as that needs. Of the others it is taken
+/// out where they are read ([`unasked_from_row`]).
+pub(crate) const SQLITE_UNASKED: &str =
+    "CASE WHEN octet_length(metadata) > 16384 AND json_valid(metadata) THEN json_remove(metadata, '$.request') ELSE metadata END";
+pub(crate) const PG_UNASKED: &str =
+    "CASE WHEN octet_length(metadata) > 16384 AND left(metadata, 1) = '{' AND strpos(metadata, '\\u0000') = 0 THEN (metadata::jsonb - 'request')::text ELSE metadata END";
+
+/// As much of a generation's `metadata` as says which files it has
+/// ([`crate::store::kept_files`]), in the same way.
+pub(crate) const SQLITE_FILES: &str = "CASE WHEN octet_length(metadata) > 16384 AND json_valid(metadata) \
+    THEN json_object('assets', metadata -> '$.assets', 'keep_outputs', metadata -> '$.keep_outputs') ELSE metadata END";
+pub(crate) const PG_FILES: &str = "CASE WHEN octet_length(metadata) > 16384 AND left(metadata, 1) = '{' AND strpos(metadata, '\\u0000') = 0 \
+    THEN (SELECT jsonb_build_object('assets', doc -> 'assets', 'keep_outputs', doc -> 'keep_outputs')::text FROM (SELECT metadata::jsonb AS doc OFFSET 0) AS parsed) ELSE metadata END";
+
+/// [`GENERATION_COLS`] with `metadata` read as `unasked`.
+pub(crate) fn unasked_generation_cols(unasked: &str) -> String {
+    GENERATION_COLS.replacen("metadata", &format!("{unasked} AS metadata"), 1)
+}
+
+/// Such a row: whoever asks for one gets none of the request, however small.
+pub(crate) fn unasked_from_row(r: GenerationRow) -> Generation {
+    let mut gen = generation_from_row(r);
+    if let Some(metadata) = gen.metadata.as_mut().and_then(serde_json::Value::as_object_mut) {
+        metadata.remove("request");
+    }
+    gen
+}
+
+/// A finished generation as the retention sweep reads it.
+#[derive(sqlx::FromRow)]
+pub(crate) struct FilesDueRow {
+    pub id: String,
+    pub app_id: Option<String>,
+    pub result_url: Option<String>,
+    pub metadata: Option<String>,
+}
+
+impl From<FilesDueRow> for crate::db::FilesDue {
+    fn from(r: FilesDueRow) -> Self {
+        let metadata = r.metadata.as_deref().and_then(|m| serde_json::from_str(m).ok());
+        Self { files: crate::store::kept_files(r.result_url.as_deref(), metadata.as_ref()), id: r.id, app_id: r.app_id }
+    }
+}
+
+/// The files a generation still names.
+#[derive(sqlx::FromRow)]
+pub(crate) struct FilesNamedRow {
+    #[sqlx(flatten)]
+    of: FilesDueRow,
+    deleted: bool,
+}
+
+impl From<FilesNamedRow> for (String, Vec<crate::store::KeptFile>) {
+    fn from(r: FilesNamedRow) -> Self {
+        let gen = crate::db::FilesDue::from(r.of);
+        (gen.id, if r.deleted { Vec::new() } else { gen.files })
+    }
+}
 
 // ─── Row Types (shared with Postgres via FromRow) ───────────────────────────
+
+texts! {
+    RequestLogRow: error, metadata;
+    GenerationRow: provider_job_id, result_url, error_message, metadata;
+    AuditLogRow: before_json, after_json;
+    WebhookDeliveryRow: response_body, error_message, payload_json;
+}
 
 #[derive(sqlx::FromRow)]
 pub(crate) struct RequestLogRow {
@@ -28,6 +136,14 @@ pub(crate) struct RequestLogRow {
     /// Migration 036; false where a select leaves it out.
     #[sqlx(default)]
     pub cache_hit: bool,
+    pub key_id: Option<String>,
+    pub user_id: Option<String>,
+    pub end_user: Option<String>,
+    /// Joined with commas, which none of them holds.
+    pub tags: Option<String>,
+    /// What a list left out ([`super::listed`]).
+    #[sqlx(default)]
+    pub left_out: Option<String>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -41,35 +157,70 @@ pub(crate) struct ApiKeyRow {
     pub is_active: bool,
     pub token_quota: Option<f64>,
     pub tokens_used: f64,
-    pub rpm_limit: Option<i32>,
+    pub rpm_limit: Option<RpmLimit>,
     pub scopes: String,
     pub webhook_url: Option<String>,
     pub owner_user_id: Option<String>,
     pub org_id: Option<String>,
     pub app_id: Option<String>,
     pub public_id: Option<String>,
+    pub revoked_at: Option<DateTime<Utc>>,
+    /// In a list alone.
+    #[sqlx(default)]
+    pub last_used_at: Option<DateTime<Utc>>,
+    /// What a list cut ([`super::listed`]).
+    #[sqlx(default)]
+    pub left_out: Option<String>,
 }
 
-#[derive(sqlx::FromRow)]
-pub(crate) struct ModelUsageRow {
-    pub model: String,
-    pub requests: i64,
-    pub cost_usd: f64,
-    pub avg_latency_ms: f64,
+/// A key's requests per minute. SQLite's integers are 64 bits wide; Postgres's
+/// `INTEGER` is 32, where a limit over 2,147,483,647 is the negative number of
+/// the same bits. Either reads back as it was set.
+pub(crate) struct RpmLimit(pub u32);
+
+impl sqlx::Type<sqlx::Sqlite> for RpmLimit {
+    fn type_info() -> sqlx::sqlite::SqliteTypeInfo {
+        <i64 as sqlx::Type<sqlx::Sqlite>>::type_info()
+    }
+    fn compatible(ty: &sqlx::sqlite::SqliteTypeInfo) -> bool {
+        <i64 as sqlx::Type<sqlx::Sqlite>>::compatible(ty)
+    }
 }
 
-#[derive(sqlx::FromRow)]
-pub(crate) struct ProviderUsageRow {
-    pub provider: String,
-    pub requests: i64,
-    pub failures: i64,
-    pub cost_usd: f64,
-    pub avg_latency_ms: f64,
+impl<'r> sqlx::Decode<'r, sqlx::Sqlite> for RpmLimit {
+    fn decode(value: sqlx::sqlite::SqliteValueRef<'r>) -> Result<Self, sqlx::error::BoxDynError> {
+        <i64 as sqlx::Decode<sqlx::Sqlite>>::decode(value).map(|v| Self(v as u32))
+    }
+}
+
+impl sqlx::Type<sqlx::Postgres> for RpmLimit {
+    fn type_info() -> sqlx::postgres::PgTypeInfo {
+        <i32 as sqlx::Type<sqlx::Postgres>>::type_info()
+    }
+}
+
+impl<'r> sqlx::Decode<'r, sqlx::Postgres> for RpmLimit {
+    fn decode(value: sqlx::postgres::PgValueRef<'r>) -> Result<Self, sqlx::error::BoxDynError> {
+        <i32 as sqlx::Decode<sqlx::Postgres>>::decode(value).map(|v| Self(v as u32))
+    }
 }
 
 // ─── Shared conversion helpers ──────────────────────────────────────────────
 
+/// `text` from outside (a vendor's failure, a webhook's reply, a prompt) as
+/// both databases can store it: without U+0000, which Postgres's `text` can't
+/// hold. There it would fail the whole statement, a job's end included.
+pub(crate) fn storable(text: &str) -> std::borrow::Cow<'_, str> {
+    if text.contains('\0') {
+        text.replace('\0', "").into()
+    } else {
+        text.into()
+    }
+}
+
 pub(crate) fn request_log_from_row(r: RequestLogRow) -> RequestLog {
+    let mut tags: Vec<String> = r.tags.iter().flat_map(|tags| tags.split(',')).map(str::to_string).collect();
+    tags.sort_unstable();
     RequestLog {
         id: r.id,
         model: r.model,
@@ -85,6 +236,13 @@ pub(crate) fn request_log_from_row(r: RequestLogRow) -> RequestLog {
             .as_deref()
             .and_then(|s| serde_json::from_str(s).ok()),
         cache_hit: r.cache_hit,
+        key_id: r.key_id,
+        key_name: None,
+        user_id: r.user_id,
+        user_email: None,
+        end_user: r.end_user,
+        tags,
+        left_out: names(r.left_out),
     }
 }
 
@@ -99,50 +257,14 @@ pub(crate) fn api_key_from_row(r: ApiKeyRow) -> ApiKey {
         is_active: r.is_active,
         token_quota: r.token_quota,
         tokens_used: r.tokens_used,
-        rpm_limit: r.rpm_limit.map(|v| v as u32),
+        rpm_limit: r.rpm_limit.map(|v| v.0),
         scopes: r.scopes,
         webhook_url: r.webhook_url,
         owner_user_id: r.owner_user_id,
         org_id: r.org_id,
         app_id: r.app_id,
         public_id: r.public_id,
-    }
-}
-
-pub(crate) fn build_proxy_stats(
-    totals: (i64, i64, i64, f64, f64),
-    model_stats: Vec<ModelUsageRow>,
-    provider_stats: Vec<ProviderUsageRow>,
-    rpm: i64,
-    latency_percentiles: LatencyPercentiles,
-) -> ProxyStats {
-    ProxyStats {
-        total_requests: totals.0 as u64,
-        successful_requests: totals.1 as u64,
-        failed_requests: totals.2 as u64,
-        total_cost_usd: totals.3,
-        avg_latency_ms: totals.4,
-        requests_per_minute: rpm as f64,
-        models_used: model_stats
-            .into_iter()
-            .map(|r| ModelUsageStat {
-                model: r.model,
-                requests: r.requests as u64,
-                cost_usd: r.cost_usd,
-                avg_latency_ms: r.avg_latency_ms,
-            })
-            .collect(),
-        providers_used: provider_stats
-            .into_iter()
-            .map(|r| ProviderUsageStat {
-                provider: r.provider,
-                requests: r.requests as u64,
-                failures: r.failures as u64,
-                cost_usd: r.cost_usd,
-                avg_latency_ms: r.avg_latency_ms,
-            })
-            .collect(),
-        latency_percentiles,
+        revoked_at: r.revoked_at,
     }
 }
 
@@ -168,6 +290,10 @@ pub(crate) struct GenerationRow {
     pub app_id: Option<String>,
     pub files_deleted_at: Option<DateTime<Utc>>,
     pub files_deleted_reason: Option<String>,
+    pub files_left: Option<i32>,
+    /// What a list left out ([`super::listed`]).
+    #[sqlx(default)]
+    pub left_out: Option<String>,
 }
 
 pub(crate) fn generation_from_row(r: GenerationRow) -> Generation {
@@ -190,6 +316,8 @@ pub(crate) fn generation_from_row(r: GenerationRow) -> Generation {
         app_id: r.app_id,
         files_deleted_at: r.files_deleted_at,
         files_deleted_reason: r.files_deleted_reason,
+        files_left: r.files_left.map(|n| n as u32),
+        left_out: names(r.left_out),
     }
 }
 
@@ -199,6 +327,7 @@ pub(crate) fn generation_from_row(r: GenerationRow) -> Generation {
 pub(crate) struct AuditLogRow {
     pub id: String,
     pub actor_key_id: Option<String>,
+    pub actor_user_id: Option<String>,
     pub actor_label: String,
     pub action: String,
     pub target_type: String,
@@ -207,12 +336,16 @@ pub(crate) struct AuditLogRow {
     pub after_json: Option<String>,
     pub created_at: DateTime<Utc>,
     pub org_id: Option<String>,
+    /// What a list left out ([`super::listed`]).
+    #[sqlx(default)]
+    pub left_out: Option<String>,
 }
 
 pub(crate) fn audit_log_from_row(r: AuditLogRow) -> AuditLogEntry {
     AuditLogEntry {
         id: r.id,
         actor_key_id: r.actor_key_id,
+        actor_user_id: r.actor_user_id,
         actor_label: r.actor_label,
         action: r.action,
         target_type: r.target_type,
@@ -221,6 +354,7 @@ pub(crate) fn audit_log_from_row(r: AuditLogRow) -> AuditLogEntry {
         after_json: r.after_json,
         created_at: r.created_at,
         org_id: r.org_id,
+        left_out: names(r.left_out),
     }
 }
 
@@ -237,9 +371,12 @@ pub(crate) struct WebhookDeliveryRow {
     pub success: i32,
     pub response_body: Option<String>,
     pub error_message: Option<String>,
-    pub payload_json: String,
+    pub payload_json: Option<String>,
     pub created_at: DateTime<Utc>,
     pub delivery_id: Option<String>,
+    /// What a list left out ([`super::listed`]).
+    #[sqlx(default)]
+    pub left_out: Option<String>,
 }
 
 pub(crate) fn webhook_delivery_from_row(r: WebhookDeliveryRow) -> WebhookDelivery {
@@ -253,9 +390,10 @@ pub(crate) fn webhook_delivery_from_row(r: WebhookDeliveryRow) -> WebhookDeliver
         success: r.success != 0,
         response_body: r.response_body,
         error_message: r.error_message,
-        payload_json: r.payload_json,
+        payload_json: r.payload_json.unwrap_or_default(),
         created_at: r.created_at,
         delivery_id: r.delivery_id,
+        left_out: names(r.left_out),
     }
 }
 
@@ -315,11 +453,15 @@ pub(crate) struct OutboxClaimRow {
     pub org_id: Option<String>,
     pub attempts: i32,
     pub redelivered: bool,
+    pub event: Option<String>,
+    /// The payload, for an alert only: a job's is built when it is sent.
+    pub alert_json: Option<String>,
 }
 
 impl From<OutboxClaimRow> for crate::db::OutboxDelivery {
     fn from(r: OutboxClaimRow) -> Self {
-        Self { id: r.id, generation_id: r.generation_id, key_id: r.key_id, org_id: r.org_id, attempts: r.attempts, redelivered: r.redelivered }
+        let alert = r.event.map(|event| crate::db::OutboxAlert { event, payload_json: r.alert_json.unwrap_or_default() });
+        Self { id: r.id, generation_id: r.generation_id, key_id: r.key_id, org_id: r.org_id, attempts: r.attempts, redelivered: r.redelivered, alert }
     }
 }
 
@@ -332,17 +474,38 @@ pub(crate) struct TenantFileDeletionRow {
     pub tenant_id: String,
     pub generation_id: String,
     pub url: String,
+    pub store: Option<String>,
+    pub object_key: Option<String>,
     pub attempts: i32,
 }
 
+/// What a [`TenantFileDeletionRow`] reads.
+pub(crate) const TENANT_FILE_DELETION_COLS: &str = "id, scope, tenant_id, generation_id, url, store, object_key, attempts";
+
 impl From<TenantFileDeletionRow> for crate::db::TenantFileDeletion {
     fn from(r: TenantFileDeletionRow) -> Self {
-        Self { id: r.id, scope: r.scope, tenant_id: r.tenant_id, generation_id: r.generation_id, url: r.url, attempts: r.attempts }
+        Self {
+            id: r.id,
+            scope: r.scope,
+            tenant_id: r.tenant_id,
+            generation_id: r.generation_id,
+            url: r.url,
+            store: r.store,
+            object_key: r.object_key,
+            attempts: r.attempts,
+        }
     }
 }
 
-/// How many file deletions one insert records: four bound values each, well
-/// under either backend's limit on a statement's.
+/// The files litegen kept for a generation whose row is going, unless they are
+/// deleted already, each with its generation's id.
+pub(crate) fn files_of(id: &str, result_url: Option<&str>, metadata: Option<&str>) -> Vec<(String, crate::store::KeptFile)> {
+    let metadata = metadata.and_then(|m| serde_json::from_str(m).ok());
+    crate::store::kept_files(result_url, metadata.as_ref()).into_iter().map(|file| (id.to_string(), file)).collect()
+}
+
+/// How many file deletions one insert records: seven bound values each at
+/// most, well under either backend's limit on a statement's.
 pub(crate) const TENANT_FILES_PER_INSERT: usize = 500;
 
 // ─── Request Artifact row type ───────────────────────────────────────────────
@@ -417,6 +580,9 @@ pub(crate) struct UserRow {
     pub last_login_at: Option<DateTime<Utc>>,
     pub is_active: bool,
     pub sign_in_epoch: i64,
+    /// What a list cut ([`super::listed`]).
+    #[sqlx(default)]
+    pub left_out: Option<String>,
 }
 
 pub(crate) fn user_from_row(r: UserRow) -> User {
@@ -470,19 +636,26 @@ pub(crate) fn key_cols_of_k() -> &'static str {
     &COLS
 }
 
-/// A key and what the joined `users`/`organization_members` rows say about
-/// its maker (both NULL when nothing matched).
+/// A key, what the joined `users`/`organization_members` rows say about its
+/// maker (both NULL when nothing matched), and its organization's suspension.
 #[derive(sqlx::FromRow)]
 pub(crate) struct ApiKeyOwnerRow {
     #[sqlx(flatten)]
     pub key: ApiKeyRow,
     pub owner_active: Option<bool>,
     pub owner_role: Option<String>,
+    pub suspended_at: Option<DateTime<Utc>>,
+    pub suspended_reason: Option<String>,
 }
 
-pub(crate) fn api_key_owner_from_row(r: ApiKeyOwnerRow) -> (ApiKey, crate::db::KeyOwner) {
+pub(crate) fn api_key_owner_from_row(r: ApiKeyOwnerRow) -> crate::db::FoundKey {
     let owner = crate::db::traits::key_owner_of(r.key.owner_user_id.as_deref(), r.owner_active, r.owner_role.as_deref());
-    (api_key_from_row(r.key), owner)
+    crate::db::FoundKey { key: api_key_from_row(r.key), owner, suspended: suspension(r.suspended_at, r.suspended_reason) }
+}
+
+/// What an organization's row says of its suspension.
+pub(crate) fn suspension(at: Option<DateTime<Utc>>, reason: Option<String>) -> Option<Suspension> {
+    at.map(|at| Suspension { at, reason })
 }
 
 /// The session columns, then the user's as `u_*` (NULL when the user is gone).
@@ -523,20 +696,25 @@ pub(crate) fn session_user_from_row(r: SessionUserRow) -> (Session, Option<User>
             last_login_at: r.u_last_login_at,
             is_active,
             sign_in_epoch: r.u_sign_in_epoch.unwrap_or(0),
+            left_out: None,
         })),
         _ => None,
     };
     (session_from_row(r.session), user)
 }
 
-/// A generation's app, then that app's `app_file_access` row (all NULL when
-/// it has none).
-pub(crate) const GENERATION_ACCESS_COLS: &str = "g.app_id AS g_app_id, a.app_id, a.mode, a.owner_scope, \
+/// A generation's app and what says which files it has, then that app's
+/// `app_file_access` row (all NULL when it has none).
+pub(crate) const GENERATION_ACCESS_COLS: &str = "g.app_id AS g_app_id, g.files_deleted_at, g.result_url, g.metadata, \
+    a.app_id, a.mode, a.owner_scope, \
     a.signed_url_ttl_seconds, a.keep_outputs, a.retention_days, a.signed_links, a.updated_at";
 
 #[derive(sqlx::FromRow)]
 pub(crate) struct GenerationAccessRow {
     pub g_app_id: Option<String>,
+    pub files_deleted_at: Option<DateTime<Utc>>,
+    pub result_url: Option<String>,
+    pub metadata: Option<String>,
     pub app_id: Option<String>,
     pub mode: Option<String>,
     pub owner_scope: Option<String>,
@@ -547,8 +725,10 @@ pub(crate) struct GenerationAccessRow {
     pub updated_at: Option<DateTime<Utc>>,
 }
 
-pub(crate) fn generation_access_from_row(r: GenerationAccessRow) -> (Option<String>, Option<crate::types::AppFileAccessRow>) {
-    let access = match (r.app_id, r.updated_at) {
+pub(crate) fn generation_access_from_row(r: GenerationAccessRow) -> crate::db::FileAccess {
+    let metadata = r.metadata.as_deref().and_then(|m| serde_json::from_str(m).ok());
+    let files = if r.files_deleted_at.is_some() { Vec::new() } else { crate::store::kept_files(r.result_url.as_deref(), metadata.as_ref()) };
+    let settings = match (r.app_id, r.updated_at) {
         (Some(app_id), Some(updated_at)) => Some(crate::types::AppFileAccessRow {
             app_id,
             mode: r.mode,
@@ -561,7 +741,7 @@ pub(crate) fn generation_access_from_row(r: GenerationAccessRow) -> (Option<Stri
         }),
         _ => None,
     };
-    (r.g_app_id, access)
+    crate::db::FileAccess { app_id: r.g_app_id, settings, files }
 }
 
 // ─── Invitation row type ─────────────────────────────────────────────────────
@@ -577,6 +757,9 @@ pub(crate) struct InvitationRow {
     pub expires_at: DateTime<Utc>,
     pub used_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
+    /// What a list cut ([`super::listed`]).
+    #[sqlx(default)]
+    pub left_out: Option<String>,
 }
 
 pub(crate) fn invitation_from_row(r: InvitationRow) -> Invitation {
@@ -654,6 +837,9 @@ pub(crate) struct OrgWithRoleRow {
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub role: String,
+    /// What a list cut ([`super::listed`]).
+    #[sqlx(default)]
+    pub left_out: Option<String>,
 }
 
 pub(crate) fn org_with_role_from_row(r: OrgWithRoleRow) -> (Organization, Role) {
@@ -681,6 +867,9 @@ pub(crate) struct ApplicationRow {
     pub status: String,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    /// What a list cut ([`super::listed`]).
+    #[sqlx(default)]
+    pub left_out: Option<String>,
 }
 
 pub(crate) fn application_from_row(r: ApplicationRow) -> Application {
@@ -702,6 +891,9 @@ pub(crate) struct OrgMemberRow {
     pub email: String,
     pub role: String,
     pub created_at: DateTime<Utc>,
+    /// What a list cut ([`super::listed`]).
+    #[sqlx(default)]
+    pub left_out: Option<String>,
 }
 
 pub(crate) fn org_member_from_row(r: OrgMemberRow) -> OrganizationMember {
@@ -721,10 +913,13 @@ pub(crate) struct ProviderCredentialRow {
     pub created_at: DateTime<Utc>,
 }
 
+/// Without its settings, which are sealed with the keys: whoever holds the
+/// secrets key adds them.
 pub(crate) fn provider_credential_from_row(r: ProviderCredentialRow) -> ProviderCredentialInfo {
     ProviderCredentialInfo {
         provider: r.provider,
         display_hint: r.display_hint,
         created_at: r.created_at,
+        settings: Default::default(),
     }
 }

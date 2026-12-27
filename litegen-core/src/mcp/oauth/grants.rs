@@ -4,16 +4,18 @@
 
 use std::sync::Arc;
 
-use axum::extract::{Path, Query, State};
+use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 
-use crate::api::handlers::orgs::log_org_audit;
-use crate::api::middleware::{is_platform_admin, within_grant, AppState, KeyContext};
+use crate::api::audit::{audit, email_of, Change};
+use crate::api::errors::{error, forbidden, internal};
+use crate::api::middleware::{granted_org, is_platform_admin, within_grant, AppState, KeyContext};
+use crate::api::pagination::{rows_of, RowsQuery};
+use crate::api::extract::{ApiPath, ApiQuery};
 
 /// An app a person signed in to LiteGen with, and what it may do.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
@@ -38,9 +40,19 @@ pub struct RevokedGrant {
 }
 
 #[derive(Debug, Default, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct GrantsQuery {
     /// Platform admin only: whose connected apps to list.
     pub user_id: Option<String>,
+    /// Page number, from 1.
+    #[param(minimum = 1, default = 1)]
+    pub page: Option<u32>,
+    /// Rows on a page, at most 10,000. Left out, it is that many, so the first
+    /// page is the whole list for nearly everybody. While there are later rows
+    /// the answer says so, and how many there are in all: in the header
+    /// `X-Litegen-Truncated: 10000 of 12345`, on MCP in a note.
+    #[param(minimum = 1, maximum = 10000, default = 10000)]
+    pub per_page: Option<u32>,
 }
 
 /// GET /v1/oauth/grants — The apps a person has connected through OAuth.
@@ -51,39 +63,37 @@ pub struct GrantsQuery {
     responses(
         (status = 200, description = "The person's connected apps, newest first", body = [ConnectedApp]),
         (status = 400, description = "The platform admin named no `user_id`", body = crate::types::ErrorResponse),
-        (status = 403, description = "Not a person (an API key), or `user_id` from anyone but the platform admin", body = crate::types::ErrorResponse),
+        (status = 403, description = "`session_required`: an API key asked, and connected apps belong to people. `forbidden`: `user_id` from anyone but the platform admin", body = crate::types::ErrorResponse),
     ),
     tag = "OAuth"
 )]
 pub async fn list_grants(
     State(state): State<Arc<AppState>>,
     Extension(ctx): Extension<KeyContext>,
-    Query(query): Query<GrantsQuery>,
-) -> Result<Json<Vec<ConnectedApp>>, GrantsError> {
+    ApiQuery(query): ApiQuery<GrantsQuery>,
+) -> Result<Response, GrantsError> {
     let store = state.db.mcp_oauth().ok_or(GrantsError::Unavailable)?;
     let user_id = match (&ctx.user, is_platform_admin(&ctx)) {
         (Some(user), _) if query.user_id.as_deref().is_none_or(|u| u == user.user_id) => user.user_id.clone(),
-        (Some(_), _) => return Err(GrantsError::Forbidden("only the platform admin can list another person's connected apps")),
+        (Some(_), _) => return Err(GrantsError::NotYours),
         (None, true) => query.user_id.ok_or(GrantsError::UserIdRequired)?,
-        (None, false) => return Err(GrantsError::Forbidden("connected apps belong to people: sign in, or use the master key with user_id")),
+        (None, false) => return Err(GrantsError::NoPerson),
     };
-    let mut apps = Vec::new();
+    let (page, most) = RowsQuery { page: query.page, per_page: query.per_page }.page();
     // An app connected through OAuth sees only the grants of its own org.
-    for grant in store.list_grants_for_user(&user_id).await?.into_iter().filter(|g| within_grant(&ctx, &g.org_id)) {
-        let client_name = store.get_client(&grant.client_id).await?.map(|c| c.client_name).unwrap_or_else(|| grant.client_id.clone());
-        apps.push(ConnectedApp {
-            id: grant.id,
-            client_id: grant.client_id,
-            client_name,
-            surface: grant.surface.as_str().to_string(),
-            scopes: grant.scopes,
-            org_id: grant.org_id,
-            app_id: grant.app_id,
-            created_at: grant.created_at,
-            last_used_at: grant.last_used_at,
-        });
-    }
-    Ok(Json(apps))
+    let (grants, total) = store.list_grants_for_user(&user_id, granted_org(&ctx), page, most).await?;
+    let apps = grants.into_iter().map(|(grant, client_name)| ConnectedApp {
+        client_name: client_name.unwrap_or_else(|| grant.client_id.clone()),
+        id: grant.id,
+        client_id: grant.client_id,
+        surface: grant.surface.as_str().to_string(),
+        scopes: grant.scopes,
+        org_id: grant.org_id,
+        app_id: grant.app_id,
+        created_at: grant.created_at,
+        last_used_at: grant.last_used_at,
+    });
+    Ok(rows_of(apps, total, (page, most)))
 }
 
 /// DELETE /v1/oauth/grants/{id} — Disconnect an app.
@@ -100,7 +110,7 @@ pub async fn list_grants(
 pub async fn revoke_grant(
     State(state): State<Arc<AppState>>,
     Extension(ctx): Extension<KeyContext>,
-    Path(id): Path<String>,
+    ApiPath(id): ApiPath<String>,
 ) -> Result<Json<RevokedGrant>, GrantsError> {
     let store = state.db.mcp_oauth().ok_or(GrantsError::Unavailable)?;
     let grant = store.get_grant(&id).await?.filter(|g| g.revoked_at.is_none()).ok_or(GrantsError::NotFound)?;
@@ -110,14 +120,20 @@ pub async fn revoke_grant(
         return Err(GrantsError::NotFound);
     }
     store.revoke_grant(&id, Utc::now()).await?;
-    log_org_audit(&state, &ctx, &grant.org_id, "oauth.revoke", "oauth_client", &grant.client_id);
+    // The app's name, and whose sign-in to it that was: the master key ends other people's.
+    let app = store.get_client(&grant.client_id).await.ok().flatten().map(|client| client.client_name);
+    let what = serde_json::json!({ "app": app, "email": email_of(&state, &grant.user_id).await });
+    audit(&state, &ctx, Some(&grant.org_id), "oauth.revoke", "oauth_client", &grant.client_id, Change::of(what));
     Ok(Json(RevokedGrant { revoked: true }))
 }
 
 /// Why the connected-apps API refused.
 #[derive(Debug)]
 pub enum GrantsError {
-    Forbidden(&'static str),
+    /// An API key asked: connected apps belong to people.
+    NoPerson,
+    /// A person asked for somebody else's.
+    NotYours,
     UserIdRequired,
     NotFound,
     Unavailable,
@@ -132,16 +148,13 @@ impl From<sqlx::Error> for GrantsError {
 
 impl IntoResponse for GrantsError {
     fn into_response(self) -> Response {
-        let (status, code, message) = match self {
-            GrantsError::Forbidden(message) => (StatusCode::FORBIDDEN, "forbidden", message),
-            GrantsError::UserIdRequired => (StatusCode::BAD_REQUEST, "user_id_required", "name the person whose connected apps to list: user_id"),
-            GrantsError::NotFound => (StatusCode::NOT_FOUND, "not_found", "no such connected app"),
-            GrantsError::Unavailable => (StatusCode::NOT_FOUND, "not_found", "OAuth is not available on this server"),
-            GrantsError::Store(e) => {
-                tracing::error!(error = %e, "connected apps API failed");
-                (StatusCode::INTERNAL_SERVER_ERROR, "internal_error", "internal server error")
-            }
-        };
-        (status, Json(json!({ "error": { "code": code, "message": message, "type": "request_error" } }))).into_response()
+        match self {
+            Self::NoPerson => error(StatusCode::FORBIDDEN, "session_required", "connected apps belong to people: sign in, or use the master key with user_id"),
+            Self::NotYours => forbidden("only the platform admin can list another person's connected apps"),
+            Self::UserIdRequired => error(StatusCode::BAD_REQUEST, "user_id_required", "name the person whose connected apps to list: user_id"),
+            Self::NotFound => error(StatusCode::NOT_FOUND, "not_found", "no such connected app"),
+            Self::Unavailable => error(StatusCode::NOT_FOUND, "not_found", "OAuth is not available on this server"),
+            Self::Store(e) => internal(e),
+        }
     }
 }

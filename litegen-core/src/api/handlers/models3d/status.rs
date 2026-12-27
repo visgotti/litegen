@@ -1,4 +1,6 @@
 use super::*;
+use crate::api::errors::error;
+use crate::proxy::poller::{finish_generation, Ending, Notify, Stored};
 
 /// GET /v1/models3d/{id} — Poll the status of an in-flight 3D generation.
 #[utoipa::path(
@@ -15,40 +17,37 @@ use super::*;
 pub async fn get_3d_status(
     State(state): State<Arc<AppState>>,
     OptionalKeyContext(key_ctx): OptionalKeyContext,
-    Path(id): Path<String>,
+    ApiPath(id): ApiPath<String>,
 ) -> impl IntoResponse {
     // Same tenant scoping as get_video_status: the job's row must belong to
     // the caller's org, and a job with no row answers 404 (SEC-INMEM).
     let ctx_org = match key_ctx.as_ref().and_then(|c| c.org_id.as_deref()) {
         Some(o) => o,
-        None => return forbidden_no_org(),
+        None => return no_active_org_response(),
     };
     // Read the row ONCE, and treat a DB error as an error. The old
     // `if let Ok(Some(gen))` skipped the tenant check on a transient `Err` and
     // the fallback at the bottom then returned the row unchecked, so a caller in
     // org B holding an org-A generation id could read A's mesh URLs.
     let row = match state.db.get_generation(&id).await {
-        Ok(r) => r,
+        Ok(row) => row.map(crate::types::Generation::while_it_is_asked_about),
         Err(e) => {
             error!(generation_id = %id, error = %e, "failed to load 3d generation row");
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(error_response("Failed to load generation", 500)),
-            ).into_response();
+            return error(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", "the generation could not be read; retry shortly");
         }
     };
     // No row: the job is no one's, as in get_video_status (SEC-INMEM).
     let Some(gen) = row.as_ref() else {
         state.router.forget_model3d_job(&id).await;
-        return (StatusCode::NOT_FOUND, Json(error_response("Not found", 404))).into_response();
+        return error(StatusCode::NOT_FOUND, "generation_not_found", "Generation not found");
     };
     // A video id is not a 3D generation: answered from its row it would
     // read as a 3D job that "completed without a mesh", i.e. `failed`.
     if gen.org_id.as_deref() != Some(ctx_org) || gen.media_type != "model3d" {
-        return (StatusCode::NOT_FOUND, Json(error_response("Not found", 404))).into_response();
+        return error(StatusCode::NOT_FOUND, "generation_not_found", "Generation not found");
     }
     if let Err(resp) = authorize_generation_for_session(
-        &state, key_ctx.as_ref(), gen,
+        &state, key_ctx.as_ref(), &id,
         crate::auth::permissions::Permission::GenerationReadAny,
         crate::auth::permissions::Permission::GenerationReadOwn,
         "generation:read:own",
@@ -87,192 +86,79 @@ pub async fn get_3d_status(
         None => (None, None),
     };
 
-    match state.router.get_model3d_status_claimed(&id, app_store, app_prefix.as_deref(), &state.db).await {
-        // The delivery claim, when this poll delivered the job, is held until
-        // the outcome below is written: no other observer delivers it again
-        // in between. It drops (and releases) at the end of this arm.
-        Ok((mut resp, _delivery_claim)) => {
-            // `created` is when the job was submitted, on every read: the row's.
-            resp.created = gen.created_at.timestamp();
-            resp.metadata = gen.request_metadata();
-            // Persist the terminal result so `GET /v1/generations/{id}`, the
-            // gallery, and any webhook see the same assets the poller would have
-            // written — whichever path observed completion first.
-            if resp.status == GenerationStatus::Completed {
-                if resp.mesh().is_some() {
-                    // Same source the poller reads, so both observers persist the
-                    // same promise. `get_model3d_status` has already enforced it
-                    // against the router's copy; this carries it onto the row.
-                    let requested = row_requested_formats(gen);
-                    if persist_model3d_result(&state, &resp, &requested, gen).await {
-                        dispatch_3d_webhook(&state, gen, &resp).await;
-                    } else {
-                        resp = decided_or(&state, &id, resp).await;
-                    }
-                } else {
-                    // Contract: a completed 3D generation ALWAYS carries a mesh
-                    // asset (one per promised container, which the router has
-                    // already enforced). A provider that reports success without
-                    // any has produced a generation the caller paid for and
-                    // cannot use, so this is a failure, not a degraded success —
-                    // the caller refunds on `failed`, and would not on
-                    // `completed`. The poller applies the identical rule when it
-                    // is the path that observes completion first.
-                    let err = "provider reported success without a mesh asset";
-                    tracing::warn!(generation_id = %id, "3d completed without a mesh asset, failing");
-                    resp.status = GenerationStatus::Failed;
-                    resp.error = Some(err.to_string());
-                    resp.assets.clear();
-                    if let Some(refunded) = fail_model3d_row(&state, &id, resp.progress as i32, err).await {
-                        if refunded > 0.0 {
-                            resp.usage = Some(usage_from_row_cost(0.0));
-                        }
-                        dispatch_3d_webhook(&state, gen, &resp).await;
-                    } else {
-                        resp = decided_or(&state, &id, resp).await;
-                    }
-                }
-            } else if resp.status == GenerationStatus::Failed {
-                let err = resp.error.clone().unwrap_or_else(|| "3d generation failed".to_string());
-                if let Some(refunded) = fail_model3d_row(&state, &id, resp.progress as i32, &err).await {
-                    if refunded > 0.0 {
-                        resp.usage = Some(usage_from_row_cost(0.0));
-                    }
-                    dispatch_3d_webhook(&state, gen, &resp).await;
-                } else {
-                    resp = decided_or(&state, &id, resp).await;
-                }
-            }
-            answer_3d(&state, key_ctx.as_ref(), FileOwner::of(gen), resp).await
-        }
-        // Fall through to the row we ALREADY tenant-checked above — never a
-        // second, unchecked read. Once the poller has terminalised a job the
-        // router no longer tracks it, which is the common way to get here.
-        Err(_) => answer_3d(&state, key_ctx.as_ref(), FileOwner::of(gen), model3d_response_from_row(gen)).await,
-    }
+    let polling = poll_model3d_job(state.clone(), gen.clone(), app_store, app_prefix);
+    // Without an answer the row stands: the one we ALREADY tenant-checked
+    // above, never a second, unchecked read. Once the poller has terminalised a
+    // job the router no longer tracks it, which is the common way to get here.
+    let resp = crate::proxy::delivery_lease::client_poll(polling).await.flatten().unwrap_or_else(|| model3d_response_from_row(gen));
+    answer_3d(&state, key_ctx.as_ref(), FileOwner::of(gen), resp).await
 }
 
-/// The answer after this observer's guarded terminal write did NOT take: if
-/// another observer (a cancel, the poller, a reap) already decided the row,
-/// that decision is the answer, because clients stop on the first terminal
-/// status they see and every later read returns the row. On anything else (a
-/// DB error, no row yet) the router's own verdict stands.
-async fn decided_or(state: &AppState, id: &str, resp: Model3dGenerationResponse) -> Model3dGenerationResponse {
-    match state.db.get_generation(id).await {
-        Ok(Some(gen)) if gen.status.is_terminal() => model3d_response_from_row(&gen),
-        _ => resp,
+/// Ask `gen`'s vendor about its job for a client. The first poll to see it end
+/// delivers its files, to `app_store` when its app has a store of its own, and
+/// writes its end. `None` when the vendor could not be asked, or its files not
+/// delivered yet.
+async fn poll_model3d_job(
+    state: Arc<AppState>,
+    gen: crate::types::Generation,
+    app_store: Option<Arc<dyn crate::proxy::storage::ImageStorage>>,
+    app_prefix: Option<String>,
+) -> Option<Model3dGenerationResponse> {
+    let store = app_store.clone().unwrap_or_else(|| state.router.model3d_store.clone());
+    let job = crate::proxy::delivery_lease::Delivery { db: &state.db, id: &gen.id, org_id: gen.org_id.as_deref() };
+    // The delivery claim, when this poll delivered the job, is held until its
+    // end is written: no other observer delivers it again in between.
+    let polled = state.router.get_model3d_status_claimed(job, app_store, app_prefix.as_deref()).await.ok()?;
+    let crate::proxy::router::Polled3d { mut resp, stored, claim, failure } = polled;
+    // `created` is when the job was submitted, on every read: the row's.
+    resp.created = gen.created_at.timestamp();
+    resp.metadata = gen.request_metadata();
+    // This poll ends the job when it is the first to see it end, with the
+    // assets the poller would have written.
+    if resp.status.is_terminal() {
+        resp = end_model3d_job(&state, &gen, resp, failure, Stored { store, urls: stored }, claim).await;
     }
+    Some(resp)
 }
 
-/// Terminalise a 3D row as `failed`, guarded, and settle it. `Some` with the
-/// amount refunded when THIS call wrote it (so the caller dispatches the
-/// webhook and reports the refund); `None` when another observer decided first.
-async fn fail_model3d_row(state: &AppState, id: &str, progress: i32, error: &str) -> Option<f64> {
-    match state.db.update_generation_if_active(
-        id, "failed", progress, None, Some(error), Some(chrono::Utc::now()), None,
-    ).await {
-        Ok(w) if w.owns_outcome() => {}
-        Ok(_) => return None, // the poller (or a cancel) got there first
-        Err(e) => {
-            tracing::warn!(generation_id = %id, error = %e, "failed to persist the 3d failure");
-            return None;
-        }
-    }
-    Some(crate::proxy::poller::settle_terminal(&state.db, id, "failed", Some(error)).await)
-}
-
-/// Fire the terminal webhook for a 3D generation this handler terminalised.
-///
-/// The poller is normally the only dispatch site, but it only ever sees rows
-/// that are still `pending`/`processing`: when the client's GET terminalises
-/// first (the SDK polls every 2s, the poller ticks every 5s) the row never
-/// appears in its window again and the caller got NO delivery at all. Called
-/// only when the guarded UPDATE reported this observer as the writer, so the
-/// webhook still fires at most once per generation.
-async fn dispatch_3d_webhook(
-    state: &AppState,
+/// End the 3D job of `row` as `resp` says, on this poll's behalf, with its
+/// `failure` when it has no mesh, and give the answer: `resp`, reading $0 when
+/// the job was refunded; or the row, when another observer (a cancel, the
+/// poller) had ended the job first, since clients stop on the first terminal
+/// status they see and every later read returns the row. When the end can't be
+/// written, `resp` stands, and the poller ends the job.
+async fn end_model3d_job(
+    state: &Arc<AppState>,
     row: &crate::types::Generation,
-    resp: &Model3dGenerationResponse,
-) {
-    // A job made with no key has no webhook_url to look up.
-    if row.key_id.is_none() {
-        return;
-    }
-    let gen = crate::types::Generation {
+    mut resp: Model3dGenerationResponse,
+    failure: Option<crate::providers::Failure>,
+    stored: Stored,
+    claim: Option<crate::proxy::delivery_lease::DeliveryClaim>,
+) -> Model3dGenerationResponse {
+    use crate::db::JobEnded;
+    let (wh_client, presenting) = (crate::proxy::webhook::webhook_client(state.mode), crate::access::present::Presenting::of(state));
+    let notify = Notify { wh_client: &wh_client, mode: state.mode, presenting: Some(&presenting) };
+    let delivered = resp.status == GenerationStatus::Completed;
+    let ending = Ending {
         status: resp.status,
-        progress: resp.progress as i32,
+        progress: Some(resp.progress as i32),
+        // The primary mesh, so every cross-modal consumer keeps working.
         result_url: resp.mesh().map(|m| m.url.clone()),
-        error_message: resp.error.clone(),
-        completed_at: Some(chrono::Utc::now()),
-        metadata: if resp.assets.is_empty() {
-            row.metadata.clone()
-        } else {
-            Some(serde_json::json!({ "assets": resp.assets }))
-        },
-        ..row.clone()
+        failure: failure.or_else(|| (!delivered).then(|| "3d generation failed".into())),
+        // `requested_formats` is re-stated, so a row whose submit's record of
+        // them was lost still carries them.
+        metadata: delivered.then(|| serde_json::json!({ "assets": resp.assets, "requested_formats": row_requested_formats(row) })),
+        stored: Some(stored),
+        claim,
+        yields: false,
     };
-    crate::proxy::poller::dispatch_terminal_webhook(
-        &state.db,
-        &crate::proxy::webhook::webhook_client(state.mode),
-        state.mode,
-        gen,
-        Some(crate::access::present::Presenting::of(state)),
-    ).await;
-}
-
-/// Write a completed 3D result to its generation row: `result_url` is the
-/// primary mesh (so every existing cross-modal consumer keeps working), and the
-/// full asset list rides `metadata.assets`.
-/// Returns whether THIS call terminalised the row. `false` means the row was
-/// already terminal (the poller, or a cancel, got there first) or the write
-/// failed — in both cases the caller must not dispatch a webhook. `row` is
-/// the generation as this poll read it: a row gone since went with its org
-/// or app, and what the delivery stored is recorded for deletion.
-pub(crate) async fn persist_model3d_result(
-    state: &AppState,
-    resp: &Model3dGenerationResponse,
-    requested_formats: &[String],
-    row: &crate::types::Generation,
-) -> bool {
-    let mesh_url = resp.mesh().map(|m| m.url.clone());
-    // The terminal write MERGES into `metadata` (`db::merge_metadata`), so what
-    // submit recorded survives it. The requested formats are re-stated anyway:
-    // a row whose submit-time write was lost then still carries them, instead
-    // of `model3d_response_from_row` falling back to the GLB floor.
-    let meta = serde_json::json!({
-        "assets": resp.assets,
-        "requested_formats": requested_formats,
-    });
-    // ONE guarded, atomic UPDATE. Split across two statements, a transient
-    // failure of the second left the row permanently `completed` with metadata
-    // NULL — out of the poller's window, with the router job dropped — so every
-    // later read reported `completed` with no assets: the state Ruling R21
-    // forbids, where the consumer refunds and litegen billed.
-    match state.db.update_generation_if_active(
-        &resp.id, "completed", resp.progress as i32,
-        mesh_url.as_deref(), None, Some(chrono::Utc::now()), Some(&meta),
-    ).await {
-        Ok(crate::db::GenerationWrite::Missing) => {
-            crate::proxy::tenant_files::record_files_of_a_vanished_generation(
-                &*state.db, &resp.id, row.org_id.as_deref(), row.app_id.as_deref(), mesh_url.as_deref(), Some(&meta),
-            )
-            .await;
-        }
-        Ok(w) if w.owns_outcome() => {}
-        Ok(_) => {
-            tracing::info!(generation_id = %resp.id, "3d row was already terminal, leaving it untouched");
-            return false;
-        }
-        Err(e) => {
-            tracing::warn!(generation_id = %resp.id, error = %e, "failed to persist 3d status");
-            return false;
-        }
+    match finish_generation(&state.db, &notify, row, ending).await {
+        Ok(JobEnded::Here { refunded_usd, .. }) if refunded_usd > 0.0 => resp.usage = Some(usage_from_row_cost(0.0)),
+        Ok(JobEnded::Before(row)) => return model3d_response_from_row(&row),
+        Ok(_) => {}
+        Err(e) => tracing::warn!(generation_id = %resp.id, error = %e, "failed to persist 3d status"),
     }
-    // The submit handler logged the request `pending` under this same id.
-    if let Err(e) = state.db.update_request_log_status(&resp.id, "completed", None).await {
-        tracing::warn!(generation_id = %resp.id, error = %e, "failed to mark the 3d request log completed");
-    }
-    true
+    resp
 }
 
 #[cfg(test)]
@@ -282,30 +168,19 @@ mod model3d_completion_contract_tests {
     use axum::http::{Request, StatusCode};
     use axum::middleware;
     use tower::ServiceExt;
-    use bytes::Bytes;
     use crate::api::middleware::auth_middleware;
     use crate::capabilities::CapabilityRegistry;
     use crate::config::{AppConfig, CacheGlobalConfig};
     use crate::db::sqlite::SqliteDatabase;
+    use crate::db::testing::TestStore;
     use crate::proxy::cache::GenerationCache;
-    use crate::proxy::materializer::{MaterializeError, Materializer, MaterializedRequest, TempStorage};
+    use crate::proxy::materializer::{Materializer, MaterializedRequest};
     use crate::proxy::registry::ProviderRegistry;
     use crate::proxy::router::ProxyRouter;
-    use crate::proxy::storage::LocalStore;
     use crate::providers::{
         KeyCheck, Model3dExtras, Model3dGenerationHandle, Model3dGenerationPollResult,
         Model3dProvider, ProviderError, ProviderInstanceConfig,
     };
-
-    struct NoopStorage;
-
-    #[async_trait::async_trait]
-    impl TempStorage for NoopStorage {
-        async fn put(&self, key: &str, _bytes: Bytes, _ct: &str) -> Result<String, MaterializeError> {
-            Ok(format!("local://{}", key))
-        }
-        async fn delete(&self, _key: &str) -> Result<(), MaterializeError> { Ok(()) }
-    }
 
     /// Always reports `Completed` with zero files — the exact contract
     /// violation `get_3d_status` must convert to `failed`.
@@ -337,24 +212,13 @@ mod model3d_completion_contract_tests {
             _handle: &Model3dGenerationHandle,
         ) -> Result<Model3dGenerationPollResult, ProviderError> {
             Ok(Model3dGenerationPollResult {
-                stage_context: None,
-                next_stage: None,
+                notes: Vec::new(),
                 status: GenerationStatus::Completed,
                 progress: 100,
                 files: vec![], // contract violation under test
                 error: None,
                 metadata: Default::default(),
             })
-        }
-
-        async fn estimate_cost(
-            &self,
-            model: &crate::capabilities::ModelSchema,
-            _request: &Model3dGenerationRequest,
-        ) -> Result<CostEstimate, ProviderError> {
-            Ok(crate::providers::build_cost_estimate(
-                model.pricing.base_cost_usd, 0.0, CostSource::Estimated, None,
-            ))
         }
 
         async fn check_key(&self) -> KeyCheck {
@@ -369,13 +233,10 @@ mod model3d_completion_contract_tests {
 
         let config = Arc::new(AppConfig::default());
         let cache = Arc::new(GenerationCache::new(&CacheGlobalConfig::default()));
-        let image_store = Arc::new(LocalStore);
-        let router = Arc::new(ProxyRouter::new(provider_registry, cache, config, image_store));
-        let materializer = Arc::new(Materializer::new(Arc::new(NoopStorage), reqwest::Client::new()));
+        let router = Arc::new(ProxyRouter::new(provider_registry, cache, config));
+        let materializer = Arc::new(Materializer::new());
 
-        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        p.pop(); p.push("models");
-        let cap_registry = Arc::new(CapabilityRegistry::from_dir(&p).expect("load shipped models"));
+        let cap_registry = Arc::new(CapabilityRegistry::shipped());
 
         Arc::new(AppState {
             router, db, master_key: None, registry: cap_registry, materializer,
@@ -434,6 +295,33 @@ mod model3d_completion_contract_tests {
             "failed response must carry a non-empty error: {polled}"
         );
         assert!(polled.get("assets").is_none(), "a failed generation carries no assets: {polled}");
+    }
+
+    /// Its vendor made it, and bills the gateway for it: what the operator lets
+    /// the org use still counts it, while the org's own budget gets it back.
+    #[tokio::test]
+    async fn completed_without_mesh_counts_against_what_the_operator_lets_an_org_use() {
+        use crate::api::middleware::DEFAULT_ORG_ID as ORG;
+        use crate::management::types::{EntityType, LimitsInput};
+        let state = build_state_with_no_mesh_provider().await;
+        let store = state.db.management().unwrap();
+        for t in [EntityType::Org, EntityType::OrgCap] {
+            store.save_limits(t, ORG, Some(ORG), &LimitsInput::default(), None, chrono::Utc::now()).await.unwrap();
+        }
+        let app = build_3d_router(state.clone());
+        let read = |resp: axum::response::Response| async {
+            assert_eq!(resp.status(), StatusCode::OK);
+            serde_json::from_slice::<serde_json::Value>(&axum::body::to_bytes(resp.into_body(), 1024 * 1024).await.unwrap()).unwrap()
+        };
+        let submit = Request::post("/v1/models3d/generations").header("content-type", "application/json").body(Body::from(r#"{"model":"mock/priced-3d","prompt":"a fox"}"#)).unwrap();
+        let submitted = read(app.clone().oneshot(submit).await.unwrap()).await;
+        let spent = async || {
+            let of = async |t| store.get_limits(t, ORG).await.unwrap().unwrap().spend_usd;
+            (of(EntityType::Org).await, of(EntityType::OrgCap).await)
+        };
+        assert_eq!(spent().await, (0.10, 0.10), "{submitted}");
+        let polled = read(app.oneshot(Request::get(format!("/v1/models3d/{}", submitted["id"].as_str().unwrap())).body(Body::empty()).unwrap()).await.unwrap()).await;
+        assert_eq!((polled["status"].as_str(), spent().await), (Some("failed"), (0.0, 0.10)), "{polled}");
     }
 
     #[tokio::test]
@@ -499,6 +387,8 @@ mod model3d_usage_derivation_tests {
             app_id: None,
             files_deleted_at: None,
             files_deleted_reason: None,
+            files_left: None,
+            left_out: Vec::new(),
         }
     }
 
@@ -583,19 +473,7 @@ mod model3d_webhook_observer_tests {
             registry,
             Arc::new(crate::proxy::cache::GenerationCache::new(&crate::config::CacheGlobalConfig::default())),
             Arc::new(config),
-            Arc::new(crate::proxy::storage::LocalStore),
         ));
-        struct NoTemp;
-        #[async_trait::async_trait]
-        impl crate::proxy::materializer::TempStorage for NoTemp {
-            async fn put(&self, k: &str, _b: bytes::Bytes, _c: &str) -> Result<String, crate::proxy::materializer::MaterializeError> {
-                Ok(format!("local://{k}"))
-            }
-            async fn delete(&self, _k: &str) -> Result<(), crate::proxy::materializer::MaterializeError> { Ok(()) }
-        }
-        let mut models = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        models.pop();
-        models.push("models");
         Arc::new(AppState {
             router,
             db,
@@ -603,8 +481,8 @@ mod model3d_webhook_observer_tests {
             // token as anonymous (a dev bypass) and no job has a key to look a
             // webhook up on. A configured master key makes keys real.
             master_key: Some(MASTER.into()),
-            registry: Arc::new(crate::capabilities::CapabilityRegistry::from_dir(&models).unwrap()),
-            materializer: Arc::new(crate::proxy::materializer::Materializer::new(Arc::new(NoTemp), reqwest::Client::new())),
+            registry: Arc::new(crate::capabilities::CapabilityRegistry::shipped()),
+            materializer: Arc::new(crate::proxy::materializer::Materializer::new()),
             rate_limiter: Arc::new(crate::api::middleware::rate_limit::RateLimiter::new()),
             in_flight: Arc::new(crate::api::middleware::backpressure::InFlightLimit::new(8)),
             oauth: crate::auth::oauth::OAuthConfig::default(),

@@ -1,18 +1,13 @@
 import datetime
-from typing import (
-    Any,
-    Dict,
-    List,
-    Type,
-    TypeVar,
-    Union,
-    cast,
-)
+from typing import Any, Dict, List, Type, TypeVar, Union, cast
 
 from attrs import define as _attrs_define
 from attrs import field as _attrs_field
 from dateutil.parser import isoparse
 
+from ..models.update_api_key_request_scopes_type_0_item import (
+    UpdateApiKeyRequestScopesType0Item,
+)
 from ..types import UNSET, Unset
 
 T = TypeVar("T", bound="UpdateApiKeyRequest")
@@ -29,13 +24,18 @@ class UpdateApiKeyRequest:
             expires_at (Union[None, Unset, datetime.datetime]): When the key stops working; `null` removes the expiry (it
                 never
                 expires).
-            is_active (Union[None, Unset, bool]):
-            name (Union[None, Unset, str]):
+            is_active (Union[None, Unset, bool]): `false` blocks the key, `true` unblocks it, as `POST
+                /v1/keys/{id}/block` and `POST /v1/keys/{id}/unblock` do: a revoked key stays off (`409
+                key_revoked`), and you can't lift a block somebody else made on your
+                own key (`403 blocked_by_another`), unless you are the organization's
+                Owner.
+            name (Union[None, Unset, str]): A name to tell the key by.
             rpm_limit (Union[None, Unset, int]): Requests-per-minute cap, at least 1 (`400 invalid_limits` for 0: to
-                stop a key, block it); `null` removes it (no limit).
-            scopes (Union[None, Unset, str]): Replace the key's scopes: the same values and the same privilege check
-                as on create (an unknown scope is a 400, one the caller may not grant a
-                403).
+                stop a key, block it); `null` removes it (no limit). Asking how a job is
+                doing doesn't count: a key may do that ten times as often.
+            scopes (Union[List[UpdateApiKeyRequestScopesType0Item], Unset, str]): Replace the key's scopes, as a list or as
+                text, `generate,read`: the same values and the same check as on create (an unknown scope is a 400, one the
+                caller may not grant a 403).
             token_quota (Union[None, Unset, float]): USD budget cap; `null` removes it (no cap).
             webhook_url (Union[None, Unset, str]): The key's webhook URL, held to the same address rules as on create;
                 `null` or `""` removes it (the key then shows `webhook_url: null`).
@@ -45,7 +45,7 @@ class UpdateApiKeyRequest:
     is_active: Union[None, Unset, bool] = UNSET
     name: Union[None, Unset, str] = UNSET
     rpm_limit: Union[None, Unset, int] = UNSET
-    scopes: Union[None, Unset, str] = UNSET
+    scopes: Union[List[UpdateApiKeyRequestScopesType0Item], Unset, str] = UNSET
     token_quota: Union[None, Unset, float] = UNSET
     webhook_url: Union[None, Unset, str] = UNSET
     additional_properties: Dict[str, Any] = _attrs_field(init=False, factory=dict)
@@ -77,9 +77,15 @@ class UpdateApiKeyRequest:
         else:
             rpm_limit = self.rpm_limit
 
-        scopes: Union[None, Unset, str]
+        scopes: Union[List[str], Unset, str]
         if isinstance(self.scopes, Unset):
             scopes = UNSET
+        elif isinstance(self.scopes, list):
+            scopes = []
+            for scopes_type_0_item_data in self.scopes:
+                scopes_type_0_item = scopes_type_0_item_data.value
+                scopes.append(scopes_type_0_item)
+
         else:
             scopes = self.scopes
 
@@ -163,12 +169,29 @@ class UpdateApiKeyRequest:
 
         rpm_limit = _parse_rpm_limit(d.pop("rpm_limit", UNSET))
 
-        def _parse_scopes(data: object) -> Union[None, Unset, str]:
-            if data is None:
-                return data
+        def _parse_scopes(
+            data: object,
+        ) -> Union[List[UpdateApiKeyRequestScopesType0Item], Unset, str]:
             if isinstance(data, Unset):
                 return data
-            return cast(Union[None, Unset, str], data)
+            try:
+                if not isinstance(data, list):
+                    raise TypeError()
+                scopes_type_0 = []
+                _scopes_type_0 = data
+                for scopes_type_0_item_data in _scopes_type_0:
+                    scopes_type_0_item = UpdateApiKeyRequestScopesType0Item(
+                        scopes_type_0_item_data
+                    )
+
+                    scopes_type_0.append(scopes_type_0_item)
+
+                return scopes_type_0
+            except:  # noqa: E722
+                pass
+            return cast(
+                Union[List[UpdateApiKeyRequestScopesType0Item], Unset, str], data
+            )
 
         scopes = _parse_scopes(d.pop("scopes", UNSET))
 

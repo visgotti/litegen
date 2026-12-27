@@ -6,27 +6,17 @@
 use crate::providers::VendorMask;
 use crate::types::{Region, SegmentationMask};
 
-/// The image a segmentation request sent (base64 or a `data:` URI): its
-/// bytes, content type and size. PNG, JPEG, WebP and GIF are read whole, so a
-/// truncated file is refused here rather than at the vendor.
-pub fn read_image(value: &str) -> Result<(bytes::Bytes, &'static str, u32, u32), String> {
-    use base64::Engine;
-    let b64 = match value.strip_prefix("data:") {
-        Some(uri) => uri.split_once(";base64,").map(|(_, b)| b).ok_or("a data: URI must be base64")?,
-        None => value,
-    };
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(b64.trim())
-        .map_err(|e| format!("image is not base64: {e}"))?;
-    let content_type = match image::guess_format(&bytes) {
-        Ok(image::ImageFormat::Png) => "image/png",
-        Ok(image::ImageFormat::Jpeg) => "image/jpeg",
-        Ok(image::ImageFormat::WebP) => "image/webp",
-        Ok(image::ImageFormat::Gif) => "image/gif",
-        _ => return Err("image is not a PNG, JPEG, WebP or GIF".into()),
-    };
-    let decoded = image::load_from_memory(&bytes).map_err(|e| format!("image cannot be read: {e}"))?;
-    Ok((bytes.into(), content_type, decoded.width(), decoded.height()))
+/// The image a segmentation request sent: its content type and size. PNG, JPEG,
+/// WebP and GIF are read whole, so a truncated file is refused here rather than
+/// at the vendor.
+pub fn read_image(bytes: &[u8]) -> Result<(&'static str, u32, u32), String> {
+    use crate::util::content::{decode_image, image_content_type, image_error, too_many_pixels};
+    let content_type = image_content_type(bytes).ok_or("image is not a PNG, JPEG, WebP or GIF")?;
+    if let Some(why) = too_many_pixels(bytes) {
+        return Err(format!("image {why}"));
+    }
+    let decoded = decode_image(bytes).map_err(|e| format!("image {}", image_error(&e)))?;
+    Ok((content_type, decoded.width(), decoded.height()))
 }
 
 /// The masks a caller gets: each normalised, empty ones left out, best
@@ -47,14 +37,17 @@ pub fn masks(vendor: Vec<VendorMask>, width: u32, height: u32, max: usize) -> Re
 /// selected when it is opaque and bright in any channel.
 pub fn normalise(bytes: &[u8], width: u32, height: u32, score: Option<f64>) -> Result<Option<SegmentationMask>, image::ImageError> {
     use base64::Engine;
-    let mut vendor = image::load_from_memory(bytes)?.to_rgba8();
-    if vendor.dimensions() != (width, height) {
-        vendor = image::imageops::resize(&vendor, width, height, image::imageops::FilterType::Nearest);
-    }
-    let mask = image::GrayImage::from_fn(width, height, |x, y| {
+    use image::GenericImageView;
+    let vendor = crate::util::content::decode_image(bytes)?;
+    // One channel from here on, whatever the vendor sent.
+    let mut mask = image::GrayImage::from_fn(vendor.width(), vendor.height(), |x, y| {
         let [r, g, b, a] = vendor.get_pixel(x, y).0;
         image::Luma([if a >= 128 && r.max(g).max(b) >= 128 { 255 } else { 0 }])
     });
+    drop(vendor);
+    if mask.dimensions() != (width, height) {
+        mask = image::imageops::resize(&mask, width, height, image::imageops::FilterType::Nearest);
+    }
     let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0, 0);
     for (x, y, _) in mask.enumerate_pixels().filter(|(_, _, p)| p.0[0] == 255) {
         (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));

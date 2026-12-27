@@ -1,0 +1,12 @@
+-- `entity_limits.follows_default`: whether a row's budget is the gateway's
+-- default for whoever has no limits of its own (the gateway settings
+-- `default_org_max_budget_usd` and `default_end_user_max_budget_usd`), and not
+-- one somebody set. Such a row keeps the spend and the window. Its budget is a
+-- copy, which litegen brings up to date once the default has changed.
+--
+-- A row from before this may hold a copy of the default too, but nothing tells
+-- it from one somebody set, so each of them counts as set.
+--
+-- The table also holds, from this version on, what the gateway's operator lets
+-- an organization use: `entity_type` `org_cap`, `entity_id` the org's id.
+ALTER TABLE entity_limits ADD COLUMN follows_default INTEGER NOT NULL DEFAULT 0;

@@ -7,30 +7,34 @@
   backdrop-filter: blur(8px);
 }
 
+/* What the bar covers, for whatever an address leads to. */
+.page {
+  --bar-height: 84px;
+}
+
+.page section[id] {
+  scroll-margin-top: calc(var(--bar-height) - 52px); /* less the space over a section's heading */
+}
+
+/* A jump lands at once: gliding over 48,000 px shows nothing, and an address that
+   names a row would stop beside it. */
+:global(html):has(.page) {
+  scroll-behavior: auto;
+}
+
 .barInner {
   display: flex;
   align-items: center;
   gap: 20px;
-  padding: 14px 0;
+  padding-block: 14px;
 }
 
 .brand {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font-weight: 800;
-  color: #e6e8ee;
-  text-decoration: none;
+  display: flex;
 }
 
-.mark {
-  display: inline-grid;
-  place-items: center;
-  width: 30px;
-  height: 30px;
-  border-radius: 8px;
-  background: var(--accent);
-  color: #fff;
+.github {
+  padding: 8px 14px;
 }
 
 /* In-page jump links between the sections of this single reference page. */
@@ -56,24 +60,54 @@
   border-top: 1px solid var(--border);
 }
 
-.restHead {
-  margin-bottom: 8px;
+.intro {
+  padding-block: 56px 48px;
+}
+
+.heading {
+  font-size: clamp(1.9rem, 4.5vw, 2.8rem);
+  font-weight: 800;
+}
+
+.sub {
+  color: var(--muted);
+  max-width: 68ch;
+  margin-top: 12px;
 }
 
 .restHeading {
   font-size: clamp(1.5rem, 3vw, 2rem);
   font-weight: 800;
-  margin: 0 0 8px;
 }
 
-.restSub {
-  color: var(--muted);
-  max-width: 60ch;
-  margin: 0 0 8px;
-}
-
+/* On a phone the links have a row of their own: the page is 90,000 px long there. */
 @media (max-width: 720px) {
+  .page {
+    --bar-height: 118px;
+  }
+  .barInner {
+    flex-wrap: wrap;
+    gap: 10px 12px;
+  }
+  .brand {
+    margin-right: auto;
+  }
   .jump {
+    order: 1;
+    flex-basis: 100%;
+    margin: 0;
+    gap: 14px;
+    overflow-x: auto;
+    white-space: nowrap;
+  }
+  .jump a {
+    font-size: 0.86rem;
+  }
+}
+
+/* The logo stands for the name. */
+@media (max-width: 380px) {
+  .brand span span {
     display: none;
   }
 }

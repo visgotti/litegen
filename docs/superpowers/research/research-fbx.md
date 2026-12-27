@@ -679,7 +679,9 @@ With `TransparentColor = 1,1,1`, both readings give Opacity = α. Other importer
   always write an additional legacy 'Opacity' field"*.
 - **Blender:** writes `TransparencyFactor = 1 − α` (ufbx test data).
 
-All of them are satisfied by the encoding above.
+All of them are satisfied by the encoding above. Blender's current importer is not among them: it reads through ufbx,
+which takes opacity (and metalness, §4.2) from plain Phong only when Blender wrote the file (ufbx v0.23.1, L19502-L19519 for
+plain Phong, L19808-L19817 for Blender's, L22332 for the choice).
 
 ### 4.2 PBR carriage conventions
 FBX has **no standard PBR material**. The only standard classes are FbxSurfaceLambert and FbxSurfacePhong. Blender's FBX
@@ -945,7 +947,16 @@ L1990-1993, L2205-2209) says:
 
 **glTF ↔ FBX.** Choose `M` = the global matrix of the FBX mesh Model at bind time. glTF ignores a skinned mesh's node
 transform, so any M works:
-- **M = I**: put the skinned mesh at the root with no transform. This is the simplest choice.
+- **M = I**: put the skinned mesh at the root with no transform. This is the simplest choice, and the wrong one under an
+  armature that is scaled or moved: the BindPose also lists the nodes above the joints, at their world matrices, and then
+  holds two spaces. Blender places the mesh by it, and opens such a file with the body out of size and place (measured in
+  5.2, both importers).
+- **M = world(top joint) · IBM(top joint)**, what litegen writes: where the skin's own space is in the scene.
+  `TransformLink` is then every joint's world matrix at bind time, whatever space the IBMs were built in.
+- **`TransformAssociateModel`** is worth writing too, as Blender's exporter always does: the world matrix of the armature,
+  the model the topmost bone hangs from. Without it Blender's Python importer (all there was before 4.5, "Legacy" since)
+  takes the armature's bind matrix after it has made it local (`make_bind_pose_local`) for a global one (`link_hierarchy`),
+  so a scale above the armature counts twice.
 - **M = the glTF mesh node's world matrix**: TransformLink then equals the joints' actual rest world matrices, *if* the
   glTF exporter built its IBMs with the mesh world.
 

@@ -10,7 +10,7 @@ export const PRESETS: Record<NamedPreset, { label: string; scopes: string; descr
   ai: {
     label: 'AI',
     scopes: 'generate',
-    description: 'Generate images, video and 3D, and read models and its own generations. No management access.',
+    description: 'Generate images, video and 3D, and read models and every generation of its application, prompts included. No management access.',
     needsAdmin: false,
   },
   management: {

@@ -25,7 +25,11 @@ class EndUserView:
         org_id (str):
         updated_at (datetime.datetime):
         alias (Union[None, Unset, str]):
-        last_seen_at (Union[None, Unset, datetime.datetime]):
+        last_seen_at (Union[None, Unset, datetime.datetime]): When its last request was, to the minute.
+        left_out (Union[Unset, List[str]]): In a list, what isn't in this row, or not all of it: `metadata` over 16
+            KiB, or for which a page of 4 MiB had no room, and an `alias` over 256
+            characters, which is cut and ends in `…`. `GET /v1/end-users/{id}` has it.
+            Absent when nothing was left out.
         metadata (Union[Unset, Any]):
         limits (Union['EntityLimits', None, Unset]):
     """
@@ -37,6 +41,7 @@ class EndUserView:
     updated_at: datetime.datetime
     alias: Union[None, Unset, str] = UNSET
     last_seen_at: Union[None, Unset, datetime.datetime] = UNSET
+    left_out: Union[Unset, List[str]] = UNSET
     metadata: Union[Unset, Any] = UNSET
     limits: Union["EntityLimits", None, Unset] = UNSET
     additional_properties: Dict[str, Any] = _attrs_field(init=False, factory=dict)
@@ -68,6 +73,10 @@ class EndUserView:
         else:
             last_seen_at = self.last_seen_at
 
+        left_out: Union[Unset, List[str]] = UNSET
+        if not isinstance(self.left_out, Unset):
+            left_out = self.left_out
+
         metadata = self.metadata
 
         limits: Union[Dict[str, Any], None, Unset]
@@ -93,6 +102,8 @@ class EndUserView:
             field_dict["alias"] = alias
         if last_seen_at is not UNSET:
             field_dict["last_seen_at"] = last_seen_at
+        if left_out is not UNSET:
+            field_dict["left_out"] = left_out
         if metadata is not UNSET:
             field_dict["metadata"] = metadata
         if limits is not UNSET:
@@ -141,6 +152,8 @@ class EndUserView:
 
         last_seen_at = _parse_last_seen_at(d.pop("last_seen_at", UNSET))
 
+        left_out = cast(List[str], d.pop("left_out", UNSET))
+
         metadata = d.pop("metadata", UNSET)
 
         def _parse_limits(data: object) -> Union["EntityLimits", None, Unset]:
@@ -168,6 +181,7 @@ class EndUserView:
             updated_at=updated_at,
             alias=alias,
             last_seen_at=last_seen_at,
+            left_out=left_out,
             metadata=metadata,
             limits=limits,
         )

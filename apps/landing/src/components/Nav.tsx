@@ -2,41 +2,38 @@ import { useTranslations } from 'next-intl';
 import { Github, LayoutDashboard } from 'lucide-react';
 import { siteConfig } from '@/config/site';
 import { Link } from '@/i18n/navigation';
+import { Brand } from './Brand';
 import { LangSwitcher } from './LangSwitcher';
+import { NavMenu } from './NavMenu';
 import styles from './Nav.module.css';
-
-// Mirror next.config's basePath so the logo resolves under a subpath deploy.
-const BASE = process.env.NEXT_PUBLIC_BASE_PATH?.trim().replace(/\/$/, '') || '';
 
 export function Nav() {
   const t = useTranslations('nav');
+  const links = (
+    <>
+      <a href="#how-it-works">{t('howItWorks')}</a>
+      <a href="#features">{t('features')}</a>
+      <a href="#providers">{t('providers')}</a>
+      <a href="#quickstart">{t('quickstart')}</a>
+      <Link href="/reference">{t('reference')}</Link>
+    </>
+  );
 
   return (
     <header className={styles.header}>
       <div className={`container ${styles.inner}`}>
         <a href="#top" className={styles.brand} aria-label={siteConfig.name}>
-          <img
-            className={styles.mark}
-            src={`${BASE}/logos/litegen-logo.png`}
-            alt=""
-            aria-hidden="true"
-            decoding="async"
-          />
-          <span className={styles.wordmark}>LiteGen</span>
+          <Brand />
         </a>
 
-        <nav className={styles.links} aria-label="Primary">
-          <a href="#how-it-works">{t('howItWorks')}</a>
-          <a href="#features">{t('features')}</a>
-          <a href="#providers">{t('providers')}</a>
-          <a href="#quickstart">{t('quickstart')}</a>
-          <Link href="/reference">{t('reference')}</Link>
+        <nav className={styles.links} aria-label={t('label')}>
+          {links}
         </nav>
 
         <div className={styles.actions}>
           <LangSwitcher />
           <a className={`btn btn-primary ${styles.dashboard}`} href={siteConfig.appUrl}>
-            <LayoutDashboard size={16} />
+            <LayoutDashboard size={16} aria-hidden="true" />
             {t('dashboard')}
           </a>
           <a
@@ -45,9 +42,10 @@ export function Nav() {
             target="_blank"
             rel="noreferrer"
           >
-            <Github size={16} />
+            <Github size={16} aria-hidden="true" />
             {t('github')}
           </a>
+          <NavMenu label={t('label')}>{links}</NavMenu>
         </div>
       </div>
     </header>

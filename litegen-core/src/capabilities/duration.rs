@@ -8,7 +8,7 @@ use crate::capabilities::{ModelSchema, ParamSpec};
 /// The duration to send a provider: what the caller asked for, else the model's
 /// own declared default, else the legacy 5s for models that declare no duration
 /// param. An omitted duration must not become a fixed 5s — models whose minimum
-/// is higher (fal/ltx-2.3 and bedrock nova-reel at 6s) reject that.
+/// is higher (`fal/ltx-2.3`) reject that.
 ///
 /// A request of 0 s or less, or no finite number, is no clip at all: the
 /// request validator refuses it, and here it counts as omitted, so a path that

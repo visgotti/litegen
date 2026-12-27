@@ -13,8 +13,12 @@
 #   SDKs, the landing page's catalog snapshots, the converter's .pyi stub
 #   (.github/scripts/unchanged.sh), and docs/mcp/tools.md (a Rust test);
 # - the Docker image builds and runs as documented: from environment
-#   variables alone, and from a mounted config file
-#   (.github/scripts/docker-smoke.sh).
+#   variables alone, and from a mounted config file, with the dashboard at the
+#   API's address (.github/scripts/docker-smoke.sh);
+# - no locked crate has a known vulnerability, and no locked npm package that
+#   ships or deploys a high or critical one, but for those
+#   .github/audit-accepted.json accepts with a reason (audit.yml, which also runs
+#   by itself each morning).
 # Live vendor suites stay out (the #[ignore]d live_* tests, dashboard/e2e-live):
 # they need paid keys, and pull requests from forks get no secrets.
 #
@@ -46,9 +50,6 @@ defaults:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
-  # File and line in panics and backtraces at a fraction of full debug info's
-  # disk: each of litegen-core's 55 integration suites links the whole crate.
-  CARGO_PROFILE_DEV_DEBUG: line-tables-only
   RUST_BACKTRACE: 1
   NODE_VERSION: '26'
 
@@ -69,6 +70,9 @@ jobs:
           tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
           "$RUNNER_TEMP/actionlint" -color
 
+  audit:
+    uses: ./.github/workflows/audit.yml
+
   core:
     name: litegen-core (clippy, tests, OpenAPI and SDK drift)
     runs-on: ubuntu-latest
@@ -88,7 +92,7 @@ jobs:
           --health-interval 5s --health-timeout 5s --health-retries 30
       redis:
         # The Redis-gated tests (shared limits, slots, cache, events and
-        # tests/scaling_replicas.rs) skip themselves without it, and
+        # tests/api/scaling_replicas.rs) skip themselves without it, and
         # no-skips.sh fails the run when one does.
         image: redis:7-alpine
         ports: ['6379:6379']
@@ -119,20 +123,15 @@ jobs:
       # parallel, a flush between another test's reload and its retry fails
       # that test's script call (NoScript), so they too run alone.
       TIMING_TESTS: >-
-        scale_animated_ancestors_are_found_once_per_chain
-        many_distinct_key_time_arrays_write_in_linear_time
-        composites_are_mixed_once_and_base_indices_cannot_multiply_primitives
-        deeply_nested_animations_index_their_channels_in_linear_time
-        a_deep_chain_validates_and_round_trips_in_linear_time
-        a_multiproperties_group_is_resolved_once_not_per_triangle
-        blend_shapes_and_skins_are_charged_as_they_are_built
         the_poll_budget_ends_at_the_deadline_or_the_default
+        a_callers_wait_is_not_begun_again_for_the_next_deployment
         an_s3_store_presigns_on_the_bucket_endpoint_with_the_ttl
-        a_wide_skeleton_and_its_meshes_read_in_linear_time
-        skeletons_sharing_one_animation_read_in_linear_time
         hashing_a_large_body_leaves_the_runtime_free
         digesting_a_large_reference_leaves_the_runtime_free
         decoding_a_large_reference_leaves_the_runtime_free
+        sending_a_large_file_in_json_leaves_the_runtime_free
+        hashing_a_stored_mesh_leaves_the_runtime_free
+        answering_with_a_large_image_leaves_the_runtime_free
         a_terminal_webhook_goes_through_the_process_dispatcher
         an_upload_that_keeps_moving_is_not_cut_off_by_the_idle_limit
         the_scripts_load_again_after_a_flush
@@ -142,10 +141,10 @@ jobs:
         with:
           persist-credentials: false
       - name: Free disk space
-        # The debug test build alone is about 14 GB (measured on Linux with
-        # line-tables-only), clippy's artifacts come on top, and the runner
-        # guarantees 14 GB. The image's Android, .NET, Haskell and CodeQL
-        # toolchains, which no job uses, free about 20 GB more.
+        # The runner guarantees 14 GB, for the toolchains, the images of the
+        # services, the debug build of the tests and clippy's artifacts
+        # together. The image's Android, .NET, Haskell and CodeQL toolchains,
+        # which no job uses, free about 20 GB more.
         run: |
           df -h /
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
@@ -191,7 +190,13 @@ jobs:
       - name: The timing tests, alone
         run: |
           read -ra timing <<< "$TIMING_TESTS"
-          cargo test --locked --lib -- --test-threads=1 "${timing[@]}"
+          cargo test --locked --lib -- --test-threads=1 "${timing[@]}" 2>&1 | tee "$RUNNER_TEMP/timing.log"
+          # One that was renamed would run in the step before, under load, and drop out of this one unseen.
+          gone=0
+          for t in "${timing[@]}"; do
+            grep -qE "^test (.*::)?$t \.\.\. " "$RUNNER_TEMP/timing.log" || { echo "::error::TIMING_TESTS names $t, and there is no such test"; gone=1; }
+          done
+          exit $gone
       - name: No test skipped itself
         if: ${{ !cancelled() }}
         run: bash "$GITHUB_WORKSPACE/.github/scripts/no-skips.sh" "$RUNNER_TEMP/tests.log"
@@ -239,12 +244,27 @@ jobs:
         with:
           persist-credentials: false
       - name: Build
-        run: docker build -t litegen:ci .
+        run: docker build --build-arg LITEGEN_COMMIT="$GITHUB_SHA" -t litegen:ci .
+      # The same server without the dashboard: what deploy.js ships.
+      - name: Build the server alone
+        run: docker build --target server --build-arg LITEGEN_COMMIT="$GITHUB_SHA" -t litegen:ci-server .
       # Environment variables only (no database setting), a mounted config
       # file, uid 1000, the refusal without a master key, Postgres from parts.
       # A failed check prints its container's log.
       - name: The image runs as documented
-        run: bash .github/scripts/docker-smoke.sh litegen:ci
+        run: bash .github/scripts/docker-smoke.sh litegen:ci litegen:ci-server
+      - name: The compose files resolve
+        run: |
+          cp .env.example .env
+          docker compose config --quiet && { echo "::error::compose takes a blank master key"; exit 1; }
+          echo 'LITEGEN__MASTER_KEY=ci' >> .env
+          docker compose config --quiet
+          LITEGEN_DOMAIN=litegen.example.com docker compose -f docker-compose.yml -f docker-compose.https.yml config --quiet
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: The Caddyfiles in deploy/ answer as they should, in the Caddy that runs them
+        run: npm run test:caddy
 
   dashboard:
     name: dashboard (lint, unit tests, build, stories)
@@ -303,6 +323,9 @@ jobs:
             config: playwright.hooks.config.ts
           - suite: multitenant
             config: playwright.multitenant.config.ts
+          # The built dashboard, as litegen serves it itself.
+          - suite: served
+            config: playwright.served.config.ts
     defaults:
       run:
         working-directory: dashboard
@@ -335,6 +358,9 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - name: Chromium
         run: npx playwright install --with-deps --only-shell chromium
+      - name: The built dashboard
+        if: ${{ matrix.suite == 'served' }}
+        run: npm run build
       - name: Playwright (${{ matrix.config }})
         run: npx playwright test --config "${{ matrix.config }}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -380,43 +406,16 @@ jobs:
       - run: npm run build
       - name: The built reference page shows each model's exact price, its unit and what it does
         run: npm run test:built
-
-  price-api:
-    name: price API (lint, unit, e2e, build, catalog coverage)
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    defaults:
-      run:
-        working-directory: apps/price-api
-    services:
-      postgres:
-        image: postgres:16-alpine
-        env:
-          POSTGRES_USER: price
-          POSTGRES_PASSWORD: price
-          POSTGRES_DB: price_api_test
-        ports: ['5433:5432']
-        options: >-
-          --health-cmd "pg_isready -U price"
-          --health-interval 5s --health-timeout 5s --health-retries 30
-    env:
-      TEST_DATABASE_URL: postgres://price:price@127.0.0.1:5433/price_api_test
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Chromium
+        run: npx playwright install --with-deps --only-shell chromium
+      - name: The built site in a browser, wide and on a phone
+        run: npm run test:browser
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ failure() }}
         with:
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: npm
-          cache-dependency-path: apps/price-api/package-lock.json
-      - run: npm ci --no-audit --no-fund
-      - run: npm run lint
-      - run: npm test
-      - run: npm run test:e2e
-      - run: npm run build
-      - name: Every litegen model has a price
-        run: npm run coverage:check
+          name: landing-browser-results
+          path: apps/landing/test-results/
+          retention-days: 7
 
   sdk-typescript:
     name: TypeScript SDK
@@ -452,6 +451,16 @@ jobs:
     defaults:
       run:
         working-directory: sdks/python
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: pw
+          POSTGRES_DB: litegen_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -472,6 +481,12 @@ jobs:
       - run: python -m pip install --upgrade pip && python -m pip install -e '.[dev]'
       - name: Tests
         run: python -m pytest -rs 2>&1 | tee "$RUNNER_TEMP/pytest.log"
+      - name: The integration tests again, on Postgres
+        # They call every endpoint of the API, so nearly every statement of the
+        # Postgres store runs too. The variable beats the fixture's SQLite file.
+        env:
+          LITEGEN_DATABASE_URL: postgres://postgres:pw@127.0.0.1:5432/litegen_test
+        run: python -m pytest -rs tests/test_integration.py 2>&1 | tee -a "$RUNNER_TEMP/pytest.log"
       - name: No test skipped itself
         if: ${{ !cancelled() }}
         run: bash "$GITHUB_WORKSPACE/.github/scripts/no-skips.sh" "$RUNNER_TEMP/pytest.log"
@@ -503,6 +518,18 @@ jobs:
     defaults:
       run:
         working-directory: packages/3d-converter
+    env:
+      # As in the job `core`: under the whole suite's load their limits measure the machine.
+      TIMING_TESTS: >-
+        scale_animated_ancestors_are_found_once_per_chain
+        many_distinct_key_time_arrays_write_in_linear_time
+        composites_are_mixed_once_and_base_indices_cannot_multiply_primitives
+        deeply_nested_animations_index_their_channels_in_linear_time
+        a_deep_chain_validates_and_round_trips_in_linear_time
+        a_multiproperties_group_is_resolved_once_not_per_triangle
+        blend_shapes_and_skins_are_charged_as_they_are_built
+        a_wide_skeleton_and_its_meshes_read_in_linear_time
+        skeletons_sharing_one_animation_read_in_linear_time
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -533,8 +560,15 @@ jobs:
         run: |
           cargo clippy --locked --all-targets -- -D warnings
           cargo clippy --locked -p litegen-3d-converter-js --target wasm32-unknown-unknown -- -D warnings
-      - name: Core tests
-        run: cargo test --locked -p litegen-3d-converter
+      - name: The 3D library's tests, and the core's
+        run: |
+          read -ra timing <<< "$TIMING_TESTS"
+          skips=(); for t in "${timing[@]}"; do skips+=(--skip "$t"); done
+          cargo test --locked --no-fail-fast -p litegen-mesh -p litegen-3d-converter -- "${skips[@]}"
+      - name: The timing tests, alone
+        run: |
+          read -ra timing <<< "$TIMING_TESTS"
+          cargo test --locked -p litegen-mesh -- --test-threads=1 "${timing[@]}"
       - name: npm package (build, then test the built package)
         run: |
           node js/scripts/build.mjs
@@ -666,8 +700,12 @@ jobs:
         run: node --test 'scripts/model-drift/test/*.test.mjs' 2>&1 | tee "$RUNNER_TEMP/node-test.log"
       - name: fetch-openapi.sh (copies of it against stub gateways and a stub server; needs bash, curl and python3)
         run: node --test --test-concurrency=1 'sdks/scripts/*.test.mjs' 2>&1 | tee -a "$RUNNER_TEMP/node-test.log"
-      - name: deploy.js ships the landing export its own build wrote (no npm, wrangler or SSH is run)
-        run: node --test 'scripts/deploy/*.test.mjs' 2>&1 | tee -a "$RUNNER_TEMP/node-test.log"
+      - name: CI's own checks (the audit against stand-ins for npm and cargo-audit; no Playwright config lets a test.only pass)
+        run: node --test '.github/scripts/*.test.mjs' 2>&1 | tee -a "$RUNNER_TEMP/node-test.log"
+      - name: deploy.js and the scripts it sends (against fakes; no npm, wrangler, SSH or registry is run)
+        run: node --test 'deploy/test/*.test.mjs' 2>&1 | tee -a "$RUNNER_TEMP/node-test.log"
+      - name: The documents (every link, the tables of models, every variable explained) and the runner of these jobs
+        run: node --test 'scripts/docs/*.test.mjs' 'scripts/ci/*.test.mjs' 2>&1 | tee -a "$RUNNER_TEMP/node-test.log"
       - name: Khronos's material-layer schemas (one mesh-verify test reads them)
         run: |
           bash .github/scripts/khronos-schemas.sh "$RUNNER_TEMP/khronos-schemas"
@@ -684,7 +722,7 @@ jobs:
   ci-ok:
     name: ci-ok
     if: ${{ always() }}
-    needs: [actionlint, core, release-binary, docker, dashboard, dashboard-e2e, landing, price-api, sdk-typescript, sdk-python, viewer, converter, converter-app, mcp, scripts]
+    needs: [actionlint, audit, core, release-binary, docker, dashboard, dashboard-e2e, landing, sdk-typescript, sdk-python, viewer, converter, converter-app, mcp, scripts]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

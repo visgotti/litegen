@@ -82,8 +82,9 @@ https://app.litegen.ai/api/mcp?toolsets=images,catalog,generations
 
 ## Long jobs
 
-Claude Code gives each MCP HTTP request 60 seconds unless told otherwise,
-and some image models take longer. The `"timeout": 600000` (milliseconds) in
+Claude Code gives each MCP HTTP request 60 seconds unless told otherwise. An
+image that isn't ready after 45 comes as a job, if its vendor works in jobs; the
+others are waited for, and some take longer. The `"timeout": 600000` (milliseconds) in
 the entries above raises that for LiteGen; the environment variable
 `MCP_TOOL_TIMEOUT=600000` raises it for every server. `claude mcp add` has no
 timeout flag, so use `add-json`, or add `timeout` to the entry afterwards.
@@ -156,7 +157,7 @@ its token on its own.
 
 `claude mcp logout litegen` forgets Claude Code's tokens. To cut the app off
 on LiteGen's side, revoke it under **Connected apps** on the dashboard's
-Connect AI tools page.
+Connect page.
 
 ## Troubleshooting
 

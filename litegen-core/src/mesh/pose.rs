@@ -13,18 +13,23 @@
 //! source at times that fall BETWEEN keyframes — the only times where an
 //! interpolation mistake is visible at all.
 
+use std::collections::HashMap;
+
+use super::budget::{Budget, Cost};
 use super::ir::Mesh;
 use super::math::{self, Mat4};
 use super::scene::{
-    AnimPath, Channel, Interpolation, Node, Primitive, Scene, SceneMesh, TextureSlot, Topology, Transform,
-    MAX_SCENE_INDICES, MAX_SCENE_VERTICES,
+    AnimPath, Channel, Interpolation, MorphTarget, Node, Primitive, Scene, SceneMesh, SkinWeights, TextureSlot, Topology, Transform, MAX_MORPH_VALUES, MAX_SCENE_VERTICES,
 };
 use super::MeshError;
+
+/// A node's translation, rotation (x, y, z, w) and scale.
+pub(super) type Trs = ([f64; 3], [f64; 4], [f64; 3]);
 
 /// Per-node local transforms and morph weights at one instant.
 #[derive(Debug, Clone)]
 pub struct Pose {
-    pub trs: Vec<Option<([f64; 3], [f64; 4], [f64; 3])>>,
+    pub trs: Vec<Option<Trs>>,
     /// Matrices for nodes whose transform has no TRS form (shear) and which no
     /// channel animates.
     pub matrices: Vec<Mat4>,
@@ -45,8 +50,18 @@ impl Pose {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How often a whole scene was posed on this thread, for the tests to count.
+    static SCENES_POSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// And how often the joints of a skin were.
+    static SKINS_POSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The scene as it stands, no clip playing.
 pub fn default_pose(scene: &Scene) -> Pose {
+    #[cfg(test)]
+    SCENES_POSED.set(SCENES_POSED.get() + 1);
     let trs: Vec<_> = scene.nodes.iter().map(|n| n.transform.trs()).collect();
     let matrices: Vec<Mat4> = scene.nodes.iter().map(|n| n.transform.matrix()).collect();
     let weights = scene
@@ -77,27 +92,109 @@ pub fn sample_pose(scene: &Scene, anim: usize, t: f32) -> Pose {
     let Some(a) = scene.animations.get(anim) else { return pose };
     for ch in &a.channels {
         let Some(node) = scene.nodes.get(ch.node) else { continue };
-        let targets = node.mesh.map_or(0, |m| scene.meshes[m].target_count());
-        let v = sample_channel(ch, t, ch.stride(targets));
-        // A sheared node has no TRS for a channel to write into; glTF forbids
-        // animating a `matrix` node outright, so this decomposes what it can
-        // and leaves the rest alone.
-        let base = pose.trs[ch.node].unwrap_or(([0.0; 3], math::QUAT_IDENTITY, [1.0; 3]));
-        let (mut tr, mut rot, mut sc) = base;
-        match ch.path {
-            AnimPath::Translation => tr = [v[0] as f64, v[1] as f64, v[2] as f64],
-            AnimPath::Rotation => {
-                rot = math::quat_normalize([v[0] as f64, v[1] as f64, v[2] as f64, v[3] as f64])
-            }
-            AnimPath::Scale => sc = [v[0] as f64, v[1] as f64, v[2] as f64],
-            AnimPath::Weights => {
-                pose.weights[ch.node] = v;
-                continue;
-            }
+        if ch.path == AnimPath::Weights {
+            pose.weights[ch.node] = sample_channel(ch, t, node.mesh.map_or(0, |m| scene.meshes[m].target_count()));
+        } else {
+            pose.trs[ch.node] = driven(pose.trs[ch.node], ch, t);
         }
-        pose.trs[ch.node] = Some((tr, rot, sc));
     }
     pose
+}
+
+/// `base`, a node's transform, with the part of it that `ch` moves as it is at
+/// `t`. A weight channel moves none.
+///
+/// A sheared node has no such parts for a channel to write into; glTF forbids
+/// animating a `matrix` node outright, so its other parts are the identity's.
+fn driven(base: Option<Trs>, ch: &Channel, t: f32) -> Option<Trs> {
+    let (mut tr, mut rot, mut sc) = base.unwrap_or(([0.0; 3], math::QUAT_IDENTITY, [1.0; 3]));
+    if ch.path == AnimPath::Weights {
+        return base;
+    }
+    let v = sample_channel(ch, t, ch.stride(0));
+    match ch.path {
+        AnimPath::Translation => tr = [v[0] as f64, v[1] as f64, v[2] as f64],
+        AnimPath::Rotation => rot = math::quat_normalize([v[0] as f64, v[1] as f64, v[2] as f64, v[3] as f64]),
+        AnimPath::Scale => sc = [v[0] as f64, v[1] as f64, v[2] as f64],
+        AnimPath::Weights => {}
+    }
+    Some((tr, rot, sc))
+}
+
+/// The nodes some channels move, for whoever follows them through the keys of
+/// a clip: a writer that samples it, a measure of where a joint goes.
+/// [`sample_pose`] poses the whole scene, and at each of a clip's times that
+/// costs every node that stands still as much as the few that move.
+pub(super) struct Moved<'s> {
+    scene: &'s Scene,
+    /// By node, the channel that counts for each path, by [`AnimPath`]: the
+    /// last, which has the final word when a file gives a path several. Any
+    /// number may move one node, and whoever asks is told of these four alone.
+    movers: HashMap<usize, [Option<&'s Channel>; 4]>,
+}
+
+impl<'s> Moved<'s> {
+    pub fn by(scene: &'s Scene, channels: impl IntoIterator<Item = &'s Channel>) -> Moved<'s> {
+        let mut movers: HashMap<usize, [Option<&Channel>; 4]> = HashMap::new();
+        for ch in channels {
+            movers.entry(ch.node).or_default()[ch.path as usize] = Some(ch);
+        }
+        Moved { scene, movers }
+    }
+
+    /// The channel that moves `path` of `node`.
+    pub fn mover(&self, node: usize, path: AnimPath) -> Option<&'s Channel> {
+        self.movers.get(&node)?[path as usize]
+    }
+
+    /// The channels that move `node`'s transform.
+    pub fn movers(&self, node: usize) -> impl Iterator<Item = &'s Channel> + '_ {
+        [AnimPath::Translation, AnimPath::Rotation, AnimPath::Scale].into_iter().filter_map(move |path| self.mover(node, path))
+    }
+
+    /// `node`'s transform at `t`, as [`sample_pose`] gives it: `None` for one
+    /// that stands still and is sheared.
+    pub fn trs(&self, node: usize, t: f32) -> Option<Trs> {
+        self.movers(node).fold(self.scene.nodes[node].transform.trs(), |at, ch| driven(at, ch, t))
+    }
+
+    /// `node`'s morph weights at `t`, as [`sample_pose`] gives them.
+    pub fn weights(&self, node: usize, t: f32) -> Vec<f32> {
+        let n = &self.scene.nodes[node];
+        let mesh = n.mesh.map(|m| &self.scene.meshes[m]);
+        match (self.mover(node, AnimPath::Weights), &n.weights) {
+            (Some(ch), _) => sample_channel(ch, t, mesh.map_or(0, SceneMesh::target_count)),
+            (None, Some(w)) => w.clone(),
+            (None, None) => mesh.map(default_weights).unwrap_or_default(),
+        }
+    }
+
+    /// Where the last node of `chain` is in the world at `t`, after where its
+    /// parent is. `chain` is [`placing`]'s.
+    pub fn world(&self, chain: &[usize], t: f32) -> (Mat4, Mat4) {
+        let (mut parent, mut at) = (math::IDENTITY, math::IDENTITY);
+        for &n in chain {
+            let local = match self.trs(n, t) {
+                Some((t, r, s)) => math::compose(t, r, s),
+                None => self.scene.nodes[n].transform.matrix(),
+            };
+            (parent, at) = (at, math::mat_mul(&at, &local));
+        }
+        (parent, at)
+    }
+}
+
+/// The nodes that place `node`: the root it hangs from, down to it. None for a
+/// node that hangs from no root of the scene, which nothing places.
+pub(super) fn placing(scene: &Scene, node: usize) -> Vec<usize> {
+    let parents = scene.parents();
+    let mut chain: Vec<usize> = std::iter::successors(Some(node), |&n| parents[n]).take(scene.nodes.len()).collect();
+    chain.reverse();
+    if scene.roots.contains(&chain[0]) {
+        chain
+    } else {
+        Vec::new()
+    }
 }
 
 /// One channel's value at `t`. Before the first key it holds the first value,
@@ -186,55 +283,41 @@ pub struct WorldPrimitive {
 /// draws: triangles, segments or points. A mirror reverses a triangle's
 /// winding and leaves a segment's ends and a point as they are.
 pub fn world_primitives(scene: &Scene, pose: &Pose) -> Result<Vec<WorldPrimitive>, MeshError> {
+    world_primitives_within(scene, pose, &Budget::default())
+}
+
+/// [`world_primitives`], charged to `budget`.
+fn world_primitives_within(scene: &Scene, pose: &Pose, budget: &Budget) -> Result<Vec<WorldPrimitive>, MeshError> {
     let locals = pose.locals();
     let world = super::scene::world_from_locals(scene, &locals);
     let mut out = Vec::new();
-    let (mut total_vertices, mut total_indices) = (0usize, 0usize);
+    // By skin, its joint matrices: world(joint) * inverseBind(joint). The node
+    // that draws through the skin has no part in them, which is glTF's rule,
+    // so every such node shares them.
+    let mut skins: HashMap<usize, Vec<Mat4>> = HashMap::new();
     for node_index in scene.topological_order() {
         let node: &Node = &scene.nodes[node_index];
         let Some(mi) = node.mesh else { continue };
         let mesh = &scene.meshes[mi];
         // Instancing is where a small file multiplies: one mesh reached from a
-        // thousand nodes reads once and bakes a thousand times. The ceiling is
-        // checked before the copies are made, because a Vec sized past it is
+        // thousand nodes reads once and bakes a thousand times. Each copy is
+        // charged before it is made, because a Vec sized past the ceiling is
         // one the allocator may answer by aborting the process.
-        total_vertices = total_vertices.saturating_add(mesh.primitives.iter().map(|p| p.positions.len()).sum());
-        total_indices = total_indices.saturating_add(mesh.primitives.iter().map(|p| p.indices.len()).sum());
-        if total_vertices > MAX_SCENE_VERTICES {
-            return Err(MeshError::Unsupported(format!(
-                "the merged mesh passes {MAX_SCENE_VERTICES} vertices at node {node_index}; \
-                 the node graph instances more geometry than this converter will hold"
-            )));
-        }
-        if total_indices > MAX_SCENE_INDICES {
-            return Err(MeshError::Unsupported(format!(
-                "the merged mesh passes {MAX_SCENE_INDICES} indices at node {node_index}"
-            )));
-        }
-        let weights = pose.weights.get(node_index).cloned().unwrap_or_default();
-        // Joint matrices, when skinned: world(joint) * inverseBind(joint). The
-        // holding node's own transform is deliberately absent — glTF's rule.
-        let joint_mats: Option<Vec<Mat4>> = node.skin.map(|s| {
-            let skin = &scene.skins[s];
-            skin.joints
-                .iter()
-                .zip(&skin.inverse_bind_matrices)
-                .map(|(&j, ibm)| math::mat_mul(&world[j], ibm))
-                .collect()
-        });
+        let weights = pose.weights.get(node_index).map_or(&[][..], Vec::as_slice);
+        let name = mesh.name.as_ref().or(node.name.as_ref());
+        let at = format_args!("the merged mesh at node {node_index}, each mesh counted as often as it is drawn");
+        budget.charge(Cost::Vertices, mesh.vertex_count(), at)?;
+        budget.charge(Cost::Indices, mesh.index_count(), at)?;
+        budget.hold(mesh.primitives.len(), std::mem::size_of::<WorldPrimitive>() + name.map_or(0, String::len), at)?;
+        // Every target that weighs anything moves every vertex once more.
+        let moving = weights.iter().filter(|w| **w != 0.0).count();
+        budget.charge(Cost::Visits, mesh.vertex_count().saturating_mul(moving), at)?;
+        let joint_mats: Option<&Vec<Mat4>> = node.skin.map(|s| &*skins.entry(s).or_insert_with(|| joint_matrices(&scene.skins[s], &world)));
         for (pi, prim) in mesh.primitives.iter().enumerate() {
-            let (mut positions, mut normals) = morphed(prim, &weights);
+            let (mut positions, mut normals) = morphed(prim, weights);
             let mut indices = prim.indices.clone();
-            match (&joint_mats, &prim.skin) {
-                (Some(mats), Some(sw)) => {
-                    skin_in_place(&mut positions, normals.as_mut(), sw, mats);
-                    // A skinned primitive's mirroring is per vertex in theory;
-                    // in practice it comes from the joints' common ancestry, and
-                    // the first joint's sign is the one every vertex shares.
-                    if mats.first().is_some_and(math::is_mirroring) && prim.topology == Topology::Triangles {
-                        flip_winding(&mut indices);
-                    }
-                }
+            match (joint_mats, &prim.skin) {
+                (Some(mats), Some(sw)) => skin_in_place(&mut positions, normals.as_mut(), sw, mats),
                 _ => {
                     let m = &world[node_index];
                     let nm = math::normal_matrix(m);
@@ -246,16 +329,18 @@ pub fn world_primitives(scene: &Scene, pose: &Pose) -> Result<Vec<WorldPrimitive
                             *n = math::transform_normal(&nm, *n);
                         }
                     }
-                    if math::is_mirroring(m) && prim.topology == Topology::Triangles {
-                        flip_winding(&mut indices);
-                    }
                 }
+            }
+            // The side a triangle shows is its node's to say, whether a skin
+            // places its corners or the node does (glTF 2.0 §3.7.4).
+            if math::is_mirroring(&world[node_index]) && prim.topology == Topology::Triangles {
+                flip_winding(&mut indices);
             }
             out.push(WorldPrimitive {
                 node: node_index,
                 mesh: mi,
                 primitive: pi,
-                name: mesh.name.clone().or_else(|| node.name.clone()),
+                name: name.cloned(),
                 positions,
                 normals,
                 uvs: prim.uvs.clone(),
@@ -267,6 +352,13 @@ pub fn world_primitives(scene: &Scene, pose: &Pose) -> Result<Vec<WorldPrimitive
         }
     }
     Ok(out)
+}
+
+/// `skin`'s joint matrices where the nodes stand at `world`.
+pub(super) fn joint_matrices(skin: &super::scene::Skin, world: &[Mat4]) -> Vec<Mat4> {
+    #[cfg(test)]
+    SKINS_POSED.set(SKINS_POSED.get() + 1);
+    skin.joints.iter().zip(&skin.inverse_bind_matrices).map(|(&j, ibm)| math::mat_mul(&world[j], ibm)).collect()
 }
 
 fn flip_winding(indices: &mut [u32]) {
@@ -348,10 +440,10 @@ pub fn skin_in_place(
     }
 }
 
-/// The scene posed and baked: one root node per drawn primitive, geometry in
-/// world space, no skins, no morph targets, no animation. Materials, textures
-/// and images are kept as they are. This is the scene a static container
-/// receives.
+/// The scene posed and baked: one root node for each that draws, with a mesh
+/// of its own that holds what it draws, geometry in world space, no skins, no
+/// morph targets, no animation. Materials, textures and images are kept as they
+/// are. This is the scene a static container receives.
 pub fn bake(scene: &Scene, pose: &Pose) -> Result<Scene, MeshError> {
     let prims = world_primitives(scene, pose)?;
     let mut out = Scene {
@@ -361,24 +453,28 @@ pub fn bake(scene: &Scene, pose: &Pose) -> Result<Scene, MeshError> {
         images: scene.images.clone(),
         ..Default::default()
     };
+    let mut last: Option<usize> = None;
     for wp in prims {
-        out.meshes.push(SceneMesh {
-            name: wp.name.clone(),
-            primitives: vec![Primitive {
-                positions: wp.positions,
-                normals: wp.normals,
-                tangents: None,
-                uvs: wp.uvs,
-                colors: wp.colors,
-                skin: None,
-                indices: wp.indices,
-                material: wp.material,
-                targets: Vec::new(),
-                topology: wp.topology,
-            }],
-            weights: Vec::new(),
-            target_names: Vec::new(),
-        });
+        let primitive = Primitive {
+            positions: wp.positions,
+            normals: wp.normals,
+            tangents: None,
+            uvs: wp.uvs,
+            colors: wp.colors,
+            skin: None,
+            indices: wp.indices,
+            material: wp.material,
+            targets: Vec::new(),
+            topology: wp.topology,
+        };
+        // A node's primitives come one after the other: they are one part, of
+        // several materials.
+        let same_node = last.replace(wp.node) == Some(wp.node);
+        if let Some(mesh) = out.meshes.last_mut().filter(|_| same_node) {
+            mesh.primitives.push(primitive);
+            continue;
+        }
+        out.meshes.push(SceneMesh { name: wp.name.clone(), primitives: vec![primitive], ..Default::default() });
         let mesh = out.meshes.len() - 1;
         out.add_root(Node {
             name: scene.nodes[wp.node].name.clone(),
@@ -513,6 +609,99 @@ pub fn derived_normals(positions: &[[f32; 3]], indices: &[u32]) -> Vec<[f32; 3]>
         .collect()
 }
 
+/// `v` at each of `at`, in order.
+fn gather<T: Copy>(v: &[T], at: &[usize]) -> Vec<T> {
+    at.iter().map(|&i| v[i]).collect()
+}
+
+/// What `s` would pass, with each corner of the primitives `split` picks (of
+/// mesh `i`) a vertex of its own: its reader's limit on vertices, or on morph
+/// values, which are repeated with every vertex. A mesh counts as often as it
+/// is drawn, and once when nothing draws it, since it is copied all the same.
+/// Asked before [`by_corner`] copies anything: a few bytes can name millions
+/// of corners.
+pub(super) fn past_by_corner(s: &Scene, split: impl Fn(usize, &Primitive) -> bool) -> Option<String> {
+    let mut uses = vec![0usize; s.meshes.len()];
+    s.nodes.iter().filter_map(|n| n.mesh).for_each(|m| uses.get_mut(m).into_iter().for_each(|u| *u += 1));
+    let (mut vertices, mut morphs) = (0usize, 0usize);
+    for (i, (mesh, uses)) in s.meshes.iter().zip(uses).enumerate() {
+        for p in &mesh.primitives {
+            let n = if split(i, p) { p.indices.len() } else { p.positions.len() }.saturating_mul(uses.max(1));
+            let offsets: usize = p.targets.iter().map(|t| if t.normals.is_some() { 6 } else { 3 }).sum();
+            vertices = vertices.saturating_add(n);
+            morphs = morphs.saturating_add(n.saturating_mul(offsets));
+        }
+    }
+    let past = |held: usize, limit: usize, what: &str| (held > limit).then(|| format!("{limit} {what}"));
+    past(vertices, MAX_SCENE_VERTICES, "vertices").or_else(|| past(morphs, MAX_MORPH_VALUES, "morph target values"))
+}
+
+/// `p` with each index a vertex of its own, in the order it draws them: every
+/// array that is per vertex moves with its vertex. `None` where its indices or
+/// arrays do not agree (`Scene::validate` refuses it).
+pub(super) fn by_corner(p: &Primitive) -> Option<Primitive> {
+    let n = p.positions.len();
+    let sound = p.indices.iter().all(|&i| (i as usize) < n)
+        && p.normals.as_ref().is_none_or(|v| v.len() == n)
+        && p.tangents.as_ref().is_none_or(|v| v.len() == n)
+        && p.uvs.iter().all(|v| v.len() == n)
+        && p.colors.as_ref().is_none_or(|v| v.len() == n)
+        && p.skin.as_ref().is_none_or(|s| s.influences > 0 && s.joints.len() == n * s.influences && s.weights.len() == n * s.influences)
+        && p.targets.iter().all(|t| t.positions.len() == n && t.normals.as_ref().is_none_or(|v| v.len() == n));
+    if !sound {
+        return None;
+    }
+    let at: Vec<usize> = p.indices.iter().map(|&i| i as usize).collect();
+    Some(Primitive {
+        positions: gather(&p.positions, &at),
+        normals: p.normals.as_ref().map(|v| gather(v, &at)),
+        tangents: p.tangents.as_ref().map(|v| gather(v, &at)),
+        uvs: p.uvs.iter().map(|v| gather(v, &at)).collect(),
+        colors: p.colors.as_ref().map(|v| gather(v, &at)),
+        skin: p.skin.as_ref().map(|s| {
+            let k = s.influences;
+            let slots: Vec<usize> = at.iter().flat_map(|&i| i * k..(i + 1) * k).collect();
+            SkinWeights { influences: k, joints: gather(&s.joints, &slots), weights: gather(&s.weights, &slots) }
+        }),
+        indices: (0..p.indices.len() as u32).collect(),
+        material: p.material,
+        targets: p
+            .targets
+            .iter()
+            .map(|t| MorphTarget { positions: gather(&t.positions, &at), normals: t.normals.as_ref().map(|v| gather(v, &at)) })
+            .collect(),
+        topology: p.topology,
+    })
+}
+
+/// Gives triangles that have no normals the ones they are drawn with, where
+/// others beside them have some and the container holds a normal for all or
+/// for none: within one mesh, or, `merged`, in the whole scene.
+///
+/// They are flat (glTF 2.0 §3.7.2.1: "When normals are not specified, client
+/// implementations MUST calculate flat normals"), and a vertex has one normal,
+/// so each corner becomes a vertex of its own. Where the scene would then hold
+/// more than its reader takes ([`past_by_corner`]), the corners stay shared and
+/// their normals are smooth.
+pub(super) fn flat_beside_lit(s: &mut Scene, merged: bool) {
+    let lit = |m: &SceneMesh| m.primitives.iter().any(|p| p.normals.is_some());
+    let unlit = |p: &Primitive| p.topology == Topology::Triangles && p.normals.is_none();
+    let any = s.meshes.iter().any(lit);
+    let wanted: Vec<bool> = s.meshes.iter().map(|m| ((merged && any) || lit(m)) && m.primitives.iter().any(unlit)).collect();
+    if !wanted.contains(&true) {
+        return;
+    }
+    let flat = past_by_corner(s, |mesh, p| wanted[mesh] && unlit(p)).is_none();
+    for (mesh, _) in s.meshes.iter_mut().zip(wanted).filter(|(_, wanted)| *wanted) {
+        for p in mesh.primitives.iter_mut().filter(|p| unlit(p)) {
+            if let Some(apart) = flat.then(|| by_corner(p)).flatten() {
+                *p = apart;
+            }
+            p.normals = Some(derived_normals(&p.positions, &p.indices));
+        }
+    }
+}
+
 /// The flat mesh as a one-node scene, so flat-API callers reach every writer.
 pub fn from_flat(mesh: &Mesh) -> Scene {
     let mut scene = Scene::default();
@@ -570,10 +759,14 @@ pub fn nonsingular_scales(scene: &mut Scene, keys: bool) {
 /// matrices come back as all three channels for every animated node, and
 /// SceneKit bakes a USD transform with several animated ops into one matrix
 /// sampled at about 120 Hz, which rounds off a step the scene keeps sharp
-/// (measured: Khronos InterpolationTest's step scale through Collada). A clip
-/// that moves nothing at all keeps one channel, so it keeps its name and
-/// length.
+/// (measured: Khronos InterpolationTest's step scale through Collada).
+///
+/// A clip keeps its length. One that moves nothing at all keeps the channel
+/// that reaches its last key. In any other, where a channel that goes was the
+/// one that reached it, one that stays holds its last value until then: a
+/// joint's where there is one, which every container that keeps the clip keeps.
 pub fn drop_constant_channels(scene: &mut Scene) {
+    let joints = scene.joint_nodes();
     let Scene { nodes, animations, .. } = scene;
     let close = |a: f32, b: f64| (a as f64 - b).abs() <= 1e-6 * b.abs().max(1.0);
     for a in animations.iter_mut() {
@@ -589,51 +782,114 @@ pub fn drop_constant_channels(scene: &mut Scene) {
                 AnimPath::Weights => false,
             }
         };
+        let end = |ch: &Channel| ch.times.last().copied().unwrap_or(f32::NEG_INFINITY);
+        let last = a.channels.iter().map(end).fold(f32::NEG_INFINITY, f32::max);
         if a.channels.iter().all(still) {
-            a.channels.truncate(1);
+            let longest = a.channels.iter().position(|ch| end(ch) >= last);
+            let longest = longest.map(|at| a.channels.swap_remove(at));
+            a.channels = longest.into_iter().collect();
         } else {
             a.channels.retain(|ch| !still(ch));
+            if a.channels.iter().all(|ch| end(ch) < last) {
+                let at = a.channels.iter().position(|ch| ch.path != AnimPath::Weights && joints.get(ch.node) == Some(&true)).unwrap_or(0);
+                hold_until(&mut a.channels[at], last);
+            }
         }
     }
 }
 
-/// Refuse a scene whose geometry, counted as a writer will copy it, passes the
-/// merged-geometry ceiling — before the writer copies anything. `copied(node)`
-/// says whether the writer gives that mesh-bearing node its own copy of its
-/// mesh; every mesh some other node draws is counted once, as it is written
-/// once. One mesh reached from many nodes reads once and can be written many
-/// times, which is how 1.2 MB of input became a 114 MB USDZ.
-pub fn check_copied_geometry(scene: &Scene, copied: impl Fn(usize) -> bool) -> Result<(), MeshError> {
-    let size = |mi: usize| {
-        scene.meshes.get(mi).map_or((0, 0), |m| {
-            m.primitives.iter().fold((0usize, 0usize), |(v, i), p| (v + p.positions.len(), i + p.indices.len()))
-        })
-    };
+/// Give `ch` a key at `end`, after its last, that holds what the last has.
+fn hold_until(ch: &mut Channel, end: f32) {
+    let keys = ch.times.len();
+    let per_key = ch.values.len() / keys;
+    let mut last = ch.values[(keys - 1) * per_key..].to_vec();
+    if ch.interpolation == Interpolation::CubicSpline {
+        // In-tangent, value, out-tangent: between the two keys nothing moves,
+        // so the tangents that lead there are flat.
+        let width = per_key / 3;
+        ch.values[(keys - 1) * per_key + 2 * width..].fill(0.0);
+        last[..width].fill(0.0);
+        last[2 * width..].fill(0.0);
+    }
+    ch.times.push(end);
+    ch.values.extend(last);
+}
+
+/// What a writer makes again for one node that draws a mesh.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum Copied {
+    /// Nothing: the node refers to a mesh written once.
+    #[default]
+    No,
+    /// Nothing but a record for each of the mesh's primitives, such as the
+    /// material it is drawn with.
+    Listed,
+    /// The mesh as the node draws it, its morph targets worked into it.
+    Posed,
+    /// The mesh with every morph target it has.
+    Whole,
+    /// The same, and a record for each joint of the node's skin.
+    Bound,
+}
+
+/// What a writer spends on one primitive, one blend shape or one joint of a
+/// skin beside its numbers, in bytes: names, records, attributes. FBX's are the
+/// largest, about 1,300 for a joint. A channel is several of them
+/// ([`check_written_channels`]).
+const RECORDS: usize = 1536;
+/// And on naming a primitive that is written elsewhere.
+const RECORD: usize = 512;
+
+/// Refuse a scene that, counted as a writer will write it out, passes what
+/// one model may cost, before the writer copies anything. `copied(node)` says
+/// what the writer makes again for that mesh-bearing node; every mesh some
+/// other node draws is counted once, as it is written once. One mesh reached
+/// from many nodes reads once and can be written many times, which is how
+/// 1.2 MB of input became a 114 MB USDZ, and a mesh of one triangle with a
+/// thousand blend shapes, or on a skin of a thousand joints, as many times as
+/// that again.
+pub(super) fn check_copied_geometry(scene: &Scene, budget: &Budget, copied: impl Fn(usize) -> Copied) -> Result<(), MeshError> {
     let mut shared = vec![false; scene.meshes.len()];
-    let (mut vertices, mut indices) = (0usize, 0usize);
+    // What names a copy repeats: the mesh's and its blend shapes', and the
+    // joints'. One may be as long as the file.
+    let length = |name: &Option<String>| name.as_ref().map_or(0, String::len);
+    let mesh_names: Vec<usize> = scene.meshes.iter().map(|m| length(&m.name) + m.target_names.iter().map(String::len).sum::<usize>()).collect();
+    let joint_names = |s: &super::scene::Skin| s.joints.iter().filter_map(|&j| scene.nodes.get(j)).map(|n| length(&n.name)).sum::<usize>();
+    let joint_names: Vec<usize> = scene.skins.iter().map(joint_names).collect();
     for (n, node) in scene.nodes.iter().enumerate() {
-        let Some(mi) = node.mesh else { continue };
-        if copied(n) {
-            let (v, i) = size(mi);
-            vertices = vertices.saturating_add(v);
-            indices = indices.saturating_add(i);
-        } else if let Some(s) = shared.get_mut(mi).filter(|s| !**s) {
-            *s = true;
-            let (v, i) = size(mi);
-            vertices = vertices.saturating_add(v);
-            indices = indices.saturating_add(i);
+        let Some((mi, mesh)) = node.mesh.and_then(|mi| Some((mi, scene.meshes.get(mi)?))) else { continue };
+        let copy = copied(n);
+        let at = format_args!("the meshes written out at node {n}, each counted as often as it is written");
+        if copy == Copied::Listed {
+            budget.hold(mesh.primitives.len(), RECORD, at)?;
         }
-        if vertices > MAX_SCENE_VERTICES {
-            return Err(MeshError::Unsupported(format!(
-                "written out, the meshes pass {MAX_SCENE_VERTICES} vertices at node {n}; \
-                 the node graph instances more geometry than this converter will hold"
-            )));
+        if matches!(copy, Copied::No | Copied::Listed) && std::mem::replace(&mut shared[mi], true) {
+            continue;
         }
-        if indices > MAX_SCENE_INDICES {
-            return Err(MeshError::Unsupported(format!("written out, the meshes pass {MAX_SCENE_INDICES} indices at node {n}")));
-        }
+        budget.charge(Cost::Vertices, mesh.vertex_count(), at)?;
+        budget.charge(Cost::Indices, mesh.index_count(), at)?;
+        let targets = if copy == Copied::Posed { 0 } else { mesh.target_count() };
+        let bound = node.skin.filter(|_| copy == Copied::Bound);
+        let joints = bound.and_then(|s| scene.skins.get(s)).map_or(0, |s| s.joints.len());
+        let records = mesh.primitives.len().saturating_mul(1 + targets).saturating_add(joints);
+        budget.hold(records, RECORDS, at)?;
+        let names = mesh_names[mi].saturating_mul(mesh.primitives.len()).saturating_add(bound.and_then(|s| joint_names.get(s)).copied().unwrap_or(0));
+        budget.hold(1, names, at)?;
+        budget.charge(Cost::MorphValues, if targets == 0 { 0 } else { mesh.morph_values() }, at)?;
+        budget.charge(Cost::SkinEntries, joints, at)?;
     }
     Ok(())
+}
+
+/// Refuse a scene whose clips, as a writer will write them out, take more
+/// records than one model may, before the writer copies anything.
+/// `records(channel)` says how many the writer makes of that channel, each of
+/// some [`RECORDS`] bytes. A channel of one key takes a hundred bytes of the
+/// scene and as many records as a channel of a thousand keys, and a file may
+/// have one for each path of each node in any number of clips.
+pub(super) fn check_written_channels(scene: &Scene, budget: &Budget, records: impl Fn(&Channel) -> usize) -> Result<(), MeshError> {
+    let made = scene.animations.iter().flat_map(|a| &a.channels).fold(0usize, |sum, c| sum.saturating_add(records(c)));
+    budget.hold(made, RECORDS, "the channels of the animation, as they are written out")
 }
 
 /// Start a clip at 0 when a key comes before it: the scene keeps glTF's
@@ -818,6 +1074,8 @@ pub fn bake_shear(s: &mut Scene) {
         }
         moved.push(n);
     }
+    // Where the weight channels of each baked node go.
+    let mut baked: HashMap<usize, usize> = HashMap::new();
     for &(n, anchor, rel) in &plan.baked {
         let Some(mi) = s.nodes[n].mesh else { continue };
         let nm = math::normal_matrix(&rel);
@@ -892,10 +1150,11 @@ pub fn bake_shear(s: &mut Scene) {
             }
             None => s.add_root(node),
         };
-        for c in s.animations.iter_mut().flat_map(|a| a.channels.iter_mut()) {
-            if c.node == n && c.path == AnimPath::Weights {
-                c.node = new;
-            }
+        baked.insert(n, new);
+    }
+    if !baked.is_empty() {
+        for c in s.animations.iter_mut().flat_map(|a| a.channels.iter_mut()).filter(|c| c.path == AnimPath::Weights) {
+            c.node = baked.get(&c.node).copied().unwrap_or(c.node);
         }
     }
     // The name is the moved light's or camera's alone: the writers and
@@ -1043,7 +1302,8 @@ pub fn resample_times(scene: &Scene, anim: usize, fps: f32) -> Vec<f32> {
 ///
 /// Attributes follow the flat view's rules (`flatten`): normals are derived
 /// where a primitive lacks them (and are `+Z` where it draws no triangles to
-/// derive them from), UV set 0 is zero-filled, and the merged primitive takes
+/// derive them from; [`degrade`] has given flat ones before, where the
+/// container keeps normals), UV set 0 is zero-filled, and the merged primitive takes
 /// the first primitive's material. Vertex colours, which the flat view never
 /// carried, are white-filled for primitives that lack them.
 pub fn merge_all(scene: &Scene) -> Result<Scene, MeshError> {
@@ -1399,6 +1659,9 @@ fn reduce(scene: &Scene, materials: Option<Vec<super::scene::Material>>, caps: &
         bake_base_colors(&mut s, true);
     }
     if !caps.multiple_meshes {
+        if caps.normals {
+            flat_beside_lit(&mut s, true);
+        }
         s = merge_all(&s)?;
     }
     for mesh in s.meshes.iter_mut() {
@@ -1706,22 +1969,27 @@ pub fn prune_unused_textures(s: &mut Scene) {
 /// `every`, once any primitive is coloured every one is (white where it was
 /// untinted), as a merge into one mesh needs; otherwise an untinted primitive
 /// without colours stays without.
+///
+/// The alpha baked is the one the material draws with, since the file has no
+/// alpha mode to ignore or to test it by (glTF 2.0 §3.9.4). The alpha of a
+/// primitive with no material stays as its file had it.
 fn bake_base_colors(s: &mut Scene, every: bool) {
     let materials = std::mem::take(&mut s.materials);
-    let base_of = |p: &super::scene::Primitive| p.material.and_then(|m| materials.get(m)).map_or([1.0; 4], |m| m.base_color);
-    let all = every && s.meshes.iter().flat_map(|m| &m.primitives).any(|p| p.colors.is_some() || base_of(p) != [1.0; 4]);
+    let material_of = |p: &Primitive| p.material.and_then(|m| materials.get(m));
+    let tint_of = |m: Option<&super::scene::Material>| m.map_or([1.0; 4], |m| [m.base_color[0], m.base_color[1], m.base_color[2], m.drawn_alpha()]);
+    let all = every && s.meshes.iter().flat_map(|m| &m.primitives).any(|p| p.colors.is_some() || tint_of(material_of(p)) != [1.0; 4]);
     for p in s.meshes.iter_mut().flat_map(|m| m.primitives.iter_mut()) {
-        let b = base_of(p);
+        let material = material_of(p);
+        let tint = tint_of(material);
         p.material = None;
         match p.colors.as_mut() {
             Some(cs) => {
                 for c in cs.iter_mut() {
-                    for k in 0..4 {
-                        c[k] *= b[k];
-                    }
+                    let alpha = material.map_or(c[3], |m| m.drawn_alpha_over(c[3]));
+                    *c = [c[0] * tint[0], c[1] * tint[1], c[2] * tint[2], alpha];
                 }
             }
-            None if all || b != [1.0; 4] => p.colors = Some(vec![b; p.positions.len()]),
+            None if all || tint != [1.0; 4] => p.colors = Some(vec![tint; p.positions.len()]),
             None => {}
         }
     }
@@ -1729,22 +1997,28 @@ fn bake_base_colors(s: &mut Scene, every: bool) {
 
 /// The channel means of every image a material's metallic-roughness map
 /// reads (`normalize::channel_means`), each decoded once however many
-/// materials share it.
-fn mr_image_means(s: &Scene) -> std::collections::HashMap<usize, Option<[f32; 4]>> {
-    let mut out = std::collections::HashMap::new();
+/// materials share it, and however many images hold the same file. Past what
+/// one model may have decoded, an image has none, as one that does not decode.
+fn mr_image_means(s: &Scene) -> HashMap<usize, Option<[f32; 4]>> {
+    let budget = Budget::default();
+    let mut by_image = HashMap::new();
+    let mut by_file: HashMap<(&str, &[u8]), Option<[f32; 4]>> = HashMap::new();
     for m in &s.materials {
         let Some(image) = m.metallic_roughness_texture.as_ref().and_then(|t| s.textures.get(t.texture)).map(|t| t.image) else {
             continue;
         };
-        out.entry(image).or_insert_with(|| s.images.get(image).and_then(|img| super::normalize::channel_means(&img.data, img.format)));
+        by_image.entry(image).or_insert_with(|| {
+            let img = s.images.get(image)?;
+            *by_file.entry((img.format.extension(), img.data.as_slice())).or_insert_with(|| super::normalize::channel_means_within(&img.data, img.format, &budget))
+        });
     }
-    out
+    by_image
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::super::scene::{Animation, MorphTarget, Skin, SkinWeights};
+    use super::super::scene::{Animation, Skin};
 
     fn tri() -> Primitive {
         Primitive {
@@ -2958,5 +3232,218 @@ mod tests {
         let kept = Capabilities { textures: false, texture_transforms: true, ..Capabilities::full() };
         let d = degrade(&scene, &kept).unwrap();
         assert_eq!(uvs(&d), uvs(&scene), "no textures, but transforms kept: not baked");
+    }
+
+    /// [`Moved`] gives a node what [`sample_pose`] gives it, transform,
+    /// weights and place, for every node of every fixture in and around each
+    /// of its clips.
+    #[test]
+    fn a_followed_node_is_where_the_whole_pose_has_it() {
+        let mut compared = 0;
+        for (name, s) in super::super::fixtures::all() {
+            for (i, clip) in s.animations.iter().enumerate() {
+                let (lo, hi) = clip.time_range().unwrap();
+                let moves = Moved::by(&s, &clip.channels);
+                for t in [lo - 1.0, lo, lo + (hi - lo) * 0.37, lo + (hi - lo) * 0.81, hi, hi + 1.0] {
+                    let pose = sample_pose(&s, i, t);
+                    let world = super::super::scene::world_from_locals(&s, &pose.locals());
+                    for n in 0..s.nodes.len() {
+                        assert_eq!(moves.trs(n, t), pose.trs[n], "{name} clip {i} node {n} at {t}");
+                        assert_eq!(moves.weights(n, t), pose.weights[n], "{name} clip {i} node {n} at {t}");
+                        let parent = s.parents()[n].map_or(math::IDENTITY, |p| world[p]);
+                        assert_eq!(moves.world(&placing(&s, n), t), (parent, world[n]), "{name} clip {i} node {n} at {t}");
+                        compared += 1;
+                    }
+                }
+            }
+        }
+        assert!(compared > 100, "{compared}");
+    }
+
+    /// Of several channels for one path of a node, which glTF forbids and a file
+    /// may hold, the last has the word, as it has in a whole pose; and however
+    /// many there are, a time asks one a path.
+    #[test]
+    fn the_last_of_a_nodes_channels_for_a_path_moves_it() {
+        let mut s = scene_with(tri(), Transform::default());
+        let ch = |path, end: f32, width: usize| Channel { node: 0, path, interpolation: Interpolation::Linear, times: vec![0.0, 1.0], values: [vec![0.0; width], vec![end; width]].concat() };
+        s.animations.push(Animation { name: None, channels: vec![ch(AnimPath::Translation, 8.0, 3), ch(AnimPath::Scale, 6.0, 3), ch(AnimPath::Translation, 2.0, 3)] });
+        let moves = Moved::by(&s, &s.animations[0].channels);
+        assert_eq!(moves.trs(0, 0.5), sample_pose(&s, 0, 0.5).trs[0]);
+        assert_eq!(moves.trs(0, 0.5).map(|(t, _, s)| (t, s)), Some(([1.0; 3], [3.0; 3])));
+        assert_eq!(moves.movers(0).count(), 2);
+    }
+
+    /// A writer samples the nodes a clip moves. Posing the scene at
+    /// each time costs every node that stands still as well: a hundred
+    /// thousand of them and one that moves for an hour were 10^10 steps.
+    #[test]
+    fn no_writer_poses_the_scene_at_each_key() {
+        use super::super::{write_scene, MeshFormat, WriteOptions};
+        for fixture in ["skinned", "morph", "clips"] {
+            let s = super::super::fixtures::by_name(fixture).unwrap();
+            for format in [MeshFormat::Fbx, MeshFormat::Dae, MeshFormat::Usda, MeshFormat::Glb] {
+                let posed = |s: &Scene| {
+                    let before = SCENES_POSED.get();
+                    write_scene(s, format, WriteOptions::default()).unwrap();
+                    SCENES_POSED.get() - before
+                };
+                let short = posed(&s);
+                let long = {
+                    let mut long = s.clone();
+                    for ch in long.animations.iter_mut().flat_map(|a| a.channels.iter_mut()) {
+                        ch.times.iter_mut().for_each(|t| *t *= 10.0);
+                    }
+                    posed(&long)
+                };
+                assert_eq!(short, long, "{fixture} as {format}: a clip ten times as long poses the scene more often");
+            }
+        }
+    }
+
+    /// A crowd: `nodes` nodes that draw one triangle with `targets` blend
+    /// shapes on a skin of `joints` joints.
+    fn crowd(nodes: usize, targets: usize, joints: usize) -> Scene {
+        let mut p = tri();
+        p.targets = vec![MorphTarget { positions: vec![[0.0, 0.0, 1.0]; 3], normals: None }; targets];
+        if joints > 0 {
+            p.skin = Some(SkinWeights { influences: 4, joints: vec![0; 12], weights: vec![1.0; 12] });
+        }
+        let mut s = Scene { meshes: vec![SceneMesh { primitives: vec![p], ..Default::default() }], ..Default::default() };
+        let first = s.nodes.len();
+        for _ in 0..joints {
+            s.add_root(Node::default());
+        }
+        if joints > 0 {
+            s.skins.push(Skin { joints: (first..first + joints).collect(), inverse_bind_matrices: vec![math::IDENTITY; joints], ..Default::default() });
+        }
+        for _ in 0..nodes {
+            s.add_root(Node { mesh: Some(0), skin: (joints > 0).then_some(0), ..Default::default() });
+        }
+        s
+    }
+
+    /// A writer that gives each node its own skin or its own blend
+    /// shapes pays for each, before it writes one. Five thousand nodes on one
+    /// skin of as many joints are 200 KB of glTF and 32 GB of FBX records.
+    #[test]
+    fn what_each_node_repeats_is_charged_before_it_is_written() {
+        let spent = |s: &Scene, copy: Copied, cost: Cost| {
+            let budget = Budget::default();
+            check_copied_geometry(s, &budget, |_| copy).unwrap();
+            budget.spent(cost)
+        };
+        let s = crowd(7, 5, 11);
+        for (copy, vertices, morphs, joints) in [
+            (Copied::No, 3, 5 * 9, 0),
+            (Copied::Listed, 3, 5 * 9, 0),
+            (Copied::Posed, 7 * 3, 0, 0),
+            (Copied::Whole, 7 * 3, 7 * 5 * 9, 0),
+            (Copied::Bound, 7 * 3, 7 * 5 * 9, 7 * 11),
+        ] {
+            assert_eq!(spent(&s, copy, Cost::Vertices), vertices, "{copy:?}");
+            assert_eq!(spent(&s, copy, Cost::MorphValues), morphs, "{copy:?}");
+            assert_eq!(spent(&s, copy, Cost::SkinEntries), joints, "{copy:?}");
+        }
+        let memory = |copy| spent(&s, copy, Cost::Memory);
+        assert_eq!(memory(Copied::Listed) - memory(Copied::No), 7 * RECORD);
+        assert_eq!(memory(Copied::Bound), 7 * (1 + 5 + 11) * RECORDS);
+        // A name is written again with each copy, however long it is.
+        let mut named = s.clone();
+        named.meshes[0].name = Some("m".repeat(1_000));
+        named.meshes[0].target_names = vec!["t".repeat(100); 5];
+        named.nodes[0].name = Some("j".repeat(10));
+        for (copy, more) in [(Copied::No, 1_500), (Copied::Whole, 7 * 1_500), (Copied::Bound, 7 * 1_510)] {
+            assert_eq!(spent(&named, copy, Cost::Memory) - memory(copy), more, "{copy:?}");
+        }
+        let e = check_copied_geometry(&s, &Budget::default().capped(Cost::SkinEntries, 7 * 11 - 1), |_| Copied::Bound).unwrap_err();
+        assert!(matches!(&e, MeshError::Unsupported(m) if m.contains("skin joints") && m.contains("node 17")), "{e:?}");
+    }
+
+    /// The same through the front door, at the caps as they are: refused
+    /// before a record is made. (Not run on the old writers, which make them.)
+    #[test]
+    fn a_crowd_on_a_large_skin_or_of_many_shapes_is_refused() {
+        use super::super::{write_scene, MeshFormat, WriteOptions};
+        let refused = |s: &Scene, format: MeshFormat, unit: &str| {
+            let e = write_scene(s, format, WriteOptions::default()).map(|_| ()).unwrap_err();
+            assert!(matches!(&e, MeshError::Unsupported(m) if m.contains(unit)), "{format}: {e:?}");
+        };
+        refused(&crowd(1_001, 0, 1_000), MeshFormat::Fbx, "skin joints");
+        let shapes = crowd(1_400, 1_024, 0);
+        for format in [MeshFormat::Fbx, MeshFormat::Usda, MeshFormat::Usdc, MeshFormat::Usdz] {
+            refused(&shapes, format, "bytes of memory");
+        }
+        // What nothing repeats is written: the glTF names one mesh.
+        let glb = write_scene(&crowd(1_001, 0, 1_000), MeshFormat::Glb, WriteOptions::default()).unwrap();
+        assert!(glb.package.files[0].bytes.len() < 1_000_000);
+    }
+
+    /// A channel of one key is a hundred bytes of a scene and
+    /// thousands of a glTF's, an FBX's or a Collada file's records, and a file
+    /// may have one for each path of each node in any number of clips. So they
+    /// are counted before anything copies the scene; and not for a container
+    /// that holds no clip, or, as USD does, pays for them as it writes them.
+    #[test]
+    fn the_records_of_every_channel_are_charged_before_anything_is_copied() {
+        use super::super::{write_scene_within, DaeMorphs, MeshFormat, WriteOptions};
+        let moving = |clips: usize| {
+            let mut s = crowd(4, 3, 0);
+            let key = |node, path, value: &[f32]| Channel { node, path, interpolation: Interpolation::Linear, times: vec![0.0], values: value.to_vec() };
+            let clip: Vec<Channel> = (0..4).flat_map(|n| [key(n, AnimPath::Translation, &[1.0, 2.0, 3.0]), key(n, AnimPath::Weights, &[0.5, 0.25, 0.125])]).collect();
+            s.animations = vec![Animation { name: None, channels: clip }; clips];
+            s
+        };
+        let keep = WriteOptions { dae_morphs: DaeMorphs::Keep, ..Default::default() };
+        // Of a clip that moves four nodes, and the three blend shapes of each.
+        for (format, opts, records) in [
+            (MeshFormat::Glb, WriteOptions::default(), 4 * 3 + 4 * 3),
+            (MeshFormat::Gltf, WriteOptions::default(), 4 * 3 + 4 * 3),
+            (MeshFormat::Fbx, WriteOptions::default(), 4 * 7 + 4 * 3 * 4),
+            (MeshFormat::Dae, WriteOptions::default(), 4 * 2),
+            (MeshFormat::Dae, keep, 4 * 2 + 4 * 3 * 3),
+            (MeshFormat::Usda, WriteOptions::default(), 0),
+            (MeshFormat::Obj, WriteOptions::default(), 0),
+        ] {
+            let spent = |clips: usize| {
+                let budget = Budget::default();
+                write_scene_within(&moving(clips), format, opts, &budget).unwrap();
+                budget.spent(Cost::Memory)
+            };
+            let (one, two) = (spent(1), spent(2));
+            assert_eq!(two - one, records * RECORDS, "{format}, for one more clip");
+            if records > 0 {
+                let e = write_scene_within(&moving(2), format, opts, &Budget::default().capped(Cost::Memory, two - 1)).map(|_| ()).unwrap_err();
+                assert!(matches!(&e, MeshError::Unsupported(m) if m.contains("bytes of memory")), "{format}: {e:?}");
+            }
+        }
+    }
+
+    /// A posed scene is charged for what it makes of each node: its vertices,
+    /// and each blend shape that moves them, one that weighs nothing costing
+    /// nothing. What it need not make again it doesn't: the nodes on one skin
+    /// share the matrices of its joints, of which it may have thousands.
+    #[test]
+    fn a_baked_crowd_shares_its_joint_matrices_and_pays_for_its_shapes() {
+        let mut s = crowd(3, 2, 4);
+        s.nodes[1].transform = Transform::Trs { translation: [0.0, 5.0, 0.0], rotation: math::QUAT_IDENTITY, scale: [1.0; 3] };
+        s.meshes[0].primitives[0].skin.as_mut().unwrap().joints = [0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0].to_vec();
+        s.meshes[0].primitives[0].skin.as_mut().unwrap().weights = [1.0, 0.0, 0.0, 0.0].repeat(3);
+        s.meshes[0].weights = vec![0.5, 0.0];
+        let (budget, posed) = (Budget::default(), SKINS_POSED.get());
+        let baked = world_primitives_within(&s, &default_pose(&s), &budget).unwrap();
+        assert_eq!(baked.len(), 3);
+        for wp in &baked {
+            assert_eq!(wp.positions, [[0.0, 0.0, 0.5], [1.0, 5.0, 0.5], [0.0, 1.0, 0.5]], "each through the same skin");
+        }
+        assert_eq!(SKINS_POSED.get() - posed, 1, "one skin, and its joints are posed once for the three nodes on it");
+        // Three nodes that draw three vertices, which one shape of the two moves.
+        assert_eq!((budget.spent(Cost::Vertices), budget.spent(Cost::Visits)), (3 * 3, 3 * 3));
+        s.meshes[0].weights = vec![0.5, 0.25];
+        let both = Budget::default();
+        world_primitives_within(&s, &default_pose(&s), &both).unwrap();
+        assert_eq!(both.spent(Cost::Visits), 3 * 3 * 2, "and the other, once it weighs something");
+        let e = world_primitives_within(&s, &default_pose(&s), &Budget::default().capped(Cost::Visits, 3 * 3 * 2 - 1)).unwrap_err();
+        assert!(matches!(&e, MeshError::Unsupported(m) if m.contains("the merged mesh at node 6") && m.contains("values looked at again")), "{e:?}");
     }
 }

@@ -12,9 +12,16 @@ function answering(body: unknown) {
 
 describe("auth.me", () => {
   it("types the signed-in person, with the role and permissions they hold in each organization", async () => {
+    const org = {
+      id: "org-1",
+      name: "Acme",
+      role: "admin",
+      permissions: ["org:read", "org:write", "generation:create"],
+      outranks: ["member", "viewer"],
+    };
     const body: MeResponse = {
       user: { id: "user-1", email: "owner@example.com", role: "owner" },
-      orgs: [{ id: "org-1", name: "Acme", role: "admin", permissions: ["org:read", "org:write", "generation:create"] }],
+      orgs: [org],
       active_org: "org-1",
       active_app: null,
     };

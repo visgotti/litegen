@@ -15,6 +15,7 @@
 // reads here as "HTML where text was expected": wait half an hour, then run again.
 // Mapping mirrors `vendor_model` in litegen-core/src/providers/image/alibaba.rs
 // and `vendor_models` in litegen-core/src/providers/video/alibaba.rs.
+import { htmlTableRows, plainText } from '../extract.mjs';
 
 const DOCS = 'https://www.alibabacloud.com/help/en/model-studio';
 
@@ -73,43 +74,15 @@ const PAGES = {
 /** An image or video model's id, wherever a page writes one. */
 const ID = /(?<![\w/.-])(?:(?:vidu|pixverse|kling|minimax)\/[\w.-]*\w|(?:qwen-(?:mt-)?image|z-image|wan(?:x)?\d|happyhorse|happywan)[\w.-]*\w|happywan)(?![\w-])/gi;
 
-/** Markdown (and the tags its tables are written in) as plain text. */
-const plain = (s) =>
-  s
-    .replace(/<\/p>|<br\s*\/?>/g, ' ')
-    .replace(/<[^>]+>/g, '')
-    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
-    .replace(/\\([\\`*_{}[\]()#+\-.!|~<>$])/g, '$1')
-    .replace(/\s+/g, ' ')
-    .trim();
-
-/** A table's rows, each a list of its cells; a cell that spans rows is on each. */
-function tableRows(html) {
-  const spans = [];
-  return [...html.matchAll(/<tr>([\s\S]*?)<\/tr>/g)].map(([, tr]) => {
-    const cells = [...tr.matchAll(/<t[dh]([^>]*)>([\s\S]*?)<\/t[dh]>/g)].map(([, attributes, body]) => ({
-      rows: Number(attributes.match(/rowSpan=\{(\d+)\}/)?.[1] ?? 1),
-      text: plain(body),
-    }));
-    const row = [];
-    for (let c = 0; cells.length || spans[c]?.rows; c++) {
-      if (!spans[c]?.rows) spans[c] = cells.shift();
-      spans[c].rows--;
-      row.push(spans[c].text);
-    }
-    return row;
-  });
-}
-
 /** Singapore's price tables: { family, rows }, the free quota's column left out. */
 function singaporePrices(md) {
   const found = md.split(/^(?=## )/m).flatMap((section) => {
     const [, kind] = section.match(/^## ((?:Image|Video) Generation)\b/) ?? [];
     if (!kind) return [];
     return section.split(/^(?=#{3,4} )/m).flatMap((part) => {
-      const family = plain(part.match(/^#{3,4} (.+)$/m)?.[1] ?? '');
+      const family = plainText(part.match(/^#{3,4} (.+)$/m)?.[1] ?? '');
       const [, tab] = part.match(/<Tab title="Singapore"[^>]*>([\s\S]*?)<\/Tab>/) ?? [];
-      const [header, ...rest] = tab ? tableRows(tab) : [];
+      const [header, ...rest] = tab ? htmlTableRows(tab) : [];
       // A second table of the tab repeats the header.
       const rows = rest.filter(([model]) => model !== header[0]);
       if (!rows.length) return [];
@@ -133,15 +106,15 @@ function requestBody(md) {
 /** The ids a page's `model` field names. */
 function modelField(md) {
   const field = requestBody(md).match(/<strong>model<\/strong>.*\n([\s\S]*?)(?=<strong>|<\/td>)/)?.[1] ?? '';
-  return [...new Set(plain(field).match(ID) ?? [])];
+  return [...new Set(plainText(field).match(ID) ?? [])];
 }
 
 /** The lines that give a field, a value or a limit; a table's row is one line, unless the page lays its fields out in rows. */
 const facts = (text) =>
   text
-    .replace(/<tr>[\s\S]*?<\/tr>/g, (tr) => (/<strong>[\w.-]+<\/strong> *`/.test(tr) ? tr : `\n${tableRows(tr)[0].join(' | ')}\n`))
+    .replace(/<tr>[\s\S]*?<\/tr>/g, (tr) => (/<strong>[\w.-]+<\/strong> *`/.test(tr) ? tr : `\n${htmlTableRows(tr)[0].join(' | ')}\n`))
     .split('\n')
-    .map(plain)
+    .map(plainText)
     .filter((line) => /[`\d]/.test(line) && !/^(- )?(for )?examples?\b/i.test(line));
 
 function request(md) {
@@ -155,7 +128,7 @@ function retirements(md) {
     .split('\n')
     .filter((line) => /^\|.*\b20\d\d\b/.test(line))
     .map((line) => {
-      const [date, models = ''] = plain(line).split('|').filter((cell) => cell.trim());
+      const [date, models = ''] = plainText(line).split('|').filter((cell) => cell.trim());
       return [date.trim(), [...new Set(models.match(ID) ?? [])].sort()];
     })
     .filter(([, models]) => models.length);
@@ -189,6 +162,7 @@ export default {
   sources: [
     {
       key: 'prices',
+      prices: true,
       typings: false,
       url: `${DOCS}/model-pricing.md`,
       expect: 'text',

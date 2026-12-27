@@ -77,6 +77,9 @@ const rateLines = (node, path = []) =>
 export default {
   provider: 'bfl',
   models: MODELS,
+  unpublishedPrices: {
+    'bfl/flux-dev': 'on neither price page any more (2026-12-23): the row keeps the last price BFL published',
+  },
   sources: [
     {
       key: 'openapi',
@@ -87,6 +90,8 @@ export default {
     },
     {
       key: 'pricing',
+      // bfl.ai/pricing alone prices FLUX 3.1 Image: its row quotes that page.
+      prices: Object.keys(MODELS).filter((id) => !['bfl/flux-dev', 'bfl/flux-3.1-image'].includes(id)),
       index: true,
       url: 'https://docs.bfl.ml/quick_start/pricing',
       expect: 'html',

@@ -24,6 +24,7 @@ import { openapiExcerpt } from '../extract.mjs';
 const MODELS = {
   'meshy/rig': '/v2/rigging',
   'meshy/animate': '/v2/animations',
+  'meshy/remesh': '/v2/remesh',
   'meshy/meshy-7.5': 'meshy-7.5',
   'meshy/meshy-7.1': 'meshy-7.1',
   'meshy/meshy-t3-preview': 'meshy-t3-preview',
@@ -36,7 +37,7 @@ const MODELS = {
 };
 const GENERATION = ['/v2/text-to-3d', '/v2/image-to-3d', '/v2/multi-image-to-3d'];
 const OPERATIONS = /^\/v2\/(?:rigging|animations|text-to-motion|video-to-motion|remesh)$/;
-const PATHS = [...GENERATION, '/v2/retexture', '/v2/rigging', '/v2/animations'];
+const PATHS = [...GENERATION, '/v2/retexture', '/v2/rigging', '/v2/animations', '/v2/remesh'];
 
 /** The values of one field of an endpoint's JSON body. */
 function bodyEnum(spec, path, field) {
@@ -91,11 +92,12 @@ export default {
     {
       // Credits per task, per model and texture size ("| | Mesh with 8K textures | 35 | …").
       key: 'pricing',
+      prices: true,
       url: 'https://docs.meshy.ai/api/pricing.md',
       expect: 'text',
       index: true,
-      extract: (md) => tableRows(md, /^\| \[(?:Text to 3D|Image to 3D|Multi-Image to 3D|Retexture|Rigging|Animation)\]/).map((l) => l.split(' | ')[0].slice(2)),
-      snapshot: (md) => tableRows(md, /^\| (?:API \| (?:Configuration|Texture resolution)|\[(?:Text to 3D|Image to 3D|Multi-Image to 3D|Retexture|Rigging|Animation)\]|Ultra geometry|Low-poly|\| (?:Mesh|8K|Up to))/).join('\n') + '\n',
+      extract: (md) => tableRows(md, /^\| \[(?:Text to 3D|Image to 3D|Multi-Image to 3D|Retexture|Rigging|Animation|Remesh)\]/).map((l) => l.split(' | ')[0].slice(2)),
+      snapshot: (md) => tableRows(md, /^\| (?:API \| (?:Configuration|Texture resolution)|\[(?:Text to 3D|Image to 3D|Multi-Image to 3D|Retexture|Rigging|Animation|Remesh)\]|Ultra geometry|Low-poly|\| (?:Mesh|8K|Up to))/).join('\n') + '\n',
     },
     {
       // Which models are active, deprecated or retired, and when they stop.

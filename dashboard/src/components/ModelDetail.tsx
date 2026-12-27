@@ -1,162 +1,110 @@
-import { useEffect, useState } from 'react';
-import { client } from '../sdk-client';
+import type { ReactNode } from 'react';
+import { Link } from 'react-router-dom';
 import type { ModelInfo, ModelSchema } from '@litegen/sdk';
-import { showToast } from './toast-store';
-import { buildCurl, capabilityLabels, catalogFacts, describePrompt, describeSpec, formatPrice, refRoleRows } from './model-detail';
+import { useTenant } from '../context/tenant';
+import { useApiAddress } from '../hooks/useApiAddress';
+import { useLoad } from '../hooks/useLoad';
 import { docsUrlOf } from '../playground/params';
+import { client } from '../sdk-client';
+import CopyButton from './CopyButton';
+import ErrorBanner from './ErrorBanner';
+import ModelUse from './ModelUse';
+import SidePanel from './SidePanel';
+import { buildCurl, capabilityLabels, catalogFacts, describePrompt, describeSpec, longPromptPrice, refRoleRows } from './model-detail';
+import { priceOf } from './model-list';
+import { missingFor } from './permissions';
 
-/** The schema fetch, tagged with the model it belongs to: the drawer derives
- *  "loading" from a mismatched id instead of resetting state inside an effect. */
-interface Loaded {
-  id: string;
-  schema: ModelSchema | null;
-  err: string;
-}
-
+/** One model in full: what it can do, what it costs, and what a request to it may hold. */
 export default function ModelDetail({ model, onClose }: { model: ModelInfo; onClose: () => void }) {
-  const [loaded, setLoaded] = useState<Loaded | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    client.models.getSchema(model.id)
-      .then(s => { if (!cancelled) setLoaded({ id: model.id, schema: s, err: '' }); })
-      .catch(e => { if (!cancelled) setLoaded({ id: model.id, schema: null, err: (e as Error).message }); });
-    return () => { cancelled = true; };
-  }, [model.id]);
-
-  const current = loaded?.id === model.id ? loaded : null;
-  const schema = current?.schema ?? null;
-  const err = current?.err ?? '';
+  const schema = useLoad(model.id, signal => client.models.getSchema(model.id, signal));
+  const s = schema.data;
+  const address = useApiAddress();
+  const { who, hosted } = useTenant();
+  const mayTry = model.is_available && missingFor({ needs: 'org', perm: 'generation:create' }, who, hosted) === null;
 
   const caps = capabilityLabels(model.capabilities);
   const facts = catalogFacts(model);
-  // ModelCapabilities.supported_sizes is string[] | undefined
-  const sizes: string[] = (model.capabilities?.supported_sizes as string[] | undefined) ?? [];
+  const sizes = model.capabilities.supported_sizes ?? [];
   // A 3D model has no supported_sizes; output_formats is the analogous fact.
-  const formats: string[] = (model.capabilities?.output_formats as string[] | undefined) ?? [];
-  // ModelSchema.params is { [key: string]: unknown } | undefined; cast for describeSpec
-  const params = (schema?.params ?? {}) as Record<string, { kind?: string; [k: string]: unknown }>;
-  const roles = refRoleRows(schema);
-  const maxTotal = (schema as unknown as { ref_inputs?: { max_total?: number } } | null)?.ref_inputs?.max_total;
-  const passthrough = (schema?.extra_allowlist ?? []) as string[];
-  const docsUrl = docsUrlOf(schema ?? undefined);
-
-  const copyCurl = async () => {
-    try { await navigator.clipboard.writeText(buildCurl(model, schema)); showToast('curl command copied'); }
-    catch { showToast('Failed to copy', 'error'); }
-  };
-
-  const card: React.CSSProperties = { background: '#0d1117', border: '1px solid #30363d', borderRadius: 8, padding: 14, marginBottom: 16 };
-  const h4: React.CSSProperties = { margin: '0 0 10px', fontSize: 13, color: '#8b949e', textTransform: 'uppercase', letterSpacing: '0.05em' };
-  const row: React.CSSProperties = { display: 'flex', justifyContent: 'space-between', gap: 12, padding: '5px 0', borderBottom: '1px solid #21262d', fontSize: 13 };
+  const formats = model.capabilities.output_formats ?? [];
+  const docsUrl = docsUrlOf(s);
+  const rules = model.pricing?.variable_pricing?.length ?? 0;
+  const longPrompt = longPromptPrice(model);
+  const price = priceOf(model);
 
   return (
-    <div data-testid="model-detail-panel" style={{
-      position: 'fixed', top: 0, right: 0, width: 480, height: '100vh', background: '#161b22',
-      borderLeft: '1px solid #30363d', zIndex: 999, overflowY: 'auto', padding: 24,
-    }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-        <h3 style={{ margin: 0, color: '#e6edf3' }}>{model.name ?? model.id}</h3>
-        <button className="btn btn-secondary" data-testid="model-detail-close" onClick={onClose}>Close</button>
-      </div>
-      <p style={{ color: '#8b949e', fontFamily: 'monospace', fontSize: 13, marginBottom: docsUrl ? 4 : 16 }}>{model.id}</p>
-      {docsUrl && (
-        <p style={{ margin: '0 0 16px', fontSize: 13 }}>
-          <a href={docsUrl} target="_blank" rel="noreferrer" data-testid="model-detail-docs" style={{ color: 'var(--accent, #25b6ed)' }}>
-            Provider API reference ↗
-          </a>
-        </p>
-      )}
+    <SidePanel title={model.name || model.id} testid="model-detail-panel" closeTestid="model-detail-close" onClose={onClose}
+      actions={mayTry && <Link className="btn btn-primary btn-small" data-testid="model-detail-try" to={`/playground?model=${encodeURIComponent(model.id)}`}>Try in the Playground</Link>}>
+      <div className="side-panel-content">
+        <p className="mg-mono mg-muted">{model.id}</p>
+        <ModelUse model={model} testid="model-detail-needs" onStay={onClose} />
+        {docsUrl && <p><a className="text-link" href={docsUrl} target="_blank" rel="noreferrer" data-testid="model-detail-docs">Provider API reference ↗</a></p>}
 
-      <div style={card}>
-        <div style={h4}>Capabilities</div>
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-          {caps.map(label => (
-            <span key={label} style={{ fontSize: 12, color: '#3fb950', background: '#3fb95022', padding: '3px 8px', borderRadius: 999 }}>{label}</span>
-          ))}
-          {caps.length === 0 && <span style={{ color: '#6e7681', fontSize: 13 }}>—</span>}
-        </div>
-        {sizes.length > 0 && (
-          <div style={{ marginTop: 10, color: '#8b949e', fontSize: 13 }}>
-            Sizes: <span style={{ color: '#e6edf3' }}>{sizes.join(', ')}</span>
+        <Card title="Capabilities">
+          <div className="chips">
+            {caps.map(label => <span key={label} className="badge healthy">{label}</span>)}
+            {caps.length === 0 && '—'}
           </div>
-        )}
-        {formats.length > 0 && (
-          <div data-testid="model-detail-formats" style={{ marginTop: 10, color: '#8b949e', fontSize: 13 }}>
-            Formats: <span style={{ color: '#e6edf3' }}>{formats.join(', ')}</span>
-          </div>
-        )}
-        {facts.length > 0 && (
-          <div data-testid="model-detail-facts" style={{ marginTop: 10 }}>
-            {facts.map(([label, value]) => (
-              <div key={label} data-testid={`model-detail-fact-${label.toLowerCase().replace(/[^a-z]+/g, '-')}`} style={row}>
-                <span style={{ color: '#8b949e' }}>{label}</span>
-                <span style={{ color: '#e6edf3', fontFamily: 'monospace', textAlign: 'right' }}>{value}</span>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
+          <dl className="facts" data-testid={facts.length > 0 ? 'model-detail-facts' : undefined}>
+            {sizes.length > 0 && <Fact name="Sizes">{sizes.join(', ')}</Fact>}
+            {formats.length > 0 && <Fact name="Formats" testid="model-detail-formats">{formats.join(', ')}</Fact>}
+            {facts.map(([label, value]) => <Fact key={label} name={label} testid={`model-detail-fact-${label.toLowerCase().replace(/[^a-z]+/g, '-')}`}>{value}</Fact>)}
+          </dl>
+        </Card>
 
-      <div style={card}>
-        <div style={h4}>Pricing</div>
-        <div style={{ color: '#e6edf3', fontSize: 14 }}>
-          <span data-testid="model-detail-price">
-            {model.pricing ? `${formatPrice(model.pricing.base_cost_usd)}, every parameter at its default` : '—'}
-          </span>
-          {model.pricing?.variable_pricing?.length
-            ? <span style={{ color: '#8b949e' }}> · the price follows the request ({model.pricing.variable_pricing.length} rule{model.pricing.variable_pricing.length === 1 ? '' : 's'})</span>
-            : null}
-        </div>
-      </div>
+        <Card title="Pricing">
+          <span data-testid="model-detail-price">{price ? `${price.rate}${price.note && ` · ${price.note}`}, every parameter at its default` : '—'}</span>
+          {rules > 0 && <span className="mg-muted"> · the price follows the request ({rules} rule{rules === 1 ? '' : 's'})</span>}
+          {longPrompt && <div className="mg-muted" data-testid="model-detail-long-prompt">A long prompt: {longPrompt}</div>}
+        </Card>
 
-      <div style={card}>
-        <div style={h4}>Inputs</div>
-        {err && <div className="alert alert-error">{err}</div>}
-        {!schema && !err && <div style={{ color: '#8b949e', fontSize: 13 }}>Loading…</div>}
-        {schema && (
-          <>
-            <div data-testid="model-detail-prompt" style={row}>
-              <span style={{ color: '#e6edf3', fontFamily: 'monospace' }}>prompt</span>
-              <span style={{ color: '#8b949e', textAlign: 'right' }}>{describePrompt(schema)}</span>
-            </div>
-            {roles.map(r => (
-              <div key={r.role} data-testid={`model-detail-ref-${r.role}`} style={row}>
-                <span style={{ color: '#e6edf3' }}>
-                  {r.label} <code style={{ color: '#8b949e', fontSize: 11 }}>{r.role}</code>
-                </span>
-                <span style={{ color: '#8b949e' }}>{r.rule}</span>
-              </div>
-            ))}
-            {roles.length > 1 && maxTotal != null && (
-              <div style={{ ...row, borderBottom: 'none' }}>
-                <span style={{ color: '#8b949e' }}>Images per request</span>
-                <span style={{ color: '#8b949e' }}>up to {maxTotal}</span>
-              </div>
-            )}
-          </>
-        )}
+        <ErrorBanner error={schema.error} testid="model-detail-error" onRetry={schema.reload} />
+        {schema.loading && <div className="mg-muted">Loading…</div>}
+        {s && <Schema schema={s} />}
+        <CopyButton text={buildCurl(address, model, s)} what="the curl command" label="Copy as curl" testid="model-detail-copy-curl" />
       </div>
-
-      <div style={card}>
-        <div style={h4}>Params &amp; allowed values</div>
-        {!schema && !err && <div style={{ color: '#8b949e', fontSize: 13 }}>Loading…</div>}
-        {schema && Object.keys(params).length === 0 && <div style={{ color: '#6e7681', fontSize: 13 }}>No tunable params.</div>}
-        {schema && Object.entries(params).map(([name, spec]) => (
-          <div key={name} data-testid={`param-${name}`} style={row}>
-            <span style={{ color: '#e6edf3', fontFamily: 'monospace' }}>{name}</span>
-            <span style={{ color: '#8b949e', textAlign: 'right' }}>{describeSpec(spec)}</span>
-          </div>
-        ))}
-        {passthrough.length > 0 && (
-          <div data-testid="model-detail-extra" style={{ marginTop: 10, color: '#8b949e', fontSize: 13 }}>
-            Provider passthrough (<code>extra</code>):{' '}
-            <span style={{ color: '#e6edf3', fontFamily: 'monospace' }}>{passthrough.join(', ')}</span>
-          </div>
-        )}
-      </div>
-
-      <button className="btn btn-secondary" data-testid="model-detail-copy-curl" onClick={copyCurl}>Copy as curl</button>
-    </div>
+    </SidePanel>
   );
+}
+
+/** What a request to the model may hold, as its schema says. */
+function Schema({ schema }: { schema: ModelSchema }) {
+  const params = Object.entries((schema.params ?? {}) as Record<string, { kind?: string; [k: string]: unknown }>);
+  const roles = refRoleRows(schema);
+  const maxTotal = schema.ref_inputs?.max_total;
+  const passthrough = schema.extra_allowlist ?? [];
+  return (
+    <>
+      <Card title="Inputs">
+        <dl className="facts">
+          <Fact name={<code>prompt</code>} testid="model-detail-prompt">{describePrompt(schema)}</Fact>
+          {roles.map(r => <Fact key={r.role} name={<>{r.label} <code className="mg-small">{r.role}</code></>} testid={`model-detail-ref-${r.role}`}>{r.rule}</Fact>)}
+          {roles.length > 1 && maxTotal != null && <Fact name="Images per request">up to {maxTotal}</Fact>}
+        </dl>
+      </Card>
+      <Card title="Params & allowed values">
+        {params.length === 0 && <span className="mg-muted">No tunable params.</span>}
+        <dl className="facts">
+          {params.map(([name, spec]) => <Fact key={name} name={<code>{name}</code>} testid={`param-${name}`}>{describeSpec(spec)}</Fact>)}
+        </dl>
+        {passthrough.length > 0 && (
+          <p data-testid="model-detail-extra" className="mg-muted mg-small">Provider passthrough (<code>extra</code>): <code>{passthrough.join(', ')}</code></p>
+        )}
+      </Card>
+    </>
+  );
+}
+
+function Card({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <section className="nested trace-section">
+      <h4>{title}</h4>
+      {children}
+    </section>
+  );
+}
+
+/** One line of facts. The test id covers its name and its value. */
+function Fact({ name, testid, children }: { name: ReactNode; testid?: string; children: ReactNode }) {
+  return <div data-testid={testid}><dt>{name}</dt><dd>{children}</dd></div>;
 }

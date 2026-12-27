@@ -57,6 +57,8 @@ interface OperationObject {
   description?: string;
   operationId?: string;
   deprecated?: boolean;
+  /** The ways in, one of which has to be given; none for a route that is open to all. */
+  security?: Record<string, string[]>[];
   parameters?: ParameterObject[];
   requestBody?: { description?: string; required?: boolean; content?: Record<string, MediaType> };
   responses?: Record<string, { description?: string; content?: Record<string, MediaType> }>;
@@ -68,6 +70,8 @@ export interface OpenApiSpec {
   openapi?: string;
   info?: { title?: string; version?: string; description?: string; license?: { name?: string } };
   tags?: { name: string; description?: string }[];
+  /** For the operations that say nothing of their own. */
+  security?: Record<string, string[]>[];
   paths?: Record<string, PathItem>;
   components?: { schemas?: Record<string, JsonSchema>; parameters?: Record<string, ParameterObject> };
 }
@@ -113,16 +117,19 @@ export interface Endpoint {
   id: string;
   method: HttpMethod;
   path: string;
-  /** Clean human title (the `METHOD /path — ` prefix is stripped). */
+  /** What it does, in a sentence: the first of the operation's text, without the `METHOD /path — ` before it. */
   title: string;
-  description?: string;
+  /** The rest of that text, its marks as they stand (`markup.ts` reads them). */
+  text?: string;
   deprecated: boolean;
+  /** What it asks of the caller: an API key, the sign-in of a person (it takes no key), or nothing. */
+  auth: 'key' | 'session' | 'none';
   params: Param[];
   /** Flattened request-body fields (application/json), if any. */
   bodyFields?: Field[];
   bodySchemaName?: string;
   bodyRequired: boolean;
-  /** A ready-to-run curl invocation. */
+  /** A curl invocation to run once the ids in its path are filled in. */
   curl: string;
   responses: ResponseView[];
 }
@@ -249,13 +256,16 @@ function collectProperties(
 }
 
 /** Flatten a schema into render-ready {@link Field}s (recursing into nested
- *  objects / arrays of objects up to {@link MAX_DEPTH}). */
-export function flattenFields(raw: JsonSchema, spec: OpenApiSpec, depth = 0): Field[] {
+ *  objects / arrays of objects up to {@link MAX_DEPTH}). What has to be sent comes
+ *  first, then those of `usual`, in its order, then the others by their names. */
+export function flattenFields(raw: JsonSchema, spec: OpenApiSpec, depth = 0, usual: string[] = []): Field[] {
   if (depth >= MAX_DEPTH) return [];
   const { schema } = resolve(raw, spec);
   const { properties, required } = collectProperties(schema, spec);
-  const names = Object.keys(properties);
-  if (names.length === 0) return [];
+  const all = Object.keys(properties).sort();
+  if (all.length === 0) return [];
+  const needed = (list: string[]) => list.filter((name) => required.has(name));
+  const names = [...new Set([...needed(usual), ...needed(all), ...usual, ...all])].filter((name) => name in properties);
 
   return names.map((name) => {
     const propRaw = properties[name];
@@ -341,31 +351,81 @@ export function buildExample(raw: JsonSchema, spec: OpenApiSpec, depth = 0, seen
   return exampleForPrimitive(schema);
 }
 
-/* ── curl synthesis ─────────────────────────────────────────────────────── */
+/* ── curl ───────────────────────────────────────────────────────────────── */
 
-function curlFor(method: HttpMethod, path: string, bodyExample: unknown): string {
-  const url = `${CURL_BASE}${path}`;
-  const lines = [`curl -X ${method.toUpperCase()} ${url} \\`, `  -H "Authorization: Bearer $LITEGEN_KEY"`];
-  if (bodyExample !== undefined) {
-    lines[lines.length - 1] += ' \\';
-    lines.push('  -H "Content-Type: application/json" \\');
-    const json = JSON.stringify(bodyExample, null, 2)
-      .split('\n')
-      .map((l, i) => (i === 0 ? l : `  ${l}`))
-      .join('\n');
-    lines.push(`  -d '${json}'`);
+/** Where an operation's own text shows a command: "Live: `curl …`". */
+const SHOWN = /[ \t]*Live: `(curl [^`]+)`\.?/;
+
+/** That command, on the page's host and key, an option a line. */
+function shownCurl(op: OperationObject): string | undefined {
+  return SHOWN.exec(`${op.summary ?? ''}\n${op.description ?? ''}`)?.[1]
+    .replace(/https:\/\/app\.litegen\.ai\/api/g, CURL_BASE)
+    .replace(/sk_live_\.\.\./g, '$$LITEGEN_API_KEY')
+    .replace(/(?<!^curl) (?=(?:-H|-d|-o|-T|--data-binary) )/g, ' \\\n  ');
+}
+
+/** What a body that may be left out holds when it is there: the document has it as "null, or this". */
+function whenGiven(schema: JsonSchema): JsonSchema {
+  const variants = (schema.oneOf ?? schema.anyOf)?.filter((variant) => variant.type !== 'null');
+  return variants?.length === 1 ? variants[0] : schema;
+}
+
+function authOf(op: OperationObject, spec: OpenApiSpec): Endpoint['auth'] {
+  const ways = (op.security ?? spec.security ?? []).map((way) => Object.keys(way));
+  if (ways.length === 0) return 'none';
+  return ways.every((way) => way.includes('session')) ? 'session' : 'key';
+}
+
+const FORM = 'multipart/form-data';
+
+/** What has to be in a form, each field for whoever sends it to fill in: `@` before a file's name. */
+function formExample(raw: JsonSchema, spec: OpenApiSpec): Record<string, string> {
+  const { properties, required } = collectProperties(raw, spec);
+  const isFile = (s: JsonSchema): boolean => s.format === 'binary' || (s.items !== undefined && isFile(resolve(s.items, spec).schema));
+  return Object.fromEntries(Object.keys(properties).filter((name) => required.has(name)).map((name) => [name, isFile(resolve(properties[name], spec).schema) ? '@<file>' : `<${name}>`]));
+}
+
+function curlFor(method: HttpMethod, path: string, params: Param[], auth: Endpoint['auth'], body?: { type: string; example: unknown }): string {
+  const query = params.filter((p) => p.in === 'query' && p.required).map((p) => `${p.name}=<${p.name}>`).join('&');
+  const url = `${CURL_BASE}${path}${query && `?${query}`}`;
+  const options = [`curl -X ${method.toUpperCase()} "${url}"`];
+  if (auth === 'key') options.push('-H "Authorization: Bearer $LITEGEN_API_KEY"');
+  if (auth === 'session') {
+    options.push('-b "litegen_session=$LITEGEN_SESSION"');
+    if (method !== 'get') options.push('-H "X-CSRF-Token: $CSRF_TOKEN"');
   }
-  return lines.join('\n');
+  if (body?.type === FORM) {
+    // No Content-Type: curl writes a form's itself, with its boundary.
+    options.push(...Object.entries(body.example as Record<string, string>).map(([name, value]) => `-F "${name}=${value}"`));
+    return options.join(' \\\n  ');
+  }
+  if (body) options.push(`-H "Content-Type: ${body.type}"`);
+  if (body?.type === 'application/json') {
+    options.push(`-d '${JSON.stringify(body.example, null, 2).replace(/\n/g, '\n  ')}'`);
+  } else if (body) {
+    options.push('--data-binary @<file>');
+  }
+  return options.join(' \\\n  ');
 }
 
 /* ── Top-level assembly ─────────────────────────────────────────────────── */
 
 const SUMMARY_PREFIX = /^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+\/\S*\s*[—–-]\s*/i;
 
-function cleanTitle(summary: string | undefined, method: HttpMethod, path: string): string {
-  if (!summary) return `${method.toUpperCase()} ${path}`;
-  const stripped = summary.replace(SUMMARY_PREFIX, '').trim();
-  return stripped || summary;
+/** The end of a sentence that another follows. */
+const SENTENCE_END = /[.:](?=\s+[A-Z`"(])/;
+
+/**
+ * An operation's text as a title and what comes after it. The document has a
+ * handler's first paragraph as the summary, however long it is, and the others as
+ * the description. The command it may show is left out: the example is that command.
+ */
+function titleAndText(op: OperationObject, method: HttpMethod, path: string): { title: string; text?: string } {
+  const summary = (op.summary ?? '').replace(SUMMARY_PREFIX, '').replace(SHOWN, '').trim();
+  const end = SENTENCE_END.exec(summary)?.index ?? summary.length;
+  const title = summary.slice(0, end).replace(/\s*\n\s*/g, ' ').replace(/\.$/, '').replace(/^\p{Ll}/u, (letter) => letter.toUpperCase());
+  const text = [summary.slice(end + 1), (op.description ?? '').replace(SHOWN, '')].map((part) => part.trim()).filter(Boolean).join('\n\n');
+  return { title: title || `${method.toUpperCase()} ${path}`, ...(text ? { text } : {}) };
 }
 
 function jsonMedia(content: Record<string, MediaType> | undefined): MediaType | undefined {
@@ -381,7 +441,7 @@ function buildParams(
   const raw = [...(pathItem.parameters ?? []), ...(op.parameters ?? [])];
   return raw
     .map((p) => (p.$ref ? lookupParam(p.$ref, spec) ?? p : p))
-    .filter((p): p is ParameterObject => Boolean(p?.name && p.in !== 'header' && p.in !== 'cookie'))
+    .filter((p): p is ParameterObject => Boolean(p?.name && p.in !== 'cookie'))
     .map((p) => {
       const schema = p.schema ?? {};
       return {
@@ -415,8 +475,12 @@ function buildResponses(op: OperationObject, spec: OpenApiSpec): ResponseView[] 
     });
 }
 
-/** Normalize a raw OpenAPI document into the render-ready {@link ApiModel}. */
-export function buildApiModel(spec: OpenApiSpec): ApiModel {
+/**
+ * Normalize a raw OpenAPI document into the render-ready {@link ApiModel}.
+ * `examples`: what a command sends for a request schema the document gives no
+ * example of, by its name.
+ */
+export function buildApiModel(spec: OpenApiSpec, examples: Record<string, unknown> = {}): ApiModel {
   const tagMeta = new Map((spec.tags ?? []).map((t) => [t.name, t.description]));
   const tagOrder = (spec.tags ?? []).map((t) => t.name);
   const buckets = new Map<string, Endpoint[]>();
@@ -428,30 +492,38 @@ export function buildApiModel(spec: OpenApiSpec): ApiModel {
       if (!op || typeof op !== 'object') continue;
       count++;
 
+      const bodyTypes = Object.keys(op.requestBody?.content ?? {});
+      const bodyType = bodyTypes.find((type) => type === 'application/json') ?? bodyTypes[0];
       const bodyMedia = jsonMedia(op.requestBody?.content);
       let bodyFields: Field[] | undefined;
       let bodySchemaName: string | undefined;
       let bodyExample: unknown;
       if (bodyMedia?.schema) {
-        const { name } = resolve(bodyMedia.schema, spec);
+        const given = whenGiven(bodyMedia.schema);
+        const { schema, name } = resolve(given, spec);
         bodySchemaName = name;
-        const fields = flattenFields(bodyMedia.schema, spec);
+        bodyExample = schema.example ?? (name && examples[name]) ?? (bodyType === FORM ? formExample(given, spec) : buildExample(given, spec));
+        const usual = bodyExample && typeof bodyExample === 'object' ? Object.keys(bodyExample) : [];
+        const fields = flattenFields(given, spec, 0, usual);
         if (fields.length) bodyFields = fields;
-        bodyExample = buildExample(bodyMedia.schema, spec);
       }
+      const params = buildParams(item, op, spec);
+      const auth = authOf(op, spec);
+      const shown = shownCurl(op);
 
       const endpoint: Endpoint = {
         id: op.operationId ?? `${method}-${path}`.replace(/[^\w]+/g, '-').replace(/^-|-$/g, ''),
         method,
         path,
-        title: cleanTitle(op.summary, method, path),
-        description: op.description,
+        ...titleAndText(op, method, path),
         deprecated: Boolean(op.deprecated),
-        params: buildParams(item, op, spec),
+        auth,
+        params,
         bodyFields,
         bodySchemaName,
         bodyRequired: Boolean(op.requestBody?.required),
-        curl: curlFor(method, path, bodyExample),
+        // One that says a key where none is taken is no example.
+        curl: shown && (auth === 'key' || !shown.includes('Authorization')) ? shown : curlFor(method, path, params, auth, bodyType ? { type: bodyType, example: bodyExample } : undefined),
         responses: buildResponses(op, spec),
       };
 

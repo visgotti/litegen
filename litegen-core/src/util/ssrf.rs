@@ -13,8 +13,12 @@
 //! every attempt. Use them for any URL a caller names. Callers MUST also
 //! disable redirect following (every client here does), so a public host
 //! cannot 3xx the request into a private target.
+//!
+//! [`fetch`] does all of it, for a file a caller names.
 
 use std::net::{IpAddr, Ipv4Addr};
+
+use super::room::{NoRoom, Room};
 
 /// True if `ip` must never be the target of a server-side fetch.
 pub fn is_disallowed_ip(ip: IpAddr) -> bool {
@@ -97,9 +101,6 @@ pub fn is_disallowed_ip(ip: IpAddr) -> bool {
     }
 }
 
-/// Validate that `url` is safe to fetch server-side. Returns `Err(reason)` if
-/// the scheme is unsupported, the host is missing, fails to resolve, or
-/// resolves to any disallowed address.
 /// Why [`check_public_url`] refused a URL.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UrlCheckError {
@@ -126,27 +127,29 @@ pub async fn validate_public_url(url: &str) -> Result<(), String> {
     check_public_url(url).await.map_err(|e| e.to_string())
 }
 
+/// Whether litegen may fetch `url`: `Err` if its scheme is unsupported, its
+/// host is missing or doesn't resolve, or any address it resolves to is one
+/// litegen never connects to ([`is_disallowed_ip`]).
 pub async fn check_public_url(url: &str) -> Result<(), UrlCheckError> {
-    public_addrs(url).await.map(|_| ())
+    let Some((host, port)) = check_url_itself(url)? else { return Ok(()) };
+    // A hostname: resolve it and check every address it maps to.
+    let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host, port))
+        .await
+        .map_err(|e| UrlCheckError::Lookup(format!("dns resolution failed: {e}")))?
+        .collect();
+    if addrs.iter().any(|addr| is_disallowed_ip(addr.ip())) {
+        return Err(UrlCheckError::Refused("url resolves to a disallowed (private/loopback/link-local) address".to_string()));
+    }
+    if addrs.is_empty() {
+        return Err(UrlCheckError::Lookup("host did not resolve".to_string()));
+    }
+    Ok(())
 }
 
-/// A client for fetching `url` that cannot be steered inside the deployment:
-/// it follows no redirects, and its host is pinned to the public addresses
-/// [`check_public_url`]'s check approved, which closes the DNS-rebinding
-/// window described above. For URLs anyone may make LiteGen fetch, such as
-/// an OAuth client's metadata document.
-pub async fn pinned_public_client(url: &str, timeout: std::time::Duration) -> Result<reqwest::Client, UrlCheckError> {
-    let (host, addrs) = public_addrs(url).await?;
-    // The pinned addresses answer for `host`; any other name goes through
-    // the guard as well, and no proxy resolves anything for it.
-    let builder = public_only_builder(timeout);
-    let builder = if addrs.is_empty() { builder } else { builder.resolve_to_addrs(&host, &addrs) };
-    builder.build().map_err(|e| UrlCheckError::Refused(format!("http client: {e}")))
-}
-
-/// The URL's host and the addresses it resolves to, all public (none for an
-/// IP literal, which is checked as written), or why it may not be fetched.
-async fn public_addrs(url: &str) -> Result<(String, Vec<std::net::SocketAddr>), UrlCheckError> {
+/// [`check_public_url`] as far as `url` itself says, without asking anybody.
+/// `Ok` has the host and the port that are left to look up, or none where the
+/// host is an address, which is judged here.
+pub fn check_url_itself(url: &str) -> Result<Option<(String, u16)>, UrlCheckError> {
     let parsed = reqwest::Url::parse(url).map_err(|e| UrlCheckError::Refused(format!("invalid url: {e}")))?;
 
     match parsed.scheme() {
@@ -169,21 +172,9 @@ async fn public_addrs(url: &str) -> Result<(String, Vec<std::net::SocketAddr>), 
         if is_disallowed_ip(ip) {
             return Err(UrlCheckError::Refused("url targets a disallowed (private/loopback/link-local) address".to_string()));
         }
-        return Ok((host.to_string(), Vec::new()));
+        return Ok(None);
     }
-
-    // Otherwise it's a hostname: resolve it and check every address it maps to.
-    let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host, port))
-        .await
-        .map_err(|e| UrlCheckError::Lookup(format!("dns resolution failed: {e}")))?
-        .collect();
-    if addrs.iter().any(|addr| is_disallowed_ip(addr.ip())) {
-        return Err(UrlCheckError::Refused("url resolves to a disallowed (private/loopback/link-local) address".to_string()));
-    }
-    if addrs.is_empty() {
-        return Err(UrlCheckError::Lookup("host did not resolve".to_string()));
-    }
-    Ok((host.to_string(), addrs))
+    Ok(Some((host.to_string(), port)))
 }
 
 /// Total-request timeout for server-side fetches of user-supplied URLs. A
@@ -257,8 +248,7 @@ fn no_redirect_builder(timeout: std::time::Duration) -> reqwest::ClientBuilder {
 /// [`no_redirect_builder`] for a URL a caller or vendor names: no proxy, and
 /// [`PublicOnlyResolver`]. With a proxy from the environment, the proxy would
 /// pick the address, which defeats the guard: litegen reaches such a URL
-/// directly or not at all. Every guarded client, `pinned_public_client`
-/// included, is built from this.
+/// directly or not at all. Every guarded client is built from this.
 fn public_only_builder(timeout: std::time::Duration) -> reqwest::ClientBuilder {
     no_redirect_builder(timeout).no_proxy().dns_resolver(std::sync::Arc::new(PublicOnlyResolver))
 }
@@ -322,6 +312,84 @@ pub fn no_redirect_upload_client(timeout: std::time::Duration) -> reqwest::Clien
     })
 }
 
+/// How long [`fetch`] waits for a host that has stopped sending.
+const FETCH_IDLE: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Why [`fetch`] returned no body. Shown as the reason alone, without the URL,
+/// which may hold a credential of the caller's.
+#[derive(Debug)]
+pub enum FetchError {
+    /// Not a URL litegen fetches, now or later: a bad scheme, no host, or an
+    /// address inside the deployment.
+    Refused(String),
+    /// Its host could not be looked up or reached, its answer broke off, or
+    /// the deadline passed: asking again may work.
+    Unreachable(String),
+    /// The host answered with this non-success status, a redirect included.
+    Status(reqwest::StatusCode),
+    /// The body is over `max` bytes: `bytes` is its declared length, or what
+    /// had arrived when litegen stopped reading.
+    TooLarge { bytes: u64, max: u64 },
+    /// There is no [`Room`] for the next bytes.
+    NoRoom(NoRoom),
+}
+
+impl std::fmt::Display for FetchError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            FetchError::Refused(why) | FetchError::Unreachable(why) => f.write_str(why),
+            FetchError::Status(status) => write!(f, "its host answered HTTP {status}"),
+            FetchError::TooLarge { max, .. } => write!(f, "it is over {max} bytes"),
+            FetchError::NoRoom(why) => write!(f, "{why}"),
+        }
+    }
+}
+
+impl From<UrlCheckError> for FetchError {
+    fn from(e: UrlCheckError) -> Self {
+        match e {
+            UrlCheckError::Refused(why) => FetchError::Refused(why),
+            UrlCheckError::Lookup(why) => FetchError::Unreachable(why),
+        }
+    }
+}
+
+impl From<CappedDownloadError> for FetchError {
+    fn from(e: CappedDownloadError) -> Self {
+        match e {
+            CappedDownloadError::Transport(why) => FetchError::Unreachable(why),
+            CappedDownloadError::Status(status) => FetchError::Status(status),
+            CappedDownloadError::TooLarge { bytes, max } => FetchError::TooLarge { bytes, max },
+        }
+    }
+}
+
+/// How long a file of at most `max` bytes has to come, from a URL or out of a
+/// store: half a minute, and a second for each MiB. The server that has it may
+/// be anybody's, and as slow as they like.
+pub fn time_for(max: u64) -> std::time::Duration {
+    std::time::Duration::from_secs(30 + (max >> 20))
+}
+
+/// The file at `url`, an address a caller names, and its `Content-Type`: the
+/// one way litegen fetches one into memory.
+///
+/// - Its host must be public, when it is looked up ([`check_public_url`]) and
+///   again at each connection; no redirect is followed.
+/// - At most `max` bytes are read, whatever length the host declares.
+/// - All of it, the lookup included, ends by `deadline`.
+/// - It is held in `room`, which is asked each time more arrives. Where there
+///   is none the download stops ([`FetchError::NoRoom`]).
+pub async fn fetch(url: &str, max: u64, deadline: std::time::Duration, room: &Room) -> Result<(Vec<u8>, Option<String>), FetchError> {
+    let mut hold = room.for_a_file();
+    let fetched = tokio::time::timeout(deadline, async {
+        check_public_url(url).await?;
+        let client = public_only_download_client(deadline, FETCH_IDLE);
+        download_within(&client, url, max, |held| hold(held).map_err(FetchError::NoRoom)).await
+    });
+    fetched.await.unwrap_or_else(|_| Err(FetchError::Unreachable(format!("it did not arrive within {} s", deadline.as_secs()))))
+}
+
 /// Why [`download_capped`] returned no body.
 #[derive(Debug)]
 pub enum CappedDownloadError {
@@ -341,23 +409,41 @@ pub enum CappedDownloadError {
 /// reading, and the body is streamed against it, so a missing or dishonest
 /// `Content-Length` cannot make litegen buffer whatever a host sends.
 pub async fn download_capped(client: &reqwest::Client, url: &str, max: u64) -> Result<(Vec<u8>, Option<String>), CappedDownloadError> {
-    let mut resp = client.get(url).send().await.map_err(|e| CappedDownloadError::Transport(e.without_url().to_string()))?;
+    download_within(client, url, max, |_| Ok(())).await
+}
+
+/// [`download_capped`], asking `room` before it holds more, for what each
+/// chunk makes of the body. The length its host declares takes none, and sets
+/// no memory aside: whoever runs the host could take all there is and send
+/// nothing.
+async fn download_within<E: From<CappedDownloadError>>(
+    client: &reqwest::Client,
+    url: &str,
+    max: u64,
+    mut room: impl FnMut(u64) -> Result<(), E>,
+) -> Result<(Vec<u8>, Option<String>), E> {
+    let broken = |e: reqwest::Error| CappedDownloadError::Transport(super::http_clients::cause(e));
+    let mut resp = client.get(url).send().await.map_err(broken)?;
     let status = resp.status();
     if !status.is_success() {
-        return Err(CappedDownloadError::Status(status));
+        return Err(CappedDownloadError::Status(status).into());
     }
-    if let Some(n) = resp.content_length().filter(|n| *n > max) {
-        return Err(CappedDownloadError::TooLarge { bytes: n, max });
+    let declared = resp.content_length().unwrap_or(0);
+    if declared > max {
+        return Err(CappedDownloadError::TooLarge { bytes: declared, max }.into());
     }
     let content_type = resp.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).map(str::to_string);
-    let mut bytes = Vec::with_capacity(resp.content_length().unwrap_or(0) as usize);
-    while let Some(chunk) = resp.chunk().await.map_err(|e| CappedDownloadError::Transport(e.without_url().to_string()))? {
-        let seen = (bytes.len() + chunk.len()) as u64;
-        if seen > max {
-            return Err(CappedDownloadError::TooLarge { bytes: seen, max });
+    let mut bytes = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(broken)? {
+        let held = (bytes.len() + chunk.len()) as u64;
+        if held > max {
+            return Err(CappedDownloadError::TooLarge { bytes: held, max }.into());
         }
+        room(held)?;
         bytes.extend_from_slice(&chunk);
     }
+    // It grew by doubling, and what is empty of it counts nowhere.
+    bytes.shrink_to_fit();
     Ok((bytes, content_type))
 }
 
@@ -380,7 +466,8 @@ pub struct Spooled {
 pub async fn download_to_file(client: &reqwest::Client, url: &str, max: u64, file: &mut tokio::fs::File) -> Result<Spooled, CappedDownloadError> {
     use sha2::Digest;
     use tokio::io::AsyncWriteExt;
-    let mut resp = client.get(url).send().await.map_err(|e| CappedDownloadError::Transport(e.without_url().to_string()))?;
+    let broken = |e: reqwest::Error| CappedDownloadError::Transport(super::http_clients::cause(e));
+    let mut resp = client.get(url).send().await.map_err(broken)?;
     let status = resp.status();
     if !status.is_success() {
         return Err(CappedDownloadError::Status(status));
@@ -391,7 +478,7 @@ pub async fn download_to_file(client: &reqwest::Client, url: &str, max: u64, fil
     let content_type = resp.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).map(str::to_string);
     let written = |e: std::io::Error| CappedDownloadError::Transport(format!("could not write the download to disk: {e}"));
     let (mut hasher, mut len) = (sha2::Sha256::new(), 0u64);
-    while let Some(chunk) = resp.chunk().await.map_err(|e| CappedDownloadError::Transport(e.without_url().to_string()))? {
+    while let Some(chunk) = resp.chunk().await.map_err(broken)? {
         len += chunk.len() as u64;
         if len > max {
             return Err(CappedDownloadError::TooLarge { bytes: len, max });
@@ -509,6 +596,82 @@ mod tests {
         assert!(matches!(got, Err(CappedDownloadError::TooLarge { bytes: 10, max: 9 })), "{got:?}");
         let (bytes, ct) = download_capped(&client, &format!("{}/ok", server.uri()), 10).await.unwrap();
         assert_eq!((bytes, ct.as_deref()), (vec![1u8; 10], Some("image/png")));
+    }
+
+    /// The length a host declares takes no room: a caller runs the host, and a
+    /// few links to files that never come would have kept every body out. What
+    /// it sends does, as it arrives.
+    #[tokio::test]
+    async fn a_download_takes_room_for_what_has_arrived() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/mesh.glb", listener.local_addr().unwrap());
+        let host = async {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let _ = sock.read(&mut [0; 4096]).await;
+            sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4194304\r\n\r\n0123456789").await.unwrap();
+            std::future::pending::<()>().await
+        };
+        let client = no_redirect_download_client(std::time::Duration::from_secs(60), std::time::Duration::from_secs(30));
+        let (asks, mut asked) = tokio::sync::mpsc::unbounded_channel();
+        let download = download_within(&client, &url, 8 * 1024 * 1024, move |held| {
+            let _ = asks.send(held);
+            Ok::<_, FetchError>(())
+        });
+        let first = tokio::select! {
+            first = asked.recv() => first,
+            got = download => panic!("it ended: {got:?}"),
+            () = host => None,
+        };
+        assert!(first.is_some_and(|held| (1..=10).contains(&held)), "asked for {first:?} bytes");
+    }
+
+    /// `room` hears what is about to be held and stops a download there,
+    /// before the bytes, whether its host declares their length or not.
+    #[tokio::test]
+    async fn a_download_stops_where_there_is_no_room_for_more() {
+        let client = no_redirect_download_client(std::time::Duration::from_secs(60), std::time::Duration::from_secs(30));
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_raw(vec![1u8; 5000], "image/png"))
+            .mount(&server)
+            .await;
+        let undeclared = stalling_chunked_host(4 * 1024 * 1024).await;
+        for (what, url, room_for) in [("declared", server.uri(), 4999), ("undeclared", undeclared, 1024 * 1024)] {
+            let mut asked = Vec::new();
+            let room = |held: u64| {
+                asked.push(held);
+                if held <= room_for { Ok(()) } else { Err(FetchError::NoRoom(NoRoom::Now)) }
+            };
+            let got = tokio::time::timeout(std::time::Duration::from_secs(10), download_within(&client, &url, 8 * 1024 * 1024, room))
+                .await
+                .expect("it stops at once, not once the host is done");
+            assert!(matches!(got, Err(FetchError::NoRoom(_))), "{what}: {got:?}");
+            assert!(asked.is_sorted() && asked.last().is_some_and(|last| *last > room_for), "{what}: {asked:?}");
+        }
+        let mut most = 0;
+        let (bytes, content_type) = download_within::<FetchError>(&client, &server.uri(), 5000, |held| {
+            most = held;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert_eq!((bytes.len(), content_type.as_deref(), most), (5000, Some("image/png"), 5000));
+    }
+
+    /// A caller's URL is judged before anything is sent, and an error never
+    /// shows the URL: it may hold a credential.
+    #[tokio::test]
+    async fn a_fetch_goes_to_public_addresses_only_and_never_tells_the_url() {
+        let (base, accepted) = super::super::counting_vendor(axum::Router::new()).await;
+        for url in [format!("{base}/s3cret"), base.replace("127.0.0.1", "localhost") + "/s3cret", "ftp://example.com/s3cret".into(), "s3cret".into()] {
+            let refused = fetch(&url, 1024, std::time::Duration::from_secs(5), &Room::default()).await.expect_err(&url);
+            assert!(matches!(refused, FetchError::Refused(_)), "{url}: {refused:?}");
+            assert!(!format!("{refused} {refused:?}").contains("s3cret"), "{refused:?}");
+        }
+        assert_eq!(accepted.load(std::sync::atomic::Ordering::SeqCst), 0, "no connection was opened");
+        let gone = fetch("https://litegen-ssrf-test.invalid/s3cret", 1024, std::time::Duration::from_secs(5), &Room::default()).await.expect_err("no such host");
+        assert!(matches!(gone, FetchError::Unreachable(_)) && !gone.to_string().contains("s3cret"), "{gone:?}");
     }
 
     #[tokio::test]
@@ -759,13 +922,5 @@ mod tests {
         .collect();
         let kept: Vec<String> = public_answers(addrs).iter().map(|a| a.ip().to_string()).collect();
         assert_eq!(kept, ["93.184.216.34", "2606:2800:220:1:248:1893:25c8:1946"]);
-    }
-
-    #[tokio::test]
-    async fn a_pinned_client_is_built_only_for_public_targets() {
-        for url in ["https://127.0.0.1/x", "https://10.0.0.1/x", "https://[::1]/x", "ftp://example.com/x", "https://localhost/x"] {
-            assert!(matches!(pinned_public_client(url, std::time::Duration::from_secs(1)).await, Err(UrlCheckError::Refused(_))), "{url}");
-        }
-        assert!(pinned_public_client("https://93.184.216.34/x", std::time::Duration::from_secs(1)).await.is_ok(), "a public literal needs no lookup");
     }
 }

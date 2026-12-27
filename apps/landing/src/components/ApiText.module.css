@@ -1,0 +1,31 @@
+.text > p,
+.text > ul {
+  margin: 0;
+}
+
+.text > * + * {
+  margin-top: 0.6em;
+}
+
+.text > ul {
+  padding-left: 1.2em;
+}
+
+.code {
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+  color: var(--text);
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+  border-radius: 4px;
+  padding: 0.08em 0.35em;
+  overflow-wrap: anywhere;
+  /* On two lines it is a piece on each. */
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+.guide {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}

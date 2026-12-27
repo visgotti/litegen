@@ -1,8 +1,8 @@
-// Parity with the hosted converter: every sample's main file through every
+// Parity with the hosted converter: every sample through every
 // target, as one file and as a zip, three ways: litegen's own HTTP converter
 // (POST /v1/utils/models3d/convert, on its release binary), the npm package
-// (wasm, in Node) and the PyPI package (native, through parity_py.py). The
-// HTTP API takes one file, so all three get the main file alone.
+// (wasm, in Node) and the PyPI package (native, through parity_py.py). A
+// sample of several files goes to all three as one zip of them.
 //
 //   node packages/3d-converter/scripts/parity.mjs
 //   LITEGEN_BINARY=litegen-core/target/debug/litegen node …/parity.mjs
@@ -117,8 +117,12 @@ const samples = JSON.parse(readFileSync(path.join(samplesDir, 'samples.json'), '
 const targets = formats().map((f) => f.format);
 const jobs = [];
 for (const s of samples) {
-  const main = s.files[0];
-  const file = path.join(samplesDir, s.id, main);
+  const folder = path.join(samplesDir, s.id);
+  let file = path.join(folder, s.files[0]);
+  if (s.files.length > 1) {
+    file = path.join(cwd, `${s.id}.zip`);
+    execFileSync('zip', ['-q', file, ...s.files], { cwd: folder });
+  }
   for (const to of targets) for (const pkg of ['file', 'zip']) jobs.push({ sample: s.id, path: file, from: s.format, to, package: pkg });
 }
 

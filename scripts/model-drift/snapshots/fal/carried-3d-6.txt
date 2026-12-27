@@ -173,6 +173,152 @@
   }
 }
 
+## hitem3d/hi3d/split — active 3d-to-3d (spec written for fal-ai/hitem3d/split)
+{
+  "POST /fal-ai/hitem3d/split (application/json)": {
+    "properties": {
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "export_format": {
+        "default": "glb",
+        "enum": [
+          "glb",
+          "obj",
+          "stl",
+          "fbx",
+          "usdz"
+        ],
+        "type": "string"
+      },
+      "joint": {
+        "default": "ball",
+        "enum": [
+          "none",
+          "ball",
+          "dovetail"
+        ],
+        "type": "string"
+      },
+      "level": {
+        "default": "medium",
+        "enum": [
+          "low",
+          "medium",
+          "high"
+        ],
+        "type": "string"
+      },
+      "mesh_url": {
+        "type": "string"
+      },
+      "model": {
+        "default": "character",
+        "enum": [
+          "character",
+          "general"
+        ],
+        "type": "string"
+      },
+      "part": {
+        "default": "a",
+        "enum": [
+          "a",
+          "b",
+          "c",
+          "d",
+          "e",
+          "f"
+        ],
+        "type": "string"
+      }
+    },
+    "required": [
+      "mesh_url"
+    ],
+    "type": "object"
+  }
+}
+
+## hyper3d/lowpoly/mesh-to-3d — active 3d-to-3d (spec written for fal-ai/hyper3d/lowpoly/mesh-to-3d)
+{
+  "POST /fal-ai/hyper3d/lowpoly/mesh-to-3d (application/json)": {
+    "properties": {
+      "face_count": {
+        "default": 4000,
+        "maximum": 10000,
+        "minimum": 200,
+        "type": "integer"
+      },
+      "geometry_file_format": {
+        "default": "glb",
+        "enum": [
+          "fbx",
+          "glb",
+          "obj",
+          "stl",
+          "usdz"
+        ],
+        "type": "string"
+      },
+      "mesh_mode": {
+        "default": "Quad",
+        "enum": [
+          "Quad",
+          "Raw",
+          "NGon"
+        ],
+        "type": "string"
+      },
+      "model_url": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "resolution": {
+        "default": "Basic",
+        "enum": [
+          "Basic",
+          "High"
+        ],
+        "type": "string"
+      },
+      "rigging": {
+        "default": false,
+        "type": "boolean"
+      },
+      "rigging_bone_template": {
+        "default": "auto",
+        "enum": [
+          "auto",
+          "human",
+          "quadruped",
+          "bird",
+          "dragon",
+          "kaiju"
+        ],
+        "type": "string"
+      },
+      "rigging_skinning_method": {
+        "default": "shell",
+        "enum": [
+          "shell",
+          "core"
+        ],
+        "type": "string"
+      },
+      "transfer_texture": {
+        "default": true,
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "model_url"
+    ],
+    "type": "object"
+  }
+}
+
 ## hyper3d/rigging — active 3d-to-3d (spec written for fal-ai/hyper3d/rigging)
 {
   "POST /fal-ai/hyper3d/rigging (application/json)": {
@@ -323,6 +469,7 @@
       },
       "enable_safety_checker": {
         "default": true,
+        "deprecated": true,
         "type": "boolean"
       },
       "image_style_url": {
@@ -386,6 +533,7 @@
       },
       "enable_safety_checker": {
         "default": true,
+        "deprecated": true,
         "type": "boolean"
       },
       "image_style_url": {
@@ -448,6 +596,7 @@
       },
       "enable_safety_checker": {
         "default": true,
+        "deprecated": true,
         "type": "boolean"
       },
       "image_style_url": {

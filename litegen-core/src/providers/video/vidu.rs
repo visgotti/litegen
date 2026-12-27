@@ -1,15 +1,17 @@
 use async_trait::async_trait;
-use reqwest::Client;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::time::Duration;
 
 use crate::capabilities::ModelSchema;
-use crate::proxy::materializer::{MaterializedRefForm, MaterializedRequest};
+use crate::proxy::materializer::MaterializedRequest;
 use crate::providers::key_check::Question;
-use crate::providers::auth::{AuthSpec, ProviderCredentials};
+use crate::providers::auth::AuthSpec;
+use crate::providers::vendor_api::VendorApi;
+use crate::providers::vendor_call::{job_id, send, with_json, Call};
 use crate::providers::{
-    ApiKeyPool, BaseGenerationRequest, KeyCheck, ProviderError, ProviderInstanceConfig,
-    VideoExtras, VideoGenerationHandle, VideoGenerationPollResult, VideoProvider, build_cost_estimate,
+    BaseGenerationRequest, Failure, KeyCheck, ProviderError, ProviderInstanceConfig, VideoExtras, VideoGenerationHandle,
+    VideoGenerationPollResult, VideoProvider,
 };
 use crate::types::*;
 
@@ -33,16 +35,6 @@ pub(crate) fn token_auth() -> AuthSpec {
     AuthSpec::Header { name: "Authorization".to_string(), value_prefix: "Token ".to_string() }
 }
 
-/// An image as Vidu's `images` takes one: a URL, or a data URI of the bytes'
-/// own type.
-pub(crate) fn ref_image(form: &MaterializedRefForm) -> Option<String> {
-    match form {
-        MaterializedRefForm::Url(u) => Some(u.clone()),
-        MaterializedRefForm::Base64(b64) => Some(crate::proxy::materializer::base64_data_uri(b64, Some("image/png"))),
-        _ => None,
-    }
-}
-
 /// Vidu video generation provider.
 ///
 /// Async: `POST /ent/v2/{text2video|img2video|start-end2video|reference2video}`
@@ -57,45 +49,14 @@ pub(crate) fn ref_image(form: &MaterializedRefForm) -> Option<String> {
 ///   Verbatim: "GET /ent/v2/tasks/{id}/creations"
 ///   (state "Possible values: `created` … `queueing` … `processing` … `success` … `failed`"; result at creations[].url)
 pub struct ViduProvider {
-    config: Option<ProviderInstanceConfig>,
-    key_pool: Option<ApiKeyPool>,
-    auth: AuthSpec,
-    client: Client,
+    api: VendorApi,
 }
 
 impl ViduProvider {
-    /// The client for the vendor's API, carrying the operator's `extra_headers`
-    /// (result downloads use their own client and never carry them).
-    fn api_client(extra_headers: &std::collections::HashMap<String, String>) -> Client {
-        crate::providers::api_client(std::time::Duration::from_secs(120), extra_headers)
-    }
-
     pub fn new() -> Self {
         Self {
-            config: None,
-            key_pool: None,
-            auth: token_auth(),
-            client: Self::api_client(&Default::default()),
+            api: VendorApi::new("vidu", API_BASE, token_auth(), Duration::from_secs(120)),
         }
-    }
-
-    fn api_base(&self) -> &str {
-        self.config
-            .as_ref()
-            .and_then(|c| c.api_base.as_deref())
-            .unwrap_or(API_BASE)
-    }
-
-    fn creds(&self) -> Result<ProviderCredentials, ProviderError> {
-        let base = self
-            .config
-            .as_ref()
-            .map(|c| c.credentials.clone())
-            .ok_or_else(|| ProviderError::NotConfigured("vidu".into()))?;
-        if let Some(pool) = &self.key_pool {
-            return Ok(base.with_api_key(pool.next().to_string()));
-        }
-        Ok(base)
     }
 
     fn resolve_model(model_id: &str) -> &str {
@@ -275,17 +236,11 @@ impl VideoProvider for ViduProvider {
     }
 
     fn configure(&mut self, config: ProviderInstanceConfig) {
-        if !config.api_keys.is_empty() {
-            self.key_pool = Some(ApiKeyPool::shared(config.api_keys.clone()));
-        }
-        self.client = Self::api_client(&config.extra_headers);
-        self.config = Some(config);
+        self.api.configure(config);
     }
 
     fn is_configured(&self) -> bool {
-        self.config
-            .as_ref()
-            .is_some_and(|c| self.auth.is_satisfied_by(&c.credentials) || self.key_pool.is_some())
+        self.api.is_configured()
     }
 
     /// What Vidu would refuse on the endpoint the images choose: see
@@ -301,21 +256,18 @@ impl VideoProvider for ViduProvider {
         extras: &VideoExtras,
         materialized: &MaterializedRequest,
     ) -> Result<VideoGenerationHandle, ProviderError> {
-        let creds = self.creds()?;
         let native = Self::resolve_model(&model.id);
 
         // The endpoint the images' roles choose, refused as the quote refused it.
-        let roles: Vec<&str> = materialized.refs.iter().map(|r| r.role.as_str()).collect();
+        let roles = materialized.roles();
         let endpoint = Self::endpoint(model, extras, &roles)?;
         // start-end2video reads `images` positionally (start frame, then end
         // frame), so order last-frame refs after the rest instead of trusting
         // the order the caller listed them in. The sort is stable.
         let mut refs: Vec<_> = materialized.refs.iter().collect();
         refs.sort_by_key(|r| Self::is_last_frame(&r.role));
-        let images: Vec<String> = refs.iter().filter_map(|r| ref_image(&r.form)).collect();
-        let url = format!("{}/ent/v2/{endpoint}", self.api_base());
-
-        let mut body = json!({ "model": crate::providers::wire_model(self.config.as_ref(), &model.id, native), "prompt": base.prompt });
+        let images: Vec<String> = refs.iter().map(|r| r.form.to_url()).collect();
+        let mut body = json!({ "model": self.api.wire_model(&model.id, native), "prompt": base.prompt });
         if !images.is_empty() {
             body["images"] = Value::Array(images.into_iter().map(Value::String).collect());
         }
@@ -356,34 +308,10 @@ impl VideoProvider for ViduProvider {
             body["audio"] = Value::Bool(audio);
         }
 
-        let builder = crate::providers::auth::apply(
-            &self.auth,
-            &creds,
-            self.client.post(&url).header("Content-Type", "application/json").json(&body),
-        )?;
-        let resp = crate::providers::inject_trace_headers(builder)
-            .send()
-            .await
-            .map_err(|e| ProviderError::RequestFailed {
-                message: format!("Vidu request failed: {e}"),
-                status_code: e.status().map(|s| s.as_u16()),
-                provider_error: None,
-                // A call that timed out may still run, and bill: only a
-                // connection that never opened is sent again.
-                retryable: e.is_connect(),
-            })?;
-
-        let data = crate::providers::read_vendor_json(resp, "Vidu").await?;
-
-        let task_id = data["task_id"].as_str().ok_or_else(|| ProviderError::RequestFailed {
-            message: "Vidu response missing task_id".to_string(),
-            status_code: None,
-            provider_error: Some(data.clone()),
-            retryable: false,
-        })?;
-
+        let builder = with_json(self.api.post(&format!("ent/v2/{endpoint}"))?, body);
+        let data = send(builder, "Vidu", Call::Billed).await?.json()?;
         Ok(VideoGenerationHandle {
-            provider_job_id: task_id.to_string(),
+            provider_job_id: job_id(&data, "/task_id", "Vidu")?,
             provider: "vidu".to_string(),
             model: model.id.clone(),
         })
@@ -393,19 +321,8 @@ impl VideoProvider for ViduProvider {
         &self,
         handle: &VideoGenerationHandle,
     ) -> Result<VideoGenerationPollResult, ProviderError> {
-        let creds = self.creds()?;
-        let url = format!("{}/ent/v2/tasks/{}/creations", self.api_base(), handle.provider_job_id);
-        let builder = crate::providers::auth::apply(&self.auth, &creds, self.client.get(&url))?;
-        let resp = crate::providers::inject_trace_headers(builder)
-            .send()
-            .await
-            .map_err(|e| ProviderError::RequestFailed {
-                message: e.to_string(),
-                status_code: None,
-                provider_error: None,
-                retryable: true,
-            })?;
-        let data = super::read_poll_json(resp, "vidu").await?;
+        let builder = self.api.get(&format!("ent/v2/tasks/{}/creations", handle.provider_job_id))?;
+        let data = send(builder, "Vidu", Call::Free).await?.json()?;
 
         let status = match data["state"].as_str() {
             Some("success") => GenerationStatus::Completed,
@@ -421,11 +338,16 @@ impl VideoProvider for ViduProvider {
         // A success with no creation to fetch is a failure: nothing can be
         // delivered from it.
         let (status, error) = match (status, &video_url) {
-            (GenerationStatus::Completed, None) => (GenerationStatus::Failed, Some("Vidu reported success without a creation URL".to_string())),
-            (GenerationStatus::Failed, _) => (
-                status,
-                Some(data["err_code"].as_str().filter(|s| !s.is_empty()).unwrap_or("Vidu task failed").to_string()),
-            ),
+            (GenerationStatus::Completed, None) => (GenerationStatus::Failed, Some("Vidu reported success without a creation URL".into())),
+            // A task it failed isn't billed, not even one whose clip it had made
+            // and withheld (`CreationPolicyViolation`): "Currently, we will return
+            // the credit cost after moderate generations." "生成失败的视频不计积分消耗
+            // （包含内容审核拒绝导致的失败）".
+            // @see <https://platform.vidu.com/docs/terms-and-policies/content-moderation.md> (2026-12-26)
+            // @see <https://platform.vidu.cn/docs/overview/pricing.md> (2026-12-26)
+            (GenerationStatus::Failed, _) => {
+                (status, Some(Failure::by_vendor(data["err_code"].as_str().filter(|s| !s.is_empty()).unwrap_or("Vidu task failed"))))
+            }
             _ => (status, None),
         };
 
@@ -440,36 +362,21 @@ impl VideoProvider for ViduProvider {
         })
     }
 
-    async fn estimate_cost(
-        &self,
-        model: &ModelSchema,
-        _request: &VideoGenerationRequest,
-    ) -> Result<CostEstimate, ProviderError> {
-        Ok(build_cost_estimate(
-            model.pricing.base_cost_usd,
-            0.0,
-            CostSource::Estimated,
-            Some(json!({ "model": model.id })),
-        ))
-    }
-
     async fn check_key(&self) -> KeyCheck {
-        KEY_QUESTION.ask(&self.client, self.api_base(), &self.auth, self.creds()).await
+        self.api.check_key(&KEY_QUESTION).await
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::proxy::materializer::{Cleanup, MaterializedRef};
+    use crate::proxy::materializer::MaterializedRefForm;
+    use crate::proxy::materializer::MaterializedRef;
     use wiremock::matchers::{method, path, path_regex};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     fn ref_schema(id: &str) -> crate::capabilities::ModelSchema {
-        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        p.pop();
-        p.push("models");
-        let r = crate::capabilities::CapabilityRegistry::from_dir(&p).expect("load");
+        let r = crate::capabilities::CapabilityRegistry::shipped();
         r.get(id).expect("model").clone()
     }
 
@@ -513,7 +420,7 @@ mod tests {
         let base = make_base("a hummingbird in slow motion", "vidu/viduq1");
         let mut extras = make_extras();
         extras.audio = Some(false);
-        let materialized = MaterializedRequest { refs: vec![], cleanup: Cleanup::empty() };
+        let materialized = MaterializedRequest { refs: vec![] };
 
         let handle = provider.generate(&schema, &base, &extras, &materialized).await.unwrap();
         assert_eq!(handle.provider_job_id, "vd-1");
@@ -557,7 +464,7 @@ mod tests {
         for id in ["vidu/vidu2.0", "vidu/viduq2-pro"] {
             let schema = ref_schema(id);
             let base = make_base("a hummingbird in slow motion", id);
-            let materialized = MaterializedRequest { refs: vec![], cleanup: Cleanup::empty() };
+            let materialized = MaterializedRequest { refs: vec![] };
             let res = provider.generate(&schema, &base, &make_extras(), &materialized).await;
             assert!(matches!(res, Err(ProviderError::InvalidRequest(_))), "{id}: {res:?}");
         }
@@ -584,7 +491,6 @@ mod tests {
                 url_ref("last_frame", "https://img.test/end.png"),
                 url_ref("first_frame", "https://img.test/start.png"),
             ],
-            cleanup: Cleanup::empty(),
         };
         provider.generate(&schema, &base, &make_extras(), &materialized).await.expect("generate");
 
@@ -610,7 +516,7 @@ mod tests {
             let mut extras = make_extras();
             extras.duration_seconds = secs;
             extras.resolution = Some(res.to_string());
-            (extras, MaterializedRequest { refs: vec![url_ref(role, "https://img.test/a.png")], cleanup: Cleanup::empty() })
+            (extras, MaterializedRequest { refs: vec![url_ref(role, "https://img.test/a.png")] })
         };
         for (role, secs, res) in [("first_frame", 8.0, "1080p"), ("first_frame", 5.0, "720p"), ("reference", 8.0, "720p"), ("reference", 4.0, "1080p")] {
             let (extras, refs) = ask(role, secs, res);
@@ -648,7 +554,7 @@ mod tests {
             let mut extras = make_extras();
             extras.audio = Some(audio);
             let refs = roles.iter().map(|r| url_ref(r, "https://img.test/a.png")).collect();
-            (extras, MaterializedRequest { refs, cleanup: Cleanup::empty() })
+            (extras, MaterializedRequest { refs })
         };
         for (id, audio, roles) in [("vidu/viduq1", true, &["first_frame", "last_frame"][..]), ("vidu/viduq2-pro", true, &["reference"][..])] {
             let (extras, refs) = ask(audio, roles);
@@ -690,7 +596,7 @@ mod tests {
             let mut extras = make_extras();
             extras.audio = Some(audio);
             let refs = roles.iter().map(|r| url_ref(r, "https://img.test/a.png")).collect();
-            (extras, MaterializedRequest { refs, cleanup: Cleanup::empty() })
+            (extras, MaterializedRequest { refs })
         };
         for (id, roles) in [
             ("vidu/viduq3-mix", &["reference"][..]),
@@ -733,7 +639,7 @@ mod tests {
         for roles in [&["first_frame"][..], &["reference", "reference"][..]] {
             let mut extras = make_extras();
             extras.audio = Some(false);
-            let refs = MaterializedRequest { refs: roles.iter().map(|r| url_ref(r, "https://img.test/a.png")).collect(), cleanup: Cleanup::empty() };
+            let refs = MaterializedRequest { refs: roles.iter().map(|r| url_ref(r, "https://img.test/a.png")).collect() };
             p.generate(&ref_schema(id), &make_base("x", id), &extras, &refs).await.unwrap_or_else(|e| panic!("{roles:?}: {e:?}"));
         }
         let sent: Vec<(String, Value)> = server
@@ -763,7 +669,7 @@ mod tests {
         let mut extras = make_extras();
         extras.extra = Some(json!({ "seed": 1 }));
         make_provider(&server.uri())
-            .generate(&ref_schema("vidu/viduq3-turbo"), &base, &extras, &MaterializedRequest { refs: vec![], cleanup: Cleanup::empty() })
+            .generate(&ref_schema("vidu/viduq3-turbo"), &base, &extras, &MaterializedRequest { refs: vec![] })
             .await
             .unwrap();
         let body: Value = serde_json::from_slice(&server.received_requests().await.unwrap()[0].body).unwrap();
@@ -784,7 +690,7 @@ mod tests {
     #[tokio::test]
     async fn a_last_frame_without_a_first_is_refused_before_any_call() {
         let server = MockServer::start().await;
-        let materialized = MaterializedRequest { refs: vec![url_ref("last_frame", "https://x/end.png")], cleanup: Cleanup::empty() };
+        let materialized = MaterializedRequest { refs: vec![url_ref("last_frame", "https://x/end.png")] };
         let err = make_provider(&server.uri())
             .generate(&ref_schema("vidu/viduq3-pro"), &make_base("x", "vidu/viduq3-pro"), &make_extras(), &materialized)
             .await
@@ -801,7 +707,7 @@ mod tests {
         mount_submit(&server, "img2video").await;
         let mut extras = make_extras();
         extras.extra = Some(json!({ "model": "viduq3-turbo", "callback_url": "https://cb.example", "payload": "p1" }));
-        let materialized = MaterializedRequest { refs: vec![b64_ref("first_frame", &JPEG)], cleanup: Cleanup::empty() };
+        let materialized = MaterializedRequest { refs: vec![b64_ref("first_frame", &JPEG)] };
         make_provider(&server.uri())
             .generate(&ref_schema("vidu/viduq3-pro"), &make_base("x", "vidu/viduq3-pro"), &extras, &materialized)
             .await
@@ -841,9 +747,9 @@ mod tests {
             .mount(&server)
             .await;
         let mut p = make_provider(&server.uri());
-        p.client = reqwest::Client::builder().timeout(std::time::Duration::from_millis(100)).build().unwrap();
-        let err = p.generate(&ref_schema("vidu/viduq1"), &make_base("x", "vidu/viduq1"), &make_extras(), &MaterializedRequest { refs: vec![], cleanup: Cleanup::empty() }).await.unwrap_err();
-        assert!(matches!(err, ProviderError::RequestFailed { retryable: false, .. }), "{err:?}");
+        p.api.client = reqwest::Client::builder().timeout(std::time::Duration::from_millis(100)).build().unwrap();
+        let err = p.generate(&ref_schema("vidu/viduq1"), &make_base("x", "vidu/viduq1"), &make_extras(), &MaterializedRequest { refs: vec![] }).await.unwrap_err();
+        assert!(matches!(err, ProviderError::Lost { .. }), "{err:?}");
     }
 
     /// W14: a gateway's 5xx page is not JSON and a 429 turned the call away;
@@ -853,7 +759,7 @@ mod tests {
         for (status, body) in [(502, "<html>bad gateway</html>"), (429, "{\"code\":\"rate_limited\"}")] {
             let server = MockServer::start().await;
             Mock::given(method("POST")).respond_with(ResponseTemplate::new(status).set_body_string(body)).mount(&server).await;
-            let materialized = MaterializedRequest { refs: vec![], cleanup: Cleanup::empty() };
+            let materialized = MaterializedRequest { refs: vec![] };
             let err = make_provider(&server.uri())
                 .generate(&ref_schema("vidu/viduq3-pro"), &make_base("x", "vidu/viduq3-pro"), &make_extras(), &materialized)
                 .await
@@ -879,7 +785,6 @@ mod tests {
                 form: MaterializedRefForm::Url("https://x/cat.png".into()),
                 time_s: None,
             }],
-            cleanup: crate::proxy::materializer::Cleanup::empty(),
         };
         make_provider(&server.uri())
             .generate(&ref_schema("vidu/viduq2-pro"), &make_base("a cat", "vidu/viduq2-pro"), &extras, &materialized)
@@ -898,7 +803,7 @@ mod tests {
     async fn viduq3_turbo_refuses_reference_images_before_any_call() {
         let server = MockServer::start().await;
         mount_submit(&server, "reference2video").await;
-        let refs = MaterializedRequest { refs: vec![url_ref("reference", "https://img.test/a.png")], cleanup: Cleanup::empty() };
+        let refs = MaterializedRequest { refs: vec![url_ref("reference", "https://img.test/a.png")] };
         let err = make_provider(&server.uri())
             .generate(&ref_schema("vidu/viduq3-turbo"), &make_base("x", "vidu/viduq3-turbo"), &make_extras(), &refs)
             .await
@@ -925,7 +830,7 @@ mod tests {
             ("vidu/viduq2-pro", &["first_frame", "last_frame", "reference"][..]),
             ("vidu/viduq4-preview", &["reference", "first_frame"][..]),
         ] {
-            let refs = MaterializedRequest { refs: roles.iter().map(|r| url_ref(r, "https://img.test/a.png")).collect(), cleanup: Cleanup::empty() };
+            let refs = MaterializedRequest { refs: roles.iter().map(|r| url_ref(r, "https://img.test/a.png")).collect() };
             let res = p.generate(&ref_schema(id), &make_base("x", id), &make_extras(), &refs).await;
             assert!(matches!(res, Err(ProviderError::InvalidRequest(_))), "{id} {roles:?}: {res:?}");
         }
@@ -944,7 +849,7 @@ mod tests {
         let ask = |audio: bool| {
             let mut extras = make_extras();
             extras.audio = Some(audio);
-            (extras, MaterializedRequest { refs: vec![url_ref("reference", "https://img.test/a.png")], cleanup: Cleanup::empty() })
+            (extras, MaterializedRequest { refs: vec![url_ref("reference", "https://img.test/a.png")] })
         };
         let (extras, refs) = ask(true);
         let err = p.generate(&ref_schema("vidu/viduq1"), &make_base("x", "vidu/viduq1"), &extras, &refs).await.unwrap_err();
@@ -971,10 +876,9 @@ mod tests {
         let p = make_provider(&server.uri());
         let mut extras = make_extras();
         extras.extra = Some(json!({ "movement_amplitude": "large", "bgm": true, "payload": "p", "callback_url": "https://hooks.test/v" }));
-        let none = MaterializedRequest { refs: vec![], cleanup: Cleanup::empty() };
+        let none = MaterializedRequest { refs: vec![] };
         let frames = MaterializedRequest {
             refs: vec![url_ref("first_frame", "https://img.test/s.png"), url_ref("last_frame", "https://img.test/e.png")],
-            cleanup: Cleanup::empty(),
         };
         let schema = ref_schema("vidu/viduq1");
         let base = make_base("x", "vidu/viduq1");
@@ -1015,7 +919,7 @@ mod tests {
             extras.duration_seconds = secs;
             extras.resolution = res.map(str::to_string);
             extras.audio = Some(true);
-            (extras, MaterializedRequest { refs: roles.iter().map(|r| url_ref(r, &format!("https://img.test/{r}.png"))).collect(), cleanup: Cleanup::empty() })
+            (extras, MaterializedRequest { refs: roles.iter().map(|r| url_ref(r, &format!("https://img.test/{r}.png"))).collect() })
         };
         let server = MockServer::start().await;
         for e in ["text2video", "start-end2video", "img2video"] {

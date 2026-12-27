@@ -12,7 +12,8 @@ class OrgTransferOwnerRequest:
     component name collision with `users::TransferOwnerRequest`.
 
         Attributes:
-            new_owner_user_id (str):
+            new_owner_user_id (str): The account that takes over. (`new_owner_id`, as `POST
+                /v1/users/transfer-owner` calls it, works too.)
     """
 
     new_owner_user_id: str

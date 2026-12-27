@@ -1,14 +1,9 @@
-import { getApiKey } from '../sdk-client';
+import { useCallback } from 'react';
 import { useTenant } from '../context/tenant';
-import { offerFor } from './permissions';
+import { holds } from './permissions';
 
-/**
- * Whether the signed-in principal holds a permission in the active org, so a
- * page offers only what it can use; the server enforces every permission. A
- * session holds what `/v1/auth/me` serves for the active org (the server's
- * own rule); the API-key login is the master key, which may do anything.
- */
+/** Whether whoever is signed in is offered what takes `perm`, where they act now. The server enforces every permission. */
 export function useCan(): (perm: string) => boolean {
-  const { orgs, activeOrg } = useTenant();
-  return offerFor({ master: Boolean(getApiKey()), orgs, activeOrg });
+  const { who } = useTenant();
+  return useCallback(perm => holds(who, perm), [who]);
 }

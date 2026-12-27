@@ -29,19 +29,27 @@ class PatchProviderConfigRequest:
     applies again.
 
         Attributes:
-            api_base (Union[None, Unset, str]):
-            api_key (Union[None, Unset, str]):
-            api_keys (Union[None, Unset, str]):
+            api_base (Union[None, Unset, str]): Where the vendor's API is reached, when that isn't its own address: a
+                proxy, as an http(s) URL.
+            api_key (Union[None, Unset, str]): The vendor's API key. It is stored encrypted and never shown back.
+            api_keys (Union[None, Unset, str]): Several keys that share the requests by weight, in the place of
+                `api_key`: `key:weight,key:weight`.
             credentials_extra (Union['PatchProviderConfigRequestCredentialsExtraType0', None, Unset]): What the vendor needs
                 to know beside the key, by name: Alibaba's
                 `workspace_id`. It is shown back, so never a secret.
             enabled (Union[None, Unset, bool]): False takes the provider out of service until re-enabled.
-            extra_headers (Union['PatchProviderConfigRequestExtraHeadersType0', None, Unset]):
-            key_id (Union[None, Unset, str]):
-            key_secret (Union[None, Unset, str]):
-            model_mapping (Union['PatchProviderConfigRequestModelMappingType0', None, Unset]):
-            options (Union[Unset, Any]):
-            region (Union[None, Unset, str]):
+            extra_headers (Union['PatchProviderConfigRequestExtraHeadersType0', None, Unset]): Headers to send with every
+                request to the vendor, by name. Their values
+                aren't shown back.
+            key_id (Union[None, Unset, str]): The id of a key pair, for a vendor that has them (Bedrock, Tencent).
+            key_secret (Union[None, Unset, str]): The secret of a key pair. It is stored encrypted and never shown back.
+            model_mapping (Union['PatchProviderConfigRequestModelMappingType0', None, Unset]): The vendor's own name for a
+                model, by the model's id, where it isn't the
+                part of the id after `<provider>/`.
+            options (Union[Unset, Any]): What the provider's adapter reads beside the key and the address, by name. At most
+                64 KiB as JSON.
+            region (Union[None, Unset, str]): The region its requests are signed for, such as `us-west-2` (Bedrock,
+                Tencent).
     """
 
     api_base: Union[None, Unset, str] = UNSET

@@ -22,7 +22,8 @@ class PriceRule:
         Attributes:
             add_per_item_usd (Union[None, Unset, float]): Added to the price so far, for a vendor that bills an input beside
                 the
-                output: each second of the clip an edit is given, each reference image.
+                output: each second of the clip an edit is given, each reference image,
+                each token of a long prompt.
             add_usd (Union[None, Unset, float]):
             multiply (Union[None, Unset, float]):
             multiply_per_megapixel_above (Union[None, Unset, float]): Scale the price by the image's `megapixels` over this
@@ -30,15 +31,22 @@ class PriceRule:
                 image larger than this: a vendor that bills by output size (OpenAI's
                 image tokens) past the size its base price is for.
             per_item (Union[None, Unset, str]): The derived fact `per_item_usd` and `add_per_item_usd` count
-                (`animations`, `references`, `source_seconds`).
+                (`animations`, `references`, `source_seconds`), or one role's images
+                (`references.init`). `prompt_tokens_over_1000` is how many tokens the
+                request's text has past its first 1,000, which are part of
+                `base_cost_usd`: an estimate, the UTF-8 bytes of the prompt, of the
+                negative prompt where the model takes one and of an
+                `extra.system_prompt`, over 4.
             per_item_usd (Union[None, Unset, float]):
             per_megapixel_usd (Union[None, Unset, float]):
             per_second_usd (Union[None, Unset, float]):
             usd (Union[None, Unset, float]):
             when (Union[Unset, PriceRuleWhen]): Request facts the rule needs: a param (as sent, else its default), an
                 `extra.<field>`, or a derived fact (the `views`, `added_views`,
-                `keyframes`, `animations` and `references` counts, `duration_seconds`,
-                `megapixels`, and for a video operation its source clip's
+                `keyframes`, `animations` and `references` counts, one role's own count
+                as `references.<role>`, `duration_seconds`,
+                `megapixels`, a long prompt's tokens as `prompt_tokens_over_1000`, and
+                for a video operation its source clip's
                 `source_seconds`, `source_seconds_started` (rounded up) and
                 `source_megapixels`), each mapped to the value it must have, `"*"` for any
                 value present, or a range a number must fall in, such as

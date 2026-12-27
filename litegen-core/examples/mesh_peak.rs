@@ -1,9 +1,17 @@
 //! Peak heap of the converter, for the memory figures in
-//! `docs/superpowers/3d-format-conversion.md` and on `mesh::MAX_INPUT_BYTES`.
+//! `docs/superpowers/3d-format-conversion.md` and on `mesh::MAX_INPUT_BYTES`,
+//! and for what the library counts a read and a write for (`mesh/budget.rs`,
+//! `mesh/memory.rs`).
 //!
 //! ```text
 //! cargo run --release --example mesh_peak -- <file>...
+//! cargo run --release --example mesh_peak -- --crowds 3000
 //! ```
+//!
+//! With `--crowds` it writes scenes that have so many of one thing each and
+//! little else (`mesh::fixtures::crowds`) as every container, and reads them
+//! back. For each it prints what that took and what is counted for it, in MB:
+//! a number a writer takes for one more node or material shows there.
 //!
 //! Each file is read as the container its extension names. For each it
 //! prints, as multiples of the file's size, the peak heap:
@@ -16,7 +24,7 @@
 //!
 //! The input's own bytes are counted in every figure.
 
-use litegen::mesh::{self, MeshFormat, NoSidecars, WriteOptions};
+use litegen::mesh::{self, MeshError, MeshFormat, NoSidecars, ReadOptions, WriteOptions};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
@@ -73,10 +81,44 @@ fn peak(base: usize, len: usize) -> f64 {
     (PEAK.load(Relaxed) - base + len) as f64 / len as f64
 }
 
+/// What writing `scene` as each container and reading it back take, beside
+/// what is counted for them.
+fn counted(name: &str, scene: &mesh::scene::Scene) {
+    println!("{name}");
+    let base = start();
+    let copy = scene.clone();
+    let held = PEAK.load(Relaxed) - base;
+    drop(copy);
+    for to in MeshFormat::ALL {
+        let Err(MeshError::Memory { needs, .. }) = mesh::write_scene(scene, to, WriteOptions { memory: Some(0), ..Default::default() }) else { continue };
+        let base = start();
+        let Ok(written) = mesh::write_scene(scene, to, WriteOptions::default()) else { continue };
+        let writing = held + PEAK.load(Relaxed) - base;
+        let bytes = &written.package.files[0].bytes;
+        let mut memory = bytes.len();
+        let reading = loop {
+            let base = start();
+            let read = mesh::read_scene_with(bytes, to, &NoSidecars, ReadOptions { memory: Some(memory), ..Default::default() });
+            match read {
+                Err(MeshError::Memory { needs, .. }) => memory = needs.max(memory / 20 * 21),
+                _ => break PEAK.load(Relaxed) - base,
+            }
+        };
+        let mb = |bytes: usize| bytes as f64 / 1e6;
+        println!("    {:5} writing {:8.2} of {:8.2}   reading {:8.2} of {:8.2}", to.as_str(), mb(writing), mb(needs), mb(reading), mb(memory));
+    }
+}
+
 fn main() {
     let files: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(n) = files.strip_prefix(&["--crowds".to_string()]).and_then(|rest| rest.first()?.parse().ok()) {
+        for (name, scene) in mesh::fixtures::crowds(n) {
+            counted(name, &scene);
+        }
+        return;
+    }
     if files.is_empty() {
-        eprintln!("usage: mesh_peak <file>...");
+        eprintln!("usage: mesh_peak <file>... | --crowds <n>");
         std::process::exit(2);
     }
     for path in files {

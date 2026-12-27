@@ -36,10 +36,11 @@
   border-bottom: 1px solid var(--border);
 }
 
-.sidebar-header h1 {
-  margin: 0;
+.brand {
   font-size: 20px;
+  font-weight: 700;
   color: var(--text-strong);
+  text-decoration: none;
   display: flex;
   align-items: center;
   gap: 9px;
@@ -468,19 +469,8 @@
 
 /* ─── Errors, progress and the empty output ──────────────────────── */
 .error {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px 10px;
-  align-items: baseline;
   margin: 0;
-}
-
-.error-code {
-  padding: 1px 6px;
-  border-radius: 4px;
-  background: color-mix(in srgb, var(--danger) 16%, transparent);
-  color: var(--danger);
-  font-size: 12px;
+  overflow-wrap: anywhere;
 }
 
 .loading {

@@ -7,13 +7,26 @@ from ... import errors
 from ...client import AuthenticatedClient, Client
 from ...models.error_response import ErrorResponse
 from ...models.public_user import PublicUser
-from ...types import Response
+from ...types import UNSET, Response, Unset
 
 
-def _get_kwargs() -> Dict[str, Any]:
+def _get_kwargs(
+    *,
+    page: Union[Unset, int] = 1,
+    per_page: Union[Unset, int] = 10000,
+) -> Dict[str, Any]:
+    params: Dict[str, Any] = {}
+
+    params["page"] = page
+
+    params["per_page"] = per_page
+
+    params = {k: v for k, v in params.items() if v is not UNSET and v is not None}
+
     _kwargs: Dict[str, Any] = {
         "method": "get",
         "url": "/v1/users",
+        "params": params,
     }
 
     return _kwargs
@@ -31,10 +44,18 @@ def _parse_response(
             response_200.append(response_200_item)
 
         return response_200
+    if response.status_code == 401:
+        response_401 = ErrorResponse.from_dict(response.json())
+
+        return response_401
     if response.status_code == 403:
         response_403 = ErrorResponse.from_dict(response.json())
 
         return response_403
+    if response.status_code == 503:
+        response_503 = ErrorResponse.from_dict(response.json())
+
+        return response_503
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
     else:
@@ -55,8 +76,14 @@ def _build_response(
 def sync_detailed(
     *,
     client: Union[AuthenticatedClient, Client],
+    page: Union[Unset, int] = 1,
+    per_page: Union[Unset, int] = 10000,
 ) -> Response[Union[ErrorResponse, List["PublicUser"]]]:
     """GET /v1/users — List all users (requires user:read:any).
+
+    Args:
+        page (Union[Unset, int]):  Default: 1.
+        per_page (Union[Unset, int]):  Default: 10000.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -66,7 +93,10 @@ def sync_detailed(
         Response[Union[ErrorResponse, List['PublicUser']]]
     """
 
-    kwargs = _get_kwargs()
+    kwargs = _get_kwargs(
+        page=page,
+        per_page=per_page,
+    )
 
     response = client.get_httpx_client().request(
         **kwargs,
@@ -78,8 +108,14 @@ def sync_detailed(
 def sync(
     *,
     client: Union[AuthenticatedClient, Client],
+    page: Union[Unset, int] = 1,
+    per_page: Union[Unset, int] = 10000,
 ) -> Optional[Union[ErrorResponse, List["PublicUser"]]]:
     """GET /v1/users — List all users (requires user:read:any).
+
+    Args:
+        page (Union[Unset, int]):  Default: 1.
+        per_page (Union[Unset, int]):  Default: 10000.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -91,14 +127,22 @@ def sync(
 
     return sync_detailed(
         client=client,
+        page=page,
+        per_page=per_page,
     ).parsed
 
 
 async def asyncio_detailed(
     *,
     client: Union[AuthenticatedClient, Client],
+    page: Union[Unset, int] = 1,
+    per_page: Union[Unset, int] = 10000,
 ) -> Response[Union[ErrorResponse, List["PublicUser"]]]:
     """GET /v1/users — List all users (requires user:read:any).
+
+    Args:
+        page (Union[Unset, int]):  Default: 1.
+        per_page (Union[Unset, int]):  Default: 10000.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -108,7 +152,10 @@ async def asyncio_detailed(
         Response[Union[ErrorResponse, List['PublicUser']]]
     """
 
-    kwargs = _get_kwargs()
+    kwargs = _get_kwargs(
+        page=page,
+        per_page=per_page,
+    )
 
     response = await client.get_async_httpx_client().request(**kwargs)
 
@@ -118,8 +165,14 @@ async def asyncio_detailed(
 async def asyncio(
     *,
     client: Union[AuthenticatedClient, Client],
+    page: Union[Unset, int] = 1,
+    per_page: Union[Unset, int] = 10000,
 ) -> Optional[Union[ErrorResponse, List["PublicUser"]]]:
     """GET /v1/users — List all users (requires user:read:any).
+
+    Args:
+        page (Union[Unset, int]):  Default: 1.
+        per_page (Union[Unset, int]):  Default: 10000.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -132,5 +185,7 @@ async def asyncio(
     return (
         await asyncio_detailed(
             client=client,
+            page=page,
+            per_page=per_page,
         )
     ).parsed

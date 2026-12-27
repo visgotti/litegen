@@ -4,14 +4,15 @@ import {
   EXAMPLE_IMAGE_BASE64,
   EXAMPLE_IMAGE_URL,
   buildCurl,
+  capabilityLabel,
   capabilityLabels,
   catalogFacts,
+  neededSetting,
   describePrompt,
   describeSpec,
   exampleBody,
-  formatCost,
-  formatPrice,
   generationEndpoint,
+  longPromptPrice,
   refRoleRows,
 } from './model-detail';
 
@@ -46,9 +47,9 @@ describe('capabilityLabels', () => {
     expect(capabilityLabels({})).toEqual([]);
   });
 
-  it('tolerates a missing capabilities object', () => {
-    expect(capabilityLabels(undefined)).toEqual([]);
-    expect(capabilityLabels(null)).toEqual([]);
+  it('words a flag that is served later than the page was made by its name', () => {
+    expect(capabilityLabel('supports_text_to_3d')).toBe('Text → 3D');
+    expect(capabilityLabel('supports_time_travel')).toBe('time travel');
   });
 
   it('ignores keys that are not capability flags', () => {
@@ -104,6 +105,13 @@ describe('describeSpec', () => {
     expect(describeSpec({ kind: 'string_array', enum_values: ['glb', 'fbx'], max_items: 2 }))
       .toBe('string_array: glb | fbx · 2 provider jobs');
     expect(describeSpec({ kind: 'string_array', enum_values: ['glb'] })).toBe('string_array: glb');
+  });
+
+  it('says what is used when nothing is sent, which the listed price is for', () => {
+    expect(describeSpec({ kind: 'int', min: 3, max: 45, default: 30 })).toBe('int 3–45 · default 30');
+    expect(describeSpec({ kind: 'string', enum_values: ['480p', '1080p'], default: '1080p' })).toBe('string: 480p | 1080p · default 1080p');
+    expect(describeSpec({ kind: 'int', values: [5, 10], min: 5, max: 10, default: 5 }), 'and only the values there are').toBe('int: 5 | 10 · default 5');
+    expect(describeSpec({ kind: 'aspect_ratio', allowed: ['16:9'], default: null })).toBe('aspect_ratio: 16:9');
   });
 
   it('keeps the existing summaries for other kinds', () => {
@@ -167,8 +175,8 @@ describe('exampleBody (Copy as curl)', () => {
 
 describe('buildCurl', () => {
   it('posts to the family endpoint with the example body', () => {
-    const curl = buildCurl(info('fal/trellis', 'model3d'), trellis);
-    expect(curl).toContain('$LITEGEN_BASE/v1/models3d/generations');
+    const curl = buildCurl('https://app.example/api', info('fal/trellis', 'model3d'), trellis);
+    expect(curl, 'the gateway’s own address: nothing to fill in but the key').toContain('https://app.example/api/v1/models3d/generations');
     expect(curl).toContain('"reference_images":[{"type":"url","value":"https://example.com/input.png","role":"init"}]');
   });
 
@@ -227,6 +235,20 @@ describe('the catalog fields the drawer shows', () => {
   });
 });
 
+describe('what a model needs beside its key', () => {
+  const vendor = { settings: [{ key: 's3_output_uri', label: 'Bucket for videos', secret: false, optional: true }] };
+  const ray = { ...info('bedrock/ray-2', 'video', { task: 'generate' }), needs_setting: 's3_output_uri' } as ModelInfo;
+
+  it('is said in the words of the form that takes it', () => {
+    expect(neededSetting(ray, vendor)).toBe('Bucket for videos');
+  });
+
+  it('is said by its name when the vendor is not known, and not at all when the key is enough', () => {
+    expect(neededSetting(ray, undefined)).toBe('s3_output_uri');
+    expect(neededSetting(info('mock/plain', 'image', { task: 'generate' }), vendor)).toBe('');
+  });
+});
+
 describe('segmentation and operation models', () => {
   const segment = info('mock/segment-image', 'image', { task: 'segment', segmentation_prompts: ['point', 'box', 'text'] });
 
@@ -246,51 +268,35 @@ describe('segmentation and operation models', () => {
   it('summarises a structured param in words', () => {
     expect(describeSpec({ kind: 'region', input: 'box', min_window_px: 256 })).toBe('region: a box, in pixels of the input image · at least 256 px');
     expect(describeSpec({ kind: 'source_video', formats: ['mp4', 'mov'], min_duration_s: 3, max_duration_s: 30.05 }))
-      .toBe('source_video: a mp4/mov, by generation id or URL · 3 to 30.05 s');
-    expect(describeSpec({ kind: 'source_video', formats: ['mp4'], max_duration_s: 15 })).toBe('source_video: a mp4, by generation id or URL · up to 15 s');
-    expect(describeSpec({ kind: 'source_video', formats: ['mp4'], min_duration_s: 4 })).toBe('source_video: a mp4, by generation id or URL · at least 4 s');
-    expect(describeSpec({ kind: 'source_model', formats: ['glb'] })).toBe('source_model: a glb, by generation id or URL');
+      .toBe('source_video: by generation id, URL or upload · mp4/mov · 3 to 30.05 s');
+    expect(describeSpec({ kind: 'source_video', formats: ['mp4'], max_duration_s: 15, max_bytes: 200_000_000 }))
+      .toBe('source_video: by generation id, URL or upload · mp4 · up to 15 s · up to 200 MB');
+    expect(describeSpec({ kind: 'source_video', formats: ['mp4'], min_duration_s: 4, own_generations_only: true }))
+      .toBe('source_video: by generation id, URL or upload · mp4 · at least 4 s · made by the same vendor, with the same key');
+    expect(describeSpec({ kind: 'source_model', formats: ['glb', 'fbx'], max_bytes: 52_428_800, max_faces: 300_000, requires_skin: true, requires_texture: true }))
+      .toBe('source_model: by generation id, URL or upload · glb/fbx (others are converted) · up to 52.4 MB · up to 300,000 triangles · rigged · textured');
     expect(describeSpec({ kind: 'animation_list', max_items: 5, presets: [{ id: 'mock:idle' }, { id: 'mock:walk' }] }))
       .toBe('animation_list: up to 5 clips · presets mock:idle, mock:walk');
-    expect(describeSpec({ kind: 'source_model', formats: ['glb'] })).toBe('source_model: a glb, by generation id or URL');
     expect(describeSpec({ kind: 'palette', max_colors: 10 })).toBe('palette: up to 10 colours');
     expect(describeSpec({ kind: 'layout', max_items: 8, kinds: ['object', 'text'] })).toBe('layout: up to 8 boxes · object, text');
   });
 });
 
-describe('formatPrice', () => {
-  // website N3: a catalog price is shown exactly as the API serves it, with
-  // what it buys: base_cost_usd is the vendor's price for the default request.
-  it('prints every digit the price has, at least two, per request', () => {
-    expect(formatPrice(0.2113536)).toBe('$0.2113536 / request');
-    expect(formatPrice(0.1555555)).toBe('$0.1555555 / request');
-    expect(formatPrice(0.04)).toBe('$0.04 / request');
-    expect(formatPrice(3.2)).toBe('$3.20 / request');
-    expect(formatPrice(0)).toBe('$0.00 / request');
+describe('longPromptPrice', () => {
+  const priced = (rules: object[]) =>
+    ({ ...info('a/b', 'image'), pricing: { base_cost_usd: 0.05, variable_pricing: rules } }) as ModelInfo;
+  const longPrompt = (usd: number) => ({ add_per_item_usd: usd, per_item: 'prompt_tokens_over_1000' });
+
+  it('gives the rate per million tokens, as the vendor does', () => {
+    expect(longPromptPrice(priced([{ when: { quality: 'low' }, multiply: 0.5 }, longPrompt(0.000005)])))
+      .toBe('+ $5.00 per 1M tokens of the prompt past its first 1,000');
+    expect(longPromptPrice(priced([longPrompt(0.000001764)]))).toBe('+ $1.764 per 1M tokens of the prompt past its first 1,000');
+    expect(longPromptPrice(priced([longPrompt(0.0000003125)]))).toBe('+ $0.3125 per 1M tokens of the prompt past its first 1,000');
   });
 
-  it('keeps no binary noise as digits', () => {
-    expect(formatPrice(0.1 * 3)).toBe('$0.30 / request');
-  });
-});
-
-describe('formatCost', () => {
-  // A quote or a charge as the server gave it: fal flux-2-klein at 256x256
-  // is $0.00033, which three fixed decimals showed as "$0.000".
-  it('prints a sub-cent amount with every digit it has', () => {
-    expect(formatCost(0.00033)).toBe('$0.00033');
-    expect(formatCost(0.005)).toBe('$0.005');
-  });
-
-  it('prints at least two decimals', () => {
-    expect(formatCost(5)).toBe('$5.00');
-    expect(formatCost(0.1)).toBe('$0.10');
-    expect(formatCost(0)).toBe('$0.00');
-  });
-
-  it('keeps no binary noise of a sum or product as digits', () => {
-    // Compare's preview multiplies a quote by N and adds the models up.
-    expect(formatCost(0.00033 * 3)).toBe('$0.00099');
-    expect(formatCost(0.1 + 0.2)).toBe('$0.30');
+  it('says nothing of a model whose price no prompt changes', () => {
+    expect(longPromptPrice(priced([]))).toBe('');
+    expect(longPromptPrice(priced([{ add_per_item_usd: 0.012, per_item: 'references.init' }]))).toBe('');
+    expect(longPromptPrice(info('a/b', 'image'))).toBe('');
   });
 });

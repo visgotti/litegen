@@ -18,27 +18,21 @@
 //!   <https://developers.tripo3d.ai/en/pricing>
 
 use async_trait::async_trait;
-use reqwest::Method;
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
 
 use crate::capabilities::ModelSchema;
-use crate::providers::model3d::download::AssetError;
 use crate::providers::model3d::tripo::TripoModel3dProvider;
+use crate::providers::vendor_call::{job_id, with_json, Call};
 use crate::providers::{
-    build_cost_estimate, BaseGenerationRequest, GenerationOutput, ImageExtras, ImageProvider,
+    BaseGenerationRequest, Failure, GenerationOutput, ImageExtras, ImageJobPoll, ImageProvider,
     KeyCheck, ProviderError, ProviderInstanceConfig,
 };
-use crate::proxy::materializer::{MaterializedRefForm, MaterializedRequest};
+use crate::proxy::materializer::MaterializedRequest;
 use crate::types::*;
 
 /// The litegen models served here.
 pub const MODELS: &[&str] = &["tripo/multiview"];
-
-/// How long a call waits for its task: well inside the router's 120 s
-/// attempt, since an image call answers with the images themselves.
-const TASK_BUDGET: Duration = Duration::from_secs(100);
 
 /// A multiview request without its init image (the preflight's words).
 fn needs_init(model: &ModelSchema) -> ProviderError {
@@ -52,6 +46,13 @@ const VIEW_FIELDS: [(&str, &str); 4] = [
     ("back", "back_view_url"),
     ("right", "right_view_url"),
 ];
+
+/// The views to deliver, each with its result field, in the order `asked`
+/// names them; all of them when it names none.
+fn asked_views(asked: &[String]) -> Vec<(&'static str, &'static str)> {
+    let named: Vec<_> = asked.iter().filter_map(|view| VIEW_FIELDS.iter().find(|(v, _)| v == view).copied()).collect();
+    if named.is_empty() { VIEW_FIELDS.to_vec() } else { named }
+}
 
 /// The extension Tripo's upload names for an image: "Formats: `PNG`, `JPEG`,
 /// `WebP`". Anything else is refused before any call.
@@ -69,6 +70,10 @@ pub(crate) fn upload_ext(bytes: &[u8]) -> Result<&'static str, ProviderError> {
 
 pub struct TripoImageProvider {
     inner: TripoModel3dProvider,
+    asset_client: reqwest::Client,
+    /// Whether a result URL must resolve to a public address. Only the tests,
+    /// whose stand-in Tripo runs on loopback, turn it off.
+    public_assets_only: bool,
 }
 
 impl Default for TripoImageProvider {
@@ -79,12 +84,43 @@ impl Default for TripoImageProvider {
 
 impl TripoImageProvider {
     pub fn new() -> Self {
-        Self { inner: TripoModel3dProvider::new() }
+        Self { inner: TripoModel3dProvider::new(), asset_client: super::download_client(), public_assets_only: true }
     }
 
-    fn failed(message: String) -> ProviderError {
-        // Accepted by Tripo already: never re-sent.
-        ProviderError::RequestFailed { message, status_code: None, provider_error: None, retryable: false }
+    /// Ask about a task: its answer once it has succeeded. It can be queued,
+    /// running, success, failed, cancelled, banned, expired, or unknown, which
+    /// the 3D adapter waits on too.
+    async fn look(&self, id: &str) -> Result<Option<Value>, ProviderError> {
+        let question = self.inner.api.get(&format!("tasks/{id}"))?.timeout(super::ANSWER_WITHIN);
+        let task = self.inner.call(question, Call::Free).await?;
+        match task["status"].as_str() {
+            Some("success") => Ok(Some(task)),
+            Some("queued" | "running" | "unknown") => Ok(None),
+            Some(ending @ ("failed" | "cancelled" | "banned" | "expired")) => {
+                let why = task["error_message"].as_str().unwrap_or("no reason given");
+                Err(super::failed(Failure::by_vendor(format!("tripo multiview task {id} {ending}: {why}")), &task))
+            }
+            other => Err(super::unknown_state("tripo", other)),
+        }
+    }
+
+    /// A finished task's `views` ([`asked_views`]), each downloaded.
+    async fn finish(&self, id: &str, task: Value, views: Vec<(&str, &str)>) -> Result<GenerationOutput, super::NoImage> {
+        let made = &task["output"]["generate_multiview_image"];
+        let mut images = Vec::with_capacity(views.len());
+        for (view, field) in views {
+            let url = made[field].as_str().filter(|u| !u.is_empty()).ok_or_else(|| super::failed(format!("tripo returned no {field}"), &task))?;
+            let bytes = super::fetch_result(&self.asset_client, url, self.public_assets_only, &format!("tripo {view} view")).await?;
+            let mut metadata = HashMap::from([("view".to_string(), json!(view)), ("task_id".to_string(), json!(id))]);
+            if let Some(yaw) = ImageView::parse(view).and_then(|v| v.yaw_deg()) {
+                metadata.insert("yaw_deg".to_string(), json!(yaw));
+            }
+            images.push(super::output(bytes, "image/png", metadata));
+        }
+        let mut images = images.into_iter();
+        let mut first = images.next().ok_or_else(|| super::failed("tripo was asked for no view", &task))?;
+        first.more = images.collect();
+        Ok(first)
     }
 }
 
@@ -131,88 +167,35 @@ impl ImageProvider for TripoImageProvider {
             return Err(ProviderError::ModelNotSupported { model: model.id.clone(), provider: "tripo".into() });
         }
         // The quote asked the same before anything was reserved.
-        let roles: Vec<&str> = materialized.refs.iter().map(|r| r.role.as_str()).collect();
+        let roles = materialized.roles();
         self.preflight(model, base, extras, &roles)?;
         let init = materialized.refs.iter().find(|r| r.role == "init").ok_or_else(|| needs_init(model))?;
-        let input = match &init.form {
-            MaterializedRefForm::Url(u) => u.clone(),
-            MaterializedRefForm::Base64(b) => {
-                use base64::Engine;
-                let bytes = base64::engine::general_purpose::STANDARD
-                    .decode(b)
-                    .map_err(|e| ProviderError::InvalidRequest(format!("the init image is not base64: {e}")))?;
-                self.inner.upload_bytes(&bytes, upload_ext(&bytes)?).await?
-            }
-            MaterializedRefForm::MultipartField { bytes, .. } => self.inner.upload_bytes(bytes, upload_ext(bytes)?).await?,
+        let input = if init.form.is_link() {
+            init.form.to_url()
+        } else {
+            let bytes = init.form.bytes().ok_or_else(|| ProviderError::InvalidRequest("the init image is not base64".into()))?;
+            self.inner.upload_bytes(&bytes, upload_ext(&bytes)?).await?
         };
         let created = self
             .inner
-            .call(self.inner.request(Method::POST, "generation/image-to-multiview")?.json(&json!({ "input": input })), "image-to-multiview", true)
+            .call(with_json(self.inner.api.post("generation/image-to-multiview")?, json!({ "input": input })), Call::Billed)
             .await?;
-        let task = TripoModel3dProvider::task_id(&created, "image-to-multiview")?;
-        // Accepted, so billable: the router must never send it again.
-        extras.vendor_job.record(task.clone());
-        let started = Instant::now();
-        let output = loop {
-            let t = self.inner.call(self.inner.request(Method::GET, &format!("tasks/{task}"))?, "multiview poll", false).await;
-            let t = match t {
-                Ok(t) => t,
-                // The job is accepted: a poll that fails is retried within the
-                // budget, never the submit.
-                Err(e) if e.is_retryable() && started.elapsed() < TASK_BUDGET => {
-                    tokio::time::sleep(self.inner.poll_interval()).await;
-                    continue;
-                }
-                Err(e) => return Err(Self::failed(format!("tripo multiview task {task} could not be read: {e}"))),
-            };
-            match t["status"].as_str().unwrap_or("") {
-                "success" => break t["output"]["generate_multiview_image"].clone(),
-                "failed" | "cancelled" | "banned" | "expired" => {
-                    let reason = t["error_message"].as_str().unwrap_or("no reason given");
-                    return Err(Self::failed(format!("tripo multiview task {task} {}: {reason}", t["status"].as_str().unwrap_or(""))));
-                }
-                _ if started.elapsed() >= TASK_BUDGET => {
-                    return Err(Self::failed(format!(
-                        "tripo multiview task {task} did not finish within {}s; it may still finish, and bill, at Tripo",
-                        TASK_BUDGET.as_secs()
-                    )));
-                }
-                _ => tokio::time::sleep(self.inner.poll_interval()).await,
-            }
-        };
-        let views: Vec<String> = if extras.views.is_empty() {
-            VIEW_FIELDS.iter().map(|(v, _)| v.to_string()).collect()
-        } else {
-            extras.views.clone()
-        };
-        let mut images = Vec::with_capacity(views.len());
-        // Each a view Tripo makes (the preflight refused any other).
-        for (view, field) in views.iter().filter_map(|view| VIEW_FIELDS.iter().find(|(v, _)| v == view).map(|(_, f)| (view, *f))) {
-            let url = output[field].as_str().filter(|u| !u.is_empty()).ok_or_else(|| Self::failed(format!("tripo returned no {field}")))?;
-            // Tripo has billed the task: a lost view fails the call, never a resubmit.
-            let (data, ct) = self.inner.fetch(url).await.map_err(|e| {
-                let why = match e {
-                    AssetError::Transient(e) => e.to_string(),
-                    AssetError::Gone(why) => why,
-                };
-                Self::failed(format!("the {view} view could not be downloaded: {why}"))
-            })?;
-            let mut metadata = HashMap::new();
-            metadata.insert("view".to_string(), json!(view));
-            if let Some(yaw) = ImageView::parse(view).and_then(|v| v.yaw_deg()) {
-                metadata.insert("yaw_deg".to_string(), json!(yaw));
-            }
-            metadata.insert("task_id".to_string(), Value::String(task.clone()));
-            let content_type = if ct.starts_with("image/") { ct } else { "image/png".to_string() };
-            images.push(GenerationOutput { data, content_type, metadata, more: Vec::new() });
-        }
-        let mut first = images.remove(0);
-        first.more = images;
-        Ok(first)
+        let task = job_id(&created, "/task_id", "Tripo")?;
+        // Accepted, so billable: from here on a failure must not re-send the
+        // task. A later look delivers the views this call asked for.
+        let views = asked_views(&extras.views);
+        extras.vendor_job.record_resumable(&task, json!({ "views": views.iter().map(|(view, _)| *view).collect::<Vec<_>>() }));
+        super::wait_for(self.inner.poll_interval(), || self.look(&task), |done| self.finish(&task, done, views)).await
     }
 
-    async fn estimate_cost(&self, model: &ModelSchema, _request: &ImageGenerationRequest) -> Result<CostEstimate, ProviderError> {
-        Ok(build_cost_estimate(model.pricing.base_cost_usd, 0.0, CostSource::Estimated, None))
+    fn resumable(&self, model: &ModelSchema) -> bool {
+        MODELS.contains(&model.id.as_str())
+    }
+
+    /// One look at an accepted task, read as `generate` reads it.
+    async fn poll_job(&self, _model: &str, job: &str, resume: Option<&Value>) -> Result<ImageJobPoll, ProviderError> {
+        let asked: Vec<String> = resume.and_then(|r| serde_json::from_value(r["views"].clone()).ok()).unwrap_or_default();
+        super::look_again(self.look(job), |done| self.finish(job, done, asked_views(&asked))).await
     }
 
     async fn check_key(&self) -> KeyCheck {
@@ -223,15 +206,14 @@ impl ImageProvider for TripoImageProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::proxy::materializer::{Cleanup, MaterializedRef};
+    use crate::proxy::materializer::MaterializedRefForm;
+    use crate::proxy::materializer::MaterializedRef;
+    use std::time::{Duration, Instant};
     use wiremock::matchers::{body_json, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     fn ref_schema(id: &str) -> ModelSchema {
-        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        p.pop();
-        p.push("models");
-        crate::capabilities::CapabilityRegistry::from_dir(&p).unwrap().get(id).unwrap().clone()
+        crate::capabilities::CapabilityRegistry::shipped().get(id).unwrap().clone()
     }
 
     fn provider(server: &MockServer) -> TripoImageProvider {
@@ -242,6 +224,7 @@ mod tests {
             ..Default::default()
         });
         p.inner.on_loopback_for_tests();
+        p.public_assets_only = false;
         p
     }
 
@@ -263,7 +246,6 @@ mod tests {
         use base64::Engine;
         MaterializedRequest {
             refs: vec![MaterializedRef { role: "init".into(), form: MaterializedRefForm::Base64(base64::engine::general_purpose::STANDARD.encode(crate::providers::image::visual_mock::generate_visual_image_png("a knight"))), time_s: None }],
-            cleanup: Cleanup::empty(),
         }
     }
 
@@ -324,13 +306,52 @@ mod tests {
         assert_eq!(x.vendor_job.get().as_deref(), Some("mv-1"), "the accepted task is recorded");
     }
 
+    /// Tripo's views are waited for as long as litegen lets the call
+    /// run, and a task still running then is delivered later, with the views
+    /// that were asked for. The call gave up at 100 s of its own, whatever the
+    /// vendor timeout, and nothing ever fetched the views Tripo had billed.
+    #[tokio::test]
+    async fn a_slow_task_is_delivered_later_with_the_views_asked_for() {
+        let server = MockServer::start().await;
+        mount(&server, json!({ "task_id": "mv-1", "status": "running", "progress": 40 })).await;
+        let (p, row, x) = (provider(&server), ref_schema("tripo/multiview"), extras(&["back", "front"]));
+        let deadline = Instant::now() + Duration::from_millis(300);
+        let err = tokio::time::timeout(Duration::from_secs(5), crate::providers::with_deadline(deadline, p.generate(&row, &base(), &x, &init())))
+            .await
+            .expect("it waits for litegen's deadline, not its own")
+            .unwrap_err();
+        assert!(matches!(err, ProviderError::Timeout { .. }), "{err:?}");
+        assert!(p.resumable(&row), "the poller may ask about it again");
+        assert_eq!(x.vendor_job.get().as_deref(), Some("mv-1"));
+        let resume = x.vendor_job.resume();
+        let look = p.poll_job("tripo/multiview", "mv-1", resume.as_ref()).await;
+        assert!(matches!(look, Ok(crate::providers::ImageJobPoll::Running)), "{look:?}");
+
+        server.reset().await;
+        mount(&server, success(&server)).await;
+        let look = p.poll_job("tripo/multiview", "mv-1", resume.as_ref()).await;
+        let Ok(crate::providers::ImageJobPoll::Done(out)) = look else { panic!("{look:?}") };
+        let views: Vec<&str> = std::iter::once(&out).chain(&out.more).map(|o| o.metadata["view"].as_str().unwrap()).collect();
+        assert_eq!(views, ["back", "front"]);
+    }
+
+    /// A state Tripo doesn't document ends the call at once, naming it, as it
+    /// does for every adapter that polls; it was asked about to the end.
+    #[tokio::test]
+    async fn an_undocumented_state_ends_the_call_at_once() {
+        let server = MockServer::start().await;
+        mount(&server, json!({ "task_id": "mv-1", "status": "on_vacation" })).await;
+        let (p, row, x) = (provider(&server), ref_schema("tripo/multiview"), extras(&["front"]));
+        let call = tokio::time::timeout(Duration::from_secs(5), p.generate(&row, &base(), &x, &init())).await.expect("its first look ends it");
+        assert!(matches!(&call, Err(e) if !e.is_retryable() && e.to_string().contains("on_vacation")), "{:?}", call.err());
+    }
+
     #[tokio::test]
     async fn an_image_tripo_cannot_read_is_refused_before_any_call() {
         let server = MockServer::start().await;
         use base64::Engine;
         let gif = MaterializedRequest {
             refs: vec![MaterializedRef { role: "init".into(), form: MaterializedRefForm::Base64(base64::engine::general_purpose::STANDARD.encode(b"GIF89a....")), time_s: None }],
-            cleanup: Cleanup::empty(),
         };
         let err = provider(&server).generate(&ref_schema("tripo/multiview"), &base(), &extras(&["front"]), &gif).await.unwrap_err();
         assert!(matches!(err, ProviderError::InvalidRequest(_)), "{err}");
@@ -339,10 +360,7 @@ mod tests {
 
     #[test]
     fn every_tripo_image_row_is_served_here() {
-        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        p.pop();
-        p.push("models");
-        let catalog = crate::capabilities::CapabilityRegistry::from_dir(&p).unwrap();
+        let catalog = crate::capabilities::CapabilityRegistry::shipped();
         let rows: Vec<String> = catalog.for_provider("tripo").filter(|m| m.media_type == crate::capabilities::MediaType::Image).map(|m| m.id.clone()).collect();
         assert_eq!(rows, MODELS);
     }

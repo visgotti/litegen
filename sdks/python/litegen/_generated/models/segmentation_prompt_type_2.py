@@ -13,7 +13,7 @@ class SegmentationPromptType2:
     """What to select, named.
 
     Attributes:
-        text (str):
+        text (str): Its name: `the red car`, say.
         type (SegmentationPromptType2Type):
     """
 

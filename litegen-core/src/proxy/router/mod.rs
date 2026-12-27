@@ -2,23 +2,21 @@ use std::collections::{HashMap, VecDeque};
 use crate::proxy::cache::{AnswerToCache, CacheOutcome, CachePolicy};
 use std::sync::Arc;
 use std::time::Instant;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
-use crate::capabilities::ModelSchema;
+use crate::api::middleware::rate_limit::RateLimiter;
+use crate::capabilities::{CapabilityRegistry, ModelSchema};
 use crate::config::AppConfig;
 use crate::proxy::circuit_breaker::CircuitBreaker;
-use crate::providers::{apply_markup, GenerationOutput, ImageExtras, Model3dExtras, Model3dGenerationHandle, ProviderCredentials, ProviderError, VideoExtras, VideoGenerationHandle};
+use crate::providers::{apply_markup, GenerationOutput, ImageExtras, JobKey, Model3dExtras, Model3dGenerationHandle, ProviderCredentials, ProviderError, VideoExtras, VideoGenerationHandle};
 use crate::proxy::cache::GenerationCache;
 use crate::proxy::materializer::MaterializedRequest;
 use crate::proxy::registry::ProviderRegistry;
-use crate::proxy::storage::ImageStore;
 use crate::types::*;
 // USD per internal token, the one rate: every `UsageInfo` the router mints,
 // submit and poll alike, converts at the rate a row answer uses, or the same
 // generation would quote two different token counts.
 use crate::types::generation::USD_PER_TOKEN;
-// Now in types (engine boundary, D4); kept at this path for its callers.
-pub use crate::types::generation::enforce_requested_formats;
 // Now in util (engine boundary, D6); kept at this path for its callers.
 pub use crate::util::content::{image_content_type, sha256_hex};
 
@@ -28,15 +26,16 @@ pub use crate::util::content::{image_content_type, sha256_hex};
 /// `{"code", "message"}` envelopes).
 pub use crate::types::VendorError;
 
+mod dispatch;
 mod error;
 mod image;
+mod keys;
 mod model3d;
+mod operator;
+mod plan;
 mod rehost;
 mod video;
-pub use self::{error::*, rehost::*, model3d::*};
-
-/// Maximum number of latency samples retained per provider.
-const LATENCY_HISTORY_CAP: usize = 16;
+pub use self::{error::*, image::*, model3d::*, operator::*, plan::*, rehost::*, video::*};
 
 /// How long the router keeps a submitted video or 3D job in memory. The poller
 /// reaps a generation still active after 2 hours, so a job older than this has
@@ -59,15 +58,17 @@ const JOB_MAX_AGE_SECS: i64 = 3 * 60 * 60;
 #[derive(Clone)]
 struct VideoJob {
     handle: VideoGenerationHandle,
+    /// The model that was asked for: the handle names the row that runs, which
+    /// is another one's when a route's deployment runs a row of its own.
+    model: String,
     usage: Option<UsageInfo>,
     provider: Arc<dyn crate::providers::VideoProvider>,
+    /// Which of the provider's keys took it. Its polls go out on that one.
+    key: JobKey,
     /// When it was submitted (tokio's clock, so tests can age it): a job past
     /// [`JOB_MAX_AGE_SECS`] is let go at the next submit.
     submitted: tokio::time::Instant,
 }
-
-/// A submitted video: the provider's name, its handle, and the instance that took it.
-type SubmittedVideo = (String, VideoGenerationHandle, Arc<dyn crate::providers::VideoProvider>);
 
 /// The calling org's own provider credentials (BYO) for one request, each
 /// under the provider it was stored for.
@@ -79,7 +80,61 @@ type SubmittedVideo = (String, VideoGenerationHandle, Arc<dyn crate::providers::
 /// BYO-ROUTE, code review 2026-11-11). `Debug` names the providers only:
 /// the credentials are secrets.
 #[derive(Clone, Default)]
-pub struct OrgCredentials(HashMap<String, ProviderCredentials>);
+pub struct OrgCredentials {
+    own: HashMap<String, ProviderCredentials>,
+    /// Whether the gateway's keys are closed to the request ([`Self::alone`]).
+    alone: bool,
+}
+
+/// Whose vendor keys a request may run on: its org's own, the gateway's, or, on
+/// a model route over several vendors, some deployments on one and some on the
+/// other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Keys {
+    Own,
+    Gateways,
+    Either,
+}
+
+impl Keys {
+    /// All of `found` together. A request that can go out on none costs the
+    /// gateway nothing.
+    fn of(found: &[Keys]) -> Self {
+        match (found.contains(&Keys::Own), found.contains(&Keys::Gateways)) {
+            (_, false) => Keys::Own,
+            (false, true) => Keys::Gateways,
+            (true, true) => Keys::Either,
+        }
+    }
+}
+
+/// The most a request may come to, by whose vendor key it runs on: the dearest
+/// of the deployments that key serves, 0 where it serves none.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Dearest {
+    pub on_its_own: f64,
+    pub on_the_gateways: f64,
+}
+
+impl Dearest {
+    /// Of a request that goes to one provider, at `usd`.
+    pub fn on(keys: Keys, usd: f64) -> Self {
+        match keys {
+            Keys::Own => Self { on_its_own: usd, on_the_gateways: 0.0 },
+            Keys::Gateways => Self { on_its_own: 0.0, on_the_gateways: usd },
+            Keys::Either => Self { on_its_own: usd, on_the_gateways: usd },
+        }
+    }
+
+    pub fn of_all(self) -> f64 {
+        self.on_its_own.max(self.on_the_gateways)
+    }
+
+    /// Each as `price` makes it: with the gateway's markup, say.
+    pub fn each(self, price: impl Fn(f64) -> f64) -> Self {
+        Self { on_its_own: price(self.on_its_own), on_the_gateways: price(self.on_the_gateways) }
+    }
+}
 
 impl OrgCredentials {
     /// One provider's credential, as a direct request resolves it.
@@ -93,17 +148,29 @@ impl OrgCredentials {
 
     /// Add the org's credential for `provider`.
     pub fn insert(&mut self, provider: &str, creds: ProviderCredentials) {
-        self.0.insert(provider.to_string(), creds);
+        self.own.insert(provider.to_string(), creds);
     }
 
     /// The org's credential for `provider`, if it stored one.
     pub fn get(&self, provider: &str) -> Option<ProviderCredentials> {
-        self.0.get(provider).cloned()
+        self.own.get(provider).cloned()
+    }
+
+    /// These and none of the gateway's: what is left to a request that the
+    /// gateway's operator's budget for its org doesn't cover.
+    pub fn alone(self) -> Self {
+        Self { alone: true, ..self }
+    }
+
+    /// Whether a call to `provider` would need the gateway's key, which the
+    /// request may not use.
+    pub fn closed_to(&self, provider: &str) -> bool {
+        self.alone && !self.has(provider)
     }
 
     /// Whether the org stored a credential for `provider`.
     pub fn has(&self, provider: &str) -> bool {
-        self.0.contains_key(provider)
+        self.own.contains_key(provider)
     }
 }
 
@@ -113,54 +180,105 @@ impl OrgCredentials {
 /// reserved, and `GET /v1/models` serves its answer as `is_available`, so the
 /// two agree. Each provider's answer is kept per medium, so a listing asks
 /// each once.
-pub struct Reach<'a, F> {
+pub struct Reach<'a> {
     router: &'a ProxyRouter,
-    /// Whether the caller's org stored its own credential for a provider.
-    org_has: F,
+    /// The rows a route's deployments may run.
+    catalog: &'a CapabilityRegistry,
+    /// The caller's org's own vendor keys, with what stands beside each.
+    org: &'a OrgCredentials,
     known: HashMap<(String, &'static str), bool>,
+    /// What can't work beside the caller's key there, if anything.
+    faults: HashMap<(String, &'static str), Option<String>>,
 }
 
-impl<'a, F: Fn(&str) -> bool> Reach<'a, F> {
-    pub fn new(router: &'a ProxyRouter, org_has: F) -> Self {
-        Self { router, org_has, known: HashMap::new() }
+impl<'a> Reach<'a> {
+    pub fn new(router: &'a ProxyRouter, catalog: &'a CapabilityRegistry, org: &'a OrgCredentials) -> Self {
+        Self { router, catalog, org, known: HashMap::new(), faults: HashMap::new() }
     }
 
     /// Ok when a generation of `schema` would reach a vendor for this caller,
     /// else the 400 `provider_not_configured` it would answer.
     ///
-    /// - **A model route in effect** ([`ProxyRouter::dispatch_route`]: image
+    /// - **A model route in effect** ([`ProxyRouter::route_of`]: image
     ///   generations and videos, never segmentation or 3D): the route alone
     ///   decides, as dispatch sends the model to its deployments only. Served
     ///   when one of them can be; the refusal names the route's providers, as
     ///   the router's own answer does when it finds none it can use.
     /// - **Otherwise** the model's own provider, on the org's key or the
     ///   gateway's instance: the test generations have always made.
+    ///
+    /// Either way the key must have beside it what the row that runs needs
+    /// (`needs_setting`).
     pub async fn serves(&mut self, schema: &ModelSchema) -> Result<(), ProxyError> {
-        let Some(deployments) = self.router.dispatch_route(schema) else {
-            let own = (self.org_has)(&schema.provider) || self.router.has_provider(schema.media_type, &schema.provider).await;
-            return if own { Ok(()) } else { Err(ProxyError::not_configured(&schema.provider)) };
+        let Some(route) = self.router.route_of(schema) else {
+            let provider = &schema.provider;
+            let own = !self.router.registry.is_off(provider).await
+                && !self.org.closed_to(provider)
+                && (self.org.has(provider) || self.router.has_provider(schema.media_type, provider).await);
+            if !own {
+                return Err(self.router.not_served(provider).await);
+            }
+            let lacks = self.key_lacks(schema.media_type, provider, &schema.id, schema.needs_setting.as_deref()).await;
+            return lacks.map_or(Ok(()), |why| Err(ProxyError::ProviderNotConfigured { provider: provider.clone(), detail: Some(why) }));
         };
-        for provider in &deployments {
-            if self.can_serve(schema.media_type, provider).await {
-                return Ok(());
+        let mut skipped = Vec::with_capacity(route.deployments.len());
+        for deployment in &route.deployments {
+            match self.why_not(schema, deployment).await {
+                None => return Ok(()),
+                Some(why) => skipped.push((deployment.provider.clone(), why)),
             }
         }
-        Err(not_configured_route(&schema.id, deployments.into_iter().map(|p| (p, Skip::NotConfigured(None))).collect()))
+        Err(not_configured_route(&schema.id, skipped))
+    }
+
+    /// Why `deployment` of a route can't serve a request for `schema`, if it
+    /// can't: there is nothing to call its provider with, or what there is
+    /// lacks a setting the row it runs needs.
+    async fn why_not(&mut self, schema: &ModelSchema, deployment: &crate::config::DeploymentConfig) -> Option<Skip> {
+        let provider = &deployment.provider;
+        if !self.can_serve(schema.media_type, provider).await {
+            return Some(self.router.no_adapter(provider).await);
+        }
+        let own = self.router.own_row_of(deployment, schema).await;
+        let (row, needs) = match &own {
+            Some(id) => (id, self.catalog.setting_needed_by(id)),
+            None => (&schema.id, schema.needs_setting.clone()),
+        };
+        self.key_lacks(schema.media_type, provider, row, needs.as_deref()).await.map(|why| Skip::NotConfigured(Some(why)))
+    }
+
+    /// [`ProxyRouter::key_lacks`] of the key this caller has at `provider`.
+    /// What can't work there is asked once: it holds for all its models of a
+    /// medium.
+    async fn key_lacks(&mut self, medium: crate::capabilities::MediaType, provider: &str, row: &str, needs: Option<&str>) -> Option<String> {
+        let creds = self.org.own.get(provider);
+        if let Some(missing) = self.router.missing_setting(provider, row, needs, creds).await {
+            return Some(missing);
+        }
+        let key = (provider.to_string(), medium.as_str());
+        if !self.faults.contains_key(&key) {
+            let fault = self.router.registry.settings_fault(provider, medium, creds).await;
+            self.faults.insert(key.clone(), fault);
+        }
+        self.faults[&key].clone()
     }
 
     /// Whether a route's deployment on `provider` can serve a `medium` request
-    /// for this caller, as dispatch decides (`*_provider_for_request`): on the
-    /// org's key when it stored one, if the provider has an adapter for the
-    /// medium; otherwise on the gateway's instance, if it holds one.
+    /// for this caller, as dispatch decides (`*_provider_for_request`): never
+    /// on a provider the operator turned off; on the org's key when it stored
+    /// one, if the provider has an adapter for the medium; otherwise on the
+    /// gateway's instance, if it holds one and the caller may use it.
     async fn can_serve(&mut self, medium: crate::capabilities::MediaType, provider: &str) -> bool {
         let key = (provider.to_string(), medium.as_str());
         if let Some(&known) = self.known.get(&key) {
             return known;
         }
-        let known = if (self.org_has)(provider) {
+        let known = if self.router.registry.is_off(provider).await {
+            false
+        } else if self.org.has(provider) {
             adapts(medium, provider)
         } else {
-            self.router.has_provider(medium, provider).await
+            !self.org.closed_to(provider) && self.router.has_provider(medium, provider).await
         };
         self.known.insert(key, known);
         known
@@ -183,7 +301,7 @@ fn adapts(medium: crate::capabilities::MediaType, provider: &str) -> bool {
 
 impl std::fmt::Debug for OrgCredentials {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let mut providers: Vec<&str> = self.0.keys().map(String::as_str).collect();
+        let mut providers: Vec<&str> = self.own.keys().map(String::as_str).collect();
         providers.sort_unstable();
         f.debug_tuple("OrgCredentials").field(&providers).finish()
     }
@@ -212,6 +330,8 @@ struct Model3dJob {
     /// row for the poller.
     delivery: crate::proxy::model3d_deliver::DeliveryPlan,
     provider: Arc<dyn crate::providers::Model3dProvider>,
+    /// Which of the provider's keys took it. Its polls go out on that one.
+    key: JobKey,
     /// Unix seconds at submit. Every poll reports this, not the poll time, so
     /// `created` means the same thing on every observer of one generation.
     created: i64,
@@ -223,14 +343,18 @@ pub struct ProxyRouter {
     pub registry: Arc<ProviderRegistry>,
     pub cache: Arc<GenerationCache>,
     pub config: Arc<AppConfig>,
-    pub image_store: Arc<dyn ImageStore>,
-    /// Per-provider latency history (recent samples in ms), capped at LATENCY_HISTORY_CAP.
-    latency_history: Arc<tokio::sync::RwLock<HashMap<String, VecDeque<u64>>>>,
+    /// How fast each provider has answered lately, for each row it ran.
+    latencies: std::sync::Mutex<HashMap<(String, String), plan::Latency>>,
+    /// Each weighted route's place in its rotation, by its pattern.
+    weighted_turns: std::sync::Mutex<HashMap<String, usize>>,
+    /// The deployments' `rpm_limit`s, shared by the replicas over Redis.
+    deployment_limits: RateLimiter,
     /// In-flight video generation jobs, keyed by the locally-generated `litegen-vid-...` ID.
     video_jobs: Arc<tokio::sync::RwLock<HashMap<String, VideoJob>>>,
     /// In-flight 3D generation jobs, keyed by the local `litegen-3d-...` ID.
     model3d_jobs: Arc<tokio::sync::RwLock<HashMap<String, Model3dJob>>>,
-    /// Storage for re-hosted 3D assets (S3 when configured, local otherwise).
+    /// litegen's own store, for every result (S3 when configured, local
+    /// otherwise).
     pub model3d_store: Arc<dyn crate::proxy::storage::ImageStorage>,
     /// Signs links to litegen's own stored files (`docs/storage-access.md`),
     /// keyed from the secrets key when it is set, otherwise from the key stored
@@ -241,6 +365,10 @@ pub struct ProxyRouter {
     pub link_signer: Arc<crate::access::signing::LinkSigner>,
     /// Circuit breaker tracking consecutive failures per provider.
     pub circuit_breaker: Arc<CircuitBreaker>,
+    /// The vendor keys that are left alone for a while.
+    key_rests: Arc<dyn crate::proxy::key_rests::KeyRests>,
+    /// Who hears of what the gateway's operator has to see to.
+    operator: operator::Listener,
     /// Settings changed at runtime through the management API. Each set field
     /// overrides the matching `config` value for every request that follows.
     overrides: std::sync::RwLock<RuntimeOverrides>,
@@ -275,20 +403,14 @@ impl ProxyRouter {
         registry: Arc<ProviderRegistry>,
         cache: Arc<GenerationCache>,
         config: Arc<AppConfig>,
-        image_store: Arc<dyn ImageStore>,
     ) -> Self {
         let cb = Arc::new(CircuitBreaker::new(
             config.circuit_breaker.threshold,
             std::time::Duration::from_secs(config.circuit_breaker.open_for_seconds),
         ));
-        // Derived from the same config the image store uses — 3D assets get
-        // their own key prefix (see `MODEL3D_PATH_PREFIX`) but share the S3
-        // bucket / local-serving decision, so no separate config surface is
-        // needed for this modality.
-        let model3d_store = crate::proxy::storage::build_model3d_store(
-            &config.image_storage,
-            &config.server.public_base_url(),
-        );
+        let operator = operator::Listener::default();
+        let store = crate::proxy::storage::build_model3d_store(&config.image_storage, &config.server.public_base_url());
+        let model3d_store = Arc::new(operator::Watched::new(store, operator.clone()));
         let link_signer = Arc::new(crate::access::signing::LinkSigner::from_secrets_key(config.secrets_key.as_deref()));
         let settings = crate::management::settings::effective(&config, &Default::default());
         cache.reconfigure(settings.cache);
@@ -296,13 +418,16 @@ impl ProxyRouter {
             registry,
             cache,
             config,
-            image_store,
-            latency_history: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
+            latencies: Default::default(),
+            weighted_turns: Default::default(),
+            deployment_limits: RateLimiter::new(),
             video_jobs: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
             model3d_jobs: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
             model3d_store,
             link_signer,
             circuit_breaker: cb,
+            key_rests: Arc::new(crate::proxy::key_rests::LocalKeyRests::default()),
+            operator,
             overrides: std::sync::RwLock::new(RuntimeOverrides::default()),
             settings: std::sync::RwLock::new(settings),
             overrides_version: std::sync::atomic::AtomicU64::new(0),
@@ -311,6 +436,19 @@ impl ProxyRouter {
             #[cfg(test)]
             sync_pauses: Default::default(),
         }
+    }
+
+    /// litegen's own store as images are kept in it, and the prefix they have
+    /// there: `image_storage.path_prefix` is a bucket's.
+    pub fn image_home(&self) -> (Arc<dyn crate::proxy::storage::ImageStorage>, Option<String>) {
+        let prefix = self.config.image_storage.path_prefix.clone().filter(|_| self.model3d_store.answers_by_url());
+        (self.model3d_store.clone(), prefix)
+    }
+
+    /// What the files of generation `id` are called in a store: under
+    /// `path_prefix`, else under `medium`.
+    pub(crate) fn file_names(&self, id: &str, medium: &str, path_prefix: Option<&str>) -> crate::store::FileNames {
+        crate::store::FileNames::of(id, medium, path_prefix, &*self.link_signer)
     }
 
     /// Share state with the other replicas through `shared`.
@@ -322,6 +460,8 @@ impl ProxyRouter {
             std::time::Duration::from_secs(self.config.circuit_breaker.open_for_seconds),
             Arc::new(crate::shared::provider_breaker::RedisBreakerStore::new(shared.clone())),
         ));
+        self.key_rests = Arc::new(crate::shared::key_rests::RedisKeyRests::new(shared.clone()));
+        self.deployment_limits = RateLimiter::with_shared(shared.clone());
         // The cache gets a shared tier behind its own memory.
         self.cache.attach_shared(shared.clone());
         self.shared = Some(shared);
@@ -447,14 +587,20 @@ impl ProxyRouter {
         true
     }
 
+    /// What `read` makes of the stored gateway settings, as they are now.
+    pub fn gateway<T>(&self, read: impl FnOnce(&crate::management::types::GatewaySettings) -> T) -> T {
+        read(&self.overrides.read().unwrap_or_else(|p| p.into_inner()).gateway)
+    }
+
     /// The markup in effect: the runtime override, else the config value.
     pub fn cost_markup_percent(&self) -> f64 {
-        self.overrides
-            .read()
-            .unwrap_or_else(|p| p.into_inner())
-            .gateway
-            .cost_markup_percent
-            .unwrap_or(self.config.cost_markup_percent)
+        self.gateway(|settings| settings.cost_markup_percent).unwrap_or(self.config.cost_markup_percent)
+    }
+
+    /// The budget in effect for a principal of kind `t` that has no limits of
+    /// its own: the runtime override, else the config's, each with its window.
+    pub fn default_budget(&self, t: crate::management::types::EntityType) -> Option<crate::management::budget::DefaultBudget> {
+        self.gateway(|settings| settings.default_budget(t)).or_else(|| self.config.default_budget(t))
     }
 
     /// The model routes in effect: the runtime override, else the config's.
@@ -467,48 +613,10 @@ impl ProxyRouter {
             .unwrap_or_else(|| self.config.model_routes.clone())
     }
 
-    /// Record a latency sample for a provider. Keeps at most LATENCY_HISTORY_CAP samples.
-    async fn record_latency(&self, provider: &str, ms: u64) {
-        let mut history = self.latency_history.write().await;
-        let deque = history.entry(provider.to_string()).or_insert_with(VecDeque::new);
-        deque.push_back(ms);
-        if deque.len() > LATENCY_HISTORY_CAP {
-            deque.pop_front();
-        }
-    }
-
-    /// Compute the average latency for a provider (u64::MAX if no samples).
-    async fn avg_latency(&self, provider: &str) -> u64 {
-        let history = self.latency_history.read().await;
-        match history.get(provider) {
-            Some(deque) if !deque.is_empty() => {
-                let sum: u64 = deque.iter().sum();
-                sum / deque.len() as u64
-            }
-            _ => u64::MAX,
-        }
-    }
-
-    /// Test helper: directly insert latency samples for a provider.
-    #[cfg(test)]
-    pub async fn set_latency_history(&self, provider: &str, samples: Vec<u64>) {
-        let mut history = self.latency_history.write().await;
-        let deque: VecDeque<u64> = samples.into_iter().collect();
-        history.insert(provider.to_string(), deque);
-    }
-
-    // ─── Cost Estimation ────────────────────────────────────────────────
-
-    /// The providers whose adapter a quote for `schema` may go through, in
-    /// order: the model's own, then its route's deployments'.
-    fn quoting_providers(&self, schema: &ModelSchema) -> Vec<String> {
-        let mut names = vec![schema.provider.clone()];
-        for name in self.dispatch_route(schema).unwrap_or_default() {
-            if !names.contains(&name) {
-                names.push(name);
-            }
-        }
-        names
+    /// What `usd` of a vendor's work is charged, the markup included.
+    fn usage(&self, usd: f64) -> UsageInfo {
+        let (_, total) = apply_markup(usd, self.cost_markup_percent());
+        UsageInfo { cost_usd: total, tokens: crate::providers::usd_to_tokens(total, USD_PER_TOKEN), cost_source: CostSource::Estimated }
     }
 
     // ─── Accessor helpers ───────────────────────────────────────────────
@@ -521,6 +629,17 @@ impl ProxyRouter {
             .await
             .get(local_id)
             .map(|j| j.handle.provider_job_id.clone())
+    }
+
+    /// Which of its provider's keys took an in-flight video or 3D job, as its
+    /// row records it ([`JobKey::RECORDED_AS`]).
+    pub async fn get_vendor_key(&self, local_id: &str) -> Option<String> {
+        let video = self.video_jobs.read().await.get(local_id).map(|j| j.key.clone());
+        let key = match video {
+            Some(key) => key,
+            None => self.model3d_jobs.read().await.get(local_id)?.key.clone(),
+        };
+        key.fingerprint()
     }
 
     /// Whether a global image provider instance is registered for `name`.
@@ -536,6 +655,24 @@ impl ProxyRouter {
         self.registry.video_provider_for(name).await.is_some()
     }
 
+    /// The refusal of a call that provider `name` can't serve: it is out of
+    /// service, or there is no key to call it with.
+    async fn not_served(&self, name: &str) -> ProxyError {
+        match self.registry.why_out(name).await {
+            Some(why) => ProxyError::ProviderNotConfigured { provider: name.to_string(), detail: Some(why.to_string()) },
+            None => ProxyError::not_configured(name),
+        }
+    }
+
+    /// What the registry found for a call on provider `name`, or why it found
+    /// nothing.
+    async fn served<P>(&self, name: &str, found: Option<P>) -> Result<P, ProxyError> {
+        match found {
+            Some(p) => Ok(p),
+            None => Err(self.not_served(name).await),
+        }
+    }
+
     /// Whether the gateway holds an instance of provider `name` for `medium`.
     async fn has_provider(&self, medium: crate::capabilities::MediaType, name: &str) -> bool {
         use crate::capabilities::MediaType as M;
@@ -546,96 +683,101 @@ impl ProxyRouter {
         }
     }
 
-    /// The providers of the model route a generation of `schema` is sent
-    /// through, each once in the route's order (FU-ROUTE). `None` when the
-    /// model's own provider serves it: no route names it, the route has no
-    /// deployments (the router's own answer stands), or it is a segmentation
-    /// or 3D model, which routes never apply to (`segment_image`,
-    /// `generate_model3d`).
-    pub fn dispatch_route(&self, schema: &ModelSchema) -> Option<Vec<String>> {
-        use crate::capabilities::MediaType as M;
-        let routed = match schema.media_type {
-            M::Image => schema.task != crate::capabilities::ModelTask::Segment,
-            M::Video => true,
-            M::Model3d => false,
-        };
-        if !routed {
+    /// What the row `row` needs beside its provider's key (`needs`) and the key
+    /// a call to `provider` would go out on hasn't, in words: which setting, and
+    /// where it goes. That key is the org's own when `creds` holds one, else
+    /// the gateway's. A row sent to another provider, under that one's
+    /// `model_mapping`, needs nothing of its own provider's.
+    pub(super) async fn missing_setting(&self, provider: &str, row: &str, needs: Option<&str>, creds: Option<&ProviderCredentials>) -> Option<String> {
+        let setting = needs.filter(|_| row.split_once('/').is_some_and(|(its, _)| its == provider))?;
+        if self.registry.has_setting(provider, creds, setting).await {
             return None;
         }
-        let mut providers: Vec<String> = Vec::new();
-        for d in self.find_model_route(&schema.id)?.deployments {
-            if !providers.contains(&d.provider) {
-                providers.push(d.provider);
+        let listed = crate::proxy::registry::provider_catalog().into_iter().find(|p| p.name == provider);
+        let field = listed.and_then(|p| p.settings.into_iter().find(|f| f.key == setting));
+        // "Workspace ID" says no more than `workspace_id` does.
+        let what = field.filter(|f| f.label.to_lowercase().replace(' ', "_") != setting).map_or(String::new(), |f| format!(" ({})", f.label));
+        Some(match creds {
+            Some(_) => format!(
+                "{row} needs `{setting}`{what} beside the key, and your organization's own has none. Store the key again with it, on the \
+                 dashboard's Providers page or in the `credentials` you send"
+            ),
+            None => {
+                let field = if setting == "region" { setting.to_string() } else { format!("credentials_extra.{setting}") };
+                format!(
+                    "{row} needs `{setting}`{what} beside the key, and the gateway's own has none. Its operator sets \
+                     providers.{provider}.{field}, or an organization stores a key of its own with it"
+                )
             }
-        }
-        (!providers.is_empty()).then_some(providers)
+        })
     }
 
-    /// The providers of the model route that serves `model`, each once, or
-    /// none when no route does: the handlers resolve the org's credential
-    /// for each one (BYO-ROUTE).
-    pub fn route_providers(&self, model: &str) -> Vec<String> {
-        let mut providers: Vec<String> = self
-            .find_model_route(model)
-            .map(|r| r.deployments.into_iter().map(|d| d.provider).collect())
-            .unwrap_or_default();
-        providers.sort();
-        providers.dedup();
-        providers
+    /// Whose vendor keys a request for `asked` may run on, for a caller whose
+    /// org stored `org`: over its `plan`'s deployments, which note it. At each
+    /// provider it is the org's own where that has one, else the gateway's. A
+    /// deployment that can't serve this caller at all is no choice, and is out of
+    /// the plan from then on: nothing is held for it, and it is sent nothing.
+    pub async fn keys_over<R>(&self, plan: &mut Plan<R>, asked: &ModelSchema, org: &OrgCredentials) -> Keys {
+        let mut found = Vec::new();
+        for deployment in &mut plan.deployments {
+            deployment.key = match deployment.runs(asked) {
+                Some(row) => self.key_at(&deployment.provider, row, org).await,
+                None => None,
+            };
+            found.extend(deployment.key);
+        }
+        Keys::of(&found)
+    }
+
+    /// What is left to a request that may not use the gateway's keys: its org's
+    /// own, `org`. The deployments of its `plan` on the gateway's are out of
+    /// reach from then on.
+    pub async fn own_keys_alone<R>(&self, plan: &mut Plan<R>, asked: &ModelSchema, org: OrgCredentials) -> OrgCredentials {
+        let own = org.alone();
+        self.keys_over(plan, asked, &own).await;
+        own
+    }
+
+    /// [`Self::keys_over`], for a request that goes to `schema`'s own provider
+    /// and nowhere else.
+    pub async fn keys_for(&self, schema: &ModelSchema, org: &OrgCredentials) -> Keys {
+        Keys::of(self.key_at(&schema.provider, schema, org).await.as_slice())
+    }
+
+    /// Whose key a call to `provider` that runs `row` goes out on, when one can.
+    async fn key_at(&self, provider: &str, row: &ModelSchema, org: &OrgCredentials) -> Option<Keys> {
+        let creds = org.own.get(provider);
+        if org.closed_to(provider) || self.registry.is_off(provider).await || self.key_lacks(provider, row.media_type, &row.id, row.needs_setting.as_deref(), creds).await.is_some() {
+            return None;
+        }
+        match creds {
+            Some(_) => adapts(row.media_type, provider).then_some(Keys::Own),
+            None => self.has_provider(row.media_type, provider).await.then_some(Keys::Gateways),
+        }
+    }
+
+    /// Why the key a call to `provider` would go out on can't run the row `row`,
+    /// in words: it lacks what the row `needs` ([`Self::missing_setting`]), or
+    /// what stands beside it can't work, as the adapter for `medium` says.
+    async fn key_lacks(&self, provider: &str, medium: crate::capabilities::MediaType, row: &str, needs: Option<&str>, creds: Option<&ProviderCredentials>) -> Option<String> {
+        match self.missing_setting(provider, row, needs, creds).await {
+            None => self.registry.settings_fault(provider, medium, creds).await,
+            missing => missing,
+        }
     }
 
     // ─── Helpers ────────────────────────────────────────────────────────
 
-    /// Whether the cache is on for a model whose route (if any) is `route`,
-    /// and the time to live of what it stores: as the route says, else as the
+    /// Whether the cache is on for a model whose route says `cache` of it, and
+    /// the time to live of what it stores: as the route says, else as the
     /// gateway's settings say (`docs/gateway-settings.md`).
-    fn cache_for(&self, route: Option<&ModelRoute>) -> (bool, std::time::Duration) {
-        match route.and_then(|r| r.cache.as_ref()) {
-            Some(c) => (c.enabled, std::time::Duration::from_secs(c.ttl_seconds)),
-            None => {
-                let settings = self.settings().cache;
-                (settings.enabled, settings.ttl)
-            }
-        }
-    }
-
-    fn find_model_route(&self, model: &str) -> Option<ModelRoute> {
-        for route_cfg in &self.model_routes() {
-            if route_matches(&route_cfg.model, model) {
-                return Some(ModelRoute {
-                    model: route_cfg.model.clone(),
-                    deployments: route_cfg
-                        .deployments
-                        .iter()
-                        .map(|d| Deployment {
-                            provider: d.provider.clone(),
-                            weight: d.weight,
-                            max_retries: d.max_retries,
-                            timeout_seconds: d.timeout_seconds,
-                            rpm_limit: d.rpm_limit,
-                            respect_health: true,
-                        })
-                        .collect(),
-                    strategy: match route_cfg.strategy.as_deref() {
-                        Some("weighted_round_robin") => RoutingStrategy::WeightedRoundRobin,
-                        Some("lowest_cost") => RoutingStrategy::LowestCost,
-                        Some("lowest_latency") => RoutingStrategy::LowestLatency,
-                        _ => RoutingStrategy::Fallback,
-                    },
-                    cache: route_cfg.cache.as_ref().map(|c| CacheConfig {
-                        enabled: c.enabled,
-                        ttl_seconds: c.ttl_seconds,
-                        max_items: 1000,
-                    }),
-                });
-            }
-        }
-        None
+    fn cache_for(&self, cache: Option<&crate::config::CacheRouteConfig>) -> (bool, std::time::Duration) {
+        let settings = self.settings().cache;
+        let on = cache.and_then(|c| c.enabled).unwrap_or(settings.enabled);
+        (on, cache.and_then(|c| c.ttl_seconds).map_or(settings.ttl, std::time::Duration::from_secs))
     }
 }
 
-/// Match a model pattern against a model ID.
-/// Supports exact match, prefix/* glob, and * (match all).
 /// One output's price for a request about to run, from the extras built for
 /// it (3D doc §3G): the same rules and facts the quote and the reservation use.
 fn unit_price(schema: &ModelSchema, base: &BaseGenerationRequest, extras: &impl serde::Serialize) -> f64 {
@@ -643,32 +785,15 @@ fn unit_price(schema: &ModelSchema, base: &BaseGenerationRequest, extras: &impl 
     crate::capabilities::pricing::unit_price_usd(schema, &crate::capabilities::pricing::PriceFacts::new(schema, base, &params))
 }
 
-/// A quote at the request's own price: the row's rules over the request,
-/// then litegen's markup — what the reservation holds and the charge takes.
-fn price_estimate(
-    est: &mut CostEstimate,
-    schema: &ModelSchema,
-    base: &BaseGenerationRequest,
-    request: &impl serde::Serialize,
-    markup_percent: f64,
-) {
-    let params = serde_json::to_value(request).unwrap_or_default();
-    est.base_cost_usd = crate::capabilities::pricing::request_price_usd(schema, base, &params);
-    let (markup, total) = apply_markup(est.base_cost_usd, markup_percent);
-    est.markup_usd = markup;
-    est.total_cost_usd = total;
-    est.tokens_required = crate::providers::usd_to_tokens(total, USD_PER_TOKEN);
-}
-
 /// Whether a `model_routes` pattern names `model`: `*` names every model,
-/// `<prefix>/*` every model under that prefix, anything else the one id
+/// `<provider>/*` every one of that provider's, anything else the one id
 /// (case-insensitively).
 fn route_matches(pattern: &str, model: &str) -> bool {
     if pattern == "*" {
         return true;
     }
     if let Some(prefix) = pattern.strip_suffix("/*") {
-        return model.starts_with(prefix);
+        return model.strip_prefix(prefix).is_some_and(|rest| rest.starts_with('/'));
     }
     pattern.eq_ignore_ascii_case(model)
 }

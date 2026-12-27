@@ -323,6 +323,97 @@
   }
 }
 
+## fal-ai/veo3.1/first-last-frame-to-video — active image-to-video
+{
+  "POST /fal-ai/veo3.1/first-last-frame-to-video (application/json)": {
+    "properties": {
+      "aspect_ratio": {
+        "default": "auto",
+        "enum": [
+          "auto",
+          "16:9",
+          "9:16"
+        ],
+        "type": "string"
+      },
+      "auto_fix": {
+        "default": false,
+        "type": "boolean"
+      },
+      "duration": {
+        "default": "8s",
+        "enum": [
+          "4s",
+          "6s",
+          "8s"
+        ],
+        "type": "string"
+      },
+      "first_frame_url": {
+        "type": "string"
+      },
+      "generate_audio": {
+        "default": true,
+        "type": "boolean"
+      },
+      "last_frame_url": {
+        "type": "string"
+      },
+      "negative_prompt": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "prompt": {
+        "maxLength": 20000,
+        "type": "string"
+      },
+      "resolution": {
+        "default": "720p",
+        "enum": [
+          "720p",
+          "1080p",
+          "4k"
+        ],
+        "type": "string"
+      },
+      "safety_tolerance": {
+        "default": "4",
+        "enum": [
+          "1",
+          "2",
+          "3",
+          "4",
+          "5",
+          "6"
+        ],
+        "type": "string"
+      },
+      "seed": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "prompt",
+      "first_frame_url",
+      "last_frame_url"
+    ],
+    "type": "object"
+  }
+}
+
 ## fal-ai/veo3.1/lite — active text-to-video
 {
   "POST /fal-ai/veo3.1/lite (application/json)": {
@@ -399,96 +490,6 @@
     },
     "required": [
       "prompt"
-    ],
-    "type": "object"
-  }
-}
-
-## fal-ai/veo3.1/lite/first-last-frame-to-video — active image-to-video
-{
-  "POST /fal-ai/veo3.1/lite/first-last-frame-to-video (application/json)": {
-    "properties": {
-      "aspect_ratio": {
-        "default": "auto",
-        "enum": [
-          "auto",
-          "16:9",
-          "9:16"
-        ],
-        "type": "string"
-      },
-      "auto_fix": {
-        "default": false,
-        "type": "boolean"
-      },
-      "duration": {
-        "default": "8s",
-        "enum": [
-          "4s",
-          "6s",
-          "8s"
-        ],
-        "type": "string"
-      },
-      "first_frame_url": {
-        "type": "string"
-      },
-      "generate_audio": {
-        "default": true,
-        "type": "boolean"
-      },
-      "last_frame_url": {
-        "type": "string"
-      },
-      "negative_prompt": {
-        "anyOf": [
-          {
-            "type": "string"
-          },
-          {
-            "type": "null"
-          }
-        ]
-      },
-      "prompt": {
-        "maxLength": 20000,
-        "type": "string"
-      },
-      "resolution": {
-        "default": "720p",
-        "enum": [
-          "720p",
-          "1080p"
-        ],
-        "type": "string"
-      },
-      "safety_tolerance": {
-        "default": "4",
-        "enum": [
-          "1",
-          "2",
-          "3",
-          "4",
-          "5",
-          "6"
-        ],
-        "type": "string"
-      },
-      "seed": {
-        "anyOf": [
-          {
-            "type": "integer"
-          },
-          {
-            "type": "null"
-          }
-        ]
-      }
-    },
-    "required": [
-      "prompt",
-      "first_frame_url",
-      "last_frame_url"
     ],
     "type": "object"
   }

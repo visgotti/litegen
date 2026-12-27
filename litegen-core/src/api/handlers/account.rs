@@ -1,5 +1,5 @@
 use axum::{
-    extract::{Extension, Path, State},
+    extract::{Extension, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     Json,
@@ -7,54 +7,39 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::sync::Arc;
-use uuid::Uuid;
 
-use crate::api::middleware::{make_clear_session_cookies, AppState, KeyContext};
+use crate::api::audit::{audit, Change};
+use crate::api::errors::{error, internal, missing_permission};
+use crate::api::handlers::auth_password::password_error;
+use crate::api::handlers::users::log_audit_about_account;
+use crate::api::middleware::address_limit::Visitor;
+use crate::api::middleware::{make_clear_session_cookies, person_required, AppState, KeyContext};
 use crate::auth::permissions::Permission;
-use crate::auth::password::PasswordError;
+use crate::auth::password_check::check_password;
+use crate::db::OwnChange;
 use crate::types::Session;
+use crate::api::extract::{ApiJson, ApiPath, ApiQuery};
+use crate::api::pagination::{rows_of, RowsQuery};
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
-fn err(code: StatusCode, error_code: &str, message: &str) -> Response {
-    (
-        code,
-        Json(json!({
-            "error": {
-                "code": error_code,
-                "message": message,
-                "type": "request_error"
-            }
-        })),
-    )
-        .into_response()
+/// The account of the person asking, who must hold `permission`.
+fn person_with(state: &AppState, ctx: &KeyContext, permission: Permission) -> Result<String, Response> {
+    let person = ctx.user.as_ref().ok_or_else(|| person_required(state, ctx))?;
+    if !ctx.permissions.contains(&permission) {
+        return Err(missing_permission(permission.as_str()));
+    }
+    Ok(person.user_id.clone())
 }
 
 /// The 401 for a write refused because the sign-in sending it ended while
 /// the request ran (review round 5, finding 1; round 6, finding 2): nothing
 /// was written.
 pub(crate) fn sign_in_ended() -> Response {
-    err(
+    error(
         StatusCode::UNAUTHORIZED,
         "sign_in_ended",
         "Your sign-in ended while this request ran (a reset, a deactivation or another password change): sign in again",
-    )
-}
-
-/// A 500 that keeps its class (`error_code`: `db_error`, `hash_error`, ...)
-/// but not its text (SEC-DBERR): the detail goes to the server log, the
-/// caller gets "internal server error". A database error names tables and
-/// constraints.
-fn internal(error_code: &str, detail: &dyn std::fmt::Display) -> Response {
-    tracing::error!(error = %detail, code = error_code, "internal error");
-    err(StatusCode::INTERNAL_SERVER_ERROR, error_code, "internal server error")
-}
-
-fn forbidden_perm(perm: &str) -> Response {
-    err(
-        StatusCode::FORBIDDEN,
-        "forbidden_permission",
-        &format!("Permission '{}' required", perm),
     )
 }
 
@@ -67,11 +52,19 @@ pub struct AccountUser {
     pub is_active: bool,
     pub created_at: String,
     pub last_login_at: Option<String>,
+    /// Whether it has a password to sign in with.
+    pub has_password: bool,
+    /// The providers it signs in with: `github`, `google`. `POST
+    /// /v1/account/connections/{provider}` connects one.
+    pub connected_providers: Vec<String>,
 }
 
 impl From<crate::types::User> for AccountUser {
     fn from(u: crate::types::User) -> Self {
+        let connected = [("github", &u.oauth_github_id), ("google", &u.oauth_google_id)];
         Self {
+            has_password: u.password_hash.is_some(),
+            connected_providers: connected.into_iter().filter(|(_, id)| id.is_some()).map(|(name, _)| name.to_string()).collect(),
             id: u.id,
             email: u.email,
             role: u.role.as_str().to_string(),
@@ -89,17 +82,22 @@ impl From<crate::types::User> for AccountUser {
 /// yields a working session. Revoking takes this id.
 #[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
 pub struct SessionInfo {
+    /// Whether it is the one this request came with. Revoking it signs you out.
+    pub current: bool,
     /// SHA-256 fingerprint of the session token (safe to expose; used for revoke).
     pub id: String,
     pub created_at: String,
     pub expires_at: String,
+    /// The address it was signed in from.
     pub ip: Option<String>,
+    /// The browser it was signed in with, as it described itself.
     pub user_agent: Option<String>,
 }
 
-impl From<Session> for SessionInfo {
-    fn from(s: Session) -> Self {
+impl SessionInfo {
+    fn of(s: Session, current: Option<&str>) -> Self {
         Self {
+            current: current == Some(s.id.as_str()),
             // The stored id, already the token's hash (migration 044).
             id: s.id,
             created_at: s.created_at.to_rfc3339(),
@@ -108,43 +106,6 @@ impl From<Session> for SessionInfo {
             user_agent: s.user_agent,
         }
     }
-}
-
-/// Record a change to the caller's own account, under the org they act in.
-/// A hosted account that belongs to no org acts in none: filed under no org
-/// (`api::audit::audit_org`), never the default org's.
-fn log_audit_account(
-    state: &AppState,
-    ctx: &KeyContext,
-    action: &str,
-    target_id: &str,
-) {
-    let db = state.db.clone();
-    let actor_key_id = ctx.key_id.map(|id| id.to_string());
-    let actor_label = ctx
-        .user
-        .as_ref()
-        .map(|u| u.email.clone())
-        .or_else(|| ctx.key_id.map(|id| id.to_string()))
-        .unwrap_or_else(|| "master-key".to_string());
-    let action = action.to_string();
-    let target_id = target_id.to_string();
-    let org_id = crate::api::audit::audit_org(state.mode, ctx.org_id.clone());
-    tokio::spawn(async move {
-        let entry = crate::types::AuditLogEntry {
-            id: format!("audit-{}", Uuid::new_v4()),
-            actor_key_id,
-            actor_label,
-            action,
-            target_type: "user".to_string(),
-            target_id,
-            before_json: None,
-            after_json: None,
-            created_at: chrono::Utc::now(),
-            org_id,
-        };
-        let _ = db.insert_audit_log(&entry).await;
-    });
 }
 
 // ─── GET /v1/account ─────────────────────────────────────────────────────────
@@ -156,6 +117,8 @@ fn log_audit_account(
     responses(
         (status = 200, description = "Current user profile", body = AccountUser),
         (status = 401, description = "Not authenticated", body = crate::types::ErrorResponse),
+        (status = 403, description = "`session_required`: an API key asked, and this answers a signed-in person. `forbidden_permission`: a role that may not (an account removed from its organization, in single-tenant mode)", body = crate::types::ErrorResponse),
+        (status = 404, description = "`user_not_found`: the account is gone", body = crate::types::ErrorResponse),
     ),
     tag = "Account"
 )]
@@ -163,19 +126,15 @@ pub async fn get_account(
     State(state): State<Arc<AppState>>,
     Extension(ctx): Extension<KeyContext>,
 ) -> Response {
-    if !ctx.permissions.contains(&Permission::UserReadSelf) {
-        return forbidden_perm("user:read:self");
-    }
-
-    let user_id = match ctx.user.as_ref() {
-        Some(u) => u.user_id.clone(),
-        None => return err(StatusCode::UNAUTHORIZED, "not_authenticated", "Not authenticated"),
+    let user_id = match person_with(&state, &ctx, Permission::UserReadSelf) {
+        Ok(user_id) => user_id,
+        Err(resp) => return resp,
     };
 
     match state.db.get_user_by_id(&user_id).await {
         Ok(Some(user)) => (StatusCode::OK, Json(AccountUser::from(user))).into_response(),
-        Ok(None) => err(StatusCode::NOT_FOUND, "user_not_found", "User not found"),
-        Err(e) => internal("db_error", &e),
+        Ok(None) => error(StatusCode::NOT_FOUND, "user_not_found", "User not found"),
+        Err(e) => internal(&e),
     }
 }
 
@@ -183,34 +142,43 @@ pub async fn get_account(
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct PatchAccountRequest {
+    /// The password you have now, which either change needs.
+    #[schema(max_length = 1024)]
     pub current_password: Option<String>,
+    #[schema(max_length = 1024)]
     pub new_password: Option<String>,
+    /// The address you sign in with from now on. litegen sends no e-mail, so
+    /// nothing checks that you can read it.
+    #[schema(max_length = 256)]
+    pub email: Option<String>,
 }
 
-/// PATCH /v1/account — Update the current user's account (e.g. change password).
+/// PATCH /v1/account — Change your password, the address you sign in with, or both at once.
 #[utoipa::path(
     patch,
     path = "/v1/account",
     request_body = PatchAccountRequest,
     responses(
-        (status = 200, description = "Password changed: in the same step your other sessions end, your apps' OAuth sign-ins and their unredeemed codes are revoked, and the unused reset links you issued are deleted; the session that sent this stays signed in. The invitations you sent stay pending (a reset or a deactivation revokes them, a password change doesn't): `GET /v1/orgs/{id}/invitations` lists them, and `DELETE /v1/orgs/{id}/invitations/{invitation_id}` (or the Members page) revokes one you don't want.", body = AccountUser),
-        (status = 400, description = "Bad request (no changes or missing fields)", body = crate::types::ErrorResponse),
-        (status = 401, description = "Not authenticated, a wrong current password (`wrong_password`), or `sign_in_ended`: your sign-in ended while the change ran (a reset, a deactivation or another password change committed, or the session is gone), and nothing was written.", body = crate::types::ErrorResponse),
+        (status = 200, description = "Changed: in the same step your other sessions end, your apps' OAuth sign-ins and their unredeemed codes are revoked, and the unused reset links you issued are deleted; the session that sent this stays signed in. The invitations you sent stay pending (a reset or a deactivation revokes them, this doesn't): `GET /v1/orgs/{id}/invitations` lists them, and `DELETE /v1/orgs/{id}/invitations/{invitation_id}` (or the Members page) revokes one you don't want.", body = AccountUser),
+        (status = 400, description = "`wrong_password`: the current password isn't right; `password_too_short`; `invalid_email`; `no_changes`, `current_password_required`, or `no_password_set` for an account that signs in with GitHub or Google only", body = crate::types::ErrorResponse),
+        (status = 401, description = "Not authenticated, or `sign_in_ended`: your sign-in ended while the change ran (a reset, a deactivation or another password change committed, or the session is gone), and nothing was written.", body = crate::types::ErrorResponse),
+        (status = 403, description = "`session_required`: an API key asked, and this answers a signed-in person. `forbidden_permission`: a role that may not (an account removed from its organization, in single-tenant mode)", body = crate::types::ErrorResponse),
+        (status = 404, description = "`user_not_found`: the account is gone", body = crate::types::ErrorResponse),
+        (status = 409, description = "`email_taken`: another account has this address; nothing was changed", body = crate::types::ErrorResponse),
+        (status = 429, description = "`locked_out`: too many wrong passwords for this account; `Retry-After` says when to try again", body = crate::types::ErrorResponse),
+        (status = 503, description = "`sign_in_busy`: too many passwords are being checked at once; `Retry-After` says when to try again", body = crate::types::ErrorResponse),
     ),
     tag = "Account"
 )]
 pub async fn patch_account(
     State(state): State<Arc<AppState>>,
     Extension(ctx): Extension<KeyContext>,
-    Json(body): Json<PatchAccountRequest>,
+    visitor: Visitor,
+    ApiJson(body): ApiJson<PatchAccountRequest>,
 ) -> Response {
-    if !ctx.permissions.contains(&Permission::UserReadSelf) {
-        return forbidden_perm("user:read:self");
-    }
-
-    let user_id = match ctx.user.as_ref() {
-        Some(u) => u.user_id.clone(),
-        None => return err(StatusCode::UNAUTHORIZED, "not_authenticated", "Not authenticated"),
+    let user_id = match person_with(&state, &ctx, Permission::UserReadSelf) {
+        Ok(user_id) => user_id,
+        Err(resp) => return resp,
     };
 
     // The session sending the change: the write holds only at its sign-in
@@ -219,79 +187,71 @@ pub async fn patch_account(
         return sign_in_ended();
     };
 
-    // Only password change is supported for now
-    if body.new_password.is_none() {
-        return err(StatusCode::BAD_REQUEST, "no_changes", "No changes requested");
-    }
-
-    // Require current_password when changing password
-    let current_password = match body.current_password {
-        Some(p) => p,
-        None => {
-            return err(
-                StatusCode::BAD_REQUEST,
-                "current_password_required",
-                "current_password is required to change your password",
-            );
-        }
+    let email = match body.email.as_deref().map(crate::auth::email::account_email).transpose() {
+        Ok(email) => email,
+        Err(why) => return error(StatusCode::BAD_REQUEST, "invalid_email", why),
     };
-
     let user = match state.db.get_user_by_id(&user_id).await {
         Ok(Some(u)) => u,
-        Ok(None) => return err(StatusCode::NOT_FOUND, "user_not_found", "User not found"),
-        Err(e) => return internal("db_error", &e),
+        Ok(None) => return error(StatusCode::NOT_FOUND, "user_not_found", "User not found"),
+        Err(e) => return internal(&e),
     };
-
-    // Verify current password
-    let phc = match user.password_hash.as_deref() {
-        Some(h) => h.to_string(),
-        None => {
-            return err(
-                StatusCode::BAD_REQUEST,
-                "no_password_set",
-                "No password set on this account; use OAuth to sign in",
-            );
-        }
-    };
-
-    match crate::auth::password::verify_password_async(current_password.clone(), phc.clone()).await {
-        Ok(true) => {}
-        Ok(false) => {
-            return err(StatusCode::UNAUTHORIZED, "wrong_password", "Current password is incorrect");
-        }
-        Err(e) => return internal("verify_error", &e),
+    let email = email.filter(|new| *new != user.email);
+    if email.is_none() && body.new_password.is_none() {
+        return error(StatusCode::BAD_REQUEST, "no_changes", "No changes requested");
     }
-
-    let new_hash = match crate::auth::password::hash_password_async(body.new_password.clone().unwrap_or_default()).await {
-        Ok(h) => h,
-        Err(PasswordError::TooShort) => {
-            return err(
-                StatusCode::BAD_REQUEST,
-                "password_too_short",
-                &crate::auth::password::too_short_message(),
-            );
-        }
-        Err(e) => return internal("hash_error", &e),
+    let Some(current_password) = body.current_password else {
+        return error(StatusCode::BAD_REQUEST, "current_password_required", "current_password is required to change your password or your address");
+    };
+    let Some(phc) = user.password_hash.clone() else {
+        let message = "This account has no password to confirm a change with: you sign in with GitHub or Google. An administrator can change its address, \
+                       or give you a password reset link, which sets a password";
+        return error(StatusCode::BAD_REQUEST, "no_password_set", message);
+    };
+    match check_password(state.db.as_ref(), &user.email, visitor.counted_as(), current_password, Some(phc.clone())).await {
+        Ok(true) => {}
+        // A field with a wrong value: a 401 would say the session is no good.
+        Ok(false) => return error(StatusCode::BAD_REQUEST, "wrong_password", "Current password is incorrect"),
+        Err(e) => return password_error(e),
+    }
+    let new_hash = match body.new_password {
+        Some(password) => match crate::auth::password::hash_password_async(password).await {
+            Ok(hash) => Some(hash),
+            Err(e) => return password_error(e.into()),
+        },
+        None => None,
     };
 
-    // One transaction (review round 4, finding 6): the password written, the
+    // One transaction (review round 4, finding 6): what changes written, the
     // sign-in epoch moved on, and every other sign-in ended: the other
     // sessions, the apps' OAuth sign-ins and their unredeemed codes. This
     // session stays, re-stamped with the new epoch. A failure leaves all of
     // it as it was.
-    match state.db.change_own_password(&user_id, &new_hash, &phc, keep_session).await {
-        Ok(crate::db::PasswordChange::Done) => {
-            tracing::info!(user_id = %user_id, "password changed — other sign-ins ended");
-            log_audit_account(&state, &ctx, "account.change_password", &user_id);
+    match state.db.change_own_account(&user_id, new_hash.as_deref(), email.as_deref(), &phc, keep_session).await {
+        Ok(OwnChange::Done) => {
+            tracing::info!(user_id = %user_id, password = new_hash.is_some(), email = email.is_some(), "an account changed by its owner: its other sign-ins ended");
+            if new_hash.is_some() {
+                audit(&state, &ctx, None, "account.change_password", "user", &user_id, None);
+            }
+            if let Some(email) = &email {
+                let change = Change { before: Some(json!({ "email": user.email })), after: Some(json!({ "email": email })) };
+                log_audit_about_account(&state, &ctx, "account.change_email", &user_id, change).await;
+            }
             match state.db.get_user_by_id(&user_id).await {
                 Ok(Some(updated)) => (StatusCode::OK, Json(AccountUser::from(updated))).into_response(),
-                Ok(None) => err(StatusCode::NOT_FOUND, "user_not_found", "User not found"),
-                Err(e) => internal("db_error", &e),
+                Ok(None) => error(StatusCode::NOT_FOUND, "user_not_found", "User not found"),
+                Err(e) => internal(&e),
             }
         }
-        Ok(crate::db::PasswordChange::SignInEnded) => sign_in_ended(),
-        Err(e) => internal("db_error", &e),
+        Ok(OwnChange::EmailTaken) => email_taken(),
+        Ok(OwnChange::SignInEnded) => sign_in_ended(),
+        Err(e) => internal(&e),
     }
+}
+
+/// The 409 for an address that another account has.
+pub(super) fn email_taken() -> Response {
+    error(StatusCode::CONFLICT, "email_taken", "An account with that email already exists")
 }
 
 // ─── GET /v1/account/sessions ─────────────────────────────────────────────────
@@ -300,31 +260,28 @@ pub async fn patch_account(
 #[utoipa::path(
     get,
     path = "/v1/account/sessions",
+    params(RowsQuery),
     responses(
-        (status = 200, description = "List of active sessions", body = Vec<SessionInfo>),
+        (status = 200, description = "The sessions that still work, newest first", body = Vec<SessionInfo>),
         (status = 401, description = "Not authenticated", body = crate::types::ErrorResponse),
+        (status = 403, description = "`session_required`: an API key asked, and this answers a signed-in person. `forbidden_permission`: a role that may not (an account removed from its organization, in single-tenant mode)", body = crate::types::ErrorResponse),
     ),
     tag = "Account"
 )]
 pub async fn list_sessions(
     State(state): State<Arc<AppState>>,
     Extension(ctx): Extension<KeyContext>,
+    ApiQuery(rows): ApiQuery<RowsQuery>,
 ) -> Response {
-    if !ctx.permissions.contains(&Permission::SessionRevokeOwn) {
-        return forbidden_perm("session:revoke:own");
-    }
-
-    let user_id = match ctx.user.as_ref() {
-        Some(u) => u.user_id.clone(),
-        None => return err(StatusCode::UNAUTHORIZED, "not_authenticated", "Not authenticated"),
+    let user_id = match person_with(&state, &ctx, Permission::SessionRevokeOwn) {
+        Ok(user_id) => user_id,
+        Err(resp) => return resp,
     };
 
-    match state.db.list_user_sessions(&user_id).await {
-        Ok(sessions) => {
-            let infos: Vec<SessionInfo> = sessions.into_iter().map(SessionInfo::from).collect();
-            (StatusCode::OK, Json(infos)).into_response()
-        }
-        Err(e) => internal("db_error", &e),
+    let (page, most) = rows.page();
+    match state.db.list_user_sessions(&user_id, page, most).await {
+        Ok((sessions, total)) => rows_of(sessions.into_iter().map(|s| SessionInfo::of(s, ctx.session_id.as_deref())), total, (page, most)),
+        Err(e) => internal(&e),
     }
 }
 
@@ -338,7 +295,7 @@ pub async fn list_sessions(
     responses(
         (status = 204, description = "Session revoked"),
         (status = 401, description = "Not authenticated", body = crate::types::ErrorResponse),
-        (status = 403, description = "Missing session:revoke:own permission", body = crate::types::ErrorResponse),
+        (status = 403, description = "`session_required`: an API key asked, and this answers a signed-in person. `forbidden_permission`: a role that may not (an account removed from its organization, in single-tenant mode)", body = crate::types::ErrorResponse),
         (status = 404, description = "Session not found (or not one of the caller's own sessions)", body = crate::types::ErrorResponse),
     ),
     tag = "Account"
@@ -346,31 +303,23 @@ pub async fn list_sessions(
 pub async fn revoke_session(
     State(state): State<Arc<AppState>>,
     Extension(ctx): Extension<KeyContext>,
-    Path(id): Path<String>,
+    ApiPath(id): ApiPath<String>,
 ) -> Response {
-    if !ctx.permissions.contains(&Permission::SessionRevokeOwn) {
-        return forbidden_perm("session:revoke:own");
-    }
-
-    let user_id = match ctx.user.as_ref() {
-        Some(u) => u.user_id.clone(),
-        None => return err(StatusCode::UNAUTHORIZED, "not_authenticated", "Not authenticated"),
+    let user_id = match person_with(&state, &ctx, Permission::SessionRevokeOwn) {
+        Ok(user_id) => user_id,
+        Err(resp) => return resp,
     };
 
     // `id` is a session's stored id, as list_sessions shows it (the hash of
-    // its token, never the token). Looking it up among the caller's own
-    // sessions scopes revocation to the user.
-    let sessions = match state.db.list_user_sessions(&user_id).await {
-        Ok(s) => s,
-        Err(e) => return internal("db_error", &e),
-    };
-    let session = match sessions.into_iter().find(|s| s.id == id) {
-        Some(s) => s,
-        None => return err(StatusCode::NOT_FOUND, "session_not_found", "Session not found"),
+    // its token, never the token). Somebody else's is answered as none is.
+    let session = match state.db.get_session(&id).await.map(|found| found.filter(|s| s.user_id == user_id)) {
+        Ok(Some(s)) => s,
+        Ok(None) => return error(StatusCode::NOT_FOUND, "session_not_found", "Session not found"),
+        Err(e) => return internal(&e),
     };
 
     if let Err(e) = state.db.delete_session(&session.id).await {
-        return internal("db_error", &e);
+        return internal(&e);
     }
 
     // If revoking the current session, clear both cookies: the context
@@ -393,6 +342,7 @@ pub async fn revoke_session(
 mod tests {
     use super::*;
     use crate::db::prelude::*;
+    use uuid::Uuid;
     use axum::{
         body::Body,
         http::{Request, StatusCode},
@@ -410,23 +360,10 @@ mod tests {
     use crate::db::sqlite::SqliteDatabase;
     use crate::db::DatabaseStore;
     use crate::proxy::cache::GenerationCache;
-    use crate::proxy::materializer::{Materializer, MaterializeError, TempStorage};
+    use crate::proxy::materializer::Materializer;
     use crate::proxy::registry::ProviderRegistry;
     use crate::proxy::router::ProxyRouter;
-    use crate::proxy::storage::LocalStore;
     use crate::types::{Role, Session, User};
-    use bytes::Bytes;
-
-    struct NoopStorage;
-    #[async_trait::async_trait]
-    impl TempStorage for NoopStorage {
-        async fn put(&self, key: &str, _bytes: Bytes, _ct: &str) -> Result<String, MaterializeError> {
-            Ok(format!("local://{}", key))
-        }
-        async fn delete(&self, _key: &str) -> Result<(), MaterializeError> {
-            Ok(())
-        }
-    }
 
     async fn build_db() -> Arc<SqliteDatabase> {
         Arc::new(SqliteDatabase::connect("sqlite::memory:").await.expect("in-memory db"))
@@ -436,13 +373,9 @@ mod tests {
         let registry = Arc::new(ProviderRegistry::new());
         let config = Arc::new(AppConfig::default());
         let cache = Arc::new(GenerationCache::new(&CacheGlobalConfig::default()));
-        let image_store = Arc::new(LocalStore);
-        let router = Arc::new(ProxyRouter::new(registry, cache, config, image_store));
-        let materializer = Arc::new(Materializer::new(Arc::new(NoopStorage), reqwest::Client::new()));
-        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        p.pop();
-        p.push("models");
-        let cap_registry = Arc::new(CapabilityRegistry::from_dir(&p).expect("models"));
+        let router = Arc::new(ProxyRouter::new(registry, cache, config));
+        let materializer = Arc::new(Materializer::new());
+        let cap_registry = Arc::new(CapabilityRegistry::shipped());
         Arc::new(AppState {
             router,
             db,
@@ -627,7 +560,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn patch_account_with_wrong_current_password_returns_401() {
+    async fn patch_account_with_wrong_current_password_returns_400() {
         let db = build_db().await;
         let (_, session_tok, csrf_tok) =
             seed_user_with_session(&db, Role::Member, "wrong@test.com", Some("correct-horse-battery-1")).await;
@@ -647,7 +580,7 @@ mod tests {
             .body(Body::from(body))
             .unwrap();
         let resp = app.oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
     }
 
     // ── GET /v1/account/sessions ──────────────────────────────────────────────
@@ -763,7 +696,7 @@ mod tests {
         let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
         let text = String::from_utf8_lossy(&body).to_string();
         let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(json["error"]["code"], "db_error", "{text}");
+        assert_eq!(json["error"]["code"], "internal_error", "{text}");
         assert!(!text.contains("disk full") && !text.contains("database"), "{text}");
     }
 

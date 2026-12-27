@@ -6,7 +6,11 @@
 //! humanoid map and bind pose) and every clip's length and root travel,
 //! measured from its keyframes.
 
+use std::collections::HashSet;
+
+use super::budget::{Budget, Cost};
 use super::math::Mat4;
+use super::pose::Moved;
 use super::scene::{Scene, TextureSlot, Topology};
 use super::{pose, MeshError};
 
@@ -156,22 +160,13 @@ fn translation_of(m: &Mat4) -> [f64; 3] {
     [m[12], m[13], m[14]]
 }
 
-/// The joint of `joints` (node indices) none of the others is an ancestor of.
+/// The joint of `joints` (node indices) none of the others is an ancestor of:
+/// the first they list, of several.
 fn root_joint(scene: &Scene, joints: &[usize], skeleton: Option<usize>) -> Option<usize> {
     if let Some(s) = skeleton.filter(|s| joints.contains(s)) {
         return Some(s);
     }
-    let parents = scene.parents();
-    joints.iter().copied().find(|&j| {
-        let mut p = parents[j];
-        while let Some(n) = p {
-            if joints.contains(&n) {
-                return false;
-            }
-            p = parents[n];
-        }
-        true
-    })
+    super::ancestry::Ancestry::new(&scene.parents()).outermost(joints).first().copied()
 }
 
 /// Degrees below horizontal of the left upper arm (or the right, when the left
@@ -180,6 +175,7 @@ fn root_joint(scene: &Scene, joints: &[usize], skeleton: Option<usize>) -> Optio
 fn upper_arm_angle(scene: &Scene, skin: usize, humanoid: &[(String, String)]) -> Option<f64> {
     let world = scene.world_matrices();
     let joints = &scene.skins[skin].joints;
+    let is_joint: HashSet<usize> = joints.iter().copied().collect();
     let node_named = |name: &str| joints.iter().copied().find(|&j| scene.nodes[j].name.as_deref() == Some(name));
     for (upper, lower) in [("leftUpperArm", "leftLowerArm"), ("rightUpperArm", "rightLowerArm")] {
         let Some(arm) = humanoid.iter().find(|(b, _)| b == upper).and_then(|(_, j)| node_named(j)) else { continue };
@@ -188,7 +184,7 @@ fn upper_arm_angle(scene: &Scene, skin: usize, humanoid: &[(String, String)]) ->
             .iter()
             .find(|(b, _)| b == lower)
             .and_then(|(_, j)| node_named(j))
-            .or_else(|| scene.nodes[arm].children.iter().copied().find(|c| joints.contains(c)))
+            .or_else(|| scene.nodes[arm].children.iter().copied().find(|c| is_joint.contains(c)))
             .map(|c| translation_of(&world[c]))
             .or_else(|| driven_centroid(scene, skin, joints.iter().position(|&j| j == arm)?));
         let Some(end) = end else { continue };
@@ -210,8 +206,7 @@ fn upper_arm_angle(scene: &Scene, skin: usize, humanoid: &[(String, String)]) ->
 fn driven_centroid(scene: &Scene, skin: usize, joint_index: usize) -> Option<[f64; 3]> {
     let world = scene.world_matrices();
     let sk = &scene.skins[skin];
-    let joint_mats: Vec<super::math::Mat4> =
-        sk.joints.iter().zip(&sk.inverse_bind_matrices).map(|(&j, ibm)| super::math::mat_mul(&world[j], ibm)).collect();
+    let joint_mats = pose::joint_matrices(sk, &world);
     let mut sum = [0.0f64; 3];
     let mut n = 0usize;
     for node in scene.nodes.iter().filter(|n| n.skin == Some(skin)) {
@@ -283,48 +278,37 @@ pub fn inspect(scene: &Scene) -> Result<SceneFacts, MeshError> {
         SkinFacts { joints, root, bind_pose, humanoid }
     });
 
-    let root = motion_joint(scene);
+    // The motion joint is followed through every key of every clip, whatever
+    // the key moves, along the nodes that place it: a rig of three hundred
+    // joints has a handful above its hips.
+    let chain = motion_joint(scene).map(|joint| pose::placing(scene, joint)).unwrap_or_default();
+    let budget = Budget::default();
     let animations = scene
         .animations
         .iter()
         .enumerate()
         .map(|(i, anim)| {
             let (start, end) = anim.time_range().unwrap_or((0.0, 0.0));
-            let root_travel_m = match root {
-                Some(r) => {
-                    let at = |t: f32| {
-                        let world = super::scene::world_from_locals(scene, &pose::sample_pose(scene, i, t).locals());
-                        translation_of(&world[r])
-                    };
-                    let (a, b) = (at(start), at(end));
-                    [(b[0] - a[0]) as f32, (b[1] - a[1]) as f32, (b[2] - a[2]) as f32]
-                }
-                None => [0.0; 3],
-            };
+            let moves = Moved::by(scene, &anim.channels);
+            let place = |t: f32| translation_of(&moves.world(&chain, t).1);
+            let (from, to) = (place(start), place(end));
+            let root_travel_m = [(to[0] - from[0]) as f32, (to[1] - from[1]) as f32, (to[2] - from[2]) as f32];
+            let times = if chain.is_empty() { Vec::new() } else { clip_times(scene, i) };
+            budget.charge(Cost::Evaluations, times.len().saturating_mul(chain.len()), "the motion of the clips")?;
+            let excursion_m = times
+                .into_iter()
+                .map(|t| {
+                    let p = place(t);
+                    (p[0] - from[0]).hypot(p[2] - from[2]) as f32
+                })
+                .fold(0.0f32, f32::max);
             // From t = 0, where a clip begins (glTF 2.0 §3.11: sampler inputs
             // are relative to the start of the animation): a clip keyed from
             // 0.5 s lasts to its last key, as FBX and Collada, which start
             // every take at 0, also say.
-            let excursion_m = match root {
-                Some(r) => {
-                    let place = |t: f32| {
-                        let world = super::scene::world_from_locals(scene, &pose::sample_pose(scene, i, t).locals());
-                        translation_of(&world[r])
-                    };
-                    let from = place(start);
-                    clip_times(scene, i)
-                        .into_iter()
-                        .map(|t| {
-                            let p = place(t);
-                            (p[0] - from[0]).hypot(p[2] - from[2]) as f32
-                        })
-                        .fold(0.0f32, f32::max)
-                }
-                None => 0.0,
-            };
-            ClipFacts { name: anim.name.clone(), duration_s: end - start.min(0.0), root_travel_m, excursion_m }
+            Ok(ClipFacts { name: anim.name.clone(), duration_s: end - start.min(0.0), root_travel_m, excursion_m })
         })
-        .collect();
+        .collect::<Result<_, MeshError>>()?;
 
     Ok(SceneFacts {
         bounds,
@@ -359,7 +343,9 @@ pub fn parts(scene: &Scene) -> Result<Vec<PartFacts>, MeshError> {
         .map(|(node, n)| PartFacts { node, name: n.name.clone(), triangle_count: 0, bounds: None })
         .collect();
     for wp in pose::world_primitives(scene, &pose::default_pose(scene))? {
-        let Some(part) = out.iter_mut().find(|p| p.node == wp.node) else { continue };
+        // In node order, as they were listed.
+        let Ok(at) = out.binary_search_by_key(&wp.node, |p| p.node) else { continue };
+        let part = &mut out[at];
         if wp.topology == Topology::Triangles {
             part.triangle_count += wp.indices.len() / 3;
         }
@@ -534,5 +520,22 @@ mod tests {
         scene.nodes[j1].name = scene.nodes[j0].name.clone();
         let f = inspect(&scene).unwrap();
         assert_eq!(f.skin.unwrap().joints.len(), scene.skins[0].joints.len());
+    }
+
+    /// The joint a rig hangs from: the first listed that none of the others is
+    /// above, or the skeleton the file names when it is one of them.
+    #[test]
+    fn the_root_joint_has_no_other_joint_above_it() {
+        use super::super::scene::Node;
+        // 0 (no joint) > 1 > 2 > 3, and 4 beside 1.
+        let mut s = Scene { nodes: vec![Node::default(); 5], roots: vec![0], ..Default::default() };
+        for (n, children) in [(0, vec![1, 4]), (1, vec![2]), (2, vec![3])] {
+            s.nodes[n].children = children;
+        }
+        assert_eq!(root_joint(&s, &[3, 2, 1], None), Some(1));
+        assert_eq!(root_joint(&s, &[3, 4, 1], None), Some(4), "the first of two");
+        assert_eq!(root_joint(&s, &[3, 1], Some(3)), Some(3));
+        assert_eq!(root_joint(&s, &[3, 1], Some(0)), Some(1), "a skeleton that is no joint of it");
+        assert_eq!(root_joint(&s, &[], None), None);
     }
 }

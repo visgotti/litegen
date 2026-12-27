@@ -108,10 +108,14 @@ impl Format {
             fps: None,
             fbx_color_space: litegen_mesh::FbxColorSpace::Srgb,
             fbx_light_units: litegen_mesh::LightUnits::Photometric,
+            fbx_encoding: litegen_mesh::FbxEncoding::Binary,
             usd_light_units: litegen_mesh::LightUnits::Photometric,
             dae_morphs: litegen_mesh::DaeMorphs::Bake,
             usdz_root: litegen_mesh::UsdzRoot::Usda,
             usd_clips: None,
+            // Whoever runs the converter has the memory they have: only the
+            // server shares its own out. It changes nothing a format keeps.
+            memory: None,
         };
         let package = litegen_mesh::WriteOptions { self_contained: false, ..file };
         FormatInfo {
@@ -140,7 +144,7 @@ impl Format {
             },
             write_options: match self {
                 Format::Stl | Format::Obj | Format::Ply => vec![OptionName::Units, OptionName::Up],
-                Format::Fbx => vec![OptionName::FbxColorSpace, OptionName::FbxLightUnits, OptionName::Fps],
+                Format::Fbx => vec![OptionName::FbxColorSpace, OptionName::FbxLightUnits, OptionName::FbxEncoding, OptionName::Fps],
                 Format::Usdz => vec![OptionName::UsdLightUnits, OptionName::UsdzRoot, OptionName::UsdClips, OptionName::Fps],
                 Format::Usda | Format::Usdc => vec![OptionName::UsdLightUnits, OptionName::UsdClips, OptionName::Fps],
                 Format::Dae => vec![OptionName::DaeMorphs, OptionName::Fps],

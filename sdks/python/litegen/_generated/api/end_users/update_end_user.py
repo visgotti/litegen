@@ -15,18 +15,13 @@ def _get_kwargs(
     end_user_id: str,
     *,
     body: UpdateEndUserRequest,
-    org_id: Union[None, Unset, str] = UNSET,
+    org_id: Union[Unset, str] = UNSET,
 ) -> Dict[str, Any]:
     headers: Dict[str, Any] = {}
 
     params: Dict[str, Any] = {}
 
-    json_org_id: Union[None, Unset, str]
-    if isinstance(org_id, Unset):
-        json_org_id = UNSET
-    else:
-        json_org_id = org_id
-    params["org_id"] = json_org_id
+    params["org_id"] = org_id
 
     params = {k: v for k, v in params.items() if v is not UNSET and v is not None}
 
@@ -54,10 +49,38 @@ def _parse_response(
         response_200 = EndUserView.from_dict(response.json())
 
         return response_200
+    if response.status_code == 400:
+        response_400 = ErrorResponse.from_dict(response.json())
+
+        return response_400
+    if response.status_code == 401:
+        response_401 = ErrorResponse.from_dict(response.json())
+
+        return response_401
     if response.status_code == 404:
         response_404 = ErrorResponse.from_dict(response.json())
 
         return response_404
+    if response.status_code == 408:
+        response_408 = ErrorResponse.from_dict(response.json())
+
+        return response_408
+    if response.status_code == 413:
+        response_413 = ErrorResponse.from_dict(response.json())
+
+        return response_413
+    if response.status_code == 415:
+        response_415 = ErrorResponse.from_dict(response.json())
+
+        return response_415
+    if response.status_code == 422:
+        response_422 = ErrorResponse.from_dict(response.json())
+
+        return response_422
+    if response.status_code == 503:
+        response_503 = ErrorResponse.from_dict(response.json())
+
+        return response_503
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
     else:
@@ -80,15 +103,19 @@ def sync_detailed(
     *,
     client: Union[AuthenticatedClient, Client],
     body: UpdateEndUserRequest,
-    org_id: Union[None, Unset, str] = UNSET,
+    org_id: Union[Unset, str] = UNSET,
 ) -> Response[Union[EndUserView, ErrorResponse]]:
-    """PATCH /v1/end-users/{end_user_id} — Change alias, blocked or metadata.
+    """PATCH /v1/end-users/{end_user_id} — Change alias, blocked or metadata. A
+    field left out stays as it is, `null` clears the alias or the metadata, and
+    a `metadata` you send replaces the old one whole.
 
     Args:
         end_user_id (str):
-        org_id (Union[None, Unset, str]):
-        body (UpdateEndUserRequest): Request body for `PATCH /v1/end-users/{id}`. Omitted fields
-            are unchanged.
+        org_id (Union[Unset, str]):
+        body (UpdateEndUserRequest): Request body for `PATCH /v1/end-users/{id}`: a field left out
+            stays as it
+            is, `null` clears `alias` or `metadata`, and a `metadata` given replaces the
+            old one whole.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -116,15 +143,19 @@ def sync(
     *,
     client: Union[AuthenticatedClient, Client],
     body: UpdateEndUserRequest,
-    org_id: Union[None, Unset, str] = UNSET,
+    org_id: Union[Unset, str] = UNSET,
 ) -> Optional[Union[EndUserView, ErrorResponse]]:
-    """PATCH /v1/end-users/{end_user_id} — Change alias, blocked or metadata.
+    """PATCH /v1/end-users/{end_user_id} — Change alias, blocked or metadata. A
+    field left out stays as it is, `null` clears the alias or the metadata, and
+    a `metadata` you send replaces the old one whole.
 
     Args:
         end_user_id (str):
-        org_id (Union[None, Unset, str]):
-        body (UpdateEndUserRequest): Request body for `PATCH /v1/end-users/{id}`. Omitted fields
-            are unchanged.
+        org_id (Union[Unset, str]):
+        body (UpdateEndUserRequest): Request body for `PATCH /v1/end-users/{id}`: a field left out
+            stays as it
+            is, `null` clears `alias` or `metadata`, and a `metadata` given replaces the
+            old one whole.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -147,15 +178,19 @@ async def asyncio_detailed(
     *,
     client: Union[AuthenticatedClient, Client],
     body: UpdateEndUserRequest,
-    org_id: Union[None, Unset, str] = UNSET,
+    org_id: Union[Unset, str] = UNSET,
 ) -> Response[Union[EndUserView, ErrorResponse]]:
-    """PATCH /v1/end-users/{end_user_id} — Change alias, blocked or metadata.
+    """PATCH /v1/end-users/{end_user_id} — Change alias, blocked or metadata. A
+    field left out stays as it is, `null` clears the alias or the metadata, and
+    a `metadata` you send replaces the old one whole.
 
     Args:
         end_user_id (str):
-        org_id (Union[None, Unset, str]):
-        body (UpdateEndUserRequest): Request body for `PATCH /v1/end-users/{id}`. Omitted fields
-            are unchanged.
+        org_id (Union[Unset, str]):
+        body (UpdateEndUserRequest): Request body for `PATCH /v1/end-users/{id}`: a field left out
+            stays as it
+            is, `null` clears `alias` or `metadata`, and a `metadata` given replaces the
+            old one whole.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -181,15 +216,19 @@ async def asyncio(
     *,
     client: Union[AuthenticatedClient, Client],
     body: UpdateEndUserRequest,
-    org_id: Union[None, Unset, str] = UNSET,
+    org_id: Union[Unset, str] = UNSET,
 ) -> Optional[Union[EndUserView, ErrorResponse]]:
-    """PATCH /v1/end-users/{end_user_id} — Change alias, blocked or metadata.
+    """PATCH /v1/end-users/{end_user_id} — Change alias, blocked or metadata. A
+    field left out stays as it is, `null` clears the alias or the metadata, and
+    a `metadata` you send replaces the old one whole.
 
     Args:
         end_user_id (str):
-        org_id (Union[None, Unset, str]):
-        body (UpdateEndUserRequest): Request body for `PATCH /v1/end-users/{id}`. Omitted fields
-            are unchanged.
+        org_id (Union[Unset, str]):
+        body (UpdateEndUserRequest): Request body for `PATCH /v1/end-users/{id}`: a field left out
+            stays as it
+            is, `null` clears `alias` or `metadata`, and a `metadata` given replaces the
+            old one whole.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

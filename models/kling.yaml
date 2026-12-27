@@ -757,13 +757,15 @@ models:
 
   # Kling 4.5 Preview (new 2026-12-15, "API Beta Launch"): POST
   # /text-to-video/kling-4.5-preview and /image-to-video/kling-4.5-preview.
-  # @see https://kling.ai/document-api/api/video/4-5-preview/text-to-video.md (2026-12-23)
-  # @see https://kling.ai/document-api/api/video/4-5-preview/image-to-video.md (2026-12-23)
-  # @see https://kling.ai/document-api/updates/api.md (2026-12-23)
-  #   - "Exactly one first frame is required. You may optionally provide one last
-  #     frame, for a maximum of two images in total."
-  #   - no reference images: the capability map's Omni Reference rows say "Not
-  #     Supported".
+  # @see https://kling.ai/document-api/api/video/4-5-preview/text-to-video.md (2026-12-27)
+  # @see https://kling.ai/document-api/api/video/4-5-preview/image-to-video.md (2026-12-27)
+  # @see https://kling.ai/document-api/updates/api.md (2026-12-27)
+  #   - "In the first/last frame scenario, 1 first frame and 1 last frame, up to
+  #     2 images in total."
+  #   - "In the multi-image reference scenario, up to 9 reference images." They
+  #     go to /image-to-video as `refer_image`: the model has no /omni-video. Such
+  #     a clip "may briefly display a grid of reference images at the beginning",
+  #     which Kling's own tools trim and litegen doesn't.
   #   - `prompt_mode` is not offered: "Access is restricted to allowlisted
   #     enterprise users."
   # Not carried: Draft to Video (POST /draft-to-video/kling-4.5-preview), which
@@ -773,7 +775,7 @@ models:
     provider: kling
     media_type: video
     display_name: Kling Video v4.5 Preview
-    description: Kling 4.5 Preview text-to-video and first/last-frame image-to-video, 3-45 s, at 480p or 1080p, with native audio.
+    description: Kling 4.5 Preview text-to-video, first/last-frame image-to-video, or up to 9 reference images, which the prompt names @image_1, @image_2; 3-45 s, at 480p or 1080p, with native audio.
     docs_url: https://kling.ai/document-api/api/video/4-5-preview/text-to-video
     # "Kling 4.5 Preview | No Input Video": "0.42 Units ($0.066) /s" at 480p,
     # "1.57 Units ($0.246) /s" at 1080p. Default request (the vendor's 1080p and
@@ -804,17 +806,22 @@ models:
       aspect_ratio:
         kind: aspect_ratio
         allowed: ["21:9","16:9","4:3","1:1","3:4","9:16"]
-        # The image-to-video body has no `settings.aspect_ratio` (E5).
-        # @see https://kling.ai/document-api/api/video/4-5-preview/image-to-video.md (2026-12-23)
+        # "Only effective in the multi-image reference scenario; in the first/last
+        # frame scenario, this parameter is ignored".
+        # @see https://kling.ai/document-api/api/video/4-5-preview/image-to-video.md (2026-12-27)
         frames_set_shape: without_references
     ref_inputs:
-      max_total: 2
+      max_total: 9
       default_role: first_frame
       provider_format: { form: base64 }
       roles:
         first_frame: { required: false, min_count: 0, max_count: 1 }
+        # "Reference images cannot be provided together with a first frame or a
+        # last frame."
+        # @see https://kling.ai/document-api/api/video/4-5-preview/image-to-video.md (2026-12-27)
+        reference:   { required: false, min_count: 0, max_count: 9, not_with: [first_frame, last_frame] }
         # "Providing only a last frame is not supported."
         # @see https://kling.ai/document-api/api/video/4-5-preview/image-to-video.md (2026-12-23)
         last_frame:  { required: false, min_count: 0, max_count: 1, needs_first_frame: true }
     extra_allowlist: []
-    tags: [text-to-video, image-to-video, premium, preview]
+    tags: [text-to-video, image-to-video, reference-to-video, premium, preview]

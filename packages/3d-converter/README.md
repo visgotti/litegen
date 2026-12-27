@@ -93,8 +93,8 @@ The core copies three items from outside `mesh/`: `convert_bytes`'s pipeline,
   `model3d_content_type`. When it fails, re-read what
   changed there, carry the change into `core/src/model.rs` and
   `core/src/options.rs` with a test, then update `PINNED`.
-- **`core/tests/mesh_crate.rs`** fails when `mesh/Cargo.toml`'s dependency
-  specs or their locked versions differ from litegen-core's.
+- **`core/tests/mesh_crate.rs`** fails when the two lock files, this folder's
+  and litegen-core's, hold what the 3D library uses at different versions.
 - **`every_humanoid_table_and_bone_of_mesh_is_typed`** (core/tests/read.rs)
   reads `mesh/humanoid.rs`. A naming scheme or bone that mesh adds must be
   added to `HumanoidNaming` or `VrmBone` in `core/src/info.rs`, then to the
@@ -127,7 +127,9 @@ The rule was: the fastest, unless a variant within 5% of its speed is 15%
 smaller. opt-level `s` is 17% smaller but 13–15% slower, and simd128 bought
 no speed. So the build is opt-level 3, fat LTO, one codegen unit, `panic =
 "abort"` and `wasm-opt -O3`, without simd128. `js/test/pack.test.mjs` fails
-when the brotli size grows more than 10% past its last baseline: 1041 KiB since mesh/ gained Draco and meshopt decoding (882 KiB when the variants were measured).
+when the brotli size grows more than 10% past its last baseline, which that
+file dates and explains (882 KiB when the variants were measured, 1307 KiB on
+2026-12-27).
 
 The Python wheel is built with opt-level 3, fat LTO, one codegen unit and
 stripped symbols. Panics unwind, so a bug surfaces as Python's
@@ -144,8 +146,8 @@ target, as one file and as a zip, three ways: litegen's HTTP converter (its
 release binary on a free port), the npm package and the Python package. It
 compares the bytes and prints the pairs that differ. It never builds litegen.
 It runs only when `litegen-core/target/release/litegen` is newer than
-`mesh/` and `convert.rs`, and refuses otherwise. The HTTP converter takes one
-file, so every sample is sent as its main file alone.
+`mesh/` and `convert.rs`, and refuses otherwise. A sample of several files
+goes to all three as one zip of them.
 
 The Python package and litegen's binary share a platform's libm, so they
 match byte for byte. The wasm package brings its own (Rust's bundled port),
@@ -158,8 +160,8 @@ The run of 2026-11-05 (litegen's debug binary, which writes the same bytes as
 a release one) compared 180 conversions. The Python package matched all 180.
 The npm package matched 174; the other six were its FBX writes, which differ
 in one to four doubles by one unit in the last place. The 20 conversions of
-the multi-file glTF sample can't be compared, because its main file alone
-points at a `.bin` the HTTP request doesn't carry.
+the multi-file glTF sample weren't compared: the HTTP converter took no zip
+then.
 
 ## Publishing
 

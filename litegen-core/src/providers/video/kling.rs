@@ -1,14 +1,16 @@
 use async_trait::async_trait;
-use reqwest::Client;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::time::Duration;
 
 use crate::capabilities::ModelSchema;
 use crate::proxy::materializer::{MaterializedRefForm, MaterializedRequest};
 use crate::providers::auth::{AuthSpec, ProviderCredentials};
+use crate::providers::vendor_api::VendorApi;
+use crate::providers::vendor_call::{job_id, send, with_json, Answer, Call, Refusal, Refused};
 use crate::providers::{
-    ApiKeyPool, BaseGenerationRequest, KeyCheck, ProviderError, ProviderInstanceConfig, VideoExtras,
-    VideoGenerationHandle, VideoGenerationPollResult, VideoProvider, build_cost_estimate,
+    BaseGenerationRequest, Failure, Made, KeyCheck, ProviderError, ProviderInstanceConfig, VideoExtras, VideoGenerationHandle,
+    VideoGenerationPollResult, VideoProvider,
 };
 use crate::types::*;
 
@@ -16,9 +18,10 @@ use crate::types::*;
 /// the model in the path, an API key as the credential.
 ///
 /// Submit: `POST /text-to-video/<model>` (`prompt`, `settings`),
-/// `POST /image-to-video/<model>` (`contents`: the prompt and the frames,
-/// `settings`) or `POST /omni-video/<model>` (`contents` with reference
-/// images too; [`route`] picks); the task is the answer's `data.id`. Poll:
+/// `POST /image-to-video/<model>` (`contents`: the prompt and the frames, or
+/// on 4.5 Preview reference images, `settings`) or `POST /omni-video/<model>`
+/// (`contents` with frames and reference images; [`route`] picks); the task is
+/// the answer's `data.id`. Poll:
 /// `GET /tasks?task_ids=<id>` until `data[0].status` is `succeeded`, then read
 /// the `outputs[]` entry of `type: video`. Auth: `Authorization: Bearer <API
 /// key>` ([`AuthSpec::bearer`]) from the dashboard's `api_keys` pool. The
@@ -38,27 +41,14 @@ use crate::types::*;
 /// @see <https://kling.ai/document-api/api/video/4-0/video-omni.md> (2026-12-23)
 ///   Verbatim: "- Method: `POST` - Path: `/omni-video/kling-4.0`"
 ///   Verbatim: "ensure that `first_frame` is the first image and `last_frame` is the last image in `contents`"
-/// The error for a Kling credential without an API key. "API Key
-/// authentication must be used to call Kling AI API"; an access / secret key
-/// pair is "only applicable to legacy version design standards", so a
-/// credential that is only such a pair (an org's stored pair, from before
-/// 2026-11-03) says what to store instead. Both Kling adapters use it.
-/// @see <https://kling.ai/document-api/api/get-started/authentication.md> (2026-11-03)
-pub(crate) fn no_api_key(creds: &ProviderCredentials) -> ProviderError {
-    let pair = creds.key_id.is_some() || creds.key_secret.is_some() || !creds.credential_sets.is_empty();
-    ProviderError::NotConfigured(if pair {
-        "kling: this credential is an access/secret key pair, which works only on Kling's legacy API; store a Kling API key instead".into()
-    } else {
-        "kling: no API key".into()
-    })
+pub struct KlingVideoProvider {
+    api: VendorApi,
 }
 
-pub struct KlingVideoProvider {
-    config: Option<ProviderInstanceConfig>,
-    key_pool: Option<ApiKeyPool>,
-    auth: AuthSpec,
-    client: Client,
-}
+/// "The API endpoint has been changed from https://api.klingai.com to
+/// https://api-singapore.klingai.com."
+/// @see <https://kling.ai/document-api/api/get-started/authentication.md>
+const API_BASE: &str = "https://api-singapore.klingai.com";
 
 /// The path model of each catalog row on the current design (rule 9: one arm
 /// per row, never a guess).
@@ -92,8 +82,9 @@ pub(crate) fn path_model(model_id: &str) -> Option<&'static str> {
 enum Route {
     /// `/text-to-video/<model>`: a top-level `prompt`.
     Text,
-    /// `/image-to-video/<model>`: frames in `contents`, which set the shape.
-    Image,
+    /// `/image-to-video/<model>`: frames in `contents`, which set the clip's
+    /// shape (`shaped`), or on 4.5 Preview reference images, which don't.
+    Image { shaped: bool },
     /// `/omni-video/<model>`: `contents` with reference images. `shaped`: a
     /// first frame sets the clip's shape, so no ratio goes with it.
     Omni { shaped: bool },
@@ -102,22 +93,25 @@ enum Route {
 /// Kling's endpoint for a model and its images. Kling 3.0 Omni and O1 have
 /// only `/omni-video`; the others go there when a reference image does ("To
 /// provide reference images, videos, or elements, use the Omni Reference
-/// Generation endpoint."). On 3.0 Omni and O1 the ratio is for a request with
-/// no first frame ("When there is no first frame or reference video, the
+/// Generation endpoint."), but for 4.5 Preview, which has none and takes them on
+/// `/image-to-video` ("This endpoint supports two scenarios: first/last frame
+/// and multi-image reference."). On 3.0 Omni and O1 the ratio is for a request
+/// with no first frame ("When there is no first frame or reference video, the
 /// current parameter is required."); on Kling 4.0 it applies beside one.
 /// @see <https://kling.ai/document-api/api/video/4-0/text-to-video.md> (2026-12-23)
 /// @see <https://kling.ai/document-api/api/video/3-0-omni/video-omni.md> (2026-12-23)
+/// @see <https://kling.ai/document-api/api/video/4-5-preview/image-to-video.md> (2026-12-27)
 fn route(native: &str, first: bool, references: bool) -> Route {
-    let omni_only = matches!(native, "kling-3.0-omni" | "kling-o1");
-    match (omni_only, references, first) {
-        (true, _, _) => Route::Omni { shaped: first },
-        (false, true, _) => Route::Omni { shaped: false },
-        (false, false, true) => Route::Image,
-        (false, false, false) => Route::Text,
+    match (native, references, first) {
+        ("kling-3.0-omni" | "kling-o1", _, _) => Route::Omni { shaped: first },
+        ("kling-4.5-preview", true, _) => Route::Image { shaped: false },
+        (_, true, _) => Route::Omni { shaped: false },
+        (_, false, true) => Route::Image { shaped: true },
+        (_, false, false) => Route::Text,
     }
 }
 
-/// Omni's `contents`: the prompt, the first frame, the reference images in the
+/// The `contents` that take reference images: the prompt, the first frame, the reference images in the
 /// caller's order, the last frame ("ensure that `first_frame` is the first
 /// image and `last_frame` is the last image in `contents`"). Each reference is
 /// named `image_1`, `image_2`, … ("The id field is required when multiple
@@ -138,68 +132,56 @@ fn starts_the_clip(role: &str) -> bool {
     !matches!(role, "last_frame" | "reference")
 }
 
-impl KlingVideoProvider {
-    /// The client for the vendor's API, carrying the operator's `extra_headers`
-    /// (result downloads use their own client and never carry them).
-    fn api_client(extra_headers: &std::collections::HashMap<String, String>) -> Client {
-        crate::providers::api_client(std::time::Duration::from_secs(120), extra_headers)
-    }
+/// The error for a Kling credential without an API key. "API Key
+/// authentication must be used to call Kling AI API"; an access / secret key
+/// pair is "only applicable to legacy version design standards", so a
+/// credential that is only such a pair (an org's stored pair, from before
+/// 2026-11-03) says what to store instead.
+/// @see <https://kling.ai/document-api/api/get-started/authentication.md> (2026-11-03)
+fn no_api_key(creds: &ProviderCredentials) -> ProviderError {
+    let pair = creds.key_id.is_some() || creds.key_secret.is_some() || !creds.credential_sets.is_empty();
+    ProviderError::NotConfigured(if pair {
+        "kling: this credential is an access/secret key pair, which works only on Kling's legacy API; store a Kling API key instead".into()
+    } else {
+        "kling: no API key".into()
+    })
+}
 
+/// Kling's API, for a call of either of its adapters, or why there is no key to
+/// make one with.
+pub(crate) fn kling_api(api: &VendorApi) -> Result<&VendorApi, ProviderError> {
+    match api.config() {
+        Some(config) if !api.is_configured() => Err(no_api_key(&config.credentials)),
+        _ => Ok(api),
+    }
+}
+
+/// Whether Kling takes the key, for both its adapters.
+pub(crate) async fn check_key(api: &VendorApi) -> KeyCheck {
+    match kling_api(api) {
+        Ok(api) => api.check_key(&crate::providers::image::kling::KEY_QUESTION).await,
+        Err(e) => KeyCheck::unknown(format!("Kling can't be asked about the key: {e}")),
+    }
+}
+
+impl KlingVideoProvider {
     pub fn new() -> Self {
         Self {
-            config: None,
-            key_pool: None,
-            auth: AuthSpec::bearer(),
-            client: Self::api_client(&Default::default()),
+            api: VendorApi::new("kling", API_BASE, AuthSpec::bearer(), Duration::from_secs(120)),
         }
     }
 
-    fn api_base(&self) -> &str {
-        self.config
-            .as_ref()
-            .and_then(|c| c.api_base.as_deref())
-            // "The API endpoint has been changed from https://api.klingai.com to
-            // https://api-singapore.klingai.com."
-            // @see <https://kling.ai/document-api/api/get-started/authentication.md>
-            .unwrap_or("https://api-singapore.klingai.com")
-    }
-
-    fn creds(&self) -> Result<ProviderCredentials, ProviderError> {
-        let base = self
-            .config
-            .as_ref()
-            .map(|c| c.credentials.clone())
-            .ok_or_else(|| ProviderError::NotConfigured("kling".into()))?;
-        if let Some(pool) = &self.key_pool {
-            return Ok(base.with_api_key(pool.next().to_string()));
-        }
-        if base.api_key.as_deref().is_some_and(|k| !k.is_empty()) {
-            return Ok(base);
-        }
-        Err(no_api_key(&base))
-    }
-
-    async fn get(&self, url: &str, what: &str) -> Result<Value, ProviderError> {
-        let creds = self.creds()?;
-        let builder = crate::providers::auth::apply(&self.auth, &creds, self.client.get(url))?;
-        let resp = crate::providers::inject_trace_headers(builder)
-            .send()
-            .await
-            .map_err(|e| ProviderError::RequestFailed {
-                message: e.to_string(),
-                status_code: None,
-                provider_error: None,
-                retryable: true,
-            })?;
-        // An error is an error, never a job still processing until the reaper.
-        read_kling(resp, what).await
+    /// One poll. An error is an error, never a job still processing until the
+    /// reaper.
+    async fn poll(&self, request: reqwest::RequestBuilder) -> Result<Value, ProviderError> {
+        send(request, "Kling", Call::Free).await?.json_unless(kling_refusal)
     }
 
     /// A job submitted on the legacy design before 2026-11-03
     /// (`GET /v1/videos/{kind}/{task_id}`; task_status submitted |
     /// processing | succeed | failed). Kling's API key is "for all models".
     async fn poll_legacy(&self, handle: &str) -> Result<VideoGenerationPollResult, ProviderError> {
-        let data = self.get(&format!("{}/v1/videos/{handle}", self.api_base()), "video poll").await?;
+        let data = self.poll(kling_api(&self.api)?.get(&format!("v1/videos/{handle}"))?).await?;
         let video_url = data["data"]["task_result"]["videos"][0]["url"].as_str().map(String::from);
         let status = match (data["data"]["task_status"].as_str(), &video_url) {
             (Some("succeed"), Some(_)) => GenerationStatus::Completed,
@@ -215,7 +197,7 @@ impl KlingVideoProvider {
             video_url,
             video_data: None,
             content_type: Some("video/mp4".into()),
-            error: data["data"]["task_status_msg"].as_str().filter(|_| status == GenerationStatus::Failed).map(String::from),
+            error: (status == GenerationStatus::Failed).then(|| task_failure(&data["data"], &data["data"]["task_status_msg"])),
             metadata: HashMap::new(),
         })
     }
@@ -225,13 +207,8 @@ impl KlingVideoProvider {
 /// can be provided via URL or Base64" — raw base64 on Kling's own API, a data
 /// URI where a reseller asks for one (TokenHub: "Base64：…
 /// 格式要求：data:image/<图片格式>;base64").
-pub(crate) fn kling_image(form: &MaterializedRefForm, data_uri: bool) -> Option<String> {
-    match form {
-        MaterializedRefForm::Base64(b64) if data_uri => Some(crate::proxy::materializer::base64_data_uri(b64, Some("image/png"))),
-        MaterializedRefForm::Base64(b64) => Some(b64.clone()),
-        MaterializedRefForm::Url(u) => Some(u.clone()),
-        MaterializedRefForm::MultipartField { .. } => None,
-    }
+pub(crate) fn kling_image(form: &MaterializedRefForm, data_uri: bool) -> String {
+    if data_uri { form.to_url() } else { form.to_base64() }
 }
 
 /// The first and last frames of a request, as [`kling_image`] sends them. A
@@ -240,7 +217,7 @@ pub(crate) fn kling_frames(materialized: &MaterializedRequest, data_uri: bool) -
     let mut first = None;
     let mut tail = None;
     for r in &materialized.refs {
-        let Some(img) = kling_image(&r.form, data_uri) else { continue };
+        let img = kling_image(&r.form, data_uri);
         if r.role == "last_frame" {
             tail = Some(img);
         } else if starts_the_clip(&r.role) {
@@ -322,9 +299,23 @@ pub(crate) fn kling_task_result(data: &Value, job: &str, vendor: &str) -> Result
         video_data: None,
         content_type: Some("video/mp4".into()),
         // "Task status information, displaying the failure reason when the task fails".
-        error: task["message"].as_str().filter(|_| status == GenerationStatus::Failed).map(String::from),
+        error: (status == GenerationStatus::Failed).then(|| task_failure(task, &task["message"])),
         metadata: HashMap::new(),
     })
+}
+
+/// Kling's word on a `task` it failed: its `reason`, where it gave one, and what
+/// it deducted for the task all the same, which its answer says: `billing[]`
+/// ("Deduction amount"), or on the older design "The deduction units of task" and
+/// the "Balance deduction discount price".
+/// @see <https://kling.ai/document-api/api/image/4-0/image-generation/query-image-generation-single.md> (2026-12-26)
+/// @see <https://kling.ai/document-api/api/image/2-1/image-generation/query-image-generation-single.md> (2026-12-26)
+pub(crate) fn task_failure(task: &Value, reason: &Value) -> Failure {
+    let why = reason.as_str().filter(|m| !m.is_empty()).unwrap_or("Kling failed the task and gave no reason");
+    let billing = task["billing"].as_array().into_iter().flatten().map(|account| &account["amount"]);
+    let mut deducted = billing.chain([&task["final_unit_deduction"], &task["final_balance_deduction"]["quota"]]);
+    let charged = deducted.any(|amount| amount.as_str().and_then(|a| a.trim().parse::<f64>().ok()).is_some_and(|a| a > 0.0));
+    Failure::new(why, if charged { Made::Maybe } else { Made::Nothing })
 }
 
 /// A task Kling calls finished but that names no video: the job ends, with
@@ -336,50 +327,39 @@ fn finished_without_a_video(answer: &Value) -> VideoGenerationPollResult {
         video_url: None,
         video_data: None,
         content_type: None,
-        error: Some(format!("Kling finished the task with no video: {}", answer.to_string().chars().take(300).collect::<String>())),
+        error: Some(format!("Kling finished the task with no video: {}", answer.to_string().chars().take(300).collect::<String>()).into()),
         metadata: HashMap::new(),
     }
 }
 
-/// Read a Kling reply whole: its HTTP status and body `code` together. A
-/// request Kling turned away before accepting it — a rate limit (1302-1304)
-/// or a server error (5000-5002) — may be sent again; any other `code` is a
-/// verdict on the request (bad key 1000-1004, task not found 1203, …).
+/// Kling's own refusal, by the `code` in its answer's body, whatever the HTTP
+/// status. A request that a rate limit (1302-1304) or maintenance (5001) turned
+/// away was not accepted, and may be sent again. With an error or a time-out of
+/// its server's (5000, 5002) Kling doesn't say whether it had accepted a submit.
+/// Any other code is a verdict on the request (bad key 1000-1004, task not found
+/// 1203, …). Every answer of Kling's own has a code, 0 when it took the call:
+/// one without doesn't say whether a submit was taken either.
 ///
-/// @see <https://kling.ai/document-api/api/get-started/error-codes.md> (2026-11-03) — "429 | 1302 | … Too many
-///   requests; rate limit exceeded", "500 | 5000 | … Server internal error"
-pub(crate) async fn read_kling(resp: reqwest::Response, what: &str) -> Result<Value, ProviderError> {
-    let status = resp.status().as_u16();
-    let retry_after = crate::providers::retry_after_ms(resp.headers());
-    let text = resp.text().await.map_err(|e| ProviderError::RequestFailed {
-        message: format!("Kling {what} body could not be read: {e}"),
-        status_code: Some(status),
-        provider_error: None,
-        retryable: true,
-    })?;
-    let body: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-    let code = body["code"].as_i64();
-    if status < 300 && code == Some(0) {
-        return Ok(body);
+/// @see <https://kling.ai/document-api/api/get-started/error-codes.md> (2026-12-26) — "429 | 1302 | … Too many
+///   requests; rate limit exceeded", "500 | 5000 | … Server internal error", "503 | 5001 | … Server temporarily
+///   unavailable, usually due to maintenance", "504 | 5002 | … Server internal timeout, usually due to a backlog"
+pub(crate) fn kling_refusal(answer: &Answer) -> Option<Refusal> {
+    match answer.json.as_ref()?["code"].as_i64() {
+        Some(0) => None,
+        Some(code) => {
+            let refused = match code {
+                1302..=1304 | 5001 => Refused::ForNow,
+                5000 | 5002 => Refused::Unsaid,
+                _ => Refused::ForGood,
+            };
+            Some(Refusal { why: format!("{} (code {code})", answer.words()), refused })
+        }
+        None if answer.status.is_success() => {
+            let refused = if answer.call == Call::Billed { Refused::Unsaid } else { Refused::ForGood };
+            Some(Refusal { why: format!("no code in {}", answer.words()), refused })
+        }
+        None => None,
     }
-    let retryable = match code {
-        Some(c) => matches!(c, 1302..=1304 | 5000..=5002),
-        None => status >= 500 || status == 429 || status == 408,
-    };
-    let why = body["message"].as_str().map(str::to_string).unwrap_or_else(|| text.chars().take(200).collect());
-    let message = format!("Kling {what} answered HTTP {status}{}: {why}", code.map(|c| format!(", code {c}")).unwrap_or_default());
-    if let Some(e) = reqwest::StatusCode::from_u16(status)
-        .ok()
-        .and_then(|s| crate::providers::rate_limited("kling", s, retry_after, &message, (!body.is_null()).then_some(&body)))
-    {
-        return Err(e);
-    }
-    Err(ProviderError::RequestFailed {
-        message,
-        status_code: Some(status),
-        provider_error: (!body.is_null()).then_some(body),
-        retryable,
-    })
 }
 
 impl Default for KlingVideoProvider {
@@ -395,17 +375,11 @@ impl VideoProvider for KlingVideoProvider {
     }
 
     fn configure(&mut self, config: ProviderInstanceConfig) {
-        if !config.api_keys.is_empty() {
-            self.key_pool = Some(ApiKeyPool::shared(config.api_keys.clone()));
-        }
-        self.client = Self::api_client(&config.extra_headers);
-        self.config = Some(config);
+        self.api.configure(config);
     }
 
     fn is_configured(&self) -> bool {
-        self.config
-            .as_ref()
-            .is_some_and(|c| self.auth.is_satisfied_by(&c.credentials) || self.key_pool.is_some())
+        self.api.is_configured()
     }
 
     /// What Kling cannot make, refused before anything is quoted, reserved
@@ -469,23 +443,22 @@ impl VideoProvider for KlingVideoProvider {
         extras: &VideoExtras,
         materialized: &MaterializedRequest,
     ) -> Result<VideoGenerationHandle, ProviderError> {
-        let creds = self.creds()?;
         let native = path_model(&model.id).ok_or_else(|| ProviderError::ModelNotSupported { model: model.id.clone(), provider: "kling".into() })?;
         // The quote asked the same before anything was reserved.
-        let roles: Vec<&str> = materialized.refs.iter().map(|r| r.role.as_str()).collect();
+        let roles = materialized.roles();
         self.preflight(model, base, extras, &roles)?;
 
         // The frames and the reference images pick the endpoint.
         let (first, tail) = kling_frames(materialized, false);
         let references: Vec<String> =
-            materialized.refs.iter().filter(|r| r.role == "reference").filter_map(|r| kling_image(&r.form, false)).collect();
+            materialized.refs.iter().filter(|r| r.role == "reference").map(|r| kling_image(&r.form, false)).collect();
         let route = route(native, first.is_some(), !references.is_empty());
 
         // `settings`: "`settings.duration` | int", "`settings.resolution` …
         // `720p`, `1080p`[, `4k`]", "`settings.aspect_ratio`" (not where the
         // frames set the shape), "`settings.audio` … `native`, `off`" (2.6, 3.0
         // and 3.0 Omni; only their rows declare `audio`).
-        let shaped = matches!(route, Route::Image | Route::Omni { shaped: true });
+        let shaped = matches!(route, Route::Image { shaped: true } | Route::Omni { shaped: true });
         let mut settings = kling_settings(model, extras, shaped);
         // 3.0 Omni and O1: "When there is no first frame or reference video, the
         // current parameter is required.", so the row's default when none is
@@ -496,49 +469,25 @@ impl VideoProvider for KlingVideoProvider {
             settings["aspect_ratio"] = Value::String(ratio.to_string());
         }
 
-        let wire = crate::providers::wire_model(self.config.as_ref(), &model.id, native);
-        let (url, body) = match route {
-            // Image-to-video: the prompt and the frames are `contents` items,
-            // the first frame before the last ("Required in the first_frame,
-            // optional in the last_frame").
-            Route::Image => {
-                let contents = kling_contents(&base.prompt, first, tail);
-                (format!("{}/image-to-video/{wire}", self.api_base()), json!({ "contents": contents, "settings": settings }))
-            }
-            Route::Omni { .. } => {
+        let wire = self.api.wire_model(&model.id, native);
+        let (path, body) = match route {
+            // The prompt and the images are `contents` items, the first frame
+            // before the last ("Required in the first_frame, optional in the
+            // last_frame").
+            Route::Image { .. } | Route::Omni { .. } => {
+                let endpoint = if matches!(route, Route::Image { .. }) { "image-to-video" } else { "omni-video" };
                 let contents = omni_contents(&base.prompt, first, references, tail);
-                (format!("{}/omni-video/{wire}", self.api_base()), json!({ "contents": contents, "settings": settings }))
+                (format!("{endpoint}/{wire}"), json!({ "contents": contents, "settings": settings }))
             }
-            Route::Text => (format!("{}/text-to-video/{wire}", self.api_base()), json!({ "prompt": base.prompt, "settings": settings })),
+            Route::Text => (format!("text-to-video/{wire}"), json!({ "prompt": base.prompt, "settings": settings })),
         };
 
-        let builder = crate::providers::auth::apply(
-            &self.auth,
-            &creds,
-            self.client.post(&url).header("Content-Type", "application/json").json(&body),
-        )?;
-        let resp = crate::providers::inject_trace_headers(builder)
-            .send()
-            .await
-            .map_err(|e| ProviderError::RequestFailed {
-                message: format!("Kling video request failed: {e}"),
-                status_code: e.status().map(|s| s.as_u16()),
-                provider_error: None,
-                // A call that timed out may still run, and bill.
-                retryable: e.is_connect(),
-            })?;
-        let submit = read_kling(resp, "video submit").await?;
+        let request = with_json(kling_api(&self.api)?.post(&path)?, body);
+        let submit = send(request, "Kling", Call::Billed).await?.json_unless(kling_refusal)?;
 
         // "data": { "id": "string", // The task ID generated by the system }
-        let task_id = submit["data"]["id"].as_str().filter(|id| !id.is_empty()).ok_or_else(|| ProviderError::RequestFailed {
-            message: "Kling response missing data.id".to_string(),
-            status_code: None,
-            provider_error: Some(submit.clone()),
-            retryable: false,
-        })?;
-
         Ok(VideoGenerationHandle {
-            provider_job_id: task_id.to_string(),
+            provider_job_id: job_id(&submit, "/data/id", "Kling")?,
             provider: "kling".to_string(),
             model: model.id.clone(),
         })
@@ -552,42 +501,23 @@ impl VideoProvider for KlingVideoProvider {
         if job.starts_with("text2video/") || job.starts_with("image2video/") {
             return self.poll_legacy(job).await;
         }
-        let url = reqwest::Url::parse_with_params(&format!("{}/tasks", self.api_base()), &[("task_ids", job)])
-            .map_err(|e| ProviderError::RequestFailed { message: format!("Kling poll URL: {e}"), status_code: None, provider_error: None, retryable: false })?;
-        let data = self.get(url.as_str(), "video poll").await?;
+        let data = self.poll(kling_api(&self.api)?.get("tasks")?.query(&[("task_ids", job)])).await?;
         kling_task_result(&data, job, "kling")
     }
 
-    async fn estimate_cost(
-        &self,
-        model: &ModelSchema,
-        _request: &VideoGenerationRequest,
-    ) -> Result<CostEstimate, ProviderError> {
-        Ok(build_cost_estimate(
-            model.pricing.base_cost_usd,
-            0.0,
-            CostSource::Estimated,
-            Some(json!({ "model": model.id })),
-        ))
-    }
-
     async fn check_key(&self) -> KeyCheck {
-        crate::providers::image::kling::KEY_QUESTION.ask(&self.client, self.api_base(), &self.auth, self.creds()).await
+        check_key(&self.api).await
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::proxy::materializer::Cleanup;
     use wiremock::matchers::{method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     fn ref_schema(id: &str) -> crate::capabilities::ModelSchema {
-        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        p.pop();
-        p.push("models");
-        let r = crate::capabilities::CapabilityRegistry::from_dir(&p).expect("load");
+        let r = crate::capabilities::CapabilityRegistry::shipped();
         r.get(id).expect("model").clone()
     }
 
@@ -620,7 +550,7 @@ mod tests {
     }
 
     fn refs(roles: &[&str]) -> MaterializedRequest {
-        MaterializedRequest { refs: roles.iter().map(|r| frame(r)).collect(), cleanup: Cleanup::empty() }
+        MaterializedRequest { refs: roles.iter().map(|r| frame(r)).collect() }
     }
 
     /// Kling accepts every submit with the current design's envelope.
@@ -843,6 +773,34 @@ mod tests {
         );
     }
 
+    /// Kling 4.5 Preview has no `/omni-video`: its reference images go to
+    /// `/image-to-video`, each with the `id` a prompt cites ("required for each
+    /// image in the multi-image reference scenario"), and there alone a ratio
+    /// goes with them ("Only effective in the multi-image reference scenario").
+    /// @see <https://kling.ai/document-api/api/video/4-5-preview/image-to-video.md> (2026-12-27)
+    #[tokio::test]
+    async fn kling_4_5_preview_takes_its_reference_images_on_image_to_video() {
+        let server = accepting().await;
+        let p = make_provider(&server.uri());
+        let id = "kling/video-kling-v4-5-preview";
+        let mut extras = make_extras();
+        extras.aspect_ratio = Some("9:16".into());
+        p.generate(&ref_schema(id), &make_base("@image_1 meets @image_2", id), &extras, &refs(&["reference", "reference"])).await.unwrap();
+        let (route, body) = bodies(&server).await.remove(0);
+        assert_eq!(route, "/image-to-video/kling-4.5-preview");
+        assert_eq!(
+            body,
+            json!({
+                "contents": [
+                    { "type": "prompt", "text": "@image_1 meets @image_2" },
+                    { "type": "refer_image", "url": "https://x/reference.png", "id": "image_1" },
+                    { "type": "refer_image", "url": "https://x/reference.png", "id": "image_2" },
+                ],
+                "settings": { "duration": 5, "aspect_ratio": "9:16", "resolution": "1080p" },
+            })
+        );
+    }
+
     /// Kling 3.0 Omni and O1 have one endpoint, `/omni-video/<model>`, for text
     /// too. "When there is no first frame or reference video, the current
     /// parameter [settings.aspect_ratio] is required.": the row's 16:9 when none
@@ -908,10 +866,7 @@ mod tests {
     /// `/text-to-video/kling-2.6`"); an id outside the table is never guessed.
     #[test]
     fn every_kling_video_row_has_a_path_model() {
-        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        p.pop();
-        p.push("models");
-        let reg = crate::capabilities::CapabilityRegistry::from_dir(&p).unwrap();
+        let reg = crate::capabilities::CapabilityRegistry::shipped();
         let rows: Vec<_> = reg.for_provider("kling").filter(|m| m.media_type == crate::capabilities::MediaType::Video).collect();
         assert!(!rows.is_empty());
         for m in rows {
@@ -927,7 +882,7 @@ mod tests {
     fn the_default_host_is_kling_singapore() {
         let mut p = KlingVideoProvider::new();
         p.configure(ProviderInstanceConfig::default());
-        assert_eq!(p.api_base(), "https://api-singapore.klingai.com");
+        assert_eq!(p.api.base(), "https://api-singapore.klingai.com");
     }
 
     /// K4, K5, K7: what Kling cannot make is refused before any call — a
@@ -1020,6 +975,36 @@ mod tests {
         }
     }
 
+    /// Kling says in the same answer what it deducted for a task, in units or in
+    /// money: `billing[].amount` ("Deduction amount"), and on the older design
+    /// `final_unit_deduction` and `final_balance_deduction.quota`. A failed one
+    /// with a deduction was billed.
+    /// @see <https://kling.ai/document-api/api/image/4-0/image-generation/query-image-generation-single.md> (2026-12-26)
+    /// @see <https://kling.ai/document-api/api/image/2-1/image-generation/query-image-generation-single.md> (2026-12-26)
+    #[tokio::test]
+    async fn a_failed_task_that_names_a_deduction_was_billed() {
+        use crate::providers::Made;
+        for (deduction, made) in [
+            (json!({}), Made::Nothing),
+            (json!({ "billing": [] }), Made::Nothing),
+            (json!({ "billing": [{ "charge_type": "unit", "amount": "0" }] }), Made::Nothing),
+            (json!({ "billing": [{ "charge_type": "cash", "amount": "0" }, { "charge_type": "cash", "amount": "0.35" }] }), Made::Maybe),
+            (json!({ "final_unit_deduction": "2.5" }), Made::Maybe),
+            (json!({ "final_unit_deduction": "0", "final_balance_deduction": { "quota": "0.28" } }), Made::Maybe),
+        ] {
+            for (job, current) in [("t1", true), ("text2video/t1", false)] {
+                let mut task = json!({ "id": "t1", "status": "failed", "task_status": "failed", "message": "no", "task_status_msg": "no" });
+                task.as_object_mut().unwrap().extend(deduction.as_object().unwrap().clone());
+                let answer = json!({ "code": 0, "data": if current { json!([task]) } else { task } });
+                let server = MockServer::start().await;
+                Mock::given(method("GET")).respond_with(ResponseTemplate::new(200).set_body_json(answer)).mount(&server).await;
+                let handle = VideoGenerationHandle { provider_job_id: job.into(), provider: "kling".into(), model: "kling/video-kling-v3".into() };
+                let failure = make_provider(&server.uri()).poll_status(&handle).await.unwrap().error.expect("it failed");
+                assert_eq!((&*failure, failure.made()), ("no", made), "{job}: {deduction}");
+            }
+        }
+    }
+
     /// K3: a poll error is an error — not a job still processing until the
     /// reaper — and says whether to ask again; a task Kling does not know
     /// (an empty `data`) can never be learned.
@@ -1032,6 +1017,7 @@ mod tests {
             (200, json!({ "code": 0, "data": [] }), false),
             (429, json!({ "code": 1302, "message": "rate limited" }), true),
             (500, json!({ "code": 5000, "message": "internal error" }), true),
+            (504, json!({ "code": 5002, "message": "internal timeout" }), true),
         ] {
             let server = MockServer::start().await;
             Mock::given(method("GET")).respond_with(ResponseTemplate::new(status).set_body_json(body.clone())).mount(&server).await;
@@ -1064,20 +1050,27 @@ mod tests {
         assert_eq!(server.received_requests().await.unwrap()[0].headers.get("authorization").unwrap(), "Bearer kling-key");
     }
 
-    /// K12: a submit Kling turned away (rate limit, server error) was never
-    /// accepted, so it may be sent again.
+    /// A submit that Kling turned away for now ("Concurrency or QPS exceeds the
+    /// prepaid resource package limit", "Server temporarily unavailable, usually
+    /// due to maintenance") was never accepted, so it may be sent again. After a
+    /// "Server internal error", or a "Server internal timeout, usually due to a
+    /// backlog", nobody says whether it was: sent again, it could be a second
+    /// clip, billed too.
+    /// @see <https://kling.ai/document-api/api/get-started/error-codes.md> (2026-12-26)
     #[tokio::test]
-    async fn a_rate_limited_submit_may_be_sent_again() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .respond_with(ResponseTemplate::new(429).set_body_json(json!({ "code": 1303, "message": "concurrency exceeded" })))
-            .mount(&server)
-            .await;
-        let err = make_provider(&server.uri())
-            .generate(&ref_schema("kling/video-kling-v2-6"), &make_base("x", "kling/video-kling-v2-6"), &make_extras(), &refs(&[]))
-            .await
-            .unwrap_err();
-        assert!(matches!(err, ProviderError::RequestFailed { retryable: true, .. }), "{err:?}");
+    async fn only_a_submit_that_kling_turned_away_may_be_sent_again() {
+        for (status, code, again) in [(429, 1303, true), (503, 5001, true), (500, 5000, false), (504, 5002, false)] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .respond_with(ResponseTemplate::new(status).set_body_json(json!({ "code": code, "message": "no" })))
+                .mount(&server)
+                .await;
+            let err = make_provider(&server.uri())
+                .generate(&ref_schema("kling/video-kling-v2-6"), &make_base("x", "kling/video-kling-v2-6"), &make_extras(), &refs(&[]))
+                .await
+                .unwrap_err();
+            assert_eq!((err.is_retryable(), matches!(err, ProviderError::Lost { .. })), (again, !again), "{code}: {err:?}");
+        }
     }
 
     /// An accepted submit with no task id is an error with the body attached,
@@ -1090,7 +1083,7 @@ mod tests {
             .generate(&ref_schema("kling/video-kling-v2-6"), &make_base("x", "kling/video-kling-v2-6"), &make_extras(), &refs(&[]))
             .await
             .unwrap_err();
-        assert!(matches!(err, ProviderError::RequestFailed { retryable: false, provider_error: Some(_), .. }), "{err:?}");
+        assert!(matches!(err, ProviderError::Lost { provider_error: Some(_), .. }), "{err:?}");
     }
 
     /// "API Key authentication must be used to call Kling AI API"; an access /

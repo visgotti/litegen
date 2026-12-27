@@ -5,10 +5,10 @@ use std::time::Duration;
 
 use crate::capabilities::{ModelSchema, ModelTask, ParamSpec};
 use crate::proxy::materializer::{MaterializedRef, MaterializedRequest};
-use crate::providers::image::alibaba::{image_url, task_state, vendor_fields, ModelStudio, TaskState, GONE};
+use crate::providers::image::alibaba::{task_state, vendor_fields, ModelStudio, TaskState, GONE};
 use crate::providers::key_check::KeyCheck;
 use crate::providers::{
-    build_cost_estimate, BaseGenerationRequest, CancelOutcome, ProviderError, ProviderInstanceConfig, VideoExtras, VideoGenerationHandle,
+    BaseGenerationRequest, CancelOutcome, Failure, ProviderError, ProviderInstanceConfig, VideoExtras, VideoGenerationHandle,
     VideoGenerationPollResult, VideoProvider, VideoSource,
 };
 use crate::types::*;
@@ -60,10 +60,6 @@ fn vendor_models(row: &str) -> [&str; 4] {
 fn is_happywan(row: &str) -> bool {
     row.starts_with("alibaba/happywan")
 }
-
-/// The largest clip HappyWan takes: "No more than 200 MB per file."
-/// @see <https://www.alibabacloud.com/help/en/model-studio/happywan-video-generation-api-reference> (2026-12-23)
-const CLIP_BYTES: usize = 200_000_000;
 
 /// The `type` an image goes to `native` with, by litegen's role for it. A model
 /// of PixVerse's or Vidu's that takes images of one kind has one type for them;
@@ -136,7 +132,7 @@ fn says_image(prompt: &str, n: usize) -> bool {
 /// @see <https://www.alibabacloud.com/help/en/model-studio/happywan-video-generation-api-reference> (2026-12-23)
 /// @see <https://www.alibabacloud.com/help/en/model-studio/wan3-video-generation-api-reference> (2026-12-23)
 pub struct AlibabaVideoProvider {
-    studio: ModelStudio,
+    pub(crate) studio: ModelStudio,
 }
 
 impl AlibabaVideoProvider {
@@ -145,16 +141,12 @@ impl AlibabaVideoProvider {
     }
 
     /// The clip an operation works on, once it is one HappyWan takes: "mp4 and
-    /// mov", up to 200 MB. Only its bytes say so, so it is refused at submit,
-    /// before any call.
+    /// mov". Only its bytes say so, so it is refused at submit, before any call.
     fn clip<'a>(model: &ModelSchema, extras: &'a VideoExtras) -> Result<&'a VideoSource, ProviderError> {
         let refuse = |why: String| Err(ProviderError::InvalidRequest(format!("{}: {why}", model.id)));
         let Some(source) = extras.source.as_ref() else { return refuse("needs a source_video to work on".into()) };
         if !["video/mp4", "video/quicktime"].iter().any(|kind| source.content_type.starts_with(kind)) {
             return refuse(format!("takes an MP4 or MOV source, not {}", source.content_type));
-        }
-        if source.bytes.len() > CLIP_BYTES {
-            return refuse(format!("takes a source of at most 200 MB; this one is {} MB", source.bytes.len().div_ceil(1_000_000)));
         }
         Ok(source)
     }
@@ -195,7 +187,7 @@ impl AlibabaVideoProvider {
         // "Image 2" and so on by it, and PixVerse's `@image1`, `@image2`.
         let mut nth = 0;
         let pictures = images.iter().filter_map(|i| {
-            let mut item = json!({ "type": media_type(native, &i.role)?, "url": image_url(i) });
+            let mut item = json!({ "type": media_type(native, &i.role)?, "url": i.form.to_url() });
             nth += usize::from(i.role == "reference");
             if native.starts_with("pixverse/") && i.role == "reference" && says_image(&base.prompt, nth) {
                 item["ref_name"] = json!(format!("image{nth}"));
@@ -223,6 +215,9 @@ impl AlibabaVideoProvider {
         }
         parameters.insert("duration".into(), json!(extras.duration_seconds.round() as i64));
         if let (None, false, Some(ratio)) = (size, framed && frames_set_shape(model), extras.aspect_ratio.as_deref()) {
+            // "At 4K resolution, both `UHD` and `16:9` produce a 16:9 video", and of the two only `UHD` "overrides the
+            // aspect ratio of the source image".
+            let ratio = if resolution == Some("4K") && ratio == "16:9" { "UHD" } else { ratio };
             parameters.insert("ratio".into(), json!(ratio));
         }
         if let Some(seed) = base.seed {
@@ -252,7 +247,7 @@ impl AlibabaVideoProvider {
         if model.task == ModelTask::VideoEdit {
             parameters.insert("duration".into(), json!(-1));
         }
-        json!({ "model": self.studio.wire_model(&model.id, native), "input": input, "parameters": parameters })
+        json!({ "model": self.studio.api.wire_model(&model.id, native), "input": input, "parameters": parameters })
     }
 }
 
@@ -269,19 +264,22 @@ impl VideoProvider for AlibabaVideoProvider {
     }
 
     fn configure(&mut self, config: ProviderInstanceConfig) {
-        self.studio.configure(config);
+        self.studio.api.configure(config);
     }
 
     fn is_configured(&self) -> bool {
-        self.studio.is_configured()
+        self.studio.api.is_configured()
+    }
+
+    fn settings_fault(&self) -> Option<String> {
+        self.studio.settings_fault()
     }
 
     /// What Alibaba can't make of a request its row takes, refused before
     /// anything is quoted, reserved or sent; `generate` asks it first.
     ///
     /// - HappyWan Prime: "You can select `hdr` only when `resolution` is set to
-    ///   `4K`", and "Image-to-video tasks do not support UHD 4K or DCI 4K
-    ///   output", where 16:9 at 4K is UHD.
+    ///   `4K`".
     /// - Wan 2.7's reference-to-video takes a first frame beside its images but
     ///   no last one, and its `prompt` is "(Required)".
     /// - HappyHorse: "The length must not exceed 5,000 non-Chinese characters or
@@ -292,7 +290,7 @@ impl VideoProvider for AlibabaVideoProvider {
     ///   and the second takes "no more than 2048 characters", cutting off the rest.
     ///
     /// The rows say the rest (`needs_first_frame`, `not_with`).
-    /// @see <https://www.alibabacloud.com/help/en/model-studio/happywan-video-generation-api-reference> (2026-12-23)
+    /// @see <https://www.alibabacloud.com/help/en/model-studio/happywan-video-generation-api-reference> (2026-12-27)
     /// @see <https://www.alibabacloud.com/help/en/model-studio/wan-video-to-video-api-reference> (2026-12-23)
     /// @see <https://www.alibabacloud.com/help/en/model-studio/happyhorse-text-to-video-api-reference> (2026-12-23)
     /// @see <https://www.alibabacloud.com/help/en/model-studio/pixverse-reference-to-video-api-reference> (2026-12-23)
@@ -302,9 +300,6 @@ impl VideoProvider for AlibabaVideoProvider {
         let resolution = extras.resolution.as_deref().or(model.string_default("resolution"));
         if extras.extra.as_ref().is_some_and(|e| e["dynamic_range"] == "hdr") && resolution != Some("4K") {
             return refuse("dynamic_range hdr needs resolution 4K");
-        }
-        if resolution == Some("4K") && extras.aspect_ratio.as_deref() == Some("16:9") && (has("first_frame") || has("last_frame")) {
-            return refuse("with a frame it makes no 16:9 at 4K: leave aspect_ratio out to keep the frame's shape");
         }
         match model.id.as_str() {
             "alibaba/wan2.7-video" if has("reference") && has("last_frame") => {
@@ -335,16 +330,16 @@ impl VideoProvider for AlibabaVideoProvider {
         extras: &VideoExtras,
         materialized: &MaterializedRequest,
     ) -> Result<VideoGenerationHandle, ProviderError> {
-        let roles: Vec<&str> = materialized.refs.iter().map(|r| r.role.as_str()).collect();
+        let roles = materialized.roles();
         self.preflight(model, base, extras, &roles)?;
         if is_happywan(&model.id) {
             self.studio.needs_workspace("HappyWan")?;
         }
         let provider_job_id = if model.task == ModelTask::Generate {
-            self.studio.submit(VIDEO_TASK, &self.body(model, base, extras, &materialized.refs, None)).await?
+            self.studio.submit(VIDEO_TASK, self.body(model, base, extras, &materialized.refs, None)).await?
         } else {
             let clip = Self::clip(model, extras)?;
-            let native = self.studio.wire_model(&model.id, vendor_models(&model.id)[0]);
+            let native = self.studio.api.wire_model(&model.id, vendor_models(&model.id)[0]);
             self.studio.submit_on_clip(VIDEO_TASK, native, clip, |address| self.body(model, base, extras, &materialized.refs, Some(address))).await?
         };
         Ok(VideoGenerationHandle { provider_job_id, provider: "alibaba".to_string(), model: model.id.clone() })
@@ -357,9 +352,9 @@ impl VideoProvider for AlibabaVideoProvider {
             (TaskState::Queued, _) => (GenerationStatus::Pending, None),
             (TaskState::Running, _) => (GenerationStatus::Processing, None),
             (TaskState::Succeeded, Some(_)) => (GenerationStatus::Completed, None),
-            (TaskState::Succeeded, None) => (GenerationStatus::Failed, Some("Alibaba reported success without a video URL (no video)".to_string())),
-            (TaskState::Over(why), _) => (GenerationStatus::Failed, Some(why)),
-            (TaskState::Gone, _) => (GenerationStatus::Failed, Some(GONE.to_string())),
+            (TaskState::Succeeded, None) => (GenerationStatus::Failed, Some("Alibaba reported success without a video URL (no video)".into())),
+            (TaskState::Over(why), _) => (GenerationStatus::Failed, Some(Failure::by_vendor(why))),
+            (TaskState::Gone, _) => (GenerationStatus::Failed, Some(GONE.into())),
             (TaskState::Undocumented(state), _) => return Ok(super::unknown_state("alibaba", state.as_deref())),
         };
         // "`served_model`: The model that actually provides the service, used for
@@ -386,10 +381,6 @@ impl VideoProvider for AlibabaVideoProvider {
         self.studio.cancel(&handle.provider_job_id).await
     }
 
-    async fn estimate_cost(&self, model: &ModelSchema, _request: &VideoGenerationRequest) -> Result<CostEstimate, ProviderError> {
-        Ok(build_cost_estimate(model.pricing.base_cost_usd, 0.0, CostSource::Estimated, Some(json!({ "model": model.id }))))
-    }
-
     async fn check_key(&self) -> KeyCheck {
         self.studio.check_key().await
     }
@@ -399,16 +390,26 @@ impl VideoProvider for AlibabaVideoProvider {
 mod tests {
     use super::*;
     use crate::capabilities::{CapabilityRegistry, MediaType};
-    use crate::proxy::materializer::{Cleanup, MaterializedRefForm};
+    use crate::proxy::materializer::MaterializedRefForm;
     use crate::providers::ProviderCredentials;
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
     fn catalog() -> CapabilityRegistry {
-        let mut dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        dir.pop();
-        dir.push("models");
-        CapabilityRegistry::from_dir(&dir).expect("load models/")
+        CapabilityRegistry::shipped()
+    }
+
+    /// HappyWan runs on the key's own workspace alone, and each of its rows
+    /// says so: a new one that didn't would be listed and quoted on a key that
+    /// names none, and refused at the generation.
+    #[test]
+    fn every_happywan_row_says_it_needs_a_workspace_and_no_other_does() {
+        let catalog = catalog();
+        let rows: Vec<_> = catalog.for_provider("alibaba").filter(|m| m.media_type == MediaType::Video).collect();
+        assert!(rows.iter().any(|m| is_happywan(&m.id)) && rows.iter().any(|m| !is_happywan(&m.id)));
+        for row in rows {
+            assert_eq!(row.needs_setting.as_deref(), is_happywan(&row.id).then_some("workspace_id"), "{}", row.id);
+        }
     }
 
     fn row(id: &str) -> ModelSchema {
@@ -448,7 +449,7 @@ mod tests {
             .enumerate()
             .map(|(i, role)| MaterializedRef { role: role.to_string(), form: MaterializedRefForm::Url(format!("https://cdn/{i}.png")), time_s: None })
             .collect();
-        MaterializedRequest { refs, cleanup: Cleanup::empty() }
+        MaterializedRequest { refs }
     }
 
     async fn accepting() -> MockServer {
@@ -499,7 +500,7 @@ mod tests {
         });
         assert_eq!(
             asked.await["parameters"],
-            json!({ "resolution": "4K", "ratio": "16:9", "duration": 45, "audio": false, "dynamic_range": "hdr", "watermark": true })
+            json!({ "resolution": "4K", "ratio": "UHD", "duration": 45, "audio": false, "dynamic_range": "hdr", "watermark": true })
         );
     }
 
@@ -529,7 +530,7 @@ mod tests {
     /// A clip of `bytes`, typed.
     fn clip(bytes: &[u8], content_type: &str) -> VideoSource {
         VideoSource {
-            bytes: bytes.to_vec().into(), content_type: content_type.into(), duration_s: 5.0, fps: Some(24.0), width: Some(1280), height: Some(720), vendor_job_id: None,
+            bytes: bytes.to_vec().into(), content_type: content_type.into(), duration_s: 5.0, fps: Some(24.0), width: Some(1280), height: Some(720),
         }
     }
 
@@ -603,7 +604,7 @@ mod tests {
             p.studio.public_uploads_only = false;
             p.studio.uploads = reqwest::Client::new();
             let refs: &[&str] = if media == json!([]) { &[] } else { &["reference"] };
-            let handle = p.generate(&model, &base(id, "make it night"), &extras, &images(refs)).await.expect(id);
+            let handle = crate::providers::JobKey::default().scope(p.generate(&model, &base(id, "make it night"), &extras, &images(refs))).await.expect(id);
             assert_eq!((handle.provider_job_id.as_str(), handle.model.as_str()), ("t-1", id));
 
             let requests = sent(&server).await;
@@ -650,7 +651,6 @@ mod tests {
         for (source, says) in [
             (None, "needs a source_video to work on"),
             (Some(clip(b"GIF8", "image/gif")), "takes an MP4 or MOV source, not image/gif"),
-            (Some(clip(&vec![0; CLIP_BYTES + 1], "video/mp4")), "takes a source of at most 200 MB; this one is 201 MB"),
         ] {
             let err = ask(make_provider("http://127.0.0.1:9"), source).await;
             assert!(matches!(&err, ProviderError::InvalidRequest(why) if why == &format!("{id}: {says}")), "{err:?}");
@@ -687,6 +687,24 @@ mod tests {
         }
         let named = configured(Default::default(), json!({ "api_key": "sk-1", "workspace_id": "llm-1" }));
         assert!(named.studio.needs_workspace("HappyWan").is_ok());
+    }
+
+    /// 16:9 at 4K goes by Alibaba's other name for it, the one that holds over a
+    /// frame of another shape: "For image-to-video tasks, setting `ratio` to `UHD`
+    /// or `DCI` overrides the aspect ratio of the source image."
+    /// @see <https://www.alibabacloud.com/help/en/model-studio/happywan-video-generation-api-reference> (2026-12-27)
+    #[tokio::test]
+    async fn happywan_prime_makes_16_9_at_4k_whatever_shape_its_frame_has() {
+        for (roles, resolution, ratio, sent_as) in [
+            (&["first_frame"][..], "4K", "16:9", "UHD"),
+            (&["first_frame", "last_frame"], "4K", "16:9", "UHD"),
+            (&[], "4K", "16:9", "UHD"),
+            (&["first_frame"], "4K", "9:16", "9:16"),
+            (&["first_frame"], "1080P", "16:9", "16:9"),
+        ] {
+            let sent = body("alibaba/happywan-prime", "x", roles, |_, e| (e.resolution, e.aspect_ratio) = (Some(resolution.into()), Some(ratio.into()))).await;
+            assert_eq!((&sent["parameters"]["resolution"], &sent["parameters"]["ratio"]), (&json!(resolution), &json!(sent_as)), "{roles:?}: {sent}");
+        }
     }
 
     /// Wan 3.0 rewrites prompts unless told not to: the row's `false` goes out,
@@ -881,7 +899,7 @@ mod tests {
         let id = "alibaba/wan3.0-video";
         let model = row(id);
         make_provider(&server.uri())
-            .generate(&model, &base(id, "x"), &extras(&model), &MaterializedRequest { refs, cleanup: Cleanup::empty() })
+            .generate(&model, &base(id, "x"), &extras(&model), &MaterializedRequest { refs })
             .await
             .unwrap();
         let sent: Value = serde_json::from_slice(&sent(&server).await[0].body).unwrap();
@@ -900,8 +918,7 @@ mod tests {
         let past_2048 = "a".repeat(2049);
         for (id, prompt, roles, resolution, ratio, extra, says) in [
             ("alibaba/happywan-prime", "x", &[][..], None, None, Some(hdr), Some("dynamic_range hdr needs resolution 4K")),
-            ("alibaba/happywan-prime", "x", &["first_frame"], Some("4K"), Some("16:9"), None, Some("no 16:9 at 4K")),
-            ("alibaba/happywan-prime", "x", &["first_frame"], Some("4K"), Some("9:16"), None, None),
+            ("alibaba/happywan-prime", "x", &["first_frame"], Some("4K"), Some("16:9"), None, None),
             ("alibaba/wan2.7-video", "x", &["first_frame", "last_frame", "reference"], None, None, None, Some("not a last one")),
             ("alibaba/wan2.7-video", " ", &["first_frame", "reference"], None, None, None, Some("need a prompt")),
             ("alibaba/pixverse-v6", " ", &["first_frame", "last_frame"], None, None, None, Some("need a prompt")),
@@ -984,7 +1001,7 @@ mod tests {
     async fn only_a_queued_task_can_be_cancelled() {
         let no = json!({ "code": "UnsupportedOperation", "message": "Failed to cancel the task. Confirm that the task is in PENDING status." });
         for (answer, state, outcome) in [
-            (ResponseTemplate::new(200).set_body_json(json!("45ac7f13")), "PENDING", CancelOutcome::Requested),
+            (ResponseTemplate::new(200).set_body_json(json!("45ac7f13")), "PENDING", CancelOutcome::NeverRan),
             (ResponseTemplate::new(400).set_body_json(&no), "RUNNING", CancelOutcome::Unsupported),
             (ResponseTemplate::new(400).set_body_json(&no), "SUCCEEDED", CancelOutcome::AlreadyFinished),
             (ResponseTemplate::new(400).set_body_json(&no), "CANCELED", CancelOutcome::AlreadyFinished),
@@ -1007,7 +1024,7 @@ mod tests {
     #[tokio::test]
     async fn a_submit_is_only_sent_again_when_nothing_was_queued() {
         for (answer, retryable, says) in [
-            (ResponseTemplate::new(200).set_body_json(json!({ "output": {} })), false, "named no task"),
+            (ResponseTemplate::new(200).set_body_json(json!({ "output": {} })), false, "names no job"),
             (ResponseTemplate::new(400).set_body_json(json!({ "code": "InvalidParameter", "message": "duration must be within [2, 45]" })), false, "duration must be"),
             (ResponseTemplate::new(429).set_body_json(json!({ "code": "Throttling.RateQuota", "message": "too many" })), true, "too many"),
         ] {

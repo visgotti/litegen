@@ -32,7 +32,9 @@ class ImportedProviderKey:
         variables (List[str]): The file's variables it was read from.
         detail (Union[None, Unset, str]):
         key_hint (Union[None, Unset, str]): Last 4 characters of the file's key, e.g. `…a1b2`.
-        vendor (Union['VendorKeyCheck', None, Unset]):
+        vendor (Union['VendorKeyCheck', None, Unset]): What the vendor said about the file's key; absent when it wasn't
+            asked
+            (`check: false`, or an incomplete credential).
     """
 
     provider: str

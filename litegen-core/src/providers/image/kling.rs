@@ -4,14 +4,16 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 
 use crate::capabilities::ModelSchema;
-use crate::proxy::materializer::{MaterializedRefForm, MaterializedRequest};
+use crate::proxy::materializer::MaterializedRequest;
 use crate::providers::key_check::Question;
-use crate::providers::auth::{AuthSpec, ProviderCredentials};
+use crate::providers::vendor_api::VendorApi;
+use crate::providers::vendor_call::{job_id, send, with_json, Call};
+use crate::providers::video::kling::{kling_api, kling_image, kling_refusal, task_failure};
+use crate::providers::auth::AuthSpec;
 use crate::providers::{
-    ApiKeyPool, BaseGenerationRequest, GenerationOutput, ImageExtras, ImageProvider,
-    KeyCheck, ProviderError, ProviderInstanceConfig, build_cost_estimate,
+    BaseGenerationRequest, Failure, GenerationOutput, ImageExtras, ImageProvider,
+    KeyCheck, ProviderError, ProviderInstanceConfig,
 };
-use crate::types::*;
 
 /// Kling's free question about a key: the account's resource packages of the
 /// last day. Kling answers 429 for an account that can't pay as well as for
@@ -61,10 +63,7 @@ pub(crate) const KEY_QUESTION: Question = Question::get("Kling", "/account/costs
 ///   Verbatim (Query Task): "- Method: `GET` - Path: `/tasks`", "Task status, Enum values: submitted, processing,
 ///   succeeded, failed"
 pub struct KlingImageProvider {
-    config: Option<ProviderInstanceConfig>,
-    key_pool: Option<ApiKeyPool>,
-    auth: AuthSpec,
-    client: Client,
+    api: VendorApi,
     /// Result downloads: no redirects, so a URL that passed the public-address
     /// check cannot bounce into a private one.
     asset_client: Client,
@@ -74,114 +73,51 @@ pub struct KlingImageProvider {
 }
 
 impl KlingImageProvider {
-    /// The client for the vendor's API, carrying the operator's `extra_headers`
-    /// (result downloads use their own client and never carry them).
-    fn api_client(extra_headers: &std::collections::HashMap<String, String>) -> Client {
-        crate::providers::api_client(std::time::Duration::from_secs(180), extra_headers)
-    }
-
     pub fn new() -> Self {
         Self {
-            config: None,
-            key_pool: None,
-            auth: AuthSpec::bearer(),
-            client: Self::api_client(&Default::default()),
-            asset_client: crate::util::ssrf::public_only_download_client(
-                std::time::Duration::from_secs(120),
-                std::time::Duration::from_secs(30),
-            ),
+            api: VendorApi::new("kling", "https://api-singapore.klingai.com", AuthSpec::bearer(), super::LONGEST_CALL),
+            asset_client: super::download_client(),
             public_assets_only: true,
         }
-    }
-
-    fn api_base(&self) -> &str {
-        self.config
-            .as_ref()
-            .and_then(|c| c.api_base.as_deref())
-            // "The API endpoint has been changed from https://api.klingai.com to
-            // https://api-singapore.klingai.com."
-            .unwrap_or("https://api-singapore.klingai.com")
-    }
-
-    fn creds(&self) -> Result<ProviderCredentials, ProviderError> {
-        let base = self
-            .config
-            .as_ref()
-            .map(|c| c.credentials.clone())
-            .ok_or_else(|| ProviderError::NotConfigured("kling".into()))?;
-        if let Some(pool) = &self.key_pool {
-            return Ok(base.with_api_key(pool.next().to_string()));
-        }
-        if base.api_key.as_deref().is_some_and(|k| !k.is_empty()) {
-            return Ok(base);
-        }
-        // An access/secret key pair says to store an API key, as on video.
-        Err(crate::providers::video::kling::no_api_key(&base))
     }
 
     fn resolve_model(model_id: &str) -> &str {
         model_id.strip_prefix("kling/").unwrap_or(model_id)
     }
 
-    /// Poll an accepted task until its image URL is known, on the design it
-    /// was submitted to (`current`: [`path_model`]'s rows).
-    async fn poll_task(&self, task_id: &str, current: bool) -> Result<String, ProviderError> {
-        let creds = self.creds()?;
-        let url = if current {
-            reqwest::Url::parse_with_params(&format!("{}/tasks", self.api_base()), &[("task_ids", task_id)])
-                .map_err(|e| ProviderError::RequestFailed { message: format!("Kling poll URL: {e}"), status_code: None, provider_error: None, retryable: false })?
-                .to_string()
+    /// Ask about a task on the design it was submitted to (`current`:
+    /// [`path_model`]'s rows): its image's URL once there is one.
+    async fn look(&self, task_id: &str, current: bool) -> Result<Option<String>, ProviderError> {
+        let question = if current {
+            kling_api(&self.api)?.get("tasks")?.query(&[("task_ids", task_id)])
         } else {
-            format!("{}/v1/images/generations/{}", self.api_base(), task_id)
+            kling_api(&self.api)?.get(&format!("v1/images/generations/{task_id}"))?
         };
-        // As long as litegen waits for this call (the vendor timeout,
-        // docs/gateway-settings.md); 180 s when called directly.
-        let started = std::time::Instant::now();
-        let mut budget = crate::providers::PollBudget::new(std::time::Duration::from_secs(180), std::time::Duration::from_secs(2));
-        while budget.next().await {
-            let builder = crate::providers::auth::apply(&self.auth, &creds, self.client.get(&url))?;
-            let resp = match crate::providers::inject_trace_headers(builder).send().await {
-                Ok(resp) => resp,
-                // The job is Kling's now; a dropped poll is asked again.
-                Err(_) => continue,
+        let data = super::ask(question, "Kling").await?.json_unless(kling_refusal)?;
+        // Each design's task, its state and its reason: `data` with
+        // `task_status` submitted | processing | succeed | failed, or
+        // `data[]` with `status` submitted | processing | succeeded | failed.
+        let (state, failure, image) = if current {
+            // A task the answer does not list can never be learned.
+            let tasks = data["data"].as_array().map(Vec::as_slice).unwrap_or_default();
+            let Some(task) = tasks.iter().find(|t| t["id"].as_str() == Some(task_id)).or(tasks.first()) else {
+                return Err(super::failed(format!("Kling knows no task {task_id}"), &data));
             };
-            // The status, then Kling's code: a passing failure (5xx, 429, a
-            // rate-limit or server code) is asked again; any other is final.
-            let data = match crate::providers::video::kling::read_kling(resp, "image poll").await {
-                Ok(data) => data,
-                Err(ProviderError::RequestFailed { retryable: true, .. } | ProviderError::RateLimited { .. }) => continue,
-                Err(e) => return Err(e),
-            };
-            // Each design's task, its state and its reason: `data` with
-            // `task_status` submitted | processing | succeed | failed, or
-            // `data[]` with `status` submitted | processing | succeeded | failed.
-            let verdict = |message: String, data: &Value| ProviderError::RequestFailed { message, status_code: None, provider_error: Some(data.clone()), retryable: false };
-            let (state, why, image) = if current {
-                // A task the answer does not list can never be learned.
-                let tasks = data["data"].as_array().map(Vec::as_slice).unwrap_or_default();
-                let Some(task) = tasks.iter().find(|t| t["id"].as_str() == Some(task_id)).or(tasks.first()) else {
-                    return Err(verdict(format!("Kling knows no task {task_id}"), &data));
-                };
-                let image = task["outputs"].as_array().and_then(|outs| outs.iter().find(|o| o["type"] == "image")).and_then(|o| o["url"].as_str());
-                (task["status"].as_str(), task["message"].as_str(), image)
-            } else {
-                let task = &data["data"];
-                (task["task_status"].as_str(), task["task_status_msg"].as_str(), task["task_result"]["images"][0]["url"].as_str())
-            };
-            match state {
-                Some("succeed") | Some("succeeded") => {
-                    return image.map(str::to_string).ok_or_else(|| verdict("Kling finished the task with no image URL".to_string(), &data))
-                }
-                Some("failed") => return Err(verdict(format!("Kling task failed: {}", why.unwrap_or("")), &data)),
-                Some("submitted") | Some("processing") => continue,
-                other => return Err(super::unknown_state("kling", other)),
-            }
+            let image = task["outputs"].as_array().and_then(|outs| outs.iter().find(|o| o["type"] == "image")).and_then(|o| o["url"].as_str());
+            (task["status"].as_str(), task_failure(task, &task["message"]), image)
+        } else {
+            let task = &data["data"];
+            (task["task_status"].as_str(), task_failure(task, &task["task_status_msg"]), task["task_result"]["images"][0]["url"].as_str())
+        };
+        match state {
+            Some("succeed" | "succeeded") => match image {
+                Some(url) => Ok(Some(url.to_string())),
+                None => Err(super::failed("Kling finished the task with no image URL", &data)),
+            },
+            Some("failed") => Err(super::failed(Failure::new(format!("Kling task failed: {failure}"), failure.made()), &data)),
+            Some("submitted" | "processing") => Ok(None),
+            other => Err(super::unknown_state("kling", other)),
         }
-        Err(ProviderError::Timeout { timeout_ms: budget.total_ms(started) })
-    }
-
-    async fn fetch_image_bytes(&self, url: &str) -> Result<Vec<u8>, ProviderError> {
-        super::fetch_result(&self.asset_client, url, self.public_assets_only, "kling image").await
     }
 }
 
@@ -194,50 +130,21 @@ impl Default for KlingImageProvider {
 impl KlingImageProvider {
     /// A finished job's result, as `generate` returns it: its image
     /// downloaded, with the vendor's ids.
-    async fn finish(&self, task_id: &str, image_url: String) -> Result<GenerationOutput, ProviderError> {
-        let bytes = self.fetch_image_bytes(&image_url).await?;
-        let mut metadata = HashMap::new();
-        metadata.insert("task_id".to_string(), Value::String(task_id.to_string()));
-        metadata.insert("url".to_string(), Value::String(image_url));
+    async fn finish(&self, task_id: &str, image_url: String) -> Result<GenerationOutput, super::NoImage> {
+        let bytes = super::fetch_result(&self.asset_client, &image_url, self.public_assets_only, "kling image").await?;
         // Kling names no output format: the bytes say what they are.
-        let content_type = crate::util::content::image_content_type(&bytes).unwrap_or("image/png").to_string();
-
-        Ok(GenerationOutput { data: bytes, content_type, metadata, more: Vec::new() })
+        let metadata = HashMap::from([("task_id".to_string(), json!(task_id)), ("url".to_string(), json!(image_url))]);
+        Ok(super::output(bytes, "image/png", metadata))
     }
 
-    /// Send a create and read Kling's envelope.
-    async fn submit(&self, creds: &ProviderCredentials, url: &str, body: &Value) -> Result<Value, ProviderError> {
-        let builder = crate::providers::auth::apply(
-            &self.auth,
-            creds,
-            self.client.post(url).header("Content-Type", "application/json").json(body),
-        )?;
-        let resp = crate::providers::inject_trace_headers(builder)
-            .send()
-            .await
-            .map_err(|e| ProviderError::RequestFailed {
-                message: format!("Kling request failed: {e}"),
-                status_code: e.status().map(|s| s.as_u16()),
-                provider_error: None,
-                // A call that timed out may still run, and bill.
-                retryable: e.is_connect(),
-            })?;
-        crate::providers::video::kling::read_kling(resp, "image submit").await
-    }
-
-    /// The image of an accepted create, whose task id is `data.<id_field>`.
-    async fn deliver(&self, extras: &ImageExtras, submit: &Value, id_field: &str, current: bool) -> Result<GenerationOutput, ProviderError> {
-        let task_id = submit["data"][id_field].as_str().filter(|id| !id.is_empty()).ok_or_else(|| ProviderError::RequestFailed {
-            message: format!("Kling response missing data.{id_field}"),
-            status_code: None,
-            provider_error: Some(submit.clone()),
-            retryable: false,
-        })?;
+    /// Send a create, and wait for the image of the task it names at
+    /// `data.<id_field>`.
+    async fn run(&self, extras: &ImageExtras, path: &str, body: Value, id_field: &str, current: bool) -> Result<GenerationOutput, ProviderError> {
+        let submit = send(with_json(kling_api(&self.api)?.post(path)?, body), "Kling", Call::Billed).await?.json_unless(kling_refusal)?;
+        let task_id = job_id(&submit, &format!("/data/{id_field}"), "Kling")?;
         // Accepted: from here on a failure must not re-send the job (L1).
-        extras.vendor_job.record(task_id);
-
-        let url = self.poll_task(task_id, current).await?;
-        self.finish(task_id, url).await
+        extras.vendor_job.record(&task_id);
+        super::wait_for(super::ASK_EVERY, || self.look(&task_id, current), |image| self.finish(&task_id, image)).await
     }
 
     /// A generation on the current design: `contents` holds the prompt and
@@ -255,9 +162,8 @@ impl KlingImageProvider {
         extras: &ImageExtras,
         materialized: &MaterializedRequest,
     ) -> Result<GenerationOutput, ProviderError> {
-        let creds = self.creds()?;
         let mut contents = vec![json!({ "type": "prompt", "text": base.prompt })];
-        let images = materialized.refs.iter().filter_map(|r| crate::providers::video::kling::kling_image(&r.form, false));
+        let images = materialized.refs.iter().map(|r| kling_image(&r.form, false));
         contents.extend(images.enumerate().map(|(i, url)| json!({ "type": "refer_image", "url": url, "id": format!("image_{}", i + 1) })));
         // One image: litegen returns and bills one, whatever `n` was.
         let mut settings = json!({ "result_type": "single", "n": 1 });
@@ -275,10 +181,8 @@ impl KlingImageProvider {
                 obj.insert(k.clone(), v.clone());
             }
         }
-        let wire = crate::providers::wire_model(self.config.as_ref(), &model.id, native);
-        let url = format!("{}/image-generation/{wire}", self.api_base());
-        let submit = self.submit(&creds, &url, &json!({ "contents": contents, "settings": settings })).await?;
-        self.deliver(extras, &submit, "id", true).await
+        let path = format!("image-generation/{}", self.api.wire_model(&model.id, native));
+        self.run(extras, &path, json!({ "contents": contents, "settings": settings }), "id", true).await
     }
 }
 
@@ -327,17 +231,11 @@ impl ImageProvider for KlingImageProvider {
     }
 
     fn configure(&mut self, config: ProviderInstanceConfig) {
-        if !config.api_keys.is_empty() {
-            self.key_pool = Some(ApiKeyPool::shared(config.api_keys.clone()));
-        }
-        self.client = Self::api_client(&config.extra_headers);
-        self.config = Some(config);
+        self.api.configure(config);
     }
 
     fn is_configured(&self) -> bool {
-        self.config
-            .as_ref()
-            .is_some_and(|c| self.auth.is_satisfied_by(&c.credentials) || self.key_pool.is_some())
+        self.api.is_configured()
     }
 
     /// What Kling's image API can't take, refused before anything is
@@ -371,17 +269,15 @@ impl ImageProvider for KlingImageProvider {
         materialized: &MaterializedRequest,
     ) -> Result<GenerationOutput, ProviderError> {
         // The quote asked the same before anything was reserved.
-        let roles: Vec<&str> = materialized.refs.iter().map(|r| r.role.as_str()).collect();
+        let roles = materialized.roles();
         self.preflight(model, base, extras, &roles)?;
         if let Some(native) = path_model(&model.id) {
             return self.generate_current(model, native, base, extras, materialized).await;
         }
-        let creds = self.creds()?;
         let native = Self::resolve_model(&model.id);
-        let url = format!("{}/v1/images/generations", self.api_base());
         // One image: litegen returns and bills one, whatever `n` was.
         let mut body = json!({
-            "model_name": crate::providers::wire_model(self.config.as_ref(), &model.id, native),
+            "model_name": self.api.wire_model(&model.id, native),
             "prompt": base.prompt,
             "n": 1,
         });
@@ -400,11 +296,7 @@ impl ImageProvider for KlingImageProvider {
         // names (`extra.image_reference`, allowlisted) is the one sent.
         let named = extras.extra.as_ref().and_then(|e| e.get("image_reference")).and_then(Value::as_str);
         for r in &materialized.refs {
-            match &r.form {
-                MaterializedRefForm::Base64(b64) => body["image"] = Value::String(b64.clone()),
-                MaterializedRefForm::Url(u) => body["image"] = Value::String(u.clone()),
-                _ => continue,
-            }
+            body["image"] = Value::String(r.form.to_base64());
             if let Some(kind) = named.or((r.role == "subject").then_some("subject")) {
                 body["image_reference"] = Value::String(kind.into());
             }
@@ -418,53 +310,34 @@ impl ImageProvider for KlingImageProvider {
             }
         }
 
-        let submit = self.submit(&creds, &url, &body).await?;
-        self.deliver(extras, &submit, "task_id", false).await
+        self.run(extras, "v1/images/generations", body, "task_id", false).await
     }
 
     fn resumable(&self, _model: &ModelSchema) -> bool {
         true
     }
 
-    /// One look at an accepted job, read as `generate`'s own poll loop reads it.
+    /// One look at an accepted job, read as `generate` reads it.
     async fn poll_job(&self, model: &str, job: &str, _resume: Option<&Value>) -> Result<crate::providers::ImageJobPoll, ProviderError> {
-        match super::poll_once(self.poll_task(job, path_model(model).is_some())).await {
-            Ok(Some(url)) => self.finish(job, url).await.map(crate::providers::ImageJobPoll::Done),
-            Ok(None) => Ok(crate::providers::ImageJobPoll::Running),
-            Err(e) => super::job_failed(e),
-        }
-    }
-
-    async fn estimate_cost(
-        &self,
-        model: &ModelSchema,
-        _request: &ImageGenerationRequest,
-    ) -> Result<CostEstimate, ProviderError> {
-        Ok(build_cost_estimate(
-            model.pricing.base_cost_usd,
-            0.0,
-            CostSource::Estimated,
-            Some(json!({ "model": model.id })),
-        ))
+        super::look_again(self.look(job, path_model(model).is_some()), |image| self.finish(job, image)).await
     }
 
     async fn check_key(&self) -> KeyCheck {
-        KEY_QUESTION.ask(&self.client, self.api_base(), &self.auth, self.creds()).await
+        crate::providers::video::kling::check_key(&self.api).await
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::proxy::materializer::Cleanup;
+    use crate::types::*;
+    use crate::providers::auth::ProviderCredentials;
+    use crate::proxy::materializer::MaterializedRefForm;
     use wiremock::matchers::{method, path, path_regex};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     fn ref_schema(id: &str) -> crate::capabilities::ModelSchema {
-        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        p.pop();
-        p.push("models");
-        let r = crate::capabilities::CapabilityRegistry::from_dir(&p).expect("load");
+        let r = crate::capabilities::CapabilityRegistry::shipped();
         r.get(id).expect("model").clone()
     }
 
@@ -500,10 +373,10 @@ mod tests {
             .await;
 
         let p = make_provider("http://unused.invalid");
-        let result = p.fetch_image_bytes(&format!("{}/expired.png", cdn.uri())).await;
+        let result = super::super::fetch_result(&p.asset_client, &format!("{}/expired.png", cdn.uri()), p.public_assets_only, "Kling").await;
         assert!(
             result.is_err(),
-            "fetch_image_bytes must error on HTTP 403, got Ok with {:?} bytes",
+            "an HTTP 403 is no image, got {:?} bytes",
             result.map(|b| b.len())
         );
     }
@@ -559,7 +432,7 @@ mod tests {
         let schema = ref_schema("kling/kling-v2-1");
         let base = make_base("a jade dragon", "kling/kling-v2-1");
         let extras = make_extras();
-        let materialized = MaterializedRequest { refs: vec![], cleanup: Cleanup::empty() };
+        let materialized = MaterializedRequest { refs: vec![] };
 
         let result = provider.generate(&schema, &base, &extras, &materialized).await;
         // The vendor accepted the job before the poll: the router must never re-send it.
@@ -583,7 +456,6 @@ mod tests {
     fn subject_ref() -> crate::proxy::materializer::MaterializedRequest {
         crate::proxy::materializer::MaterializedRequest {
             refs: vec![crate::proxy::materializer::MaterializedRef { role: "subject".into(), form: MaterializedRefForm::Url("https://x/face.png".into()), time_s: None }],
-            cleanup: crate::proxy::materializer::Cleanup::empty(),
         }
     }
 
@@ -633,11 +505,12 @@ mod tests {
         assert!(server.received_requests().await.unwrap().is_empty());
     }
 
-    /// K12: a submit Kling turned away (rate limit, server error) may be
-    /// sent again; one it refused may not.
+    /// A submit Kling turned away (a rate limit, maintenance) may be sent again;
+    /// one it refused may not, nor one that its server failed on, which it may
+    /// have accepted.
     #[tokio::test]
     async fn a_turned_away_submit_may_be_sent_again() {
-        for (status, code, retryable) in [(429, 1302, true), (500, 5000, true), (400, 1201, false)] {
+        for (status, code, retryable) in [(429, 1302, true), (503, 5001, true), (500, 5000, false), (504, 5002, false), (400, 1201, false)] {
             let server = MockServer::start().await;
             Mock::given(method("POST"))
                 .respond_with(ResponseTemplate::new(status).set_body_json(json!({ "code": code, "message": "no" })))
@@ -647,7 +520,7 @@ mod tests {
                 .generate(&ref_schema("kling/kling-v2-1"), &make_base("x", "kling/kling-v2-1"), &make_extras(), &crate::proxy::materializer::MaterializedRequest::default())
                 .await
                 .unwrap_err();
-            assert!(matches!(err, ProviderError::RequestFailed { retryable: r, .. } if r == retryable), "{code}: {err:?}");
+            assert_eq!((err.is_retryable(), matches!(err, ProviderError::Lost { .. })), (retryable, matches!(code, 5000 | 5002)), "{code}: {err:?}");
         }
     }
 
@@ -666,9 +539,12 @@ mod tests {
             ..Default::default()
         });
         let schema = ref_schema("kling/kling-v2-1");
-        let materialized = MaterializedRequest { refs: vec![], cleanup: Cleanup::empty() };
+        let materialized = MaterializedRequest { refs: vec![] };
         let err = p.generate(&schema, &make_base("x", "kling/kling-v2-1"), &make_extras(), &materialized).await.unwrap_err();
         assert!(matches!(&err, ProviderError::NotConfigured(m) if m.contains("API key") && m.contains("access/secret key pair")), "{err:?}");
+        // So does the key check, which is what the dashboard shows of a stored credential.
+        let check = p.check_key().await;
+        assert!(check.message.contains("access/secret key pair"), "{}", check.message);
         assert!(server.received_requests().await.unwrap().is_empty(), "nothing was sent");
     }
 
@@ -679,10 +555,7 @@ mod tests {
     /// @see <https://kling.ai/document-api/api/image/4-0/image-generation.md> (2026-12-23)
     #[test]
     fn every_declared_resolution_is_one_of_klings() {
-        let mut dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        dir.pop();
-        dir.push("models");
-        let reg = crate::capabilities::CapabilityRegistry::from_dir(&dir).expect("load");
+        let reg = crate::capabilities::CapabilityRegistry::shipped();
         let mut seen = 0;
         for m in reg.for_provider("kling").filter(|m| m.media_type == crate::capabilities::MediaType::Image) {
             if let Some(crate::capabilities::ParamSpec::String(s)) = m.params.get("resolution") {
@@ -703,7 +576,6 @@ mod tests {
             refs: (0..n)
                 .map(|i| crate::proxy::materializer::MaterializedRef { role: "init".into(), form: MaterializedRefForm::Url(format!("https://x/{i}.png")), time_s: None })
                 .collect(),
-            cleanup: Cleanup::empty(),
         }
     }
 
@@ -764,10 +636,7 @@ mod tests {
     /// @see <https://kling.ai/document-api/api/image/2-1/image-generation.md> (2026-12-23)
     #[test]
     fn every_kling_image_row_has_an_endpoint() {
-        let mut dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        dir.pop();
-        dir.push("models");
-        let reg = crate::capabilities::CapabilityRegistry::from_dir(&dir).expect("load");
+        let reg = crate::capabilities::CapabilityRegistry::shipped();
         let mut sent: Vec<String> = reg
             .for_provider("kling")
             .filter(|m| m.media_type == crate::capabilities::MediaType::Image)
@@ -802,6 +671,28 @@ mod tests {
         }
     }
 
+    /// A failed task whose answer names a deduction was billed
+    /// (`task_failure`, video/kling.rs), on either design.
+    #[tokio::test]
+    async fn a_failed_image_task_that_names_a_deduction_was_billed() {
+        use crate::providers::{ImageJobPoll, Made};
+        let current = |amount: &str| json!([{ "id": "t1", "status": "failed", "message": "no", "billing": [{ "charge_type": "unit", "amount": amount }] }]);
+        let older = |units: &str| json!({ "task_status": "failed", "task_status_msg": "no", "final_unit_deduction": units });
+        for (id, data, made) in [
+            ("kling/kling-image-o1", current("0"), Made::Nothing),
+            ("kling/kling-image-o1", current("8"), Made::Maybe),
+            ("kling/kling-v3", older("0"), Made::Nothing),
+            ("kling/kling-v3", older("8"), Made::Maybe),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("GET")).respond_with(ResponseTemplate::new(200).set_body_json(json!({ "code": 0, "data": data }))).mount(&server).await;
+            match make_provider(&server.uri()).poll_job(id, "t1", None).await.unwrap() {
+                ImageJobPoll::Failed(why) => assert_eq!(why.made(), made, "{id}, {data}: {why}"),
+                other => panic!("{id}, {data}: {other:?}"),
+            }
+        }
+    }
+
     /// "8–10 reference images and elements in total: … non-English-only prompts
     /// must not exceed 4,200 characters": refused before any call, and the
     /// row's 21,000 stands with 7 or fewer.
@@ -828,7 +719,7 @@ mod tests {
         let mut extras = make_extras();
         extras.resolution = Some("2K".into());
         extras.extra = Some(json!({ "resolution": "1k" }));
-        let materialized = MaterializedRequest { refs: vec![], cleanup: Cleanup::empty() };
+        let materialized = MaterializedRequest { refs: vec![] };
         let _ = make_provider(&server.uri()).generate(&ref_schema("kling/kling-v3"), &make_base("x", "kling/kling-v3"), &extras, &materialized).await;
         let body: Value = serde_json::from_slice(&server.received_requests().await.unwrap()[0].body).unwrap();
         assert_eq!(body["resolution"], "2k", "{body}");

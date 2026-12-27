@@ -10,7 +10,7 @@ T = TypeVar("T", bound="ParamSpecPalette")
 
 @_attrs_define
 class ParamSpecPalette:
-    """`palette` on an image model (PixelGenie L16): the colours it keeps to.
+    """`palette` on an image model: the colours it keeps to.
 
     Attributes:
         max_colors (int): The most colours one palette may hold.

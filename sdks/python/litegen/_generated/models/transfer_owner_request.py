@@ -10,7 +10,8 @@ T = TypeVar("T", bound="TransferOwnerRequest")
 class TransferOwnerRequest:
     """
     Attributes:
-        new_owner_id (str):
+        new_owner_id (str): The account that takes over. (`new_owner_user_id`, as `POST
+            /v1/orgs/{id}/transfer-owner` calls it, works too.)
     """
 
     new_owner_id: str

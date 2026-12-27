@@ -14,7 +14,7 @@ T = TypeVar("T", bound="GatewaySettingLimits")
 class GatewaySettingLimits:
     """The range of each numeric gateway setting, named as the setting is: what
     `PUT /v1/admin/settings` holds it to, served so a client need not keep a
-    copy. `default_end_user_max_budget_usd` has no upper bound, so it has none.
+    copy. The default budgets have no upper bound, so they have none.
 
         Attributes:
             cache_max_bytes (SettingRange): The lowest and the highest value a setting takes, both allowed.

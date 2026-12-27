@@ -5,14 +5,21 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+use super::budget::DefaultBudget;
+use crate::types::free_json::FreeJson;
+
 // ─── Limits / budgets ────────────────────────────────────────────────────────
 
-/// Which principal a limits row belongs to.
+/// Whose limits a row holds. `org_cap` is what the gateway's operator lets an
+/// organization use: its people can read it, and only the operator can change
+/// it (`/v1/admin/orgs/{id}/limits`). Its budget counts only what runs on the
+/// gateway's own vendor keys.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum EntityType {
     Key,
     Org,
+    OrgCap,
     App,
     Member,
     EndUser,
@@ -23,6 +30,7 @@ impl EntityType {
         match self {
             Self::Key => "key",
             Self::Org => "org",
+            Self::OrgCap => "org_cap",
             Self::App => "app",
             Self::Member => "member",
             Self::EndUser => "end_user",
@@ -33,6 +41,7 @@ impl EntityType {
         match s {
             "key" => Some(Self::Key),
             "org" => Some(Self::Org),
+            "org_cap" => Some(Self::OrgCap),
             "app" => Some(Self::App),
             "member" => Some(Self::Member),
             "end_user" => Some(Self::EndUser),
@@ -51,7 +60,8 @@ pub fn end_user_entity_id(org_id: &str, end_user_id: &str) -> String {
     format!("{org_id}:{end_user_id}")
 }
 
-/// Budget and access limits for one key, org, app, org member or end user.
+/// Budget and access limits for one key, org, app, org member or end user, or
+/// what the gateway's operator lets an org use (`org_cap`).
 ///
 /// `spend_usd` is the spend inside the current budget window. With a
 /// `budget_duration` the window resets (spend back to 0) at `budget_reset_at`;
@@ -59,11 +69,14 @@ pub fn end_user_entity_id(org_id: &str, end_user_id: &str) -> String {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema, PartialEq)]
 pub struct EntityLimits {
     pub entity_type: EntityType,
+    /// Its id: an end user's is the name that the requests give it.
     pub entity_id: String,
     /// Owning org (None only for keys minted with no tenant).
     pub org_id: Option<String>,
     /// Hard cap in USD for the current window. Requests that would exceed it
-    /// are refused with 402 `budget_exceeded`. None = unlimited.
+    /// are refused with 402 `budget_exceeded`. The first one records a
+    /// `budget.hard_limit_reached` audit entry and fires the gateway's alert
+    /// webhook, once per window. None = unlimited.
     pub max_budget_usd: Option<f64>,
     /// Alert threshold in USD. Crossing it records a `budget.soft_limit_reached`
     /// audit entry and fires the gateway's alert webhook once per window.
@@ -76,6 +89,8 @@ pub struct EntityLimits {
     pub budget_reset_at: Option<DateTime<Utc>>,
     /// When the soft budget was crossed in the current window, if it was.
     pub soft_budget_alerted_at: Option<DateTime<Utc>>,
+    /// When the hard budget was found spent in the current window, if it was.
+    pub hard_budget_alerted_at: Option<DateTime<Utc>>,
     /// Model ids this principal may generate with. None = no restriction.
     pub allowed_models: Option<Vec<String>>,
     /// Concurrent in-flight generation cap. None = unlimited.
@@ -83,36 +98,106 @@ pub struct EntityLimits {
     /// Requests-per-minute cap. None = unlimited.
     pub rpm_limit: Option<u32>,
     /// Free-form JSON object for the caller's own bookkeeping.
-    pub metadata: Option<serde_json::Value>,
+    #[schema(value_type = Option<serde_json::Value>)]
+    pub metadata: Option<FreeJson>,
+    /// Whether nobody set these limits: the budget is the gateway's default for
+    /// an organization (`org_cap`) or an end user, and changes with it, while
+    /// the spend stays. Setting limits of its own ends that.
+    #[serde(default)]
+    pub follows_default: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    /// In a list, whom this row holds, by name: the key's, the application's or
+    /// the organization's, the member's e-mail address, or the end user's alias,
+    /// or else its id. Absent where there is nobody by that id any more, and
+    /// where the caller may not read the name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entity_name: Option<String>,
+    /// In a list, what isn't in this row, or not all of it, because it is large
+    /// (these limits by themselves have it): `metadata` over 16 KiB, or for which
+    /// a page of 4 MiB had no room, a `budget_duration` over 256 characters, which
+    /// is cut, or `allowed_models` over 64 KiB, which then reads `[]`. Absent when
+    /// nothing was left out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_out: Vec<String>,
 }
 
 /// Request body for `PUT …/limits`. A full replacement of the configurable
-/// fields: an omitted field is cleared. Accumulated spend is kept unless the
-/// budget window changes, which starts a fresh window from now.
+/// fields: an omitted field is cleared. Accumulated spend is kept unless
+/// `budget_duration` changes, which starts a fresh window from now, with
+/// nothing spent.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
 pub struct LimitsInput {
-    #[serde(default)]
-    pub max_budget_usd: Option<f64>,
+    /// The budget, in USD. `null` is none. For an end user, and for what the
+    /// gateway lets an organization use (`/v1/admin/orgs/{id}/limits`), say
+    /// which: while the gateway has a default budget for them, a request that
+    /// leaves this out is refused.
+    #[serde(default, deserialize_with = "crate::types::patch_field", skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<f64>)]
+    pub max_budget_usd: Option<Option<f64>>,
+    /// Say so once the spend passes this, in USD: in the audit log and through
+    /// the gateway's alert webhook, once a window. It stops nothing.
     #[serde(default)]
     pub soft_budget_usd: Option<f64>,
+    /// How long the budget lasts before its spend counts from 0 again: `30s`,
+    /// `30m`, `12h`, `30d`, `1w` or `1mo`. Without one it never does.
     #[serde(default)]
+    #[schema(max_length = 256)]
     pub budget_duration: Option<String>,
+    /// The only models it may generate with, by id. Without them, any.
     #[serde(default)]
+    #[schema(max_length = 256)]
     pub allowed_models: Option<Vec<String>>,
+    /// How many generations may run at once, at least 1. Without it, any number.
     #[serde(default)]
     pub max_parallel_requests: Option<u32>,
+    /// Requests a minute, at least 1. Without it, any number.
     #[serde(default)]
     pub rpm_limit: Option<u32>,
     #[serde(default)]
+    #[schema(schema_with = crate::types::free_json::notes)]
     pub metadata: Option<serde_json::Value>,
 }
 
-/// Response for `GET /v1/limits`.
+/// Response for `GET /v1/limits` (a page, newest first) and `GET
+/// /v1/limits/me` (every row that applies to the caller, on one page).
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct LimitsListResponse {
     pub data: Vec<EntityLimits>,
+    /// Rows on every page together.
+    pub total: u64,
+    pub page: u32,
+    pub per_page: u32,
+    pub total_pages: u32,
+}
+
+/// An organization, and what the gateway's operator lets it use.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct OrgCapView {
+    pub org_id: String,
+    pub name: String,
+    /// The operator's limits for it: its own, or the gateway's default
+    /// (`follows_default`). Null when nothing holds it.
+    pub limits: Option<EntityLimits>,
+    /// Null unless you suspended it (`POST /v1/admin/orgs/{id}/suspend`).
+    #[serde(default)]
+    pub suspended: Option<crate::types::Suspension>,
+    /// `name`, when it has more than 256 characters and is cut here. Absent
+    /// otherwise.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_out: Vec<String>,
+}
+
+/// Response for `GET /v1/admin/orgs/limits`: a page of the gateway's
+/// organizations, newest first.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct OrgCapListResponse {
+    pub data: Vec<OrgCapView>,
+    /// Organizations on every page together.
+    pub total: u64,
+    pub page: u32,
+    pub per_page: u32,
+    pub total_pages: u32,
 }
 
 // ─── End users ───────────────────────────────────────────────────────────────
@@ -127,10 +212,18 @@ pub struct EndUser {
     pub alias: Option<String>,
     /// A blocked end user's requests are refused with 403 `end_user_blocked`.
     pub blocked: bool,
-    pub metadata: Option<serde_json::Value>,
+    #[schema(value_type = Option<serde_json::Value>)]
+    pub metadata: Option<FreeJson>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    /// When its last request was, to the minute.
     pub last_seen_at: Option<DateTime<Utc>>,
+    /// In a list, what isn't in this row, or not all of it: `metadata` over 16
+    /// KiB, or for which a page of 4 MiB had no room, and an `alias` over 256
+    /// characters, which is cut and ends in `…`. `GET /v1/end-users/{id}` has it.
+    /// Absent when nothing was left out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_out: Vec<String>,
 }
 
 /// End user plus its limits, as returned by the end-user endpoints.
@@ -144,33 +237,51 @@ pub struct EndUserView {
 /// Request body for `POST /v1/end-users`.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct CreateEndUserRequest {
+    /// Your own id for this customer: the one their requests name as the end user.
+    #[schema(max_length = 256)]
     pub id: String,
+    /// A name to tell them by.
     #[serde(default)]
+    #[schema(max_length = 256)]
     pub alias: Option<String>,
+    /// Refuse their requests from the start (403 `end_user_blocked`).
     #[serde(default)]
     pub blocked: bool,
     #[serde(default)]
+    #[schema(schema_with = crate::types::free_json::notes)]
     pub metadata: Option<serde_json::Value>,
-    /// Optional limits to set in the same call.
+    /// Limits to set in the same call. Left out, the gateway's default budget for
+    /// end users holds, if there is one.
     #[serde(default)]
     pub limits: Option<LimitsInput>,
 }
 
-/// Request body for `PATCH /v1/end-users/{id}`. Omitted fields are unchanged.
+/// Request body for `PATCH /v1/end-users/{id}`: a field left out stays as it
+/// is, `null` clears `alias` or `metadata`, and a `metadata` given replaces the
+/// old one whole.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
 pub struct UpdateEndUserRequest {
-    #[serde(default)]
-    pub alias: Option<String>,
+    /// A name to tell them by; `null` takes it off.
+    #[serde(default, deserialize_with = "crate::types::patch_field", skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<String>, max_length = 256)]
+    pub alias: Option<Option<String>>,
+    /// `true` refuses their requests (403 `end_user_blocked`), `false` lets them through.
     #[serde(default)]
     pub blocked: Option<bool>,
-    #[serde(default)]
-    pub metadata: Option<serde_json::Value>,
+    #[serde(default, deserialize_with = "crate::types::patch_field", skip_serializing_if = "Option::is_none")]
+    #[schema(schema_with = crate::types::free_json::notes)]
+    pub metadata: Option<Option<serde_json::Value>>,
 }
 
-/// Response for `GET /v1/end-users`.
+/// Response for `GET /v1/end-users`: a page, newest first.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct EndUserListResponse {
     pub data: Vec<EndUserView>,
+    /// End users on every page together.
+    pub total: u64,
+    pub page: u32,
+    pub per_page: u32,
+    pub total_pages: u32,
 }
 
 // ─── Spend ───────────────────────────────────────────────────────────────────
@@ -179,6 +290,7 @@ pub struct EndUserListResponse {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SpendGroupBy {
+    Hour,
     Day,
     Model,
     Provider,
@@ -201,6 +313,8 @@ impl SpendGroupBy {
 /// Filters shared by the spend report and spend log queries.
 #[derive(Debug, Clone, Default)]
 pub struct SpendFilter {
+    /// One request, by its id.
+    pub id: Option<String>,
     /// None only for a platform-admin query across every org.
     pub org_id: Option<String>,
     pub app_id: Option<String>,
@@ -212,14 +326,25 @@ pub struct SpendFilter {
     pub model: Option<String>,
     pub provider: Option<String>,
     pub tag: Option<String>,
+    pub status: Option<String>,
 }
 
 /// One group of a spend report.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema, PartialEq)]
 pub struct SpendReportRow {
-    /// The group value (a day `YYYY-MM-DD`, model id, key id, …). Null when the
-    /// requests carried no value for the dimension (e.g. no end user).
+    /// The group value: an hour's start (`2026-10-01T14:00:00Z`) or a day
+    /// (`2026-10-01`), both in UTC, a model id, a key id, and so on. Null for
+    /// the requests that have none: by `key`, those made signed in or with the
+    /// master key; by `user`, those of the master key and of keys that belong to
+    /// their organization; by `end_user`, those that named none.
     pub group: Option<String>,
+    /// What the group is called, where `group` is an id: a key's, an
+    /// application's or an organization's name, a person's e-mail address, or an
+    /// end user's alias. Null when it has none or is gone, when the caller may
+    /// not read it, and where `group` says it all.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub name: Option<String>,
     pub requests: u64,
     pub failed_requests: u64,
     pub cost_usd: f64,
@@ -231,8 +356,13 @@ pub struct SpendReportResponse {
     pub group_by: SpendGroupBy,
     pub from: Option<DateTime<Utc>>,
     pub to: Option<DateTime<Utc>>,
+    /// Every request the report covers, whether or not its group is in `data`.
     pub total_requests: u64,
+    /// What those requests cost together.
     pub total_cost_usd: f64,
+    /// Whether there are more than the 1,000 groups `data` can hold. It then
+    /// has the latest 1,000 hours or days, or the 1,000 groups that cost most.
+    pub truncated: bool,
     pub data: Vec<SpendReportRow>,
 }
 
@@ -245,14 +375,46 @@ pub struct SpendLogEntry {
     pub provider: String,
     pub media_type: String,
     pub status: String,
+    /// What it was charged.
     pub cost_usd: f64,
+    /// How long the caller waited for the result: for a video or a 3D model, until
+    /// the job was done.
     pub latency_ms: i64,
     pub org_id: Option<String>,
+    /// The organization's name.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub org_name: Option<String>,
     pub app_id: Option<String>,
+    /// The application's name. Null when the caller may not read it.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub app_name: Option<String>,
+    /// The API key it was made with. Null when it was made signed in, or with the
+    /// master key.
     pub key_id: Option<String>,
+    /// The key's name. Null when there is no such key any more, or when the
+    /// caller may not read it (`GET /v1/keys`).
+    #[serde(default)]
+    #[schema(required = true)]
+    pub key_name: Option<String>,
+    /// The person who made it: signed in, or whose key it was.
     pub user_id: Option<String>,
+    /// The person's e-mail address. Null when they are no member any more, or
+    /// when the caller may not read the members.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub user_email: Option<String>,
+    /// The end user it was for (`X-Litegen-End-User`), if it named one.
     pub end_user: Option<String>,
+    /// Its tags (`X-Litegen-Tags`).
     pub tags: Vec<String>,
+    /// Why it failed, at most 2 KB of it: `GET /v1/logs/{id}` has it all. Null
+    /// for a request that didn't, and for one whose log the caller may not read:
+    /// a Member and a Viewer read their own.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub error: Option<String>,
     /// Whether this request was answered from the cache (an image's
     /// `X-Litegen-Cache: hit`): the hit has a row of its own, at what it was
     /// charged. False on every other row, older rows included.
@@ -268,6 +430,7 @@ pub struct SpendLogsResponse {
     pub total: u64,
     pub page: u32,
     pub per_page: u32,
+    pub total_pages: u32,
 }
 
 /// Who a request is attributed to, written onto its request-log row.
@@ -292,17 +455,23 @@ pub enum ModelSource {
 }
 
 /// Admin view of one model: its full schema plus management state.
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct AdminModelView {
     pub id: String,
     pub source: ModelSource,
     /// Disabled models are hidden from `/v1/models` and refused at generation.
     pub disabled: bool,
-    pub schema: crate::capabilities::schema::ModelSchema,
+    #[serde(serialize_with = "the_row_itself")]
+    #[schema(value_type = crate::capabilities::schema::ModelSchema)]
+    pub schema: std::sync::Arc<crate::capabilities::schema::ModelSchema>,
+}
+
+fn the_row_itself<S: serde::Serializer>(row: &std::sync::Arc<crate::capabilities::schema::ModelSchema>, to: S) -> Result<S::Ok, S::Error> {
+    row.as_ref().serialize(to)
 }
 
 /// Response for `GET /v1/admin/models`.
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct AdminModelListResponse {
     pub data: Vec<AdminModelView>,
 }
@@ -310,6 +479,7 @@ pub struct AdminModelListResponse {
 /// Request body for `PATCH /v1/admin/models/{id}`.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct PatchModelStateRequest {
+    /// `true` takes the model off the list and refuses it, `false` brings it back.
     pub disabled: bool,
 }
 
@@ -361,19 +531,32 @@ impl ProviderSecrets {
 /// only their names.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema, PartialEq)]
 pub struct ProviderSettings {
+    /// Where the vendor's API is reached, when that isn't its own address: a
+    /// proxy, as an http(s) URL.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(max_length = 2048)]
     pub api_base: Option<String>,
+    /// The vendor's own name for a model, by the model's id, where it isn't the
+    /// part of the id after `<provider>/`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(max_length = 256)]
     pub model_mapping: Option<std::collections::HashMap<String, String>>,
+    /// Headers to send with every request to the vendor, by name. Their values
+    /// aren't shown back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(max_length = 8192)]
     pub extra_headers: Option<std::collections::HashMap<String, String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(schema_with = crate::types::free_json::options)]
     pub options: Option<serde_json::Value>,
+    /// The region its requests are signed for, such as `us-west-2` (Bedrock, Tencent).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(max_length = 256)]
     pub region: Option<String>,
     /// What the vendor needs to know beside the key, by name: Alibaba's
     /// `workspace_id`. It is shown back, so never a secret.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(max_length = 2048)]
     pub credentials_extra: Option<std::collections::HashMap<String, String>>,
     /// False takes the provider out of service until re-enabled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -388,15 +571,18 @@ pub struct ImportProviderKeysRequest {
     /// `provider_key_files`, or one in a directory listed there. Leave it out
     /// when only one file is listed.
     #[serde(default)]
+    #[schema(max_length = 4096)]
     pub file: Option<String>,
     /// Import only these providers' keys. Default: every provider the file has
     /// a key for.
     #[serde(default)]
+    #[schema(max_length = 256)]
     pub providers: Option<Vec<String>>,
     /// Whose key a variable of the file holds, when its name doesn't say:
     /// `{"MY_IMAGE_KEY": "fal"}`, or `"bedrock.key_id"` and
     /// `"bedrock.key_secret"` for a key pair.
     #[serde(default)]
+    #[schema(max_length = 256)]
     pub variables: std::collections::HashMap<String, String>,
     /// Replace a different key that is already stored. Default: keep it.
     #[serde(default)]
@@ -427,22 +613,41 @@ pub enum ProviderKeyImportStatus {
     Unchanged,
     /// Another key is stored, and `overwrite` is false.
     Kept,
-    /// The file's part of the credential isn't enough; `detail` says what is
-    /// missing.
+    /// Not stored: the file's part of the credential isn't enough, or what it
+    /// sets beside the key can't work; `detail` says which.
     Incomplete,
     /// Not stored: the vendor doesn't take this key, and `vendor` says how it
     /// put that. `check: false` stores it anyway.
     Refused,
 }
 
-/// What a vendor said about a key in the file, asked with a request that
-/// costs nothing.
+/// What a vendor said about a key, asked with a request that costs nothing.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct VendorKeyCheck {
     pub verdict: crate::providers::key_check::KeyVerdict,
+    /// The vendor takes the key, and its account can't pay: nothing is made on
+    /// it until somebody tops it up.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub no_credit: bool,
     /// One sentence, with the vendor's own words where it gave any. Never a
     /// key.
     pub message: String,
+}
+
+impl From<crate::providers::key_check::KeyCheck> for VendorKeyCheck {
+    fn from(check: crate::providers::key_check::KeyCheck) -> Self {
+        Self { verdict: check.verdict, no_credit: check.no_credit, message: check.message }
+    }
+}
+
+/// Response for a question about a stored key: `POST
+/// /v1/orgs/{org_id}/provider-credentials/{provider}/check` and `POST
+/// /v1/admin/providers/{name}/check`.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct StoredKeyCheck {
+    /// The vendor's word on the key; on a pool of them, on the worst.
+    pub vendor: VendorKeyCheck,
 }
 
 /// One provider's outcome in an import. Never its key.
@@ -483,14 +688,29 @@ pub struct ImportProviderKeysResponse {
 /// keep their stored (or env) value, so an api_base change needs no key.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
 pub struct PutProviderConfigRequest {
+    /// The vendor's API key. It is stored encrypted and never shown back.
     #[serde(default)]
+    #[schema(max_length = 16384)]
     pub api_key: Option<String>,
+    /// Several keys that share the requests by weight, in the place of
+    /// `api_key`: `key:weight,key:weight`.
     #[serde(default)]
+    #[schema(max_length = 65536)]
     pub api_keys: Option<String>,
+    /// The id of a key pair, for a vendor that has them (Bedrock, Tencent).
     #[serde(default)]
+    #[schema(max_length = 16384)]
     pub key_id: Option<String>,
+    /// The secret of a key pair. It is stored encrypted and never shown back.
     #[serde(default)]
+    #[schema(max_length = 16384)]
     pub key_secret: Option<String>,
+    /// Headers that keep the value they have, by name: a GET answers with the
+    /// names alone, so what it answered can be sent back. A header that is
+    /// named neither here nor in `extra_headers` goes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(max_length = 8192)]
+    pub extra_header_names: Option<Vec<String>>,
     #[serde(default, flatten)]
     pub settings: ProviderSettings,
 }
@@ -502,33 +722,49 @@ pub struct PutProviderConfigRequest {
 /// applies again.
 #[derive(Debug, Clone, Default, Deserialize, ToSchema)]
 pub struct PatchProviderConfigRequest {
+    /// The vendor's API key. It is stored encrypted and never shown back.
     #[serde(default)]
+    #[schema(max_length = 16384)]
     pub api_key: Option<String>,
+    /// Several keys that share the requests by weight, in the place of
+    /// `api_key`: `key:weight,key:weight`.
     #[serde(default)]
+    #[schema(max_length = 65536)]
     pub api_keys: Option<String>,
+    /// The id of a key pair, for a vendor that has them (Bedrock, Tencent).
     #[serde(default)]
+    #[schema(max_length = 16384)]
     pub key_id: Option<String>,
+    /// The secret of a key pair. It is stored encrypted and never shown back.
     #[serde(default)]
+    #[schema(max_length = 16384)]
     pub key_secret: Option<String>,
+    /// Where the vendor's API is reached, when that isn't its own address: a
+    /// proxy, as an http(s) URL.
     #[serde(default, deserialize_with = "crate::types::patch_field")]
-    #[schema(value_type = Option<String>)]
+    #[schema(value_type = Option<String>, max_length = 2048)]
     pub api_base: Option<Option<String>>,
+    /// The vendor's own name for a model, by the model's id, where it isn't the
+    /// part of the id after `<provider>/`.
     #[serde(default, deserialize_with = "crate::types::patch_field")]
-    #[schema(value_type = Option<std::collections::HashMap<String, String>>)]
+    #[schema(value_type = Option<std::collections::HashMap<String, String>>, max_length = 256)]
     pub model_mapping: Option<Option<std::collections::HashMap<String, String>>>,
+    /// Headers to send with every request to the vendor, by name. Their values
+    /// aren't shown back.
     #[serde(default, deserialize_with = "crate::types::patch_field")]
-    #[schema(value_type = Option<std::collections::HashMap<String, String>>)]
+    #[schema(value_type = Option<std::collections::HashMap<String, String>>, max_length = 8192)]
     pub extra_headers: Option<Option<std::collections::HashMap<String, String>>>,
     #[serde(default, deserialize_with = "crate::types::patch_field")]
-    #[schema(value_type = Option<serde_json::Value>)]
+    #[schema(schema_with = crate::types::free_json::options)]
     pub options: Option<Option<serde_json::Value>>,
+    /// The region its requests are signed for, such as `us-west-2` (Bedrock, Tencent).
     #[serde(default, deserialize_with = "crate::types::patch_field")]
-    #[schema(value_type = Option<String>)]
+    #[schema(value_type = Option<String>, max_length = 256)]
     pub region: Option<Option<String>>,
     /// What the vendor needs to know beside the key, by name: Alibaba's
     /// `workspace_id`. It is shown back, so never a secret.
     #[serde(default, deserialize_with = "crate::types::patch_field")]
-    #[schema(value_type = Option<std::collections::HashMap<String, String>>)]
+    #[schema(value_type = Option<std::collections::HashMap<String, String>>, max_length = 2048)]
     pub credentials_extra: Option<Option<std::collections::HashMap<String, String>>>,
     /// False takes the provider out of service until re-enabled.
     #[serde(default, deserialize_with = "crate::types::patch_field")]
@@ -593,6 +829,7 @@ pub struct ProviderConfigView {
     pub source: String,
     /// Last 4 characters of the effective key, e.g. `…a1b2`. Never the secret.
     pub key_hint: Option<String>,
+    /// Whether it has a key, or whatever else signs its requests.
     pub has_secret: bool,
     /// The api_base in force, with `[redacted]` for its user info
     /// (`https://[redacted]@host/v1`). Sent back unchanged in a PUT or PATCH,
@@ -601,6 +838,8 @@ pub struct ProviderConfigView {
     pub region: Option<String>,
     /// What the vendor is told beside the key, such as Alibaba's `workspace_id`.
     pub credentials_extra: std::collections::HashMap<String, String>,
+    /// The vendor's own name for a model, by the model's id, where it isn't the
+    /// part of the id after `<provider>/`.
     pub model_mapping: std::collections::HashMap<String, String>,
     /// Header names only; values can carry secrets.
     pub extra_header_names: Vec<String>,
@@ -620,16 +859,30 @@ pub struct ProviderConfigListResponse {
 
 // ─── Routing + gateway settings ──────────────────────────────────────────────
 
-/// One provider a route can dispatch to.
+/// One provider a route can send a request to.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema, PartialEq)]
 pub struct RouteDeployment {
+    #[schema(max_length = 256)]
     pub provider: String,
+    /// The model it runs, one of this provider's (`fal/gpt-image-2.6-flare` for
+    /// a route of `openai/gpt-image-2.6-flare`): a request is held to that
+    /// model's params and costs its price. Left out, it runs the model that was asked for when
+    /// that is its own or in its `model_mapping`, else its model of the same
+    /// name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(max_length = 256)]
+    pub model: Option<String>,
+    /// Its share of the requests under `weighted_round_robin`, 1 to 10000.
     #[serde(default = "default_weight")]
     pub weight: u32,
+    /// How many times it is asked again after a failure that may pass, 0 to 100.
     #[serde(default = "default_retries")]
     pub max_retries: u32,
+    /// How long it has to answer, 1 to 86400 seconds.
     #[serde(default = "default_timeout")]
     pub timeout_seconds: u64,
+    /// Requests a minute it is sent, retries included, over every replica that
+    /// shares a Redis. Past it the next deployment serves. 0 is no limit.
     #[serde(default)]
     pub rpm_limit: u32,
 }
@@ -642,13 +895,18 @@ fn default_timeout() -> u64 { 120 }
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema, PartialEq)]
 pub struct RouteSpec {
     /// Exact model id, `prefix/*` or `*`.
+    #[schema(max_length = 256)]
     pub model: String,
+    /// The providers, in the order a `fallback` asks them.
     pub deployments: Vec<RouteDeployment>,
     /// `fallback` (default), `weighted_round_robin`, `lowest_cost` or `lowest_latency`.
     #[serde(default)]
+    #[schema(max_length = 256)]
     pub strategy: Option<String>,
+    /// Whether answers for its models are cached. Left out, as the gateway's settings say.
     #[serde(default)]
     pub cache_enabled: Option<bool>,
+    /// How long those are kept. Left out, as the gateway's settings say.
     #[serde(default)]
     pub cache_ttl_seconds: Option<u64>,
 }
@@ -658,7 +916,9 @@ pub struct RouteSpec {
 pub struct RoutesDocument {
     /// `config` while the routes come from litegen.yaml, `runtime` once replaced through the API.
     #[serde(default)]
+    #[schema(max_length = 256)]
     pub source: Option<String>,
+    /// Every route, in order: a model is served by the first whose pattern has it.
     pub routes: Vec<RouteSpec>,
 }
 
@@ -667,12 +927,42 @@ pub struct RoutesDocument {
 pub struct GatewaySettings {
     /// Percent added on top of provider cost when billing. Overrides the config value.
     pub cost_markup_percent: Option<f64>,
-    /// URL that receives budget alerts (soft budget crossed, hard budget hit).
+    /// URL that is told of what needs the gateway's operator: a budget that is
+    /// reached, a vendor that refuses the gateway's key or keeps failing, a
+    /// webhook that no receiver takes, a store that takes no files. A Slack or a
+    /// Discord webhook's URL works as it is.
+    #[schema(max_length = 2048)]
     pub alert_webhook_url: Option<String>,
-    /// Default hard budget (USD) for an end user with no limits of its own.
-    pub default_end_user_max_budget_usd: Option<f64>,
-    /// Window for that default end-user budget.
-    pub default_end_user_budget_duration: Option<String>,
+    /// Default hard budget (USD) for an end user with no limits of its own. A
+    /// change holds at once for every end user that follows it. Unlike most
+    /// fields, a PUT that leaves it out keeps it. `null` takes it off, and the
+    /// one in `litegen.yaml` holds, if that has one.
+    #[serde(default, deserialize_with = "crate::types::patch_field")]
+    #[schema(value_type = Option<f64>)]
+    pub default_end_user_max_budget_usd: Option<Option<f64>>,
+    /// Window for that default end-user budget, such as `30d`. `null`: it never
+    /// resets. A PUT that leaves it out keeps it. It goes with an amount: a new
+    /// one is refused while none is sent or stored.
+    #[serde(default, deserialize_with = "crate::types::patch_field")]
+    #[schema(value_type = Option<String>, max_length = 256)]
+    pub default_end_user_budget_duration: Option<Option<String>>,
+    /// Default hard budget (USD) for what an organization may use on the
+    /// gateway's own vendor keys, while the operator set no limits for it
+    /// (`/v1/admin/orgs/{id}/limits`). 0 leaves an organization only the models
+    /// it has vendor keys of its own for. Not for the organization a
+    /// single-tenant deployment runs on. A change holds at once for every
+    /// organization that follows it. Unlike most fields, a PUT that leaves it
+    /// out keeps it. `null` takes it off, and the one in `litegen.yaml` holds,
+    /// if that has one.
+    #[serde(default, deserialize_with = "crate::types::patch_field")]
+    #[schema(value_type = Option<f64>)]
+    pub default_org_max_budget_usd: Option<Option<f64>>,
+    /// Window for that default organization budget, such as `30d`. `null`: it
+    /// never resets. A PUT that leaves it out keeps it. It goes with an amount: a
+    /// new one is refused while none is sent or stored.
+    #[serde(default, deserialize_with = "crate::types::patch_field")]
+    #[schema(value_type = Option<String>, max_length = 256)]
+    pub default_org_budget_duration: Option<Option<String>>,
     /// How stored outputs are handed out, unless an app says otherwise.
     /// Overrides `storage_access.mode` in the config.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -724,7 +1014,7 @@ pub struct GatewaySettings {
     /// Seconds one vendor call may take, 5 to 3600. Overrides `server.vendor_timeout_secs`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vendor_timeout_seconds: Option<u64>,
-    /// Consecutive failures that open a provider's breaker, 1 to 1000. Overrides `circuit_breaker.threshold`.
+    /// Failures in a row of one model that open its breaker, 1 to 1000. Overrides `circuit_breaker.threshold`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub circuit_breaker_threshold: Option<u32>,
     /// Seconds an open breaker stays open, 1 to 3600. Overrides `circuit_breaker.open_for_seconds`.
@@ -735,7 +1025,7 @@ pub struct GatewaySettings {
     /// info of `api_base` and of the URLs in `options`, are stored with the
     /// config's encrypted keys, and the row keeps `[redacted]` in their place.
     /// Needs `LITEGEN__SECRETS_KEY`. Off (the default), they are stored in
-    /// plain text, as versions before 2026-11-15 read them. Unlike the other
+    /// plain text, as versions before 2026-11-15 read them. Unlike most
     /// fields, a PUT that leaves it out keeps its stored value; `null` or
     /// `false` turns it off. Each save of these settings stores every runtime
     /// provider config again as this says. Turn it on once every replica runs
@@ -745,11 +1035,40 @@ pub struct GatewaySettings {
     pub encrypt_provider_credentials: Option<Option<bool>>,
 }
 
+impl GatewaySettings {
+    /// The default budget these settings give a principal of kind `t`, if any.
+    pub fn default_budget(&self, t: EntityType) -> Option<DefaultBudget> {
+        let (max_usd, duration) = match t {
+            EntityType::EndUser => (self.default_end_user_max_budget_usd??, &self.default_end_user_budget_duration),
+            EntityType::OrgCap => (self.default_org_max_budget_usd??, &self.default_org_budget_duration),
+            EntityType::Key | EntityType::Org | EntityType::App | EntityType::Member => return None,
+        };
+        Some(DefaultBudget { max_usd, duration: duration.clone().flatten() })
+    }
+}
+
+/// A default budget in force (`GET /v1/admin/settings`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct EffectiveBudget {
+    pub max_budget_usd: f64,
+    /// Its window, such as `30d`. Null: it never resets.
+    pub budget_duration: Option<String>,
+}
+
+impl From<DefaultBudget> for EffectiveBudget {
+    fn from(b: DefaultBudget) -> Self {
+        Self { max_budget_usd: b.max_usd, budget_duration: b.duration }
+    }
+}
+
 /// The cache in force (`GET /v1/admin/settings`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct EffectiveCache {
+    /// Whether image answers are cached.
     pub enabled: bool,
+    /// How long a cached answer lives.
     pub ttl_seconds: u64,
+    /// How many answers the cache holds.
     pub max_items: u64,
     /// About how many bytes each replica's cache may hold.
     pub max_bytes: u64,
@@ -762,15 +1081,20 @@ pub struct EffectiveCache {
 /// Retries in force (`GET /v1/admin/settings`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct EffectiveRetries {
+    /// Tries after the first for a retryable vendor error.
     pub max_retries: u32,
+    /// The longest first wait before a retry.
     pub backoff_ms: u64,
+    /// The longest any wait may be.
     pub max_backoff_ms: u64,
 }
 
 /// The circuit breaker in force (`GET /v1/admin/settings`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct EffectiveBreaker {
+    /// Failures in a row of one model that open its breaker.
     pub threshold: u32,
+    /// How long an open breaker stays open.
     pub open_for_seconds: u64,
 }
 
@@ -794,7 +1118,7 @@ impl SettingRange {
 
 /// The range of each numeric gateway setting, named as the setting is: what
 /// `PUT /v1/admin/settings` holds it to, served so a client need not keep a
-/// copy. `default_end_user_max_budget_usd` has no upper bound, so it has none.
+/// copy. The default budgets have no upper bound, so they have none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct GatewaySettingLimits {
     pub cost_markup_percent: SettingRange,
@@ -836,7 +1160,9 @@ impl GatewaySettingLimits {
 /// values in effect.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct GatewaySettingsView {
+    /// What was set here. The rest is as `litegen.yaml` says.
     pub settings: GatewaySettings,
+    /// The markup in force, on top of the vendor's price.
     pub effective_cost_markup_percent: f64,
     /// Who may open stored outputs for an app with no settings of its own:
     /// these settings, else `storage_access` in `litegen.yaml`.
@@ -851,6 +1177,13 @@ pub struct GatewaySettingsView {
     pub effective_vendor_timeout_seconds: u64,
     /// The circuit breaker in force.
     pub effective_circuit_breaker: EffectiveBreaker,
+    /// The budget of an organization the operator set no limits for: these
+    /// settings', else `default_org_max_budget_usd` in `litegen.yaml`. Null
+    /// when nothing holds one.
+    pub effective_default_org_budget: Option<EffectiveBudget>,
+    /// The budget of an end user with no limits of its own: these settings',
+    /// else `default_end_user_max_budget_usd` in `litegen.yaml`.
+    pub effective_default_end_user_budget: Option<EffectiveBudget>,
     /// The range of each numeric setting, both ends allowed, as `PUT
     /// /v1/admin/settings` checks them: a value outside its range is a 400
     /// `invalid_settings`. `retry_max_backoff_ms` must also be at least

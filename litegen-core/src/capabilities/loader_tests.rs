@@ -22,6 +22,23 @@ models:
         assert_eq!(r.get("x/m").unwrap().id, "x/m");
     }
 
+    /// A row may name a setting its provider needs beside the key. It is a
+    /// field's name, as `GET /v1/providers` lists it, not a sentence about one.
+    #[test]
+    fn needs_setting_is_the_name_of_a_setting() {
+        let row = |needs: &str| {
+            yaml(&format!(
+                "models:\n  - id: x/m\n    provider: x\n    media_type: video\n    display_name: M\n    pricing: {{ base_cost_usd: 0.01 }}\n    capabilities: {{ text_to_video: true }}\n    prompt: {{ required: true }}\n    needs_setting: {needs}\n"
+            ))
+        };
+        let served = serde_json::to_value(row("s3_output_uri").expect("a setting's name").get("x/m").unwrap()).unwrap();
+        assert_eq!(served["needs_setting"], "s3_output_uri");
+        for bad in ["\"\"", "\"the bucket\"", "S3_OUTPUT_URI", "workspace-id", "_id", "2_buckets"] {
+            let err = row(bad).expect_err(bad).to_string();
+            assert!(err.contains("needs_setting") && err.contains("x/m"), "{bad}: {err}");
+        }
+    }
+
     #[test]
     fn rejects_duplicate_id() {
         let err = CapabilityRegistry::from_yaml_strs(&[
@@ -1354,9 +1371,11 @@ models:
             ("    task: extend", "      seed: { kind: seed, min: 0, max: 9 }", "source_video"),
             ("    task: extend", SRC, "extend_output"),
             ("    task: retake", SRC, "time_range"),
+            ("    task: retake", format!("{SRC}\n      time_range: {{ kind: time_range, min_window_s: 9, max_window_s: 8 }}").as_str(), "min_window_s 9 is over max_window_s 8"),
             ("", SRC, "source_video"),
             ("    task: video_edit", "      source_video: { kind: source_video, formats: [] }", "formats"),
             ("    task: video_edit", "      source_video: { kind: source_video, formats: [mp4], min_duration_s: 9, max_duration_s: 8 }", "min_duration_s"),
+            ("    task: video_edit", "      source_video: { kind: source_video, formats: [mp4], max_bytes: 0 }", "max_bytes"),
         ] {
             let err = row(task, params).unwrap_err().to_string();
             assert!(err.contains(needle), "{task} {params}: {err}");
@@ -1516,6 +1535,19 @@ models:
         }
     }
 
+    /// A rule that charges for a long prompt is for a model that takes one.
+    #[test]
+    fn a_price_counts_the_prompt_of_a_model_that_takes_one() {
+        let row = |prompt: &str| {
+            yaml(&format!(
+                "models:\n  - id: x/m\n    provider: x\n    media_type: image\n    display_name: M\n    pricing: {{ base_cost_usd: 0.01, variable_pricing: [{{ add_per_item_usd: 0.000005, per_item: prompt_tokens_over_1000 }}] }}\n    capabilities: {{ image_to_image: true }}\n    prompt: {prompt}\n"
+            ))
+        };
+        row("{ required: true }").expect("a model that takes a prompt");
+        let err = row("{ required: false, max_length: 0 }").expect_err("a model that takes none").to_string();
+        assert!(err.contains("prompt_tokens_over_1000") && err.contains("takes no prompt"), "{err}");
+    }
+
     /// E4b, N3: a price that reads an extra compares JSON exactly, so the
     /// extra must be typed and the rule's value must be one a request could
     /// send: `"*"` (any value), a range for a number, or a value of the type.
@@ -1590,5 +1622,174 @@ models:
 "#)
         .expect_err("a value outside min/max is refused");
         assert!(err.to_string().contains("fps value 60"), "{err}");
+    }
+
+    // ─── Mistakes that misprice or mis-serve a model ───────────────
+
+    /// The params an image row prices by.
+    const PRICED_PARAMS: &str = "      resolution: { kind: string, enum_values: [1K, 2K, 4K], default: 1K }
+      quality: { kind: string, enum_values: [low, high] }
+      aspect_ratio: { kind: aspect_ratio, allowed: [\"1:1\", \"16:9\"] }
+      steps: { kind: int, min: 1, max: 50 }
+      size: { kind: size, mode: freeform, min_width: 256, max_width: 4096, min_height: 256, max_height: 4096, multiple_of: 16, max_pixels: 4194304 }";
+
+    /// A price compares a param exactly, as it compares an extra: a rule whose
+    /// value no request can send never applies, and every request it was
+    /// written for bills at the base price.
+    #[test]
+    fn a_price_rule_names_only_a_value_a_request_can_send() {
+        let rule = |when: &str| priced("image", PRICED_PARAMS, &format!("        - {{ when: {{ {when} }}, usd: 1 }}"));
+        for when in [
+            "resolution: 4K",
+            "resolution: \"*\"",
+            "quality: high",
+            "aspect_ratio: \"16:9\"",
+            "steps: 20",
+            "steps: { gt: 20 }",
+            "size: \"*\"",
+            "size: 1024x1024",
+        ] {
+            assert!(rule(when).is_ok(), "{when}: {:?}", rule(when).err());
+        }
+        for when in [
+            "resolution: 4k",
+            "resolution: { gt: 1 }",
+            "quality: ultra",
+            "aspect_ratio: \"16:10\"",
+            "steps: 99",
+            "steps: \"20\"",
+            "size: 1024X1024",
+            "size: 01024x1024",
+            "size: 1000x1000",
+            "size: 4096x4096",
+            "size: { gt: 1 }",
+        ] {
+            let err = rule(when).expect_err(when).to_string();
+            assert!(err.contains("`when` value"), "{when}: {err}");
+        }
+        let sized = |values: &str| priced("image", &format!("      size: {{ kind: size, mode: enum, values: {values} }}"), "        - { when: { size: 1024x1024 }, usd: 1 }");
+        assert!(sized("[[1024, 1024], [1536, 1024]]").is_ok());
+        assert!(sized("[[1536, 1024]]").expect_err("a size the row doesn't list").to_string().contains("`when` value"));
+    }
+
+    /// A param's default is sent, and priced, like a value a caller chose, so
+    /// it is one a caller could choose. Only a typed extra's and an
+    /// `output_format`'s were checked.
+    #[test]
+    fn a_params_default_is_a_value_it_takes() {
+        let with = |param: &str| priced("image", &format!("      {param}"), "        - { when: { references: 1 }, add_usd: 1 }");
+        for ok in [
+            "resolution: { kind: string, enum_values: [1K, 2K], default: 2K }",
+            "aspect_ratio: { kind: aspect_ratio, allowed: [\"1:1\"], default: \"1:1\" }",
+            "steps: { kind: int, min: 1, max: 50, default: 50 }",
+            "guidance_scale: { kind: float, min: 0.5, max: 3, default: 1 }",
+        ] {
+            assert!(with(ok).is_ok(), "{ok}: {:?}", with(ok).err());
+        }
+        for (param, name) in [
+            ("resolution: { kind: string, enum_values: [1K, 2K], default: 2k }", "resolution"),
+            ("aspect_ratio: { kind: aspect_ratio, allowed: [\"1:1\"], default: \"4:3\" }", "aspect_ratio"),
+            ("steps: { kind: int, min: 1, max: 50, default: 60 }", "steps"),
+            ("guidance_scale: { kind: float, min: 0.5, max: 3, default: 7 }", "guidance_scale"),
+        ] {
+            let err = with(param).expect_err(param).to_string();
+            assert!(err.contains(name) && err.contains("default"), "{param}: {err}");
+        }
+    }
+
+    /// A size no request can have, or that divides by zero on each one.
+    #[test]
+    fn a_size_or_a_seed_with_nothing_in_it_is_refused() {
+        let with = |param: &str| priced("image", &format!("      {param}"), "        - { when: { references: 1 }, add_usd: 1 }");
+        const SIZE: &str = "size: { kind: size, mode: freeform, min_width: 256, max_width: 2048, min_height: 256, max_height: 2048";
+        assert!(with(&format!("{SIZE}, multiple_of: 8 }}")).is_ok());
+        for (param, needle) in [
+            (format!("{SIZE}, multiple_of: 0 }}"), "multiple_of"),
+            (format!("{SIZE}, min_pixels: 2000000, max_pixels: 1000000 }}"), "min_pixels"),
+            ("size: { kind: size, mode: enum, values: [] }".to_string(), "values"),
+            ("aspect_ratio: { kind: aspect_ratio, allowed: [] }".to_string(), "allowed"),
+            ("seed: { kind: seed, min: 10, max: 1 }".to_string(), "seed"),
+        ] {
+            let err = with(&param).expect_err(&param).to_string();
+            assert!(err.contains(needle), "{param}: {err}");
+        }
+    }
+
+    /// Reference roles no request could satisfy, or whose image would have no
+    /// field to go in: every request is refused after it passed the schema.
+    #[test]
+    fn a_reference_role_can_be_sent_and_has_a_field() {
+        let row = |max_total: u32, format: &str, roles: &str| {
+            yaml(&format!(r#"
+models:
+  - id: x/r
+    provider: x
+    media_type: image
+    display_name: R
+    pricing: {{ base_cost_usd: 0.01 }}
+    capabilities: {{ text_to_image: true, image_to_image: true, inpainting: true }}
+    prompt: {{ required: true }}
+    ref_inputs:
+      max_total: {max_total}
+      default_role: init
+      provider_format: {format}
+      roles:
+{roles}
+"#))
+        };
+        const URL: &str = "{ form: url }";
+        const BOTH: &str = "{ form: multipart, field_map: { init: image, mask: mask } }";
+        let init = "        init: { required: true, min_count: 1, max_count: 1 }";
+        let mask = "        mask: { required: false, min_count: 0, max_count: 1, convention: white_edits }";
+        let two = format!("{init}\n{mask}");
+        assert!(row(2, BOTH, &two).is_ok(), "{:?}", row(2, BOTH, &two).err());
+        for (max_total, format, roles, needle) in [
+            (4, URL, "        init: { required: false, min_count: 3, max_count: 2 }".to_string(), "min_count"),
+            (2, URL, "        init: { required: true, min_count: 3, max_count: 4 }".to_string(), "max_total"),
+            (0, URL, init.to_string(), "max_total"),
+            (2, "{ form: multipart, field_map: { init: image } }", two.clone(), "field_map"),
+        ] {
+            let err = row(max_total, format, &roles).expect_err(needle).to_string();
+            assert!(err.contains(needle), "{needle}: {err}");
+        }
+    }
+
+    /// What a vendor bills beside its image is often one role's count: a
+    /// reference's price, and not the mask's.
+    #[test]
+    fn a_price_counts_one_roles_images() {
+        let row = |per_item: &str| {
+            yaml(&format!(r#"
+models:
+  - id: x/r
+    provider: x
+    media_type: image
+    display_name: R
+    pricing:
+      base_cost_usd: 1
+      variable_pricing:
+        - {{ add_per_item_usd: 0.25, per_item: {per_item} }}
+    capabilities: {{ text_to_image: true, image_to_image: true, inpainting: true }}
+    prompt: {{ required: true }}
+    ref_inputs:
+      max_total: 5
+      default_role: init
+      provider_format: {{ form: url }}
+      roles:
+        init: {{ required: false, min_count: 0, max_count: 4 }}
+        mask: {{ required: false, min_count: 0, max_count: 1, convention: white_edits }}
+"#))
+        };
+        let r = row("references.init").expect("a role of the row");
+        let price = |refs: serde_json::Value| {
+            let base = serde_json::from_value(serde_json::json!({ "model": "x/r", "prompt": "p", "reference_images": refs })).unwrap();
+            crate::capabilities::pricing::request_price_usd(r.get("x/r").unwrap(), &base, &serde_json::json!({}))
+        };
+        let image = |role: Option<&str>| serde_json::json!({ "type": "url", "value": "https://x/a.png", "role": role });
+        assert_eq!(price(serde_json::json!([])), 1.0);
+        assert_eq!(price(serde_json::json!([image(None), image(Some("init")), image(Some("mask"))])), 1.5, "two images, and a mask that costs nothing");
+        for other in ["references.style", "references."] {
+            assert!(row(other).expect_err(other).to_string().contains("counts"), "{other}");
+        }
     }
 }

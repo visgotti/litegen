@@ -1,5 +1,8 @@
 import { useTranslations } from 'next-intl';
+import { ArrowRight } from 'lucide-react';
+import { COUNTS } from '@/config/counts';
 import { PROVIDERS } from '@/config/site';
+import { Link } from '@/i18n/navigation';
 import styles from './Providers.module.css';
 
 // Mirror next.config's basePath so logo URLs resolve under a subpath deploy
@@ -44,6 +47,11 @@ export function Providers() {
           ))}
           <li className={`${styles.chip} ${styles.more}`}>{t('more')}</li>
         </ul>
+
+        <Link className={`btn btn-secondary ${styles.all}`} href="/reference#models">
+          {t('allModels', COUNTS)}
+          <ArrowRight size={16} aria-hidden="true" />
+        </Link>
       </div>
     </section>
   );

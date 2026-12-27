@@ -5,8 +5,8 @@ Smoke-tests a LiteGen MCP endpoint with the official MCP TypeScript SDK
 
 1. connects over Streamable HTTP, sending `Authorization: Bearer $LITEGEN_API_KEY`;
 2. lists the tools the key can use and prints how many;
-3. calls `list_models` with `media_type: image`, or `get_my_limits` on
-   `/admin/mcp`, which serves no `list_models`;
+3. calls `list_models` with `media_type: image`, or `get_my_limits` where the
+   key or `?toolsets=` leaves that out;
 4. with `--generate <model>`, calls `generate_image` with that model and
    checks an image comes back;
 5. with `--edit <model> <image file>`, sends the file through a
@@ -39,8 +39,8 @@ Output against a local dev server with the mock provider:
 
 ```text
 connected  http://127.0.0.1:4000/mcp (litegen 0.1.0)
-tools      21
-models     99 image models, e.g. bfl/flux-2-klein-9b
+tools      24
+models     27 image models, e.g. mock/all-params-image
 generated  1 image(s) with mock/visual-image-gen, 1 preview(s)
 ok
 ```
@@ -80,7 +80,7 @@ Output:
 - signed in to the dashboard as mcp-oauth-e2e@example.com
 - registered as lgc_…; sent to http://127.0.0.1:4000/oauth/authorize
 - approved ai:generate ai:read; tokens issued
-- connected: 22 tools, list_models works
+- connected: 25 tools, list_models works
 - the expired access token was refreshed and the call went through
 - revoked: the client is locked out and must sign in again
 PASS

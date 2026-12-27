@@ -4,48 +4,39 @@
 //! proxy/storage.rs, which re-exports this module at its old paths
 //! (docs/superpowers/specs/2026-11-07-engine-boundary-design.md D2).
 
+mod kept;
+pub(crate) use kept::hand_out;
+pub use kept::{keep_image, kept_files, locate, record_places, KeptFile, Place};
+
 /// What a store needs to sign a link to a file it serves itself: the query
-/// string for `key`. The server's `access::signing::LinkSigner` implements
+/// string for `key`, and the time to stamp it with. The server's `access::signing::LinkSigner` implements
 /// it; the engine never holds the signing secret.
 pub trait LinkSigning: Send + Sync {
     fn local_query(&self, key: &str, issued: i64, expires: i64) -> String;
+
+    /// The tag in the names of generation `generation_id`'s files ([`FileNames`]): the same each time, and nothing that
+    /// whoever knows the id can work out.
+    fn file_tag(&self, generation_id: &str) -> String;
+
+    /// Now, by the clock a link's times are judged by.
+    fn now(&self) -> chrono::DateTime<chrono::Utc>;
 }
 
-/// Trait for storing generated images and returning accessible URLs.
+/// Where a file is noted that goes later, whatever becomes of the process: the
+/// server's queue of files to delete (`proxy::tenant_files`) implements it.
 #[async_trait::async_trait]
-pub trait ImageStore: Send + Sync {
-    /// Store image bytes and return a URL where the image can be accessed.
-    /// Returns `None` if storage is not available (falls back to b64).
-    async fn store(
-        &self,
-        data: &[u8],
-        content_type: &str,
-        generation_id: &str,
-    ) -> Result<String, ImageStoreError>;
+pub trait DeleteLater: Send + Sync {
+    /// Note `file` as one to delete `after` from now. The error is one a
+    /// caller may read.
+    async fn delete_later(&self, file: &KeptFile, after: std::time::Duration) -> Result<(), String>;
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum ImageStoreError {
-    #[error("S3 upload failed: {0}")]
+    #[error("the file store failed: {0}")]
     UploadFailed(String),
     #[error("Storage not configured")]
     NotConfigured,
-}
-
-/// In-memory / no-op store — images are returned inline as base64 (default behavior).
-pub struct LocalStore;
-
-#[async_trait::async_trait]
-impl ImageStore for LocalStore {
-    async fn store(
-        &self,
-        _data: &[u8],
-        _content_type: &str,
-        _generation_id: &str,
-    ) -> Result<String, ImageStoreError> {
-        // Local store doesn't persist — the router will fall back to b64_json.
-        Err(ImageStoreError::NotConfigured)
-    }
 }
 
 /// One byte range a reader asked for (an HTTP `Range: bytes=…` with a single
@@ -124,8 +115,7 @@ pub fn read_chunks(
     .boxed()
 }
 
-/// Extended storage trait that supports arbitrary key-based put/delete
-/// (used by the materializer for temporary reference image uploads).
+/// Where files are kept: litegen's own disk or bucket, or an app's bucket.
 #[async_trait::async_trait]
 pub trait ImageStorage: Send + Sync {
     /// Put bytes at a key and return a public URL.
@@ -166,11 +156,27 @@ pub trait ImageStorage: Send + Sync {
         })?;
         self.put(key, &bytes::Bytes::from(bytes), content_type).await
     }
+    /// Whether an image kept here is answered by its URL alone, as a bucket's
+    /// is, unless its caller asked for the bytes.
+    fn answers_by_url(&self) -> bool {
+        false
+    }
     /// Where a file bound for this store may wait on disk before
     /// [`put_file`](Self::put_file), when the store has a place of its own
     /// (the local store: beside its files, so the put is a rename).
     fn spool_dir(&self) -> Option<std::path::PathBuf> {
         None
+    }
+    /// This store's name, told from every other's: beside a file's key
+    /// ([`Place`]) it finds the file again once the address in the file's URL
+    /// has changed. `None` for a store that has no name of its own, whose files
+    /// are found by their URLs.
+    fn id(&self) -> Option<String> {
+        None
+    }
+    /// Whether a file litegen can reach is at `key`.
+    async fn has(&self, key: &str) -> Result<bool, ImageStoreError> {
+        Ok(self.open(key, Some(ByteRange::FromTo(0, 0))).await?.is_some())
     }
     /// The URL a file put at `key` gets, before it is there: the inverse of
     /// [`key_of`](Self::key_of), so a record can name a file first. `None`
@@ -196,38 +202,56 @@ pub trait ImageStorage: Send + Sync {
     }
 }
 
-/// LocalStorage: put/delete are no-ops (returns a fake URL for local dev).
-pub struct LocalStorage;
-
-#[async_trait::async_trait]
-impl ImageStorage for LocalStorage {
-    async fn put(&self, key: &str, _bytes: &bytes::Bytes, _content_type: &str) -> Result<String, ImageStoreError> {
-        Ok(format!("local://{}", key))
-    }
-    async fn delete(&self, _key: &str) -> Result<(), ImageStoreError> {
-        Ok(())
-    }
-}
-
-/// Default key prefix for 3D outputs. Distinct from images' `litegen/images` so
-/// a shared bucket keeps the two modalities apart.
+/// Default key prefix for 3D outputs. Each modality has its own, so a shared
+/// bucket keeps them apart.
 pub const MODEL3D_PATH_PREFIX: &str = "litegen/3d";
 
 /// Default key prefix for re-hosted videos.
 pub const VIDEO_PATH_PREFIX: &str = "litegen/video";
 
-/// Default key prefix for kept image results.
-pub const IMAGE_RESULT_PATH_PREFIX: &str = "litegen/image-results";
+/// Default key prefix for images.
+pub const IMAGE_PATH_PREFIX: &str = "litegen/images";
 
-/// Build the storage key for one file of a 3D generation.
-///
-/// The extension comes from the CALLER, never from a content-type switch — that
-/// is the whole reason this path uses `ImageStorage::put` (explicit key) rather
-/// than `ImageStore::store`, whose S3 impl would save a `.glb` as `.png`.
-pub fn model3d_asset_key(path_prefix: Option<&str>, generation_id: &str, name: &str, ext: &str) -> String {
-    let prefix = path_prefix.unwrap_or(MODEL3D_PATH_PREFIX).trim_matches('/');
-    let ext = sanitize_model3d_format(ext);
-    format!("{prefix}/{generation_id}/{name}.{ext}")
+/// Where earlier versions kept images on litegen's own disk, and those a vendor
+/// delivered late. Rows still name files there.
+pub const EARLIER_IMAGE_PATH_PREFIX: &str = "litegen/image-results";
+
+/// Where litegen keeps the files of generations, each generation's in a folder
+/// called by its id. Beside them in the same store are uploads and published
+/// references, which have a time and a way out of their own.
+pub const RESULT_PREFIXES: [&str; 4] = [MODEL3D_PATH_PREFIX, VIDEO_PATH_PREFIX, IMAGE_PATH_PREFIX, EARLIER_IMAGE_PATH_PREFIX];
+
+/// What a generation's files are called in a store: in a folder of their own,
+/// called by its id, each with a tag in its name that nobody can work out from
+/// the id. Ids stand in logs and reports, which more people read than may open
+/// the files, and in the `public` mode whoever has a file's address opens it.
+/// The tag is the same each time, so a delivery that is made again puts its
+/// files where they were.
+#[derive(Debug, Clone)]
+pub struct FileNames {
+    folder: String,
+    tag: String,
+}
+
+impl FileNames {
+    /// For the files of `generation_id`, under an app's own `path_prefix`, else
+    /// under `medium` ([`IMAGE_PATH_PREFIX`] and the like).
+    pub fn of(generation_id: &str, medium: &str, path_prefix: Option<&str>, signer: &dyn LinkSigning) -> Self {
+        let prefix = path_prefix.unwrap_or(medium).trim_matches('/');
+        Self { folder: format!("{prefix}/{generation_id}"), tag: signer.file_tag(generation_id) }
+    }
+
+    /// Test only: names in `folder` with the tag `t`.
+    #[cfg(test)]
+    pub(crate) fn tagged_t(folder: &str) -> Self {
+        Self { folder: folder.into(), tag: "t".into() }
+    }
+
+    /// The key of the file `name`. Its extension comes from the caller, never
+    /// from a content type.
+    pub fn key(&self, name: &str, ext: &str) -> String {
+        format!("{}/{name}-{}.{}", self.folder, self.tag, sanitize_model3d_format(ext))
+    }
 }
 
 /// Normalise a provider-supplied container name into something safe to put in a
@@ -261,6 +285,18 @@ pub fn image_format(content_type: &str) -> &'static str {
         "image/gif" => "gif",
         "image/svg+xml" => "svg",
         _ => "png",
+    }
+}
+
+/// The content type of an image whose asset says `format`: [`image_format`],
+/// the other way round.
+pub fn image_content_type(format: &str) -> &'static str {
+    match format {
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "svg" => "image/svg+xml",
+        _ => "image/png",
     }
 }
 
@@ -301,16 +337,84 @@ pub fn model3d_content_type<'a>(format: &str, provider_value: &'a str) -> &'a st
     }
 }
 
+/// A file that is there for a while: a download on its way to a store, or a
+/// write that is renamed into place once it is whole. Removed when dropped, on
+/// every path, a failure included; after the rename there is nothing left to
+/// remove.
+#[derive(Debug)]
+pub(crate) struct TempFile(std::path::PathBuf);
+
+/// How the name of a file in the spool starts and ends: `sweep_spool` removes
+/// only these.
+pub const SPOOL_FILE_PREFIX: &str = "litegen-video-";
+pub const SPOOL_FILE_SUFFIX: &str = ".part";
+
+impl TempFile {
+    pub(crate) fn at(path: std::path::PathBuf) -> Self {
+        Self(path)
+    }
+
+    /// A new one in `dir`, open for writing, where bytes wait between their
+    /// arrival and their store. A crash leaves it to `sweep_spool`.
+    pub(crate) async fn spool(dir: &std::path::Path) -> std::io::Result<(Self, tokio::fs::File)> {
+        let spool = Self::at(dir.join(format!("{SPOOL_FILE_PREFIX}{}{SPOOL_FILE_SUFFIX}", uuid::Uuid::new_v4().simple())));
+        tokio::fs::create_dir_all(dir).await?;
+        let file = tokio::fs::File::create(spool.path()).await?;
+        Ok((spool, file))
+    }
+
+    pub(crate) fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// What a file is called while [`write_whole`] writes it, after its own name.
+const BEING_WRITTEN: &str = "tmp-";
+
+/// Whether `name` is a file's that was being written: only a crash leaves one.
+pub(crate) fn is_being_written(name: &str) -> bool {
+    let id = name.rsplit_once('.').and_then(|(_, ext)| ext.strip_prefix(BEING_WRITTEN));
+    id.is_some_and(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// Write `target` whole: `write` fills a file beside it, which goes in its
+/// place once it is on disk. A reader never sees half a file, a power cut
+/// leaves none, and a write that fails leaves nothing behind.
+fn write_whole(target: &std::path::Path, write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>) -> std::io::Result<()> {
+    let aside = TempFile::at(target.with_extension(format!("{BEING_WRITTEN}{}", uuid::Uuid::new_v4().simple())));
+    let mut file = std::fs::File::create(aside.path())?;
+    write(&mut file)?;
+    file.sync_all()?;
+    drop(file);
+    put_in_place(aside.path(), target)
+}
+
+/// Rename `from`, which is on disk, to `target`, and flush the directory: the
+/// new name outlives a power cut as the bytes do.
+fn put_in_place(from: &std::path::Path, target: &std::path::Path) -> std::io::Result<()> {
+    std::fs::rename(from, target)?;
+    // Not every filesystem flushes a directory; the file is there all the same.
+    if let Some(dir) = target.parent().and_then(|dir| std::fs::File::open(dir).ok()) {
+        let _ = dir.sync_all();
+    }
+    Ok(())
+}
+
 /// Local (no-S3) asset store, on disk.
 ///
-/// Unlike [`LocalStorage`], which returns an unusable `local://` URL, this
-/// writes the bytes under `root` and hands back an ABSOLUTE URL served by
+/// It writes the bytes under `root` and hands back an ABSOLUTE URL served by
 /// `GET /v1/models3d/assets/{key}`. Clients fetch mesh URLs from their own
 /// workers, where a relative path is indistinguishable from an outage.
 ///
 /// On disk rather than in memory: chaining operations by generation id reads
 /// stored sources back, and a restart between two steps must not lose them.
-/// `proxy::storage::sweep_expired` deletes what is older than the configured retention.
+/// `proxy::retention` deletes what has had its time, and what nobody names.
 pub struct LocalModel3dStorage {
     root: std::path::PathBuf,
     public_base_url: String,
@@ -322,6 +426,14 @@ impl LocalModel3dStorage {
             root: root.into(),
             public_base_url: public_base_url.trim_end_matches('/').to_string(),
         }
+    }
+
+    /// Run `write`, which may take a while, on a thread for it.
+    async fn writing(write: impl FnOnce() -> std::io::Result<()> + Send + 'static) -> Result<(), ImageStoreError> {
+        tokio::task::spawn_blocking(write)
+            .await
+            .map_err(|e| ImageStoreError::UploadFailed(format!("local write task failed: {e}")))?
+            .map_err(|e| ImageStoreError::UploadFailed(format!("local write failed: {e}")))
     }
 
     /// The file a key lives in, or an error for a key that is empty, absolute,
@@ -348,19 +460,13 @@ impl ImageStorage for LocalModel3dStorage {
     async fn put(&self, key: &str, bytes: &bytes::Bytes, _content_type: &str) -> Result<String, ImageStoreError> {
         let path = self.path_for(key)?;
         let bytes = bytes.clone();
-        tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+        Self::writing(move || {
             if let Some(dir) = path.parent() {
                 std::fs::create_dir_all(dir)?;
             }
-            // Written aside and renamed into place, so a reader never sees a
-            // half-written file and a crash leaves no truncated asset behind.
-            let tmp = path.with_extension(format!("tmp-{}", uuid::Uuid::new_v4().simple()));
-            std::fs::write(&tmp, &bytes)?;
-            std::fs::rename(&tmp, &path)
+            write_whole(&path, |file| std::io::Write::write_all(file, &bytes))
         })
-        .await
-        .map_err(|e| ImageStoreError::UploadFailed(format!("local write task failed: {e}")))?
-        .map_err(|e| ImageStoreError::UploadFailed(format!("local write failed: {e}")))?;
+        .await?;
         Ok(format!("{}/v1/models3d/assets/{}", self.public_base_url, key))
     }
     async fn delete(&self, key: &str) -> Result<(), ImageStoreError> {
@@ -419,18 +525,22 @@ impl ImageStorage for LocalModel3dStorage {
     /// Moved into place by a rename (the spool is beside the files, on the
     /// same filesystem), else copied: a reader never sees a half-written file.
     async fn put_file(&self, key: &str, path: &std::path::Path, _content_type: &str) -> Result<String, ImageStoreError> {
-        let failed = |e: std::io::Error| ImageStoreError::UploadFailed(format!("local write failed: {e}"));
-        let target = self.path_for(key)?;
-        if let Some(dir) = target.parent() {
-            tokio::fs::create_dir_all(dir).await.map_err(failed)?;
-        }
-        if tokio::fs::rename(path, &target).await.is_err() {
-            // Another filesystem: copied aside, then renamed into place.
-            let tmp = target.with_extension(format!("tmp-{}", uuid::Uuid::new_v4().simple()));
-            tokio::fs::copy(path, &tmp).await.map_err(failed)?;
-            tokio::fs::rename(&tmp, &target).await.map_err(failed)?;
-        }
+        let (spooled, target) = (path.to_path_buf(), self.path_for(key)?);
+        Self::writing(move || {
+            if let Some(dir) = target.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            let mut file = std::fs::File::open(&spooled)?;
+            file.sync_all()?;
+            // On another filesystem it can't be renamed: copied, then.
+            put_in_place(&spooled, &target).or_else(|_| write_whole(&target, |copy| std::io::copy(&mut file, copy).map(|_| ())))
+        })
+        .await?;
         Ok(format!("{}/v1/models3d/assets/{}", self.public_base_url, key))
+    }
+    /// The files on this deployment's disk, wherever it is served from.
+    fn id(&self) -> Option<String> {
+        Some("local".into())
     }
     /// `<root>/litegen/.spool`: beside the files, never served (the asset
     /// route serves only result prefixes), and swept with them.
@@ -441,10 +551,11 @@ impl ImageStorage for LocalModel3dStorage {
         self.path_for(key).ok()?;
         Some(format!("{}/v1/models3d/assets/{}", self.public_base_url, key))
     }
+    /// The route is litegen's own, whatever address was in front of it when
+    /// the URL was given: `server.public_base_url` may have changed since.
     fn key_of(&self, url: &str) -> Option<String> {
-        url.strip_prefix(&format!("{}/v1/models3d/assets/", self.public_base_url))
-            .filter(|k| self.path_for(k).is_ok())
-            .map(str::to_string)
+        let (_, key) = url.split_once("/v1/models3d/assets/")?;
+        self.path_for(key).is_ok().then(|| key.to_string())
     }
     /// litegen's own asset route with an expiry and an HMAC over the key and
     /// that expiry, which the route checks before serving.
@@ -455,10 +566,11 @@ impl ImageStorage for LocalModel3dStorage {
         signer: &dyn LinkSigning,
     ) -> Option<(String, chrono::DateTime<chrono::Utc>)> {
         self.path_for(key).ok()?;
-        let expires = chrono::Utc::now() + chrono::Duration::seconds(i64::try_from(ttl.as_secs()).ok()?);
-        let expires = chrono::DateTime::from_timestamp(expires.timestamp(), 0)?;
         // Issued now, so a revocation (docs/storage-access.md) can end it.
-        let query = signer.local_query(key, chrono::Utc::now().timestamp_millis(), expires.timestamp());
+        let issued = signer.now();
+        let expires = issued + chrono::Duration::seconds(i64::try_from(ttl.as_secs()).ok()?);
+        let expires = chrono::DateTime::from_timestamp(expires.timestamp(), 0)?;
+        let query = signer.local_query(key, issued.timestamp_millis(), expires.timestamp());
         Some((format!("{}/v1/models3d/assets/{key}?{query}", self.public_base_url), expires))
     }
 }

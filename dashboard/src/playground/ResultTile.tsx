@@ -1,36 +1,89 @@
-import { useFileSrc } from '../file-src';
-import { formatCost } from '../components/model-detail';
+import Elapsed from '../components/Elapsed';
+import ModelViewer from '../components/ModelViewer';
+import PackageDownloads from '../components/PackageDownloads';
+import Picture from '../components/Picture';
+import ResultLinks from '../components/ResultLinks';
+import VideoResult from '../components/VideoResult';
+import { meshOf, previewOf, validAssets } from '../components/model3d-assets';
+import { tookText } from '../dates';
+import { fileOf } from '../file-route';
+import { formatCost } from '../money';
+import { fileOfTile } from './tile-file';
 import type { ResultTileState } from './types';
 
-interface Props { tile: ResultTileState; onRerun: (modelId: string) => void; rerunDisabled?: boolean; }
+interface Props {
+  tile: ResultTileState;
+  onRerun: (modelId: string) => void;
+  rerunDisabled?: boolean;
+  /** See the result large, and keep it. */
+  onOpen: () => void;
+}
 
-export default function ResultTile({ tile, onRerun, rerunDisabled }: Props) {
-  const fileSrc = useFileSrc(tile.b64_json ? undefined : tile.url);
-  const src = tile.b64_json ? `data:image/png;base64,${tile.b64_json}` : fileSrc;
+/** One result of a Compare run: where it stands, then the picture, the clip or the mesh, with what it took. */
+export default function ResultTile({ tile, onRerun, rerunDisabled, onOpen }: Props) {
+  const { modelId, status, costUsd, latencyMs, droppedParams } = tile;
+  const seed = 'seed' in tile.request ? tile.request.seed : undefined;
+  const missing = status === 'done' ? nothingMade(tile) : '';
   return (
-    <div className="pg-tile" data-testid={`pg-tile-${tile.modelId}`}>
+    <div className="pg-tile" data-testid={`pg-tile-${modelId}`}>
       <div className="pg-tile-head">
-        <code className="pg-tile-model">{tile.modelId}</code>
-        <button className="btn btn-secondary pg-tile-rerun"
-          title={rerunDisabled ? 'Wait for the run to finish, or cancel it' : 'Rerun this model'}
+        <code className="pg-tile-model">{modelId}</code>
+        <button type="button" className="btn btn-secondary pg-tile-rerun"
+          title={rerunDisabled ? 'Wait for the run to finish, or cancel it' : 'Rerun this model'} aria-label={`Rerun ${modelId}`}
           disabled={rerunDisabled}
-          data-testid={`pg-tile-rerun-${tile.modelId}`} onClick={() => onRerun(tile.modelId)}>↻</button>
+          data-testid={`pg-tile-rerun-${modelId}`} onClick={() => onRerun(modelId)}>↻</button>
       </div>
       <div className="pg-tile-image">
-        {tile.status === 'running' || tile.status === 'queued' ? (
-          <span className="pg-tile-status" data-testid={`pg-tile-spinner-${tile.modelId}`}>⟳ generating…</span>
-        ) : tile.status === 'error' ? (
-          <span className="pg-tile-error" data-testid={`pg-tile-error-${tile.modelId}`}>⚠ {tile.error}</span>
-        ) : src ? (
-          <img data-testid={`pg-tile-img-${tile.modelId}`} src={src} alt={tile.modelId} />
-        ) : (
-          <span className="pg-tile-status">no image</span>
+        {status === 'queued' || status === 'running' ? (
+          <span className="pg-tile-status" data-testid={`pg-tile-spinner-${modelId}`}>⟳ {tile.mediaType === 'image' ? 'generating…' : 'submitting…'}{status === 'running' && <Elapsed />}</span>
+        ) : status === 'polling' ? (
+          <span className="pg-tile-status" data-testid={`pg-tile-progress-${modelId}`}>⟳ generating… {tile.progress ?? 0}%<Elapsed /></span>
+        ) : status === 'error' || missing ? (
+          <span className="pg-tile-error" data-testid={`pg-tile-error-${modelId}`}>⚠ {missing || tile.error}</span>
+        ) : <Made tile={tile} onOpen={onOpen} />}
+      </div>
+      {status === 'done' && !missing && (
+        <div className="pg-tile-actions">
+          <div className="row-actions">
+            <button type="button" className="btn btn-secondary btn-small" data-testid={`pg-tile-open-${modelId}`} onClick={onOpen}>Open large</button>
+            <ResultLinks save file={fileOfTile(tile)} testid={`pg-tile-${modelId}`} />
+          </div>
+          <PackageDownloads assets={validAssets(tile.assets)} testId={`pg-tile-packages-${modelId}`} />
+        </div>
+      )}
+      <div className="pg-tile-meta">
+        {costUsd != null && <span>{formatCost(costUsd)}</span>}
+        {latencyMs != null && <span>{tookText(latencyMs)}</span>}
+        {seed != null && <span data-testid={`pg-tile-seed-${modelId}`}>seed {seed}</span>}
+        {droppedParams && droppedParams.length > 0 && (
+          <span className="pg-tile-dropped" data-testid={`pg-tile-dropped-${modelId}`}
+            title="Strict mode was off, so the server dropped these instead of rejecting the request">
+            dropped: {droppedParams.join(', ')}
+          </span>
         )}
       </div>
-      <div className="pg-tile-meta">
-        {tile.costUsd != null && <span>{formatCost(tile.costUsd)}</span>}
-        {tile.latencyMs != null && <span>{tile.latencyMs}ms</span>}
-      </div>
     </div>
+  );
+}
+
+/** What a finished request that made nothing to show is told: its answer broke the promise a completed one makes. '' for every other. */
+function nothingMade({ mediaType, url, b64_json, assets }: ResultTileState): string {
+  if (mediaType === 'model3d') return meshOf(validAssets(assets), url) ? '' : 'completed without a mesh asset';
+  return url || b64_json ? '' : `completed without ${mediaType === 'video' ? 'a clip' : 'an image'}`;
+}
+
+/** The result itself. A mesh is drawn small: several inspectors, each with its toolbar, would crowd the grid. */
+function Made({ tile: { modelId, mediaType, url, b64_json, content_type, assets }, onOpen }: { tile: ResultTileState; onOpen: () => void }) {
+  if (mediaType === 'model3d') {
+    // Straight from the poll's answer: checked, not trusted.
+    const files = validAssets(assets);
+    const mesh = meshOf(files, url)!;
+    return <ModelViewer src={mesh.url} poster={previewOf(files)?.url} format={mesh.format} testId={`pg-tile-mesh-${modelId}`} style={{ height: 240 }} />;
+  }
+  if (mediaType === 'video') return <VideoResult key={fileOf(url!)} url={url!} testId={`pg-tile-video-${modelId}`} autoPlay />;
+  return (
+    <button type="button" className="pg-tile-picture" aria-label={`Open the image of ${modelId} large`} onClick={onOpen}>
+      <Picture url={url} b64={b64_json} mime={content_type} alt={modelId} testid={`pg-tile-img-${modelId}`} />
+    </button>
   );
 }

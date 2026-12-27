@@ -5,7 +5,6 @@
 //   LITEGEN_API_KEY   sent as "Authorization: Bearer <key>" when set
 //
 //   node smoke.mjs                     connect, list tools, call list_models
-//                                      (get_my_limits on /admin/mcp)
 //   node smoke.mjs --generate <model>  also call generate_image with <model>
 //   node smoke.mjs --edit <model> <image file>
 //                                      also send the file with create_upload and
@@ -58,8 +57,9 @@ async function call(client, name, args, options) {
 
 // Calls generate_image and prints what it made.
 async function generate(client, input) {
-  // Some image models take minutes; the SDK's default request timeout is 60 s.
-  const generated = await call(client, "generate_image", input, { timeout: GENERATE_TIMEOUT_MS });
+  // Some image models take minutes; the SDK's default request timeout is 60 s,
+  // and the tool hands back a job's id after 45 unless it is told to wait longer.
+  const generated = await call(client, "generate_image", { ...input, timeout_seconds: GENERATE_TIMEOUT_MS / 1000 }, { timeout: GENERATE_TIMEOUT_MS });
   // Images come back as URLs, or inline as b64_json when the server stores them inline.
   const images = generated.structuredContent?.data ?? [];
   const previews = generated.content.filter((block) => block.type === "image").length;
@@ -106,7 +106,7 @@ async function main() {
       if (!Array.isArray(models)) throw new Error(`list_models returned no data array: ${textOf(listed).slice(0, 300)}`);
       console.log(`models     ${models.length} image models${models.length ? `, e.g. ${models[0].id}` : ""}`);
     } else if (names.has("get_my_limits")) {
-      // /admin/mcp serves no list_models; get_my_limits is read-only and on both endpoints.
+      // A key that manages alone, or ?toolsets= without the catalog.
       await call(client, "get_my_limits", {});
       console.log("limits     get_my_limits ok");
     } else {

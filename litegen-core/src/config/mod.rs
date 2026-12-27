@@ -2,15 +2,24 @@ use serde::Deserialize;
 use std::collections::HashMap;
 
 pub mod connections;
+mod dot_env;
 pub mod load;
+mod memory;
+mod unread;
 
+pub use dot_env::{dot_env, DotEnv};
+pub(crate) use dot_env::settings_of as dot_env_settings;
 pub use load::{config_file, load_config_from, load_config_with, parse_args, Args, ConfigFile, USAGE};
+pub use memory::{Fitted, RequestMemory};
+pub(crate) use load::settings_in;
+pub(crate) use unread::setting_names;
 
 /// Runtime tenancy mode.
 /// `SingleTenant` (default) preserves the original single-deployment behavior;
 /// `Hosted` enables multi-tenant features (enforced by later tasks).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
+#[schema(as = DeploymentMode)]
 pub enum Mode {
     #[default]
     SingleTenant,
@@ -51,11 +60,22 @@ pub struct AuthConfig {
     /// hide the password form in the dashboard.
     #[serde(default = "default_true")]
     pub allow_password: bool,
+    /// Requests each address may make a minute to the routes that check or
+    /// set a password for someone not signed in (`POST /v1/auth/login`,
+    /// `/v1/auth/signup`, `/v1/auth/invitations/{token}/accept`,
+    /// `/v1/auth/password-reset/request` and `/confirm`), over all five
+    /// together; 0 turns the limit off. Default 30.
+    #[serde(default = "default_sign_in_rate_limit")]
+    pub rate_limit_per_minute: u32,
+}
+
+fn default_sign_in_rate_limit() -> u32 {
+    30
 }
 
 impl Default for AuthConfig {
     fn default() -> Self {
-        Self { allow_password: true }
+        Self { allow_password: true, rate_limit_per_minute: default_sign_in_rate_limit() }
     }
 }
 
@@ -75,9 +95,24 @@ pub struct AppConfig {
     /// Master API key for admin operations (optional; if set, all requests must auth).
     #[serde(default)]
     pub master_key: Option<String>,
-    /// Global markup percentage applied to provider costs (default: 0.0 = no markup).
-    #[serde(default)]
+    /// Global markup percentage applied to provider costs, 0 to 1000 (default: 0.0 = no markup).
+    #[serde(default, deserialize_with = "cost_markup_percent")]
     pub cost_markup_percent: f64,
+    /// The most, in USD, that an organization may spend on the gateway's own
+    /// vendor keys while the operator set no limits for it. At 0 it runs only
+    /// on vendor keys of its own. None: nothing bounds it. A gateway setting of
+    /// the same name takes the place of this one and of its window.
+    #[serde(default, deserialize_with = "default_org_max_budget_usd")]
+    pub default_org_max_budget_usd: Option<f64>,
+    /// That budget's window, such as `1mo`. None: it never starts again.
+    #[serde(default, deserialize_with = "default_org_budget_duration")]
+    pub default_org_budget_duration: Option<String>,
+    /// The same for an end user with no limits of its own, whichever key its
+    /// requests run on.
+    #[serde(default, deserialize_with = "default_end_user_max_budget_usd")]
+    pub default_end_user_max_budget_usd: Option<f64>,
+    #[serde(default, deserialize_with = "default_end_user_budget_duration")]
+    pub default_end_user_budget_duration: Option<String>,
     /// Provider configurations keyed by name.
     #[serde(default)]
     pub providers: HashMap<String, ProviderEnvConfig>,
@@ -161,6 +196,17 @@ pub struct AppConfig {
     /// `None` is one replica, as before.
     #[serde(skip)]
     pub redis: Option<connections::RedisSettings>,
+    /// Whether the Postgres database may hold another application's tables
+    /// (`LITEGEN_DATABASE_ALLOW_OTHER_TABLES`, `docs/scaling.md`).
+    #[serde(skip)]
+    pub database_allows_other_tables: bool,
+    /// The most connections litegen opens to a Postgres database, 1 to 1000
+    /// (`docs/scaling.md`).
+    #[serde(default = "default_database_max_connections")]
+    pub database_max_connections: u32,
+    /// What names the database: a variable, or `database_url` in the config file.
+    #[serde(skip)]
+    pub database_named_by: String,
     /// Settings that lost to a higher-precedence one, named for the log at
     /// startup (`main` logs each).
     #[serde(skip)]
@@ -244,8 +290,14 @@ impl Default for AppConfig {
         Self {
             server: ServerConfig::default(),
             database_url: default_database_url(),
+            database_allows_other_tables: false,
+            database_max_connections: default_database_max_connections(),
             master_key: None,
             cost_markup_percent: 0.0,
+            default_org_max_budget_usd: None,
+            default_org_budget_duration: None,
+            default_end_user_max_budget_usd: None,
+            default_end_user_budget_duration: None,
             providers: HashMap::new(),
             model_routes: Vec::new(),
             cache: CacheGlobalConfig::default(),
@@ -269,6 +321,7 @@ impl Default for AppConfig {
             logs: LogsConfig::default(),
             mesh: MeshConfig::default(),
             redis: None,
+            database_named_by: String::new(),
             startup_warnings: Vec::new(),
             config_file: None,
         }
@@ -278,13 +331,15 @@ impl Default for AppConfig {
 /// Result of the pre-bind security self-check ([`AppConfig::startup_security_check`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StartupSecurityCheck {
-    /// Safe to start.
+    /// Safe to start: litegen asks for a credential.
     Ok,
-    /// Single-tenant + no `master_key` + a non-loopback bind: the
-    /// `auth_middleware` no-credential dev-bypass (which grants full admin scope
-    /// to anonymous requests) would be reachable from the network, exposing the
-    /// entire admin API. `host` is the offending bind address.
-    UnauthenticatedExposure { host: String },
+    /// Single-tenant with no `master_key`: an anonymous request has full admin
+    /// scope (`auth_middleware`'s dev bypass). Nothing in the config says that
+    /// others can send one, so litegen starts, and warns.
+    OpenToThisMachine,
+    /// The same, where the public could reach it, and `reach` says how
+    /// ([`AppConfig::public_reach`]): the entire admin API would be anyone's.
+    UnauthenticatedExposure { reach: String },
 }
 
 /// True when `host` binds only the loopback interface (not reachable off-box).
@@ -297,17 +352,75 @@ fn host_is_loopback(host: &str) -> bool {
     matches!(h.parse::<std::net::IpAddr>(), Ok(ip) if ip.is_loopback())
 }
 
+/// Whether the host of `url` is the computer that opens it.
+pub(crate) fn is_local(url: &reqwest::Url) -> bool {
+    url.host_str().is_some_and(host_is_loopback)
+}
+
+/// Whether `url` is plain HTTP on the computer that opens it: `http://localhost:4000`.
+pub(crate) fn is_plain_and_local(url: &str) -> bool {
+    reqwest::Url::parse(url).is_ok_and(|url| url.scheme() == "http" && is_local(&url))
+}
+
 impl AppConfig {
+    /// How a Postgres database is opened.
+    pub fn postgres_settings(&self) -> crate::db::PostgresSettings {
+        crate::db::PostgresSettings { other_tables: self.database_allows_other_tables, max_connections: self.database_max_connections }
+    }
+
+    /// The plain `http://` address over a network that the operator gave litegen (`server.public_base_url`): people sign in
+    /// there, or nowhere. One of the computer itself (`http://127.0.0.1:4000`, which the compose file sets) says nothing about
+    /// where it is opened from.
+    fn plain_address(&self) -> Option<&str> {
+        let url = self.server.public_base_url.as_deref().map(str::trim)?;
+        (reqwest::Url::parse(url).is_ok_and(|url| url.scheme() == "http") && !is_plain_and_local(url)).then_some(url)
+    }
+
+    /// Whether the cookies of a sign-in do without `Secure`, since a browser would keep none that has it: the operator named
+    /// a plain address, or set `LITEGEN__COOKIE_INSECURE_DEV=true`.
+    pub fn signs_in_over_plain_http(&self) -> bool {
+        self.plain_address().is_some() || std::env::var("LITEGEN__COOKIE_INSECURE_DEV").as_deref() == Ok("true")
+    }
+
+    /// The budget this gives a principal of kind `t` that has no limits of its own.
+    pub fn default_budget(&self, t: crate::management::types::EntityType) -> Option<crate::management::budget::DefaultBudget> {
+        use crate::management::types::EntityType;
+        let (max_usd, duration) = match t {
+            EntityType::EndUser => (self.default_end_user_max_budget_usd?, &self.default_end_user_budget_duration),
+            EntityType::OrgCap => (self.default_org_max_budget_usd?, &self.default_org_budget_duration),
+            EntityType::Key | EntityType::Org | EntityType::App | EntityType::Member => return None,
+        };
+        Some(crate::management::budget::DefaultBudget { max_usd, duration: duration.clone() })
+    }
+
     /// `owner_email` as signup compares it: trimmed, and `None` when unset or
     /// empty (a compose file passes an unset variable as `""`).
     pub fn owner_email(&self) -> Option<&str> {
         self.owner_email.as_deref().map(str::trim).filter(|s| !s.is_empty())
     }
 
-    /// Settings this config sets that litegen no longer uses, one line each;
-    /// the loader adds them to `startup_warnings`.
-    pub fn retired_setting_warnings(&self) -> Vec<String> {
+    /// What whoever wants something encrypted is told where litegen has no key for that: `what` needs one, and how it is made.
+    pub fn no_secrets_key(&self, what: &str) -> String {
+        let make = "32 random bytes in base64 (`openssl rand -base64 32`), and then a restart";
+        match self.secrets_key.as_deref().map(str::trim) {
+            None | Some("") => format!("{what} needs LITEGEN__SECRETS_KEY: {make}"),
+            Some(_) => format!("{what} needs LITEGEN__SECRETS_KEY, and the one that is set isn't 32 bytes in base64: it takes {make}"),
+        }
+    }
+
+    /// Settings this config sets that do nothing, one line each: litegen no
+    /// longer uses them, or another is missing beside them. The loader adds
+    /// them to `startup_warnings`.
+    pub fn idle_setting_warnings(&self) -> Vec<String> {
         let mut warnings = Vec::new();
+        for (window, amount, alone) in [
+            ("default_org_budget_duration", "default_org_max_budget_usd", self.default_org_budget_duration.is_some() && self.default_org_max_budget_usd.is_none()),
+            ("default_end_user_budget_duration", "default_end_user_max_budget_usd", self.default_end_user_budget_duration.is_some() && self.default_end_user_max_budget_usd.is_none()),
+        ] {
+            if alone {
+                warnings.push(format!("{window} bounds nothing: it is the window of a budget, and {amount} isn't set"));
+            }
+        }
         if self.server.request_timeout_seconds.is_some() {
             warnings.push(
                 "server.request_timeout_seconds is no longer used and will be removed: litegen sets no limit on a whole request. \
@@ -359,29 +472,19 @@ impl AppConfig {
     ///
     /// The `auth_middleware` no-credential dev-bypass is only active in
     /// `SingleTenant` mode with no `master_key`; in that combo an anonymous
-    /// request is granted full admin scope. If the server is also bound to a
-    /// non-loopback address, that admin API is exposed to the network. Flag
-    /// exactly that combination so `main` can refuse to start (or require an
-    /// explicit opt-in).
+    /// request is granted full admin scope. Where the public could send one
+    /// ([`Self::public_reach`]: the bind address, or a public URL that a proxy
+    /// serves), `main` refuses to start, or requires an explicit opt-in.
     pub fn startup_security_check(&self) -> StartupSecurityCheck {
-        // A present-but-blank master_key (empty or whitespace-only, e.g.
-        // `LITEGEN__MASTER_KEY=` or a placeholder) is NOT a real secret: the
-        // auth middleware compares it with constant_time_eq without trimming,
-        // so a `Bearer <whitespace>` request would match and gain full admin.
-        // Treat such a key as "no master key" for the exposure check.
-        let has_master_key = self
-            .master_key
-            .as_deref()
-            .is_some_and(|k| !k.trim().is_empty());
-        if self.mode == Mode::SingleTenant
-            && !has_master_key
-            && !host_is_loopback(&self.server.host)
-        {
-            StartupSecurityCheck::UnauthenticatedExposure {
-                host: self.server.host.clone(),
-            }
-        } else {
-            StartupSecurityCheck::Ok
+        // A blank key is no key. The loader drops one; this holds for a config
+        // made any other way.
+        let has_master_key = self.master_key.as_deref().is_some_and(|k| !k.trim().is_empty());
+        if self.mode != Mode::SingleTenant || has_master_key {
+            return StartupSecurityCheck::Ok;
+        }
+        match self.public_reach() {
+            Some(reach) => StartupSecurityCheck::UnauthenticatedExposure { reach },
+            None => StartupSecurityCheck::OpenToThisMachine,
         }
     }
 
@@ -444,6 +547,25 @@ impl AppConfig {
             .collect()
     }
 
+    /// A warning when the sign-in cookies go over plain HTTP too where the public could reach this server: over the address
+    /// the operator gave it, or by `LITEGEN__COOKIE_INSECURE_DEV` (`flag`).
+    pub fn insecure_cookies_warning(&self, flag: bool) -> Option<String> {
+        let reach = self.public_reach()?;
+        if let Some(address) = self.plain_address() {
+            return Some(format!(
+                "SECURITY: server.public_base_url is {address}, so people sign in over plain HTTP: whoever is on the network between can read their passwords and \
+                 take over their sign-ins. That is for a network you trust. For any other, put HTTPS in front of litegen and name that address"
+            ));
+        }
+        if !flag {
+            return None;
+        }
+        Some(format!(
+            "SECURITY: LITEGEN__COOKIE_INSECURE_DEV is on, so a browser sends the sign-in cookies unencrypted too. \
+             It is for plain HTTP on your own machine, and the public could reach this server: {reach}. Take it out once the site has HTTPS"
+        ))
+    }
+
     /// A warning when a single-tenant deployment with no account yet can be
     /// reached from outside with no owner email set (review A5): its first
     /// signup claims the Owner, and nothing proves the address.
@@ -469,6 +591,10 @@ pub const DEFAULT_DATABASE_URL: &str = "sqlite://data/litegen.db?mode=rwc";
 
 fn default_database_url() -> String {
     DEFAULT_DATABASE_URL.to_string()
+}
+
+fn default_database_max_connections() -> u32 {
+    crate::db::PostgresSettings::MAX_CONNECTIONS
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -507,10 +633,16 @@ pub struct ServerConfig {
     /// effective vendor timeout + 30, which may pass 3600).
     #[serde(default, deserialize_with = "shutdown_grace_secs")]
     pub shutdown_grace_secs: Option<u64>,
-    /// Seconds a generation, quote or segmentation body (and an MCP request's)
-    /// may take to arrive, whole (default 300, 1 to 3600); a slower one is
-    /// answered 408 `body_timeout`. At the default a 25 MiB body needs about
-    /// 87 KB/s.
+    /// Seconds a stop goes on serving before it begins (default 0, at most
+    /// 3600). `/health/ready` answers 503 from the signal on, so a load
+    /// balancer that checks it sends its requests elsewhere before this
+    /// replica refuses new connections. The grace runs after it.
+    #[serde(default, deserialize_with = "drain_delay_secs")]
+    pub drain_delay_secs: u64,
+    /// Seconds a request's body may take to arrive, whole (default 300, 1 to
+    /// 3600); a slower one is answered 408 `body_timeout`. At the default a 25
+    /// MiB body needs about 87 KB/s. A file sent to the converter has 120
+    /// seconds.
     #[serde(default, deserialize_with = "request_body_timeout_secs")]
     pub request_body_timeout_secs: Option<u64>,
 }
@@ -525,6 +657,7 @@ impl Default for ServerConfig {
             vendor_timeout_secs: None,
             header_read_timeout_secs: None,
             shutdown_grace_secs: None,
+            drain_delay_secs: 0,
             request_body_timeout_secs: None,
         }
     }
@@ -567,6 +700,11 @@ impl ServerConfig {
             Some(secs) => std::time::Duration::from_secs(secs),
             None => vendor_timeout + std::time::Duration::from_secs(30),
         }
+    }
+
+    /// How long a stop goes on serving before it begins.
+    pub fn drain_delay(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(self.drain_delay_secs)
     }
 
     /// The absolute origin to mint client-facing URLs from.
@@ -643,7 +781,8 @@ pub struct ProviderEnvConfig {
     /// Region for signing schemes (SigV4 / TC3). Non-secret.
     #[serde(default)]
     pub region: Option<String>,
-    /// Auxiliary credential fields (reserved; e.g. group_id).
+    /// What the vendor needs to know beside the key, by name: Alibaba's
+    /// `workspace_id`, Bedrock's `s3_output_uri`.
     #[serde(default)]
     pub credentials_extra: HashMap<String, String>,
     /// Enabled flag.
@@ -673,6 +812,11 @@ pub struct ModelRouteConfig {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct DeploymentConfig {
     pub provider: String,
+    /// The catalog row it runs, one of its provider's (`fal/gpt-image-2`), with
+    /// that row's params, price and name at the vendor. Without it, the model
+    /// that was asked for, or its provider's row of the same name.
+    #[serde(default)]
+    pub model: Option<String>,
     #[serde(default = "default_weight")]
     pub weight: u32,
     #[serde(default = "default_retries")]
@@ -693,12 +837,14 @@ fn default_timeout() -> u64 {
     120
 }
 
+/// A route's own word on the cache. What it leaves out is as the gateway's
+/// settings say.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct CacheRouteConfig {
     #[serde(default)]
-    pub enabled: bool,
-    #[serde(default = "default_cache_ttl")]
-    pub ttl_seconds: u64,
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub ttl_seconds: Option<u64>,
 }
 
 fn default_cache_ttl() -> u64 {
@@ -740,6 +886,58 @@ fn in_range<'de, D: serde::Deserializer<'de>>(d: D, field: &str, lo: u64, hi: u6
     Ok(v)
 }
 
+/// The markup, held to the range the gateway setting of the same name takes:
+/// a negative one would sell every generation below its cost.
+fn cost_markup_percent<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
+    let allowed = crate::management::types::GatewaySettingLimits::ALLOWED.cost_markup_percent;
+    let v = f64::deserialize(d)?;
+    if !(allowed.min as f64..=allowed.max as f64).contains(&v) {
+        return Err(serde::de::Error::custom(format!("cost_markup_percent must be between {} and {}, not {v}", allowed.min, allowed.max)));
+    }
+    Ok(v)
+}
+
+/// A default budget, held to what the gateway setting of the same name takes.
+fn budget_usd<'de, D: serde::Deserializer<'de>>(d: D, field: &str) -> Result<Option<f64>, D::Error> {
+    match Option::<f64>::deserialize(d)? {
+        Some(v) if !v.is_finite() || v < 0.0 => Err(serde::de::Error::custom(format!("{field} must be a non-negative number, not {v}"))),
+        v => Ok(v),
+    }
+}
+
+fn budget_window<'de, D: serde::Deserializer<'de>>(d: D, field: &str) -> Result<Option<String>, D::Error> {
+    let window = Option::<String>::deserialize(d)?;
+    if let Some(Err(e)) = window.as_deref().map(crate::management::budget::parse_duration) {
+        return Err(serde::de::Error::custom(format!("{field}: {e}")));
+    }
+    Ok(window)
+}
+
+fn default_org_max_budget_usd<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<f64>, D::Error> {
+    budget_usd(d, "default_org_max_budget_usd")
+}
+
+fn default_org_budget_duration<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    budget_window(d, "default_org_budget_duration")
+}
+
+fn default_end_user_max_budget_usd<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<f64>, D::Error> {
+    budget_usd(d, "default_end_user_max_budget_usd")
+}
+
+fn default_end_user_budget_duration<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    budget_window(d, "default_end_user_budget_duration")
+}
+
+/// At 0, litegen would refuse every generation as "at capacity".
+fn max_in_flight<'de, D: serde::Deserializer<'de>>(d: D) -> Result<usize, D::Error> {
+    in_range(d, "backpressure.max_in_flight", 1, 1_000_000).map(|v| v as usize)
+}
+
+fn memory_mb<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+    in_range(d, "backpressure.memory_mb", memory::MIN_MEMORY_MB, memory::MAX_MEMORY_MB).map(Some)
+}
+
 fn cache_ttl_seconds<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
     in_range(d, "cache.default_ttl_seconds", 1, 604_800)
 }
@@ -762,6 +960,10 @@ fn header_read_timeout_secs<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Op
 
 fn shutdown_grace_secs<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
     in_range(d, "server.shutdown_grace_secs", 1, 3600).map(Some)
+}
+
+fn drain_delay_secs<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
+    in_range(d, "server.drain_delay_secs", 0, 3600)
 }
 
 fn request_body_timeout_secs<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
@@ -957,8 +1159,9 @@ pub struct DracoConfig {
     /// the scene's index cap, the default).
     pub max_faces: u32,
     /// Decoded attribute data one primitive may hold, in MB of 1,000,000
-    /// bytes: 1 to 192 (default 24).
-    pub max_decoded_mb: u32,
+    /// bytes: 1 to 192. Unset, 24, or what fits the machine if that is less
+    /// ([`AppConfig::fit_to`]).
+    pub max_decoded_mb: Option<u32>,
     /// Faces a point one primitive's header may declare: 1 to 64 (default
     /// 5; a closed mesh has about 2, a double-sided one that shares its
     /// vertices about 4, and each face a point more may cost a decode about
@@ -999,16 +1202,17 @@ impl TryFrom<DracoInput> for DracoConfig {
     type Error = String;
     fn try_from(d: DracoInput) -> Result<Self, String> {
         let defaults = DracoConfig::default();
-        let limit = |key: &str, v: Option<i64>, default: u32, max: i64| match v {
-            None => Ok(default),
-            Some(v) if (1..=max).contains(&v) => Ok(v as u32),
+        let given = |key: &str, v: Option<i64>, max: i64| match v {
+            None => Ok(None),
+            Some(v) if (1..=max).contains(&v) => Ok(Some(v as u32)),
             Some(v) => Err(format!("mesh.draco.{key} must be between 1 and {max}, not {v}")),
         };
+        let limit = |key: &str, v: Option<i64>, default: u32, max: i64| Ok::<_, String>(given(key, v, max)?.unwrap_or(default));
         Ok(DracoConfig {
             enabled: d.enabled.unwrap_or(defaults.enabled),
             max_points: limit("max_points", d.max_points, defaults.max_points, DRACO_MAX_POINTS)?,
             max_faces: limit("max_faces", d.max_faces, defaults.max_faces, DRACO_MAX_FACES)?,
-            max_decoded_mb: limit("max_decoded_mb", d.max_decoded_mb, defaults.max_decoded_mb, DRACO_MAX_DECODED_MB)?,
+            max_decoded_mb: given("max_decoded_mb", d.max_decoded_mb, DRACO_MAX_DECODED_MB)?,
             max_faces_per_point: limit("max_faces_per_point", d.max_faces_per_point, defaults.max_faces_per_point, DRACO_MAX_FACES_PER_POINT)?,
         })
     }
@@ -1023,7 +1227,7 @@ impl Default for DracoConfig {
             enabled: d.enabled,
             max_points: d.max_points as u32,
             max_faces: d.max_faces as u32,
-            max_decoded_mb: (d.max_decoded_bytes / 1_000_000) as u32,
+            max_decoded_mb: None,
             max_faces_per_point: d.max_faces_per_point as u32,
         }
     }
@@ -1032,12 +1236,13 @@ impl Default for DracoConfig {
 impl DracoConfig {
     /// The options the mesh library reads a Draco primitive with.
     pub fn options(&self) -> crate::mesh::DracoOptions {
+        let default = crate::mesh::DracoOptions::default().max_decoded_bytes;
         crate::mesh::DracoOptions {
             enabled: self.enabled,
             disabled_by: DRACO_SWITCH,
             max_points: self.max_points as usize,
             max_faces: self.max_faces as usize,
-            max_decoded_bytes: self.max_decoded_mb as usize * 1_000_000,
+            max_decoded_bytes: self.max_decoded_mb.map_or(default, |mb| mb as usize * 1_000_000),
             max_faces_per_point: self.max_faces_per_point as usize,
         }
     }
@@ -1068,8 +1273,9 @@ fn default_cache_max_bytes() -> u64 {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ObservabilityConfig {
-    /// Log level (trace, debug, info, warn, error).
-    #[serde(default = "default_log_level")]
+    /// Log level (trace, debug, info, warn, error or off), or a filter in
+    /// `RUST_LOG`'s form (`info,tower_http=debug`).
+    #[serde(default = "default_log_level", deserialize_with = "log_level")]
     pub log_level: String,
     /// Enable JSON structured logging.
     #[serde(default)]
@@ -1088,6 +1294,42 @@ pub struct ObservabilityConfig {
     /// `require_auth_for_metrics_endpoint`.
     #[serde(default)]
     pub metrics_require_auth: bool,
+    /// A token that opens the metrics and nothing else, sent as `Authorization:
+    /// Bearer <token>`: for Prometheus, whose configuration then doesn't hold
+    /// the master key. Set, the metrics need it or a credential
+    /// `metrics_require_auth` takes.
+    #[serde(default)]
+    pub metrics_token: Option<String>,
+}
+
+impl ObservabilityConfig {
+    /// `metrics_token`, trimmed. A blank one is none.
+    pub fn metrics_token(&self) -> Option<&str> {
+        self.metrics_token.as_deref().map(str::trim).filter(|token| !token.is_empty())
+    }
+
+    /// Whether whoever reads the metrics has to show a credential.
+    pub fn metrics_are_guarded(&self) -> bool {
+        self.metrics_require_auth || self.metrics_token().is_some()
+    }
+}
+
+/// `observability.log_level`. The filter reads any other word as the name of
+/// a module to log, so a misspelt level would switch the rest of the log off.
+fn log_level<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    const LEVELS: [&str; 6] = ["trace", "debug", "info", "warn", "error", "off"];
+    let text = String::deserialize(d)?;
+    let mut directives = text.split(',').map(str::trim).filter(|d| !d.is_empty()).peekable();
+    let known = directives.peek().is_some()
+        && directives.all(|d| d.contains('=') || LEVELS.iter().any(|level| d.eq_ignore_ascii_case(level)))
+        && tracing_subscriber::EnvFilter::try_new(&text).is_ok();
+    if !known {
+        return Err(serde::de::Error::custom(format!(
+            "observability.log_level must be {}, or a filter such as info,tower_http=debug, not {text:?}",
+            LEVELS.join(", ")
+        )));
+    }
+    Ok(text)
 }
 
 /// The first path segments litegen serves itself, which
@@ -1124,6 +1366,7 @@ impl Default for ObservabilityConfig {
             metrics_enabled: true,
             metrics_path: default_metrics_path(),
             metrics_require_auth: false,
+            metrics_token: None,
         }
     }
 }
@@ -1161,15 +1404,22 @@ fn default_cb_open_for() -> u64 { 30 }
 /// Backpressure / global concurrency limit configuration.
 #[derive(Debug, Clone, Deserialize)]
 pub struct BackpressureConfig {
-    /// Maximum number of in-flight `generate_image` + `generate_video` requests.
-    /// When this limit is reached new requests receive `503 Service Unavailable`.
-    #[serde(default = "default_max_in_flight")]
+    /// How many generation, quote and segmentation requests run at once. When
+    /// so many do, new ones receive `503 Service Unavailable`. At least 1.
+    #[serde(default = "default_max_in_flight", deserialize_with = "max_in_flight")]
     pub max_in_flight: usize,
+    /// The memory that requests may hold together, in MB of 1,000,000 bytes:
+    /// their bodies, the files they name and the copies vendors are sent, MCP's
+    /// messages and files, the bodies hooks are shown and the answers sent
+    /// again ([`RequestMemory`]). Past it new ones receive a 503 too. Unset, it
+    /// fits the machine ([`AppConfig::fit_to`]).
+    #[serde(default, deserialize_with = "memory_mb")]
+    pub memory_mb: Option<u64>,
 }
 
 impl Default for BackpressureConfig {
     fn default() -> Self {
-        Self { max_in_flight: default_max_in_flight() }
+        Self { max_in_flight: default_max_in_flight(), memory_mb: None }
     }
 }
 
@@ -1205,10 +1455,11 @@ pub struct StorageAccessConfig {
     /// keeps nothing: answers carry the vendor's own link, or the image itself.
     #[serde(default = "default_keep_outputs")]
     pub keep_outputs: bool,
-    /// Days after which kept files are deleted, 0 to 36500; 0 (the default)
-    /// keeps them until they are deleted.
+    /// Days after which kept files are deleted, 0 to 36500; 0 keeps them until
+    /// they are deleted. Unset, a bucket keeps them so too, and litegen's own
+    /// disk for `image_storage.retention_days`.
     #[serde(default, deserialize_with = "retention_days")]
-    pub retention_days: u32,
+    pub retention_days: Option<u32>,
     /// Who signs a signed link: `store` (default) or `litegen`.
     #[serde(default)]
     pub signed_links: crate::access::SignedLinks,
@@ -1237,7 +1488,7 @@ impl Default for StorageAccessConfig {
             owner_scope: crate::access::OwnerScope::default(),
             signed_url_ttl_seconds: default_signed_url_ttl_seconds(),
             keep_outputs: default_keep_outputs(),
-            retention_days: 0,
+            retention_days: None,
             signed_links: crate::access::SignedLinks::default(),
             unchecked_vendor_hosts: false,
             unchecked_app_storage_hosts: false,
@@ -1253,15 +1504,15 @@ fn default_keep_outputs() -> bool {
     true
 }
 
-fn retention_days<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
-    let v = i64::deserialize(d)?;
+fn retention_days<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
+    let Some(v) = Option::<i64>::deserialize(d)? else { return Ok(None) };
     if !crate::access::retention_in_range(v) {
         return Err(serde::de::Error::custom(format!(
             "storage_access.retention_days must be between 0 and {} days, not {v}",
             crate::access::MAX_RETENTION_DAYS,
         )));
     }
-    Ok(v as u32)
+    Ok(Some(v as u32))
 }
 
 fn signed_url_ttl_seconds<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
@@ -1298,7 +1549,8 @@ pub struct ImageStorageConfig {
     /// S3 configuration (required when backend = "s3").
     #[serde(default)]
     pub s3: Option<S3StorageConfig>,
-    /// Custom path prefix inside the bucket (default: "litegen/images").
+    /// The folder of a bucket that images go to, each generation's in one of
+    /// its own (default: "litegen/images").
     #[serde(default)]
     pub path_prefix: Option<String>,
     /// Where the local backend keeps stored assets (default `data/assets`,
@@ -1307,8 +1559,9 @@ pub struct ImageStorageConfig {
     /// one. Unused by the S3 backend, whose retention is the bucket's.
     #[serde(default)]
     pub local_dir: Option<String>,
-    /// Days the local backend keeps a stored asset. Never below 7: a smaller
-    /// value is raised to 7.
+    /// Days the local backend keeps a stored asset that nobody set a time for
+    /// (`storage_access.retention_days`, the gateway setting, an app's own).
+    /// Never below 7: a smaller value is raised to 7.
     #[serde(default)]
     pub retention_days: Option<u32>,
 }
@@ -1338,9 +1591,16 @@ impl ImageStorageConfig {
         }
     }
 
-    /// Days to keep a locally stored asset, raised to the 7-day floor.
+    /// Days litegen's own disk keeps an asset that nobody set a time for,
+    /// raised to the 7-day floor.
     pub fn retention_days(&self) -> u32 {
         self.retention_days.unwrap_or(MIN_ASSET_RETENTION_DAYS).max(MIN_ASSET_RETENTION_DAYS)
+    }
+
+    /// The same, where litegen keeps files on its own disk; `None` where it
+    /// keeps them in a bucket, which deletes nothing by itself.
+    pub fn local_store_days(&self) -> Option<u32> {
+        (self.backend != "s3").then(|| self.retention_days())
     }
 }
 
@@ -1432,14 +1692,6 @@ pub struct AwsConfig {
     pub principal_arn: Option<String>,
 }
 
-/// Load configuration as `main` does with no arguments: in the process's
-/// working directory, from its environment ([`load_config_from`]).
-pub fn load_config() -> Result<AppConfig, config::ConfigError> {
-    let cwd = std::env::current_dir().map_err(|e| config::ConfigError::Message(format!("cannot read the working directory: {e}")))?;
-    let env: HashMap<String, String> = std::env::vars().collect();
-    load_config_from(&cwd, None, &env)
-}
-
 /// The vendors' own variables (`OPENAI_API_KEY`, `FAL_KEY`, …), each with the
 /// setting it fills. They rank above the config file and below `LITEGEN__`
 /// variables (`docs/configuration.md`). A blank one counts as unset, so
@@ -1520,6 +1772,20 @@ pub(crate) const VENDOR_VARIABLES: &[(&str, &str)] = &[
     // is configured. litegen's own LITEGEN_S3_* and LITEGEN_ASSET_* rank
     // higher: `load::LITEGEN_ALIASES`.
 ];
+
+/// The variables that give litegen a key for `provider`: the one for its API
+/// key, by the newest of its names, else those of a key pair, else litegen's own.
+pub(crate) fn key_variables(provider: &str) -> Vec<String> {
+    let named = |setting: &str| {
+        let path = format!("providers.{provider}.{setting}");
+        VENDOR_VARIABLES.iter().rev().find(|(_, of)| *of == path).map(|(name, _)| name.to_string())
+    };
+    if let Some(one) = named("api_key") {
+        return vec![one];
+    }
+    let pair: Vec<String> = ["key_id", "key_secret"].into_iter().filter_map(named).collect();
+    if pair.is_empty() { vec![format!("LITEGEN__PROVIDERS__{}__API_KEY", provider.to_uppercase())] } else { pair }
+}
 
 /// The [`VENDOR_VARIABLES`] that `env` sets.
 fn load_provider_env_overrides(env: &HashMap<String, String>) -> Vec<load::Setting> {
@@ -1672,6 +1938,19 @@ mod tests {
         }
     }
 
+    /// A stop goes on serving for as long as it is told, not at all
+    /// unless set.
+    #[test]
+    fn the_drain_delay_is_none_unless_set_and_has_a_range() {
+        use std::time::Duration;
+        let of = |json: serde_json::Value| serde_json::from_value::<ServerConfig>(json).map(|s| s.drain_delay()).map_err(|e| e.to_string());
+        assert_eq!(ServerConfig::default().drain_delay(), Duration::ZERO);
+        assert_eq!(of(serde_json::json!({})), Ok(Duration::ZERO));
+        assert_eq!(of(serde_json::json!({ "drain_delay_secs": 20 })), Ok(Duration::from_secs(20)));
+        let refused = of(serde_json::json!({ "drain_delay_secs": 3601 })).unwrap_err();
+        assert!(refused.contains("server.drain_delay_secs must be between 0 and 3600, not 3601"), "{refused}");
+    }
+
     /// P9: a request body gets 300 s to arrive (Node's `requestTimeout`) unless
     /// set; a 25 MiB body then needs about 87 KB/s.
     #[test]
@@ -1779,6 +2058,27 @@ mod tests {
         assert!(invite.dev_token_flag_refusals().iter().any(|r| r.contains("dev.expose_invite_tokens")), "the invite flag too");
     }
 
+    /// The flag that lets the sign-in cookies go over plain HTTP is a likely
+    /// leftover on a server that has HTTPS by now: it is named at each start,
+    /// where the public could reach it.
+    #[test]
+    fn insecure_cookies_within_the_publics_reach_are_named() {
+        let mut cfg = AppConfig::default();
+        cfg.server.host = "127.0.0.1".into();
+        assert_eq!(cfg.insecure_cookies_warning(true), None, "your own machine");
+        cfg.server.public_base_url = Some("https://app.example.com/api".into());
+        assert!(cfg.insecure_cookies_warning(true).is_some_and(|w| w.contains("LITEGEN__COOKIE_INSECURE_DEV") && w.contains("app.example.com")));
+        assert_eq!(cfg.insecure_cookies_warning(false), None);
+
+        // An operator's own choice, which says what it costs.
+        cfg.server.public_base_url = Some("http://10.1.2.3:4000".into());
+        assert!(cfg.signs_in_over_plain_http() && cfg.insecure_cookies_warning(false).is_some_and(|w| w.contains("http://10.1.2.3:4000") && w.contains("HTTPS")));
+        for no_plain_address in ["http://127.0.0.1:4000", "http://localhost:4000", "http://[::1]:4000", "https://10.1.2.3", "", "10.1.2.3:4000"] {
+            cfg.server.public_base_url = Some(no_plain_address.into());
+            assert_eq!(cfg.plain_address(), None, "{no_plain_address}");
+        }
+    }
+
     /// Review A5: a single-tenant deployment with no account yet lets the
     /// first signup claim its Owner, so one reachable from outside with no
     /// owner email set is named at start.
@@ -1829,9 +2129,63 @@ mod tests {
             let mut cfg = AppConfig::default();
             cfg.server.host = host.to_string();
             assert!(
-                matches!(cfg.startup_security_check(), StartupSecurityCheck::Ok),
+                matches!(cfg.startup_security_check(), StartupSecurityCheck::OpenToThisMachine),
                 "loopback host {host:?} must be safe to start without a master key"
             );
+        }
+    }
+
+    /// A public URL says that a proxy hands the public's requests on,
+    /// whatever litegen itself binds.
+    #[test]
+    fn a_public_url_without_a_master_key_is_an_exposure_on_a_loopback_bind_too() {
+        let behind = |url: &str| {
+            let mut cfg = AppConfig::default();
+            cfg.server.host = "127.0.0.1".into();
+            cfg.server.public_base_url = Some(url.into());
+            matches!(cfg.startup_security_check(), StartupSecurityCheck::UnauthenticatedExposure { .. })
+        };
+        assert!(behind("https://app.example.com/api"));
+        assert!(!behind("http://localhost:5173/api"), "a dashboard on the same machine");
+        assert!(!behind(" "), "a blank URL is an unset one");
+    }
+
+    /// A value that could only break litegen never
+    /// loads, and its error names the setting.
+    #[test]
+    fn a_value_that_could_only_break_litegen_does_not_load() {
+        for (yaml, setting) in [
+            ("cost_markup_percent: -100\n", "cost_markup_percent"),
+            ("cost_markup_percent: 1001\n", "cost_markup_percent"),
+            ("cost_markup_percent: \"nan\"\n", "cost_markup_percent"),
+            ("default_org_max_budget_usd: -1\n", "default_org_max_budget_usd must be a non-negative number, not -1"),
+            ("default_org_max_budget_usd: \"nan\"\n", "default_org_max_budget_usd"),
+            ("default_org_max_budget_usd: \"\"\n", "default_org_max_budget_usd"),
+            ("default_org_budget_duration: fortnight\n", "default_org_budget_duration: invalid budget_duration 'fortnight'"),
+            ("default_end_user_max_budget_usd: -0.5\n", "default_end_user_max_budget_usd"),
+            ("default_end_user_budget_duration: \"30\"\n", "default_end_user_budget_duration"),
+            ("backpressure:\n  max_in_flight: 0\n", "backpressure.max_in_flight"),
+            ("backpressure:\n  memory_mb: 99\n", "backpressure.memory_mb must be between 100 and 1000000, not 99"),
+            ("backpressure:\n  memory_mb: 1000001\n", "backpressure.memory_mb"),
+            ("observability:\n  log_level: verbose\n", "observability.log_level"),
+            ("observability:\n  log_level: \"\"\n", "observability.log_level"),
+        ] {
+            let refused = load_yaml(yaml).map(|_| ()).expect_err(yaml).to_string();
+            assert!(refused.contains(setting), "{yaml}: {refused}");
+        }
+        for yaml in [
+            "cost_markup_percent: 0\n",
+            "cost_markup_percent: 1000\n",
+            "default_org_max_budget_usd: 0\ndefault_org_budget_duration: 1mo\n",
+            "default_org_max_budget_usd:\ndefault_end_user_max_budget_usd: 2.5\n",
+            "backpressure:\n  max_in_flight: 1\n",
+            "backpressure:\n  memory_mb: 100\n",
+            "backpressure:\n  memory_mb: 1000000\n",
+            "observability:\n  log_level: WARN\n",
+            "observability:\n  log_level: off\n",
+            "observability:\n  log_level: info,tower_http=debug\n",
+        ] {
+            assert!(load_yaml(yaml).is_ok(), "{yaml}: {:?}", load_yaml(yaml).err());
         }
     }
 
@@ -1914,12 +2268,14 @@ mod tests {
         use crate::access::SignedLinks;
         let cfg = load_yaml("cost_markup_percent: 0\n").unwrap();
         assert!(cfg.storage_access.keep_outputs);
-        assert_eq!(cfg.storage_access.retention_days, 0);
+        assert_eq!(cfg.storage_access.retention_days, None);
         assert_eq!(cfg.storage_access.signed_links, SignedLinks::Store);
         let cfg = load_yaml("storage_access:\n  keep_outputs: false\n  retention_days: 36500\n  signed_links: litegen\n").unwrap();
         assert!(!cfg.storage_access.keep_outputs);
-        assert_eq!(cfg.storage_access.retention_days, 36_500);
+        assert_eq!(cfg.storage_access.retention_days, Some(36_500));
         assert_eq!(cfg.storage_access.signed_links, SignedLinks::Litegen);
+        // "Until they are deleted" is a time somebody set, and not the same as none.
+        assert_eq!(load_yaml("storage_access:\n  retention_days: 0\n").unwrap().storage_access.retention_days, Some(0));
     }
 
     /// `webhooks.log_retention_days`: the days a finished webhook delivery
@@ -2002,7 +2358,7 @@ mod tests {
     #[test]
     fn mesh_draco_is_on_at_todays_limits_unless_set() {
         for c in [AppConfig::default(), load_yaml("cost_markup_percent: 0\n").unwrap(), load_yaml("mesh:\n  draco: {}\n").unwrap()] {
-            assert_eq!(c.mesh.draco, DracoConfig { enabled: true, max_points: 4_000_000, max_faces: 4_000_000, max_decoded_mb: 24, max_faces_per_point: 5 });
+            assert_eq!(c.mesh.draco, DracoConfig { enabled: true, max_points: 4_000_000, max_faces: 4_000_000, max_decoded_mb: None, max_faces_per_point: 5 });
             assert_eq!(c.mesh.draco.options(), crate::mesh::DracoOptions { disabled_by: DRACO_SWITCH, ..Default::default() });
         }
         assert!(DRACO_SWITCH.contains("mesh.draco.enabled") && DRACO_SWITCH.contains("LITEGEN__MESH__DRACO__ENABLED"));
@@ -2015,14 +2371,14 @@ mod tests {
     #[test]
     fn mesh_draco_settings_load_from_the_file_and_the_environment() {
         let c = load_yaml("mesh:\n  draco:\n    enabled: false\n    max_points: 100000\n    max_faces: 200000\n    max_decoded_mb: 8\n    max_faces_per_point: 4\n").unwrap();
-        assert_eq!(c.mesh.draco, DracoConfig { enabled: false, max_points: 100_000, max_faces: 200_000, max_decoded_mb: 8, max_faces_per_point: 4 });
+        assert_eq!(c.mesh.draco, DracoConfig { enabled: false, max_points: 100_000, max_faces: 200_000, max_decoded_mb: Some(8), max_faces_per_point: 4 });
         assert_eq!(
             c.mesh.draco.options(),
             crate::mesh::DracoOptions { enabled: false, disabled_by: DRACO_SWITCH, max_points: 100_000, max_faces: 200_000, max_decoded_bytes: 8_000_000, max_faces_per_point: 4 }
         );
         for (yaml, want) in [
-            ("mesh:\n  draco:\n    max_points: 1\n    max_faces: 1\n    max_decoded_mb: 1\n    max_faces_per_point: 1\n", (1, 1, 1, 1)),
-            ("mesh:\n  draco:\n    max_points: 4000000\n    max_faces: 4000000\n    max_decoded_mb: 192\n    max_faces_per_point: 64\n", (4_000_000, 4_000_000, 192, 64)),
+            ("mesh:\n  draco:\n    max_points: 1\n    max_faces: 1\n    max_decoded_mb: 1\n    max_faces_per_point: 1\n", (1, 1, Some(1), 1)),
+            ("mesh:\n  draco:\n    max_points: 4000000\n    max_faces: 4000000\n    max_decoded_mb: 192\n    max_faces_per_point: 64\n", (4_000_000, 4_000_000, Some(192), 64)),
         ] {
             let d = load_yaml(yaml).unwrap_or_else(|e| panic!("{yaml}: {e}")).mesh.draco;
             assert_eq!((d.max_points, d.max_faces, d.max_decoded_mb, d.max_faces_per_point), want, "{yaml}");
@@ -2040,7 +2396,7 @@ mod tests {
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect();
         let c = load_config_from(dir.path(), None, &env).unwrap_or_else(|e| panic!("LITEGEN__MESH__DRACO__*: {e}"));
-        assert_eq!(c.mesh.draco, DracoConfig { enabled: false, max_points: 1000, max_faces: 3000, max_decoded_mb: 12, max_faces_per_point: 6 });
+        assert_eq!(c.mesh.draco, DracoConfig { enabled: false, max_points: 1000, max_faces: 3000, max_decoded_mb: Some(12), max_faces_per_point: 6 });
         let file_only = load_config_from(dir.path(), None, &HashMap::new()).unwrap_or_else(|e| panic!("the file alone: {e}"));
         assert_eq!(file_only.mesh.draco, DracoConfig { max_points: 5, ..DracoConfig::default() });
     }

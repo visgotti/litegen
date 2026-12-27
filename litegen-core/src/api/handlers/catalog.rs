@@ -1,4 +1,5 @@
 use super::*;
+use crate::capabilities::ModelTask;
 
 /// Optional filters for `GET /v1/models`.
 #[derive(serde::Deserialize)]
@@ -9,6 +10,13 @@ pub struct ListModelsQuery {
     /// Only the models of this provider, by its name in an id (`fal/…`).
     #[serde(default)]
     pub provider: Option<String>,
+    /// Only the models that can do all of these: names of
+    /// [`capability_fields`], with commas between them.
+    #[serde(default)]
+    pub supports: Option<String>,
+    /// Only the models that do this ([`ModelTask`](crate::capabilities::ModelTask)).
+    #[serde(default)]
+    pub task: Option<String>,
     /// List every model the gateway serves, not only the ones the caller's
     /// org pool, app access and limits allow (generations still enforce all
     /// three). The dashboard's Providers page edits the org's pool from this
@@ -28,19 +36,21 @@ pub struct ListModelsQuery {
     params(
         ("media_type" = Option<String>, Query, description = "Only this medium: `image`, `video` or `model3d`."),
         ("provider" = Option<String>, Query, description = "Only this provider's models, by its name in an id: `fal` for `fal/flux-2-pro`."),
+        ("supports" = Option<String>, Query, description = "Only the models that can do all of these, with commas between them: `transparent_background,image_to_image`. The names are those of a model's `capabilities`, without their `supports_`: `text_to_image`, `image_to_image`, `inpainting` (takes a mask), `region_edit`, `mask_prompt`, `mask_grow`, `preserve_unmasked`, `expand`, `layout`, `transparent_background`, `background_removal`, `segmentation`, `palette`, `forced_palette`, `native_pixel_art`; `text_to_video`, `image_to_video`, `first_frame`, `last_frame`, `keyframes`, `loop`, `audio_toggle`, `fixed_camera`, `source_video`, `time_range`; `text_to_3d`, `image_to_3d`, `multiview_to_3d`, `source_model`, `texture`, `pbr`, `keep_uvs`, `rig`, `skeleton`, `joint_naming`, `animation`, `placement`."),
+        ("task" = Option<crate::capabilities::ModelTask>, Query, description = "Only the models that do this: `generate`, or an operation on what is there already, such as `extend`, `video_edit`, `rig` or `background_swap`."),
         ("all" = Option<bool>, Query, description = "true: every model the gateway serves, including those the caller's org pool, app access or limits leave out, which generations still enforce. Default: only the models the caller may use."),
-        ("available" = Option<bool>, Query, description = "true: only the models whose provider is set up for the caller (`is_available`), so a generation would reach a vendor. Default: those whose provider isn't set up too."),
+        ("available" = Option<bool>, Query, description = "true: only the models whose provider is set up for the caller (`is_available`), with what the model needs beside the key (`needs_setting`), so a generation would reach a vendor. Default: those whose provider isn't set up too."),
     ),
     responses(
         (status = 200, description = "List of available models", body = ModelListResponse),
-        (status = 400, description = "`invalid_media_type`: `media_type` names no medium. `unknown_provider`: litegen has no provider by that name; the message lists them", body = ErrorResponse),
+        (status = 400, description = "`invalid_media_type`: `media_type` names no medium. `unknown_provider`: litegen has no provider by that name. `unknown_capability`: `supports` names something that is no capability. `invalid_task`: `task` names no task. Each message lists what there is", body = ErrorResponse),
     ),
     tag = "Models"
 )]
 pub async fn list_models(
     State(state): State<Arc<AppState>>,
     OptionalKeyContext(key_ctx): OptionalKeyContext,
-    Query(q): Query<ListModelsQuery>,
+    ApiQuery(q): ApiQuery<ListModelsQuery>,
 ) -> impl IntoResponse {
     // An unknown medium would list nothing, as if there were no such model.
     let media_type = match q.media_type.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
@@ -55,40 +65,45 @@ pub async fn list_models(
         let known = crate::management::runtime::all_provider_names().join(", ");
         return super::management::bad_request("unknown_provider", &format!("litegen has no provider '{name}'. It has: {known}"));
     }
-    // Only the models this caller may generate with (org pool, app access,
-    // and the allowlists of the limits that apply to them).
-    let allowed = match crate::management::enforce::caller_model_filter(&state, key_ctx.as_ref()).await {
-        Ok(a) => a,
-        Err(e) => {
-            tracing::error!(error = %e, "model access lookup failed");
-            return (StatusCode::INTERNAL_SERVER_ERROR, Json(error_response("internal server error", 500))).into_response();
-        }
+    let supports = match capabilities_named(q.supports.as_deref().unwrap_or_default()) {
+        Ok(fields) => fields,
+        Err(refused) => return refused,
     };
-    let mut served = state.registry.served();
-    served.sort_by(|a, b| a.id.cmp(&b.id));
-    // Available means a generation would reach a vendor (L14): the test the
-    // generation and quote routes make before they answer
-    // provider_not_configured (`Reach`), with the providers the caller's org
-    // stored its own credential for and the gateway's instances. A model
-    // route in effect decides by its deployments (FU-ROUTE).
-    let own: std::collections::HashSet<String> = match (key_ctx.as_ref().and_then(|c| c.org_id.as_deref()), state.secrets_key) {
-        (Some(org), Some(_)) => match state.db.list_org_provider_credentials(org).await {
-            Ok(creds) => creds.into_iter().map(|c| c.provider).collect(),
-            Err(e) => {
-                tracing::warn!(error = %e, "provider credential lookup failed; listing platform availability only");
-                Default::default()
+    let task = match q.task.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+        None => None,
+        Some(name) => match ModelTask::ALL.into_iter().find(|t| t.as_str().eq_ignore_ascii_case(name)) {
+            Some(task) => Some(task),
+            None => {
+                let all = ModelTask::ALL.map(ModelTask::as_str).join(", ");
+                let message = format!("no model's task is '{name}'. They are: {all}");
+                return crate::api::errors::field_error(StatusCode::BAD_REQUEST, "invalid_task", &message, Some("task"));
             }
         },
-        _ => Default::default(),
     };
-    let mut reach = crate::proxy::router::Reach::new(&state.router, |p: &str| own.contains(p));
+    // Only the models this caller may generate with (org pool, app access,
+    // and the allowlists of the limits that apply to them).
+    let crate::management::enforce::CallersModels { allowed, own_keys_only } = match crate::management::enforce::models_of(&state, key_ctx.as_ref()).await {
+        Ok(models) => models,
+        Err(e) => {
+            return internal_error_response("model access lookup failed", &e);
+        }
+    };
+    let served = state.registry.served();
+    // Available means a generation would reach a vendor (L14): the test the
+    // generation and quote routes make before they answer
+    // provider_not_configured (`Reach`), with the caller's org's own vendor
+    // keys and the gateway's instances. A model route in effect decides by its
+    // deployments (FU-ROUTE).
+    let own = org_keys_to_list_by(&state, &key_ctx).await;
+    let own = if own_keys_only { own.alone() } else { own };
+    let mut reach = crate::proxy::router::Reach::new(&state.router, &state.registry, &own);
     let mut models: Vec<ModelInfo> = Vec::new();
-    let wanted = |m: &&crate::capabilities::ModelSchema| {
-        (q.all || allowed.as_ref().is_none_or(|set| set.contains(&m.id))) && provider.as_ref().is_none_or(|p| *p == m.provider)
+    let wanted = |m: &&Arc<crate::capabilities::ModelSchema>| {
+        (q.all || allowed.as_ref().is_none_or(|set| set.contains(&m.id))) && provider.as_ref().is_none_or(|p| *p == m.provider) && task.is_none_or(|t| t == m.task)
     };
     for m in served.iter().filter(wanted) {
         let info = project_model_info(m);
-        if media_type.is_none_or(|want| info.media_type == want) {
+        if media_type.is_none_or(|want| info.media_type == want) && can_do(&info.capabilities, &supports) {
             let is_available = reach.serves(m).await.is_ok();
             if is_available || !q.available {
                 models.push(ModelInfo { is_available, ..info });
@@ -96,6 +111,76 @@ pub async fn list_models(
         }
     }
     Json(ModelListResponse { object: "list".to_string(), data: models, catalog_version: state.registry.catalog_version().to_string() }).into_response()
+}
+
+/// The capabilities a model has or hasn't, by the names `supports` takes: the
+/// fields of a listed model that are true or false, without their `supports_`.
+/// `lossy_only` isn't one: it says what a model lacks.
+fn capability_fields() -> &'static std::collections::BTreeMap<&'static str, &'static str> {
+    static FIELDS: std::sync::OnceLock<std::collections::BTreeMap<&'static str, &'static str>> = std::sync::OnceLock::new();
+    FIELDS.get_or_init(|| {
+        let fields = crate::api::openapi::yes_or_no_fields("ModelCapabilities").filter(|field| *field != "lossy_only");
+        fields.map(|field| (field.strip_prefix("supports_").unwrap_or(field), field)).collect()
+    })
+}
+
+/// Whether `supports` takes `name`.
+#[cfg(test)]
+pub(crate) fn is_a_capability(name: &str) -> bool {
+    capability_fields().contains_key(name)
+}
+
+/// The fields that `list`, names with commas between them, asks for: each by its
+/// name, or as the field itself is called. `Err` is the refusal of one that is
+/// no capability.
+fn capabilities_named(list: &str) -> Result<Vec<&'static str>, axum::response::Response> {
+    let all = capability_fields();
+    let named = list.split(',').map(|name| name.trim().to_ascii_lowercase()).filter(|name| !name.is_empty());
+    named
+        .map(|name| {
+            all.get(name.strip_prefix("supports_").unwrap_or(&name)).copied().ok_or_else(|| {
+                let names: Vec<&str> = all.keys().copied().collect();
+                let message = format!("no model has a capability '{name}'. They are: {}", names.join(", "));
+                crate::api::errors::field_error(StatusCode::BAD_REQUEST, "unknown_capability", &message, Some("supports"))
+            })
+        })
+        .collect()
+}
+
+/// Whether a model with `capabilities` has all of `fields`.
+fn can_do(capabilities: &ModelCapabilities, fields: &[&str]) -> bool {
+    if fields.is_empty() {
+        return true;
+    }
+    let has = serde_json::to_value(capabilities).unwrap_or_default();
+    fields.iter().all(|field| has[*field] == true)
+}
+
+/// The calling org's own vendor keys, as far as a listing asks of them: that
+/// each is there, and what stands beside it where a model of its provider's
+/// needs a setting. The credentials of those providers are opened, once each,
+/// and no other.
+async fn org_keys_to_list_by(state: &AppState, key_ctx: &Option<KeyContext>) -> crate::proxy::router::OrgCredentials {
+    let mut keys = crate::proxy::router::OrgCredentials::default();
+    let (Some(org), Some(_)) = (key_ctx.as_ref().and_then(|c| c.org_id.as_deref()), state.secrets_key) else { return keys };
+    let stored = match state.db.list_org_provider_credentials(org).await {
+        Ok(stored) => stored,
+        Err(e) => {
+            tracing::warn!(error = %e, "provider credential lookup failed; listing platform availability only");
+            return keys;
+        }
+    };
+    for one in stored {
+        // One that can't be opened, the deployment's secrets key having
+        // changed, has nothing beside it to read.
+        let opened = if state.registry.needs_settings(&one.provider) {
+            resolve_org_provider_credential(state, key_ctx, &one.provider).await.ok().flatten()
+        } else {
+            None
+        };
+        keys.insert(&one.provider, opened.unwrap_or_default());
+    }
+    keys
 }
 
 /// GET /v1/models/{id} — Full schema for one model, as a caller should read it.
@@ -109,38 +194,31 @@ pub async fn list_models(
 #[utoipa::path(
     get,
     path = "/v1/models/{id}",
-    params(("id" = String, Path, description = "Model ID (may contain slashes, e.g. 'openai/dall-e-3')")),
+    params(("id" = String, Path, description = "Model ID (may contain slashes, e.g. 'openai/gpt-image-2.6-flare')")),
     responses(
         (status = 200, description = "Model schema", body = crate::capabilities::ModelSchema),
-        (status = 404, description = "Not found", body = ErrorResponse),
+        (status = 404, description = "`model_not_found`", body = ErrorResponse),
         (status = 410, description = "Retired: `model_retired`, with `replaced_by` naming its successor", body = ErrorResponse),
     ),
     tag = "Models"
 )]
 pub async fn get_model_schema(
     State(state): State<Arc<AppState>>,
-    Path(id): Path<String>,
+    OptionalKeyContext(key_ctx): OptionalKeyContext,
+    ApiPath(id): ApiPath<String>,
 ) -> impl IntoResponse {
     match state.registry.resolve(&id) {
-        Some(schema) => (
-            StatusCode::OK,
-            Json(serde_json::to_value(served_model_schema(&schema)).unwrap()),
-        ).into_response(),
-        None => match state.registry.retired(&id) {
-            Some(m) => (StatusCode::GONE, Json(crate::api::middleware::validator::retired_body(&m))).into_response(),
-            None => (
-                StatusCode::NOT_FOUND,
-                Json(error_response(&format!("model '{}' not found", id), 404)),
-            ).into_response(),
-        },
+        Some(schema) => (StatusCode::OK, Json(served_model_schema(&schema))).into_response(),
+        None => crate::api::middleware::validator::unserved_model(&state, key_ctx.as_ref(), &id).await.into_response(),
     }
 }
 
 /// A catalog entry as the API presents it: `output_formats` widened from what
 /// the vendor emits to what a caller may request, with the default a request
 /// that leaves it out resolves to (never empty); the fields litegen applies
-/// itself in `litegen_params`; and a declared `height_m` with the ceiling the
-/// validator holds it to. Everything else verbatim.
+/// itself in `litegen_params`; a declared `height_m` with the ceiling the
+/// validator holds it to; and a `source_model` with the largest file that is
+/// taken here. Everything else verbatim.
 pub(crate) fn served_model_schema(
     schema: &crate::capabilities::ModelSchema,
 ) -> crate::capabilities::ModelSchema {
@@ -153,6 +231,12 @@ pub(crate) fn served_model_schema(
         // placement ceiling (the validator's `unwrap_or`), so serve it.
         if let Some(crate::capabilities::ParamSpec::Float(h)) = served.params.get_mut("height_m") {
             h.max.get_or_insert(validator::MAX_PLACEMENT_HEIGHT_M);
+        }
+        // A server with little memory reads less of a caller's than the vendor
+        // would take.
+        if let Some(crate::capabilities::ParamSpec::SourceModel(source)) = served.params.get_mut("source_model") {
+            let most = crate::proxy::model3d_source::max_mesh_bytes();
+            source.max_bytes = Some(source.max_bytes.map_or(most, |vendors| vendors.min(most)));
         }
     }
     if let Some(native) = schema.output_formats_spec() {
@@ -178,7 +262,11 @@ fn project_model_info(s: &crate::capabilities::ModelSchema) -> ModelInfo {
         Some(crate::capabilities::ParamSpec::String(f)) if s.media_type == crate::capabilities::MediaType::Image => f.enum_values.clone(),
         _ => Vec::new(),
     };
+    let by_length = crate::capabilities::pricing::by_length(s);
     ModelInfo {
+        object: "model".to_string(),
+        created: 0,
+        owned_by: s.provider.clone(),
         status: s.status(),
         deprecated_at: s.deprecated_at.clone(),
         retires_at: s.retires_at.clone(),
@@ -193,6 +281,7 @@ fn project_model_info(s: &crate::capabilities::ModelSchema) -> ModelInfo {
             crate::capabilities::MediaType::Model3d => MediaType::Model3d,
         },
         is_available: true,
+        needs_setting: s.needs_setting.clone(),
         capabilities: ModelCapabilities {
             task: s.task,
             supports_text_to_image: s.capabilities.text_to_image,
@@ -204,8 +293,8 @@ fn project_model_info(s: &crate::capabilities::ModelSchema) -> ModelInfo {
             supports_first_frame: s.ref_inputs.as_ref().is_some_and(|ri| ri.roles.contains_key("first_frame")),
             supports_last_frame: s.ref_inputs.as_ref().is_some_and(|ri| ri.roles.contains_key("last_frame")),
             supported_sizes: extract_sizes(s),
-            max_reference_images: s.ref_inputs.as_ref().map(|ri| ri.max_total).unwrap_or(1),
-            max_images: s.ref_inputs.as_ref().map(|ri| ri.max_total).unwrap_or(1),
+            max_reference_images: s.ref_inputs.as_ref().map_or(0, |ri| ri.max_total),
+            max_images: s.ref_inputs.as_ref().map_or(0, |ri| ri.max_total),
             // N2: the limit the validated extractors read a body to.
             max_request_bytes: crate::api::middleware::body::MAX_GENERATION_BODY as u64,
             max_duration_seconds: match s.params.get("duration_seconds") {
@@ -292,6 +381,8 @@ fn project_model_info(s: &crate::capabilities::ModelSchema) -> ModelInfo {
         pricing: Some(ModelPricing {
             base_cost_usd: s.pricing.base_cost_usd,
             variable_pricing: s.pricing.variable_pricing.clone(),
+            usd_per_second: by_length.usd_per_second,
+            default_seconds: by_length.default_seconds,
         }),
         tags: s.tags.clone(),
     }
@@ -368,10 +459,7 @@ mod model_info_tests {
 
     fn shipped_registry() -> CapabilityRegistry {
         // <repo>/models, mirroring build_test_state() in key_endpoint_tests.
-        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        p.pop();
-        p.push("models");
-        CapabilityRegistry::from_dir(&p).expect("load shipped models")
+        CapabilityRegistry::shipped()
     }
 
     #[test]
@@ -391,9 +479,24 @@ mod model_info_tests {
         let flux = reg.get("replicate/flux-dev").expect("flux-dev present");
         assert_eq!(project_model_info(flux).capabilities.max_images, 1);
 
-        // No-ref model: Recraft v3 has no ref_inputs → defaults to 1.
-        let recraft = reg.get("recraft/recraftv3").expect("recraftv3 present");
-        assert_eq!(project_model_info(recraft).capabilities.max_images, 1);
+        // A text-only model takes no reference image, which the validator
+        // refuses: it said 1, so a client offered an image input
+        // and was refused.
+        let text_only = project_model_info(reg.get("mock/expensive-image").expect("expensive-image present")).capabilities;
+        assert_eq!((text_only.max_reference_images, text_only.max_images), (0, 0));
+    }
+
+    /// Whoever reads the document finds the name to ask by, and no name that isn't one.
+    #[test]
+    fn the_document_names_every_capability_to_ask_for() {
+        use utoipa::OpenApi as _;
+        let doc = serde_json::to_value(crate::api::openapi::ApiDoc::openapi()).unwrap();
+        let parameters = doc["paths"]["/v1/models"]["get"]["parameters"].as_array().unwrap();
+        let said = parameters.iter().find(|p| p["name"] == "supports").unwrap()["description"].as_str().unwrap();
+        let list = said.split_once("without their `supports_`: ").unwrap().1;
+        let mut named: Vec<&str> = list.split('`').skip(1).step_by(2).collect();
+        named.sort_unstable();
+        assert_eq!(named, capability_fields().keys().copied().collect::<Vec<_>>());
     }
 
     #[test]
@@ -462,6 +565,22 @@ mod served_schema_tests {
             Some(ParamSpec::StringArray(s)) => assert_eq!(s.default, ["obj"]),
             other => panic!("expected a string_array output_formats, got {other:?}"),
         }
+    }
+
+    /// How large a source mesh may be is the vendor's word where litegen reads
+    /// as much, and litegen's own where that is less, or the vendor says nothing.
+    #[test]
+    fn a_source_mesh_is_served_with_the_size_that_is_taken() {
+        let said = |max_bytes: &str| {
+            let r = one(&format!("      source_model:\n        kind: source_model\n        formats: [glb]\n{max_bytes}"));
+            match served_model_schema(r.get("x/m").unwrap()).params.get("source_model") {
+                Some(ParamSpec::SourceModel(s)) => s.max_bytes,
+                other => panic!("expected a source_model, got {other:?}"),
+            }
+        };
+        assert_eq!(said("        max_bytes: 50000000\n"), Some(50_000_000));
+        assert_eq!(said("        max_bytes: 200000000\n"), Some(128 << 20));
+        assert_eq!(said(""), Some(128 << 20));
     }
 
     #[test]

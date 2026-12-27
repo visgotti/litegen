@@ -10,7 +10,7 @@ T = TypeVar("T", bound="UpdateAppRequest")
 class UpdateAppRequest:
     """
     Attributes:
-        name (str):
+        name (str): The app's new name.
     """
 
     name: str

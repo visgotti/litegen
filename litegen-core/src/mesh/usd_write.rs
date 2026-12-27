@@ -9,9 +9,11 @@
 //!                                 one prim per node, transforms as xformOps
 //!         def Mesh "<node>_<k>"   one Mesh (or Points, BasisCurves) per primitive
 //!                                 of a multi-part mesh
-//!         def Skeleton "<skin>"   at the deepest non-joint ancestor of its joints
+//!         def Skeleton "<skin>"   at the deepest node above its joints that no
+//!                                 skeleton holds ([`skeleton_joints`])
 //!             def SkelAnimation   joint and blend-shape animation (one a clip)
-//!         def Mesh                skinned meshes beside their skeleton
+//!         def Mesh                skinned meshes beside their skeleton, and, with
+//!                                 several clips, the parts that hang from its joints
 //!     def DistantLight / SphereLight / Camera "<node>"   a node's light or camera
 //!     def Skeleton "MorphTargets" joint-less, drives unskinned blend shapes
 //!     variantSet "Animation"      which SkelAnimation each skeleton binds (clips)
@@ -21,9 +23,9 @@
 //!   `SphereLight` (with `ShapingAPI` for a spot) or a `Camera`, which holds
 //!   the node's transform and children as an Xform would. UsdLux lights and
 //!   UsdGeomCamera cameras face −Z with +Y up, as the scene's do, so nothing
-//!   turns. One that shares its node with a mesh, a skeleton joint (USD's
-//!   joints are no prims) or the other gets a child node of its own first
-//!   (`fbx::separate_lights_and_cameras`, which `usd::prepare` applies too).
+//!   turns. One that shares its node with a mesh, with a node a skeleton holds
+//!   (USD's joints are no prims) or with the other gets a child node of its own
+//!   first ([`separate_lights_and_cameras`], which `usd::prepare` applies too).
 //!   The units are the schemas': a light's intensity is photometric
 //!   ([`SPHERE_INTENSITY_PER_CANDELA`], Ruling R6), unless
 //!   `WriteOptions::usd_light_units` is `LightUnits::Blender`, which writes
@@ -79,7 +81,9 @@
 //!   rest), and its blend-shape weights are written whenever the skeleton has
 //!   blend shapes. A transform op has one value, so rigid motion is the first
 //!   clip's alone, authored outside the variants as in a one-clip file, and
-//!   `usd::losses` names the other clips' rigid motion. A scene with nothing
+//!   `usd::losses` names the other clips' rigid motion. A part that hangs from a
+//!   joint would follow the first clip with it, so it is bound to that joint
+//!   ([`Part`]); what cannot be is named too ([`left_behind`]). A scene with nothing
 //!   but rigid motion has nothing to switch, and writes its first clip as ever.
 //!   `endTimeCode` is the longest clip's end. At most [`MAX_CLIPS`], the
 //!   reader's bound. One clip is written exactly as before there were clips.
@@ -132,14 +136,18 @@
 //! cost in the "Rulings" section of
 //! `docs/superpowers/plans/2026-11-04-mesh-lights-cameras.md`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
+use super::ancestry::Ancestry;
+use super::budget::{Budget, Cost};
 use super::math::{self, Mat4};
+use super::names::FreeNames;
 use super::package;
+use super::pose::{Moved, Trs};
 use super::scene::{
-    blender_energy, AlphaMode, AnimPath, Camera, Channel, Light, LightKind, Material, MorphTarget, Primitive, Projection, Scene, SkinWeights, TextureRef,
-    Topology, Transform, Wrap, MAX_SCENE_VERTICES,
+    blender_energy, AlphaMode, AnimPath, Camera, Channel, Light, LightKind, Material, Primitive, Projection, Scene, TextureRef,
+    Topology, Transform, Wrap,
 };
 use super::usda::{fmt_f32, fmt_f64, quote};
 use super::{LightUnits, MeshError, UsdClips};
@@ -149,6 +157,11 @@ pub const TIME_CODES_PER_SECOND: f64 = 30.0;
 /// Indentation stops growing past this depth: a hostile hierarchy thousands
 /// of nodes deep would otherwise make the text quadratic in its depth.
 const MAX_INDENT: usize = 48;
+/// What a SkelAnimation takes beside what it lists, in bytes: its name, and the
+/// lines that open it and close it.
+const CLIP: usize = 512;
+/// And how many lines that is at most, each with the indentation of its place.
+const CLIP_LINES: usize = 24;
 /// Bytes of joint paths a layer may name. UsdSkel names each joint by its
 /// path from the skeleton root, so a chain's tokens grow with its depth
 /// squared: an 8k-joint chain (1 MB as GLB) became a 329 MB USDA. A 200-joint
@@ -166,25 +179,17 @@ pub struct TextureFile {
 }
 
 /// Prim and joint names, unique across the whole layer.
-#[derive(Default)]
-struct Names {
-    used: std::collections::HashSet<String>,
-    /// Where each base's numbering resumes, so repeats cost one probe each
-    /// rather than a count up from `_1`.
-    next: HashMap<String, usize>,
+struct Names(FreeNames);
+
+impl Default for Names {
+    fn default() -> Names {
+        Names(FreeNames::exact())
+    }
 }
 
 impl Names {
     fn take(&mut self, wanted: &str, fallback: &str) -> String {
-        let base = identifier(wanted, fallback);
-        let mut name = base.clone();
-        let mut n = self.next.get(&base).copied().unwrap_or(1);
-        while !self.used.insert(name.clone()) {
-            name = format!("{base}_{n}");
-            n += 1;
-        }
-        self.next.insert(base, n);
-        name
+        self.0.numbered(&identifier(wanted, fallback))
     }
 }
 
@@ -312,35 +317,33 @@ struct SkelLayout {
     bind: Vec<Mat4>,
     /// Skinned mesh nodes bound to this skeleton.
     meshes: Vec<usize>,
+    /// The parts that hang from its joints, bound to it ([`Part`]).
+    parts: Vec<Part>,
+    /// Whether the prim it stands in mirrors what is in it.
+    mirrored: bool,
 }
 
-/// Each node's distance from its root (roots are 0), parents first.
-fn node_depths(scene: &Scene, parents: &[Option<usize>]) -> Vec<usize> {
-    let mut depth = vec![0usize; scene.nodes.len()];
-    for n in scene.topological_order() {
-        if let Some(p) = parents[n] {
-            depth[n] = depth[p] + 1;
-        }
-    }
-    depth
+/// A mesh that no skin deforms and that hangs from a joint, in a file of
+/// several clips. What such a file switches between clips is the animation a
+/// skeleton binds, so the mesh is bound to the skeleton: to that joint alone,
+/// from where the two stand to each other.
+struct Part {
+    node: usize,
+    /// The joint's place in the layout.
+    joint: usize,
+    /// Its `geomBindTransform`: the joint's bind matrix, and the part's place
+    /// below the joint.
+    bind: Mat4,
 }
 
-/// The deepest node that is `a` or an ancestor of it and also `b` or an
-/// ancestor of it; `None` when they hang from different roots.
-fn common_ancestor(parents: &[Option<usize>], depth: &[usize], mut a: usize, mut b: usize) -> Option<usize> {
-    while depth[a] > depth[b] {
-        a = parents[a]?;
-    }
-    while depth[b] > depth[a] {
-        b = parents[b]?;
-    }
-    while a != b {
-        a = parents[a]?;
-        b = parents[b]?;
-    }
-    Some(a)
+/// What a mesh prim is bound to: a skeleton's layout, the node whose mesh it
+/// is, and the part it is, when no skin of its own binds it.
+#[derive(Clone, Copy)]
+struct Bound<'p> {
+    layout: usize,
+    node: usize,
+    part: Option<&'p Part>,
 }
-
 
 /// Skins that some mesh node uses: the ones written as USD skeletons. A skin
 /// nothing binds carries no geometry, and its joints are written as plain
@@ -357,20 +360,64 @@ pub fn used_skins(scene: &Scene) -> Vec<bool> {
     used
 }
 
-/// Nodes that are joints of a written skeleton.
+/// The nodes that the written skeletons hold as joints: the joints of each skin
+/// that some mesh uses, every node between them and where they meet, and every
+/// node between one skeleton and another below it.
+///
+/// A plain node among them is a joint without weights. A skeleton has nothing
+/// else to put between two joints, and the limb below moves as the scene has
+/// it, in every clip and through any stretch, which no transform of the joint
+/// below alone could say. And no skeleton stands under a joint of another: what
+/// stands there follows one clip, whichever is played.
 pub fn skeleton_joints(scene: &Scene) -> Vec<bool> {
     let used = used_skins(scene);
-    let mut out = vec![false; scene.nodes.len()];
-    for (si, skin) in scene.skins.iter().enumerate() {
-        if used[si] {
-            for &j in &skin.joints {
-                if let Some(o) = out.get_mut(j) {
-                    *o = true;
-                }
-            }
+    let mut held = vec![false; scene.nodes.len()];
+    if !used.contains(&true) {
+        return held;
+    }
+    let parents = scene.parents();
+    let tree = Ancestry::new(&parents);
+    // For a joint, how far up its skins hold what is above it: to just below
+    // the depth where the joints of each meet. Handed on from node to parent,
+    // so a chain that many skins share is walked once.
+    let mut up_to: Vec<Option<u32>> = vec![None; scene.nodes.len()];
+    let lower = |at: &mut Option<u32>, depth: u32| *at = Some(at.map_or(depth, |d| d.min(depth)));
+    for (skin, _) in scene.skins.iter().zip(&used).filter(|(_, used)| **used) {
+        let meet = tree.closest_common_root(&skin.joints).map_or(0, |n| tree.depth(n) + 1);
+        for &j in &skin.joints {
+            lower(&mut up_to[j], meet);
+            held[j] = true;
         }
     }
-    out
+    let order = scene.topological_order();
+    for &n in order.iter().rev() {
+        let (Some(depth), Some(p)) = (up_to[n], parents[n]) else { continue };
+        if tree.depth(p) >= depth {
+            lower(&mut up_to[p], depth);
+            held[p] = true;
+        }
+    }
+    // Between two skeletons is what has one at or above it and one at or below.
+    let mut under = held.clone();
+    for &n in &order {
+        under[n] |= parents[n].is_some_and(|p| under[p]);
+    }
+    let mut over = held.clone();
+    for &n in order.iter().rev() {
+        held[n] |= under[n] && over[n];
+        if let Some(p) = parents[n] {
+            over[p] |= over[n];
+        }
+    }
+    held
+}
+
+/// `fbx::separate_lights_and_cameras`, with every node a skeleton holds taken
+/// for a joint: none of them is a prim.
+pub fn separate_lights_and_cameras(s: &mut Scene) {
+    let held = skeleton_joints(s);
+    let joints: Vec<bool> = s.joint_nodes().into_iter().zip(held).map(|(joint, held)| joint || held).collect();
+    super::fbx::separate_from(s, &joints);
 }
 
 /// Clips one file keeps, at most: the reader's own bound on the variants of
@@ -397,112 +444,98 @@ pub fn has_skeletal_clip(scene: &Scene) -> bool {
     scene.animations.iter().any(|a| a.channels.iter().any(|c| is_skeletal(scene, &joints, c)))
 }
 
-/// For each written skin, in skin order: the anchor (the deepest common
-/// ancestor of its joints that is not a joint, `None` for the root) and the
-/// USD skeleton's joints — the skin's own plus every joint on the way from
-/// them up to the anchor, so that no animated joint is ever folded into
-/// another. Shared by the writer and by `usd::prepare`, which must agree on it.
-pub fn skeleton_sets(scene: &Scene) -> Vec<(usize, Option<usize>, Vec<usize>)> {
+/// A written skin as a USD skeleton holds it ([`skeleton_sets`]).
+pub struct SkeletonSet {
+    pub skin: usize,
+    /// The node whose prim holds the skeleton: the deepest one above all of
+    /// its joints that no skeleton holds. `None` for the root.
+    pub anchor: Option<usize>,
+    /// The nodes of the skeleton's joints, parents first, in the scene's
+    /// order: the skin's own and everything on the way from them up to the
+    /// anchor.
+    pub joints: Vec<usize>,
+    /// Of each joint, the place in `joints` of its parent. `None`: the anchor.
+    pub parents: Vec<Option<usize>>,
+}
+
+/// How each written skin is held as a USD skeleton, in skin order. Shared by
+/// the writer and by `usd::prepare`, which must agree on it.
+///
+/// A scene may have a skin for every node and a chain as long as it has nodes,
+/// so what a skin asks of a node (its place in the scene, the nearest one above
+/// it that no skeleton holds) is found once for all of them, and only the
+/// joints a skeleton holds cost it anything.
+pub fn skeleton_sets(scene: &Scene) -> Result<Vec<SkeletonSet>, MeshError> {
     let used = used_skins(scene);
-    let is_joint = skeleton_joints(scene);
+    if !used.contains(&true) {
+        return Ok(Vec::new());
+    }
+    let budget = Budget::default();
+    let held = skeleton_joints(scene);
     let parents = scene.parents();
-    let depth = node_depths(scene, &parents);
+    let tree = Ancestry::new(&parents);
+    // By node: its place in a walk of the scene (what hangs from no root
+    // comes last), and the nearest node at or above it that is not held.
+    let mut place = vec![0usize; scene.nodes.len()];
+    let mut clear: Vec<Option<usize>> = vec![None; scene.nodes.len()];
+    let mut is_root = vec![false; scene.nodes.len()];
+    scene.roots.iter().for_each(|&r| is_root[r] = true);
+    let loose = (0..scene.nodes.len()).filter(|&n| parents[n].is_none() && !is_root[n]);
+    let mut stack: Vec<usize> = scene.roots.iter().copied().chain(loose).collect();
+    stack.reverse();
+    let mut walked = 0;
+    while let Some(n) = stack.pop() {
+        place[n] = walked;
+        walked += 1;
+        clear[n] = if held[n] { parents[n].and_then(|p| clear[p]) } else { Some(n) };
+        stack.extend(scene.nodes[n].children.iter().rev().copied());
+    }
     let mut out = Vec::new();
     for (si, skin) in scene.skins.iter().enumerate() {
         if !used[si] || skin.joints.is_empty() {
             continue;
         }
-        // The anchor: the joints' deepest common ancestor-or-self, raised past
-        // any joint. Found pairwise by depth, never holding a joint's whole
-        // root path: one per joint was quadratic memory on a deep chain.
-        let mut common = Some(skin.joints[0]);
-        for &j in &skin.joints[1..] {
-            common = common.and_then(|c| common_ancestor(&parents, &depth, c, j));
-        }
-        let mut anchor = common;
-        while let Some(n) = anchor.filter(|n| is_joint[*n]) {
-            anchor = parents[n];
-        }
-        let mut members = vec![false; scene.nodes.len()];
-        let mut walked = vec![false; scene.nodes.len()];
+        let anchor = tree.closest_common_root(&skin.joints).and_then(|n| clear[n]);
+        let what = format_args!("usd: the skeleton of skin {si}");
+        let mut members: HashSet<usize> = HashSet::new();
         for &j in &skin.joints {
-            members[j] = true;
-            let mut cur = parents[j];
-            while let Some(a) = cur {
-                // Above here was walked from an earlier joint already.
-                if Some(a) == anchor || std::mem::replace(&mut walked[a], true) {
-                    break;
-                }
-                if is_joint[a] {
-                    members[a] = true;
-                }
-                cur = parents[a];
+            // Up to the anchor, or to a node an earlier joint came by.
+            let mut at = Some(j);
+            while let Some(n) = at.filter(|n| Some(*n) != anchor && members.insert(*n)) {
+                budget.charge(Cost::SkinEntries, 1, what)?;
+                at = parents[n];
             }
         }
-        // Parents-first order: a pre-order walk from the anchor.
-        let mut order = Vec::new();
-        let starts: Vec<usize> = match anchor {
-            Some(a) => scene.nodes[a].children.clone(),
-            None => scene.roots.clone(),
-        };
-        let mut stack: Vec<usize> = starts.into_iter().rev().collect();
-        let mut steps = 0usize;
-        while let Some(n) = stack.pop() {
-            steps += 1;
-            if steps > scene.nodes.len() + 1 {
-                break;
-            }
-            if members[n] {
-                order.push(n);
-            }
-            stack.extend(scene.nodes[n].children.iter().rev().copied());
-        }
-        out.push((si, anchor, order));
+        let mut joints: Vec<usize> = members.into_iter().collect();
+        joints.sort_unstable_by_key(|&n| place[n]);
+        let at: HashMap<usize, usize> = joints.iter().enumerate().map(|(i, &n)| (n, i)).collect();
+        let parents = joints.iter().map(|&n| parents[n].and_then(|p| at.get(&p).copied())).collect();
+        out.push(SkeletonSet { skin: si, anchor, joints, parents });
     }
-    out
+    Ok(out)
 }
 
-fn skeleton_layouts(scene: &Scene, parents: &[Option<usize>], world: &[Mat4], names: &mut Names) -> Result<Vec<SkelLayout>, MeshError> {
+fn skeleton_layouts(scene: &Scene, world: &[Mat4], names: &mut Names) -> Result<Vec<SkelLayout>, MeshError> {
     let mut out = Vec::new();
     let mut path_bytes = 0usize;
-    for (si, anchor, order) in skeleton_sets(scene) {
-        let skin = &scene.skins[si];
-        let meshes: Vec<usize> = (0..scene.nodes.len()).filter(|&n| scene.nodes[n].skin == Some(si) && scene.nodes[n].mesh.is_some()).collect();
-        let members: Vec<bool> = {
-            let mut m = vec![false; scene.nodes.len()];
-            for &n in &order {
-                m[n] = true;
-            }
-            m
-        };
-        let index_of: HashMap<usize, usize> = order.iter().enumerate().map(|(i, n)| (*n, i)).collect();
+    let mut meshes_of: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (n, node) in scene.nodes.iter().enumerate() {
+        if let (Some(si), Some(_)) = (node.skin, node.mesh) {
+            meshes_of.entry(si).or_default().push(n);
+        }
+    }
+    for set in skeleton_sets(scene)? {
+        let skin = &scene.skins[set.skin];
+        let index_of: HashMap<usize, usize> = set.joints.iter().enumerate().map(|(i, n)| (*n, i)).collect();
         let skin_index: HashMap<usize, usize> = skin.joints.iter().enumerate().map(|(k, j)| (*j, k)).collect();
-        let anchor_world = anchor.map_or(math::IDENTITY, |a| world[a]);
-        let mut paths = Vec::with_capacity(order.len());
-        let mut rest = Vec::with_capacity(order.len());
-        let mut bind = Vec::with_capacity(order.len());
-        for (i, &n) in order.iter().enumerate() {
-            // The nearest member ancestor below the anchor, walked lazily: the
-            // nearest is the parent in a chain, and collecting every ancestor
-            // per joint made a chain quadratic.
-            let parent_joint = {
-                let (mut cur, mut steps, mut found) = (parents[n], 0usize, None);
-                while let Some(a) = cur {
-                    if Some(a) == anchor || steps > parents.len() {
-                        break;
-                    }
-                    if members[a] {
-                        found = Some(a);
-                        break;
-                    }
-                    cur = parents[a];
-                    steps += 1;
-                }
-                found
-            };
+        let anchor_world = set.anchor.map_or(math::IDENTITY, |a| world[a]);
+        let mut paths: Vec<String> = Vec::with_capacity(set.joints.len());
+        let mut rest = Vec::with_capacity(set.joints.len());
+        let mut bind = Vec::with_capacity(set.joints.len());
+        for (i, &n) in set.joints.iter().enumerate() {
             let name = names.take(scene.nodes[n].name.as_deref().unwrap_or(""), &format!("joint_{i}"));
-            let path = match parent_joint {
-                Some(p) => format!("{}/{name}", paths[index_of[&p]]),
+            let path = match set.parents[i] {
+                Some(p) => format!("{}/{name}", paths[p]),
                 None => name,
             };
             path_bytes = path_bytes.saturating_add(path.len());
@@ -512,26 +545,67 @@ fn skeleton_layouts(scene: &Scene, parents: &[Option<usize>], world: &[Mat4], na
                 )));
             }
             paths.push(path);
-            let base = match parent_joint {
-                Some(p) => world[p],
-                None => anchor_world,
-            };
-            let local = if parents[n] == parent_joint.or(anchor) {
-                scene.nodes[n].transform.matrix()
-            } else {
-                math::invert(&base).map(|inv| math::mat_mul(&inv, &world[n])).ok_or_else(|| malformed("a skeleton ancestor has a singular transform"))?
-            };
-            rest.push(local);
+            rest.push(scene.nodes[n].transform.matrix());
             let b = match skin_index.get(&n).copied() {
-                Some(k) => math::invert(&skin.inverse_bind_matrices[k]).ok_or_else(|| malformed(format!("skin {si} has a singular inverse bind matrix")))?,
+                Some(k) => math::invert(&skin.inverse_bind_matrices[k]).ok_or_else(|| malformed(format!("skin {} has a singular inverse bind matrix", set.skin)))?,
                 None => math::invert(&anchor_world).map(|inv| math::mat_mul(&inv, &world[n])).unwrap_or(math::IDENTITY),
             };
             bind.push(b);
         }
         let skin_to_usd = skin.joints.iter().map(|j| index_of.get(j).copied().unwrap_or(0)).collect();
-        out.push(SkelLayout { skin: si, anchor, joints: order, skin_to_usd, paths, rest, bind, meshes });
+        let meshes = meshes_of.remove(&set.skin).unwrap_or_default();
+        let mirrored = math::is_mirroring(&anchor_world);
+        out.push(SkelLayout { skin: set.skin, anchor: set.anchor, joints: set.joints, skin_to_usd, paths, rest, bind, meshes, parts: Vec::new(), mirrored });
     }
     Ok(out)
+}
+
+/// For every node that hangs from a joint of a written skeleton, or is one:
+/// that joint, the nearest, the node's place below it, and whether nothing
+/// between them moves by a channel of its own among `channels`.
+fn hung_from_joints<'a>(scene: &Scene, joints: &[bool], channels: impl IntoIterator<Item = &'a Channel>) -> Vec<Option<(usize, Mat4, bool)>> {
+    let mut moves = vec![false; scene.nodes.len()];
+    for c in channels {
+        moves[c.node] |= c.path != AnimPath::Weights;
+    }
+    let mut from: Vec<Option<(usize, Mat4, bool)>> = vec![None; scene.nodes.len()];
+    let parents = scene.parents();
+    for n in scene.topological_order() {
+        from[n] = if joints[n] {
+            Some((n, math::IDENTITY, true))
+        } else {
+            let above = parents[n].and_then(|p| from[p]);
+            above.map(|(joint, place, still)| (joint, math::mat_mul(&place, &scene.nodes[n].transform.matrix()), still && !moves[n]))
+        };
+    }
+    from
+}
+
+/// The nodes whose mesh, light or camera follows the first clip in every clip
+/// of a file of several: they hang from a joint that some clip moves, and the
+/// skeleton cannot take them along ([`Part`]). A light and a camera are prims
+/// that nothing skins, and a part that moves by a channel of its own has a
+/// motion that no variant switches.
+pub fn left_behind(scene: &Scene) -> Vec<usize> {
+    let joints = skeleton_joints(scene);
+    let kept = &scene.animations[..scene.animations.len().min(MAX_CLIPS)];
+    let Some(first) = kept.first() else { return Vec::new() };
+    let hung = hung_from_joints(scene, &joints, &first.channels);
+    // Joints that move, by themselves or with one above them.
+    let mut moved = vec![false; scene.nodes.len()];
+    for c in kept.iter().flat_map(|a| &a.channels) {
+        moved[c.node] |= joints[c.node] && c.path != AnimPath::Weights;
+    }
+    let parents = scene.parents();
+    for n in scene.topological_order() {
+        moved[n] |= parents[n].is_some_and(|p| moved[p]);
+    }
+    let behind = |n: &usize| {
+        let node = &scene.nodes[*n];
+        let Some((joint, _, still)) = hung[*n] else { return false };
+        moved[joint] && (node.light.is_some() || node.camera.is_some() || (node.mesh.is_some() && node.skin.is_none() && !still))
+    };
+    (0..scene.nodes.len()).filter(behind).collect()
 }
 
 // ─── materials ──────────────────────────────────────────────────────────────
@@ -1061,29 +1135,11 @@ fn write_camera(o: &mut Out, c: &Camera) {
 
 // ─── animation sampling ─────────────────────────────────────────────────────
 
-fn channel_times(chs: &[&Channel]) -> Vec<f32> {
-    let mut t: Vec<f32> = chs.iter().flat_map(|c| c.times.iter().copied()).collect();
+fn channel_times<'a>(chs: impl IntoIterator<Item = &'a Channel>) -> Vec<f32> {
+    let mut t: Vec<f32> = chs.into_iter().flat_map(|c| c.times.iter().copied()).collect();
     t.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     t.dedup();
     t
-}
-
-/// TRS of `node` at `t`: its channels where it has them, its rest otherwise.
-/// Translation, rotation (x, y, z, w) and scale.
-type Trs = ([f64; 3], [f64; 4], [f64; 3]);
-
-fn trs_at(scene: &Scene, chans: &[&Channel], node: usize, t: f32) -> Trs {
-    let (mut tr, mut ro, mut sc) = scene.nodes[node].transform.trs().unwrap_or(([0.0; 3], math::QUAT_IDENTITY, [1.0; 3]));
-    for ch in chans.iter().filter(|c| c.node == node) {
-        let v = super::pose::sample_channel(ch, t, ch.stride(0));
-        match ch.path {
-            AnimPath::Translation => tr = [v[0] as f64, v[1] as f64, v[2] as f64],
-            AnimPath::Rotation => ro = math::quat_normalize([v[0] as f64, v[1] as f64, v[2] as f64, v[3] as f64]),
-            AnimPath::Scale => sc = [v[0] as f64, v[1] as f64, v[2] as f64],
-            AnimPath::Weights => {}
-        }
-    }
-    (tr, ro, sc)
 }
 
 // ─── the layer ──────────────────────────────────────────────────────────────
@@ -1115,11 +1171,6 @@ fn point_width(bounds: Option<([f64; 3], [f64; 3])>) -> f32 {
     }
 }
 
-/// `v` at each of `at`, in order.
-fn gather<T: Copy>(v: &[T], at: &[usize]) -> Vec<T> {
-    at.iter().map(|&i| v[i]).collect()
-}
-
 /// A points or lines primitive with each index a vertex of its own: a
 /// segment's two ends, and each point, are vertices that nothing else shares
 /// (Ruling I10-R8). A USD curve has no vertex shared between segments: one
@@ -1130,66 +1181,24 @@ fn gather<T: Copy>(v: &[T], at: &[usize]) -> Vec<T> {
 /// with its vertex. Triangles are returned as they are, and so is a primitive
 /// whose indices or arrays do not agree (`Scene::validate` refuses it).
 pub(super) fn deindexed(p: &Primitive) -> Primitive {
-    let n = p.positions.len();
-    let sound = p.indices.iter().all(|&i| (i as usize) < n)
-        && p.normals.as_ref().is_none_or(|v| v.len() == n)
-        && p.tangents.as_ref().is_none_or(|v| v.len() == n)
-        && p.uvs.iter().all(|v| v.len() == n)
-        && p.colors.as_ref().is_none_or(|v| v.len() == n)
-        && p.skin.as_ref().is_none_or(|s| s.influences > 0 && s.joints.len() == n * s.influences && s.weights.len() == n * s.influences)
-        && p.targets.iter().all(|t| t.positions.len() == n && t.normals.as_ref().is_none_or(|v| v.len() == n));
-    if p.topology == Topology::Triangles || !sound {
+    if p.topology == Topology::Triangles {
         return p.clone();
     }
-    let at: Vec<usize> = p.indices.iter().map(|&i| i as usize).collect();
-    Primitive {
-        positions: gather(&p.positions, &at),
-        normals: p.normals.as_ref().map(|v| gather(v, &at)),
-        tangents: p.tangents.as_ref().map(|v| gather(v, &at)),
-        uvs: p.uvs.iter().map(|v| gather(v, &at)).collect(),
-        colors: p.colors.as_ref().map(|v| gather(v, &at)),
-        skin: p.skin.as_ref().map(|s| {
-            let k = s.influences;
-            let slots: Vec<usize> = at.iter().flat_map(|&i| i * k..(i + 1) * k).collect();
-            SkinWeights { influences: k, joints: gather(&s.joints, &slots), weights: gather(&s.weights, &slots) }
-        }),
-        indices: (0..p.indices.len() as u32).collect(),
-        material: p.material,
-        targets: p
-            .targets
-            .iter()
-            .map(|t| MorphTarget { positions: gather(&t.positions, &at), normals: t.normals.as_ref().map(|v| gather(v, &at)) })
-            .collect(),
-        topology: p.topology,
-    }
+    super::pose::by_corner(p).unwrap_or_else(|| p.clone())
 }
 
 /// [`deindexed`] for every points and lines primitive of `scene`: what
 /// `usd::prepare` leaves the scene as. Refused first when the scene, with
-/// each point and each end of a segment a vertex, would pass the scene's
-/// vertex limit (the reader refuses such a file, so `prepare` must not
-/// promise it): a point that many indices name is one vertex in the scene and
-/// many in the file.
+/// each point and each end of a segment a vertex, would hold more than a
+/// scene may (`pose::past_by_corner`; the reader refuses such a file, so
+/// `prepare` must not promise it): a point that many indices name is one
+/// vertex in the scene and many in the file.
 pub(super) fn deindex_scene(scene: &mut Scene) -> Result<(), MeshError> {
-    let mut uses = vec![0usize; scene.meshes.len()];
-    for m in scene.nodes.iter().filter_map(|n| n.mesh) {
-        if let Some(u) = uses.get_mut(m) {
-            *u += 1;
-        }
-    }
-    let (mut vertices, mut grew) = (0usize, false);
-    for (mesh, &used) in scene.meshes.iter().zip(&uses) {
-        let mut per_use = 0usize;
-        for p in &mesh.primitives {
-            let after = if p.topology == Topology::Triangles { p.positions.len() } else { p.indices.len() };
-            grew |= after > p.positions.len();
-            per_use = per_use.saturating_add(after);
-        }
-        vertices = vertices.saturating_add(per_use.saturating_mul(used));
-    }
-    if grew && vertices > MAX_SCENE_VERTICES {
+    let split = |p: &Primitive| p.topology != Topology::Triangles;
+    let grows = scene.meshes.iter().flat_map(|m| &m.primitives).any(|p| split(p) && p.indices.len() > p.positions.len());
+    if let Some(limit) = super::pose::past_by_corner(scene, |_, p| split(p)).filter(|_| grows) {
         return Err(MeshError::Unsupported(format!(
-            "with each point and each end of a line a vertex of its own, as USD has them, the scene passes {MAX_SCENE_VERTICES} vertices"
+            "with each point and each end of a line a vertex of its own, as USD has them, the scene passes {limit}"
         )));
     }
     for p in scene.meshes.iter_mut().flat_map(|m| m.primitives.iter_mut()) {
@@ -1213,6 +1222,8 @@ struct ClipPlan<'a> {
     /// rigid motion stays outside the variants, where a one-clip file has
     /// it), and the skeletal ones of the others.
     channels: Vec<&'a Channel>,
+    /// The same, by the node each moves.
+    moves: Moved<'a>,
     name: Option<&'a str>,
     /// Its variant of the set `Animation`, unique among the variants.
     variant: String,
@@ -1238,7 +1249,8 @@ fn clip_plan<'a>(scene: &'a Scene, joints: &[bool], clips: UsdClips) -> Vec<Clip
         }
         let end = channels.iter().filter_map(|c| c.times.last().copied()).reduce(f32::max).unwrap_or(0.0);
         let variant = variants.take(a.name.as_deref().unwrap_or(""), "Animation");
-        plan.push(ClipPlan { channels, name: a.name.as_deref(), variant, end });
+        let moves = Moved::by(scene, channels.iter().copied());
+        plan.push(ClipPlan { channels, moves, name: a.name.as_deref(), variant, end });
     }
     if plan.len() > 1 {
         plan
@@ -1260,12 +1272,36 @@ pub fn write_layer(
     light_units: LightUnits,
     clips: UsdClips,
 ) -> Result<(String, Vec<TextureFile>), MeshError> {
+    write_layer_within(scene, placement, fps, light_units, clips, &Budget::default())
+}
+
+/// [`write_layer`], charged to `budget`.
+fn write_layer_within(
+    scene: &Scene,
+    placement: TexturePlacement,
+    fps: f32,
+    light_units: LightUnits,
+    clips: UsdClips,
+    budget: &Budget,
+) -> Result<(String, Vec<TextureFile>), MeshError> {
     scene.validate()?;
-    let mut owned = super::glb::hoist_skinned_meshes(scene);
+    // A skinned mesh is written beside its skeleton, and its node is then no
+    // prim. So one that has a skeleton's joints inside it, or that a clip
+    // moves with something on it, gives its mesh to a node of its own.
+    let mut has_place = vec![false; scene.nodes.len()];
+    for set in skeleton_sets(scene)? {
+        if let Some(anchor) = set.anchor {
+            has_place[anchor] = true;
+        }
+    }
+    for c in scene.animations.iter().flat_map(|a| &a.channels).filter(|c| c.path != AnimPath::Weights) {
+        has_place[c.node] |= !scene.nodes[c.node].children.is_empty();
+    }
+    let mut owned = super::glb::hoist_skinned_meshes_but(scene, |n| !has_place[n]);
     // A prim is one thing: a light or camera that shares its node with a
     // mesh, a joint or the other gets a child node of its own, as
     // `usd::prepare` gives it one (a no-op on a prepared scene).
-    super::fbx::separate_lights_and_cameras(&mut owned);
+    separate_lights_and_cameras(&mut owned);
     // One width for every point and line, from the scene as it stands at
     // rest. The scene is prepared (`usd::prepare` has de-indexed it), so these
     // are the bounds of the vertices the file holds; one written without
@@ -1280,12 +1316,12 @@ pub fn write_layer(
     // a prepared scene).
     deindex_scene(&mut owned)?;
     let scene = &owned;
-    let parents = scene.parents();
     let world = scene.world_matrices();
     let is_joint = skeleton_joints(scene);
     let mut names = Names::default();
     let anim = scene.animations.first();
     let channels: Vec<&Channel> = anim.map(|a| a.channels.iter().collect()).unwrap_or_default();
+    let moves = Moved::by(scene, channels.iter().copied());
     // Several clips (module docs, "Clips"): empty for a file of one timeline,
     // which is written exactly as before there were clips.
     let plan = clip_plan(scene, &is_joint, clips);
@@ -1300,52 +1336,72 @@ pub fn write_layer(
     let mut files: Vec<Option<String>> = vec![None; scene.images.len()];
     let mut tex_out = Vec::new();
     if placement == TexturePlacement::Files {
-        let used: Vec<bool> = (0..scene.images.len())
-            .map(|i| scene.materials.iter().any(|m| m.texture_refs().any(|(_, r)| scene.textures.get(r.texture).is_some_and(|t| t.image == i))))
-            .collect();
-        let mut taken: Vec<String> = Vec::new();
+        let mut used = vec![false; scene.images.len()];
+        for (_, r) in scene.materials.iter().flat_map(|m| m.texture_refs()) {
+            if let Some(image) = scene.textures.get(r.texture).and_then(|t| used.get_mut(t.image)) {
+                *image = true;
+            }
+        }
+        let mut paths = FreeNames::files();
         for (i, im) in scene.images.iter().enumerate() {
             if !used[i] || !im.format.is_universal() {
                 continue;
             }
             let stem = package::safe_file_stem(im.name.as_deref().unwrap_or(""), &format!("image_{i}"));
-            let mut name = format!("textures/{stem}.{}", im.format.extension());
-            let mut n = 1;
-            // Folded: paths that differ only in case are one file on macOS and Windows.
-            while taken.contains(&name.to_ascii_lowercase()) {
-                name = format!("textures/{stem}_{n}.{}", im.format.extension());
-                n += 1;
-            }
-            taken.push(name.to_ascii_lowercase());
+            let name = paths.file(&format!("textures/{stem}"), im.format.extension());
             files[i] = Some(name.clone());
             tex_out.push(TextureFile { path: name, bytes: im.data.clone() });
         }
     }
 
     // Skins and morphs decide the root type and the skeleton prims.
-    let layouts = skeleton_layouts(scene, &parents, &world, &mut names)?;
+    let mut layouts = skeleton_layouts(scene, &world, &mut names)?;
     let skinned_mesh_node: Vec<bool> = (0..scene.nodes.len()).map(|n| scene.nodes[n].skin.is_some() && scene.nodes[n].mesh.is_some()).collect();
+    // With several clips, the parts that hang from joints go with the
+    // skeletons ([`Part`]). With one they stay where they hang, under the
+    // joints' own transforms.
+    let mut is_part = vec![false; scene.nodes.len()];
+    if multi {
+        let mut place: HashMap<usize, (usize, usize)> = HashMap::new();
+        for (li, l) in layouts.iter().enumerate() {
+            for (k, &j) in l.joints.iter().enumerate() {
+                place.entry(j).or_insert((li, k));
+            }
+        }
+        for (n, from) in hung_from_joints(scene, &is_joint, channels.iter().copied()).into_iter().enumerate() {
+            let Some((joint, below, true)) = from else { continue };
+            if scene.nodes[n].mesh.is_some() && !skinned_mesh_node[n] {
+                if let Some(&(li, joint)) = place.get(&joint) {
+                    let bind = math::mat_mul(&layouts[li].bind[joint], &below);
+                    layouts[li].parts.push(Part { node: n, joint, bind });
+                    is_part[n] = true;
+                }
+            }
+        }
+    }
     let morph_nodes: Vec<usize> = (0..scene.nodes.len())
-        .filter(|&n| !skinned_mesh_node[n] && scene.nodes[n].mesh.is_some_and(|m| scene.meshes[m].target_count() > 0))
+        .filter(|&n| !skinned_mesh_node[n] && !is_part[n] && scene.nodes[n].mesh.is_some_and(|m| scene.meshes[m].target_count() > 0))
         .collect();
     let skel_root = !layouts.is_empty() || !morph_nodes.is_empty();
 
     // Which nodes get prims: every non-joint node, and joints that carry a
-    // mesh or lead to something that is not a joint (mirrored as Xforms).
+    // mesh or lead to something that is not a joint (mirrored as Xforms). A
+    // part bound to a skeleton is a prim beside it, so its node is one only
+    // for what hangs from it.
     let mut needs = vec![false; scene.nodes.len()];
     for &n in scene.topological_order().iter().rev() {
         let node = &scene.nodes[n];
-        needs[n] = !is_joint[n] || (node.mesh.is_some() && !skinned_mesh_node[n]) || node.children.iter().any(|c| needs[*c]);
+        needs[n] = (!is_part[n] && (!is_joint[n] || (node.mesh.is_some() && !skinned_mesh_node[n]))) || node.children.iter().any(|c| needs[*c]);
     }
-    let anchored: Vec<Vec<usize>> = {
-        let mut v = vec![Vec::new(); scene.nodes.len()];
-        for (li, l) in layouts.iter().enumerate() {
-            if let Some(a) = l.anchor {
-                v[a].push(li);
-            }
+    // The skeletons each node's prim holds, and those of the root.
+    let mut anchored: Vec<Vec<usize>> = vec![Vec::new(); scene.nodes.len()];
+    let mut at_the_root: Vec<usize> = Vec::new();
+    for (li, l) in layouts.iter().enumerate() {
+        match l.anchor {
+            Some(a) => anchored[a].push(li),
+            None => at_the_root.push(li),
         }
-        v
-    };
+    }
 
     // Node prim names, in the order the prims are written.
     let mut node_names: Vec<Option<String>> = vec![None; scene.nodes.len()];
@@ -1367,12 +1423,11 @@ pub fn write_layer(
 
     // Material variants in use.
     let mut mat_keys: Vec<MatKey> = Vec::new();
-    for m in &scene.meshes {
-        for p in &m.primitives {
-            let k = MatKey { material: p.material, vertex_color: p.colors.is_some() };
-            if !mat_keys.contains(&k) {
-                mat_keys.push(k);
-            }
+    let mut in_use: HashSet<MatKey> = HashSet::new();
+    for p in scene.meshes.iter().flat_map(|m| &m.primitives) {
+        let k = MatKey { material: p.material, vertex_color: p.colors.is_some() };
+        if in_use.insert(k) {
+            mat_keys.push(k);
         }
     }
     let mut mat_names: HashMap<MatKey, String> = HashMap::new();
@@ -1381,7 +1436,7 @@ pub fn write_layer(
             Some(i) => scene.materials[i].name.clone().unwrap_or_else(|| format!("Material_{i}")),
             None => "DefaultMaterial".to_string(),
         };
-        let both = mat_keys.contains(&MatKey { material: k.material, vertex_color: !k.vertex_color });
+        let both = in_use.contains(&MatKey { material: k.material, vertex_color: !k.vertex_color });
         let wanted = if k.vertex_color && both { format!("{base}_vertexColor") } else { base };
         mat_names.insert(*k, names.take(&wanted, "Material"));
     }
@@ -1456,8 +1511,9 @@ pub fn write_layer(
     // Nodes, with an explicit stack: (node, its prim path, is-close marker).
     let mut ctx = Ctx {
         scene,
+        budget,
         names: &mut names,
-        channels: &channels,
+        moves: &moves,
         materials_path: &materials_path,
         mat_names: &mat_names,
         morph_skel: morph_skel_name.as_ref().map(|n| format!("{root_path}/{n}")),
@@ -1468,18 +1524,19 @@ pub fn write_layer(
         width,
         plan: &plan,
         bindings: Vec::new(),
+        drawn: vec![false; scene.nodes.len()],
+        mirrored: world.iter().map(math::is_mirroring).collect(),
     };
     enum Step {
-        Open(usize, String),
-        Close,
-        Skeletons(usize, String),
+        Open(usize),
+        /// With the length of the path it goes back to.
+        Close(usize),
+        Skeletons(usize),
     }
-    let mut stack: Vec<Step> = Vec::new();
-    for &r in scene.roots.iter().rev() {
-        stack.push(Step::Open(r, root_path.clone()));
-    }
-    // Skeletons whose anchor is the root itself.
-    stack.insert(0, Step::Skeletons(usize::MAX, root_path.clone()));
+    let mut stack: Vec<Step> = scene.roots.iter().rev().map(|&r| Step::Open(r)).collect();
+    // The path of the prim that is open. One text, added to and cut back: one
+    // a prim would be the square of a chain's depth.
+    let mut path = root_path.clone();
     let mut steps = 0usize;
     while let Some(step) = stack.pop() {
         steps += 1;
@@ -1487,25 +1544,23 @@ pub fn write_layer(
             return Err(malformed("the node graph is not a tree"));
         }
         match step {
-            Step::Close => o.close(),
-            Step::Skeletons(anchor, parent_path) => {
-                for (li, l) in layouts.iter().enumerate() {
-                    let here = if anchor == usize::MAX { l.anchor.is_none() } else { l.anchor == Some(anchor) };
-                    if here {
-                        ctx.write_skeleton(&mut o, li, &parent_path)?;
-                    }
+            Step::Close(back) => {
+                path.truncate(back);
+                o.close();
+            }
+            Step::Skeletons(anchor) => {
+                for &li in &anchored[anchor] {
+                    ctx.write_skeleton(&mut o, li, &path)?;
                 }
             }
-            Step::Open(n, parent_path) => {
+            Step::Open(n) => {
                 if skinned_mesh_node[n] {
                     // Written beside its skeleton. It stands at a root,
                     // untransformed (`hoist_skinned_meshes` leaves it only
                     // there), so its children hang where it stands, under
                     // its parent's prim: a light or camera `usd::prepare`
                     // moved off it among them.
-                    for &c in scene.nodes[n].children.iter().rev() {
-                        stack.push(Step::Open(c, parent_path.clone()));
-                    }
+                    stack.extend(scene.nodes[n].children.iter().rev().map(|&c| Step::Open(c)));
                     continue;
                 }
                 if !needs[n] {
@@ -1513,14 +1568,13 @@ pub fn write_layer(
                 }
                 let node = &scene.nodes[n];
                 let name = ctx.node_names[n].clone().unwrap_or_else(|| format!("node_{n}"));
-                let path = format!("{parent_path}/{name}");
                 let kids: Vec<usize> = node.children.iter().copied().filter(|c| needs[*c] && !skinned_mesh_node[*c]).collect();
-                let single = node
-                    .mesh
+                let mesh = node.mesh.filter(|_| !is_part[n]);
+                let single = mesh
                     .filter(|m| scene.meshes[*m].primitives.len() == 1 && kids.is_empty() && anchored[n].is_empty());
                 match single {
                     Some(m) => {
-                        ctx.write_mesh(&mut o, &name, &path, node.name.as_deref(), m, 0, Some(n), None)?;
+                        ctx.write_mesh(&mut o, &name, &path, node.name.as_deref(), m, 0, Some(n), None, None)?;
                     }
                     None => {
                         // A node's light or camera is its prim (module docs):
@@ -1549,37 +1603,42 @@ pub fn write_layer(
                             }
                         };
                         o.open(&format!("def {ty} {}", quote(&name)), &meta);
+                        let back = path.len();
+                        path.push('/');
+                        path.push_str(&name);
                         ctx.write_xform(&mut o, n);
                         if let Some(l) = light {
                             write_light(&mut o, l, light_units);
                         } else if let Some(c) = camera {
                             write_camera(&mut o, c);
                         }
-                        if let Some(m) = node.mesh {
+                        if let Some(m) = mesh {
                             let mesh = &scene.meshes[m];
                             for k in 0..mesh.primitives.len() {
                                 let base = mesh.name.clone().unwrap_or_else(|| name.clone());
                                 let pname = ctx.names.take(&format!("{base}_{k}"), "Mesh");
-                                let ppath = format!("{path}/{pname}");
-                                ctx.write_mesh(&mut o, &pname, &ppath, None, m, k, None, Some(n))?;
+                                ctx.write_mesh(&mut o, &pname, &path, None, m, k, None, Some(n), None)?;
                             }
                         }
-                        stack.push(Step::Close);
-                        for &c in kids.iter().rev() {
-                            stack.push(Step::Open(c, path.clone()));
-                        }
-                        stack.push(Step::Skeletons(n, path.clone()));
+                        stack.push(Step::Close(back));
+                        stack.extend(kids.iter().rev().map(|&c| Step::Open(c)));
+                        stack.push(Step::Skeletons(n));
                     }
                 }
             }
         }
     }
+    // Skeletons whose anchor is the root itself.
+    for li in at_the_root {
+        ctx.write_skeleton(&mut o, li, &root_path)?;
+    }
     // The joint-less skeleton that drives unskinned blend shapes.
     if let Some(ms) = &morph_skel_name {
         ctx.write_morph_skeleton(&mut o, ms, &morph_nodes)?;
     }
+    ctx.check_written()?;
     if multi {
-        ctx.write_animation_variants(&mut o, &root_path);
+        ctx.write_animation_variants(&mut o, &root_path)?;
     }
     o.close();
     Ok((o.text, tex_out))
@@ -1587,8 +1646,12 @@ pub fn write_layer(
 
 struct Ctx<'a> {
     scene: &'a Scene,
+    /// What the layer may cost beside the geometry, which was counted before
+    /// it was copied (`pose::check_copied_geometry`).
+    budget: &'a Budget,
     names: &'a mut Names,
-    channels: &'a [&'a Channel],
+    /// The channels of the first clip.
+    moves: &'a Moved<'a>,
     materials_path: &'a str,
     mat_names: &'a HashMap<MatKey, String>,
     morph_skel: Option<String>,
@@ -1602,20 +1665,59 @@ struct Ctx<'a> {
     width: f32,
     /// The clips of a file that holds several; empty for one timeline.
     plan: &'a [ClipPlan<'a>],
-    /// Each animated skeleton's prim path with the path of its SkelAnimation
+    /// Each animated skeleton's prim path with the name of its SkelAnimation
     /// for each clip, in `plan`'s order: what the variants switch
     /// ([`Ctx::write_animation_variants`]). Empty for one timeline.
     bindings: Vec<(String, Vec<String>)>,
+    /// The nodes whose mesh has been written.
+    drawn: Vec<bool>,
+    /// The nodes that mirror what they place.
+    mirrored: Vec<bool>,
+}
+
+/// The blend shapes of the meshes that one skeleton drives, as every
+/// SkelAnimation of it lists them: worked out once, however many clips there
+/// are.
+struct Shapes {
+    /// The nodes whose meshes have them.
+    nodes: Vec<usize>,
+    /// How many there are, over all of `nodes`.
+    count: usize,
+    /// What they are called, and the weights they rest at.
+    lines: [String; 2],
+}
+
+impl Shapes {
+    /// Those of the meshes that `nodes` draw. `None` when none has any.
+    fn of(scene: &Scene, nodes: impl Iterator<Item = usize>) -> Option<Shapes> {
+        let drawn = nodes.filter_map(|n| Some((n, scene.nodes[n].mesh?)));
+        let sources: Vec<(usize, usize)> = drawn.filter(|(_, m)| scene.meshes[*m].target_count() > 0).collect();
+        if sources.is_empty() {
+            return None;
+        }
+        let tokens: Vec<String> = sources.iter().flat_map(|(n, m)| shape_tokens(scene, *n, *m)).collect();
+        let rest: Vec<f32> = sources.iter().flat_map(|(n, m)| mesh_weights(scene, *n, *m)).collect();
+        let lines = [
+            format!("uniform token[] blendShapes = {}", list(&tokens, |t| quote(t))),
+            format!("float[] blendShapeWeights = {}", list(&rest, |w| fmt_f32(*w))),
+        ];
+        Some(Shapes { nodes: sources.into_iter().map(|(n, _)| n).collect(), count: rest.len(), lines })
+    }
 }
 
 /// Blend-shape binding names: unique per mesh instance, so two instances of
-/// one mesh can hold different weights.
+/// one mesh can hold different weights. A shape's weights are found by its
+/// name, and names that differ only in what an identifier cannot hold (every
+/// kana name of one length, `mouth open` and `mouth_open`) come out alike, so
+/// repeats are numbered: the same way at each call for a node, since the shapes
+/// and their weights are written in different places.
 fn shape_tokens(scene: &Scene, node: usize, mesh: usize) -> Vec<String> {
     let m = &scene.meshes[mesh];
+    let mut names = FreeNames::exact();
     (0..m.target_count())
         .map(|k| {
             let t = m.target_names.get(k).cloned().unwrap_or_else(|| format!("target_{k}"));
-            identifier(&format!("n{node}_{t}"), &format!("n{node}_target_{k}"))
+            names.numbered(&identifier(&format!("n{node}_{t}"), &format!("n{node}_target_{k}")))
         })
         .collect()
 }
@@ -1630,11 +1732,23 @@ fn mesh_weights(scene: &Scene, node: usize, mesh: usize) -> Vec<f32> {
 }
 
 impl<'a> Ctx<'a> {
+    /// Refuses a layer that left out a skeleton, or a mesh that hangs from a
+    /// root of the scene: a file that opens without them says nothing is wrong.
+    fn check_written(&self) -> Result<(), MeshError> {
+        if let Some(l) = self.layouts.iter().enumerate().find(|(li, _)| !self.skel_paths.contains_key(li)).map(|(_, l)| l) {
+            return Err(malformed(format!("the skeleton of skin {} hangs from no root of the scene, so it has no place in the file", l.skin)));
+        }
+        let missing = |n: &usize| !self.drawn[*n] && self.scene.nodes[*n].mesh.is_some_and(|m| !self.scene.meshes[m].primitives.is_empty());
+        match self.scene.topological_order().into_iter().find(missing) {
+            Some(n) => Err(malformed(format!("the mesh of node {n} found no place in the file"))),
+            None => Ok(()),
+        }
+    }
+
     fn write_xform(&self, o: &mut Out, n: usize) {
         let node = &self.scene.nodes[n];
-        let chans: Vec<&&Channel> = self.channels.iter().filter(|c| c.node == n && c.path != AnimPath::Weights).collect();
-        let animated = |p: AnimPath| chans.iter().find(|c| c.path == p);
-        match (&node.transform, chans.is_empty()) {
+        let animated = |p: AnimPath| self.moves.mover(n, p);
+        match (&node.transform, self.moves.movers(n).next().is_none()) {
             (Transform::Matrix(m), true) => {
                 if !Transform::Matrix(*m).is_identity() {
                     o.line(&format!("matrix4d xformOp:transform = {}", matrix(m)));
@@ -1678,43 +1792,32 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    /// One primitive as a Mesh prim. `xform_node` puts that node's transform
-    /// on the prim; `skin` binds it to a skeleton layout.
+    /// One primitive as a Mesh prim in the prim at `parent`. `xform_node` puts
+    /// that node's transform on the prim; `bound` is the skeleton it is bound
+    /// to.
     #[allow(clippy::too_many_arguments)]
     fn write_mesh(
         &mut self,
         o: &mut Out,
         name: &str,
-        path: &str,
+        parent: &str,
         original: Option<&str>,
         mesh: usize,
         k: usize,
         xform_node: Option<usize>,
         owner: Option<usize>,
-    ) -> Result<(), MeshError> {
-        self.write_mesh_full(o, name, path, original, mesh, k, xform_node, owner, None)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn write_mesh_full(
-        &mut self,
-        o: &mut Out,
-        name: &str,
-        path: &str,
-        original: Option<&str>,
-        mesh: usize,
-        k: usize,
-        xform_node: Option<usize>,
-        owner: Option<usize>,
-        skin: Option<(usize, usize)>,
+        bound: Option<Bound>,
     ) -> Result<(), MeshError> {
         let scene = self.scene;
         let m = &scene.meshes[mesh];
         let p: &Primitive = &m.primitives[k];
-        let node = xform_node.or(owner).or(skin.map(|s| s.1));
+        let node = xform_node.or(owner).or(bound.map(|b| b.node));
+        if let Some(n) = node {
+            self.drawn[n] = true;
+        }
         let morph = !p.targets.is_empty();
         let mut schemas = vec!["\"MaterialBindingAPI\""];
-        if skin.is_some() || morph {
+        if bound.is_some() || morph {
             schemas.insert(0, "\"SkelBindingAPI\"");
         }
         let mut meta = vec![format!("prepend apiSchemas = [{}]", schemas.join(", "))];
@@ -1773,7 +1876,12 @@ impl<'a> Ctx<'a> {
         match topology {
             Topology::Triangles => {
                 counted(3, "faceVertexCounts", o);
-                o.line(&format!("int[] faceVertexIndices = {}", list(&p.indices, |i| i.to_string())));
+                // The side a face shows turns with a mirror above its prim, as
+                // in glTF. A bound mesh stands under its skeleton's, and is
+                // turned to show the side it shows under its own node's.
+                let turned = bound.is_some_and(|b| self.layouts[b.layout].mirrored != (b.part.is_some() && self.mirrored[b.node]));
+                let indices = if turned { p.indices.chunks_exact(3).flat_map(|t| [t[0], t[2], t[1]]).collect() } else { std::borrow::Cow::Borrowed(&p.indices[..]) };
+                o.line(&format!("int[] faceVertexIndices = {}", list(&indices, |i| i.to_string())));
             }
             Topology::Lines => {
                 // Linear and nonperiodic: a polyline of its two vertices.
@@ -1819,8 +1927,20 @@ impl<'a> Ctx<'a> {
                 o.line(")");
             }
         }
-        if let (Some((li, _)), Some(sw)) = (skin, &p.skin) {
-            let l = &self.layouts[li];
+        if let Some(Bound { layout, part: Some(part), .. }) = bound {
+            // The one joint at each point. UsdSkel would take it once for all
+            // of them (`constant`), but three.js r183's loader reads every
+            // binding as a point's (USDComposer.js L1405-L1437).
+            debug_assert!(part.joint < self.layouts[layout].joints.len());
+            for (declared, value) in [("int[] primvars:skel:jointIndices", part.joint), ("float[] primvars:skel:jointWeights", 1)] {
+                o.line(&format!("{declared} = {} (", list(&vec![value; p.positions.len()], |v| v.to_string())));
+                o.line("    elementSize = 1");
+                o.line("    interpolation = \"vertex\"");
+                o.line(")");
+            }
+            o.line(&format!("matrix4d primvars:skel:geomBindTransform = {}", matrix(&part.bind)));
+        } else if let (Some(b), Some(sw)) = (bound, &p.skin) {
+            let l = &self.layouts[b.layout];
             let n = sw.influences;
             let mut ji = Vec::with_capacity(sw.joints.len());
             let mut jw = Vec::with_capacity(sw.weights.len());
@@ -1849,8 +1969,8 @@ impl<'a> Ctx<'a> {
             o.line(")");
             o.line(&format!("matrix4d primvars:skel:geomBindTransform = {}", matrix(&math::IDENTITY)));
         }
-        let skeleton_path = match skin {
-            Some((li, _)) => Some(self.skeleton_path(li)),
+        let skeleton_path = match bound {
+            Some(b) => Some(self.skeleton_path(b.layout)),
             None if morph => self.morph_skel.clone(),
             None => None,
         };
@@ -1864,9 +1984,12 @@ impl<'a> Ctx<'a> {
                 shapes.push(local.take(&tname, &format!("target_{ti}")));
             }
             o.line(&format!("uniform token[] skel:blendShapes = {}", list(&tokens, |t| quote(t))));
-            o.line(&format!("rel skel:blendShapeTargets = {}", list(&shapes, |s| format!("<{path}/{s}>"))));
+            let path_len = parent.len() + name.len() + 4;
+            self.budget.charge(Cost::Expanded, shapes.iter().map(|s| path_len + s.len()).sum(), "usd: the paths of the blend shapes")?;
+            o.line(&format!("rel skel:blendShapeTargets = {}", list(&shapes, |s| format!("<{parent}/{name}/{s}>"))));
         }
         if let Some(sp) = &skeleton_path {
+            self.budget.charge(Cost::Expanded, sp.len(), "usd: the paths of the skeletons")?;
             o.line(&format!("rel skel:skeleton = <{sp}>"));
         }
         if topology == Topology::Triangles {
@@ -1911,29 +2034,21 @@ impl<'a> Ctx<'a> {
         let skin = &scene.skins[l.skin];
         let name = self.names.take(skin.name.as_deref().unwrap_or("Skeleton"), "Skeleton");
         let path = format!("{parent_path}/{name}");
+        // Kept for the meshes that bind it, and for the clips.
+        self.budget.hold(2, path.len(), "usd: the paths of the skeletons")?;
         self.skel_paths.insert(li, path.clone());
-        // Joint animation: every channel on a joint of this skeleton, in each
-        // clip (one timeline: the one clip's).
-        let on_joints = |chans: &[&'a Channel]| -> Vec<&'a Channel> {
-            chans.iter().copied().filter(|c| l.joints.contains(&c.node) && c.path != AnimPath::Weights).collect()
-        };
-        let clip_chans: Vec<Vec<&Channel>> = if self.plan.is_empty() {
-            vec![on_joints(self.channels)]
-        } else {
-            self.plan.iter().map(|clip| on_joints(&clip.channels)).collect()
-        };
+        // Joint animation: the key times of every channel that moves a joint of
+        // this skeleton, in each clip (one timeline: the one clip's).
+        let clips: Vec<&Moved> = if self.plan.is_empty() { vec![self.moves] } else { self.plan.iter().map(|clip| &clip.moves).collect() };
+        let clip_times: Vec<Vec<f32>> = clips
+            .iter()
+            .map(|moves| channel_times(l.joints.iter().flat_map(|&j| moves.movers(j))))
+            .collect();
+        let bound = l.meshes.iter().map(|&node| Bound { layout: li, node, part: None });
+        let bound: Vec<Bound> = bound.chain(l.parts.iter().map(|part| Bound { layout: li, node: part.node, part: Some(part) })).collect();
         // Blend shapes of the meshes bound here.
-        let mut shape_tokens_all: Vec<String> = Vec::new();
-        let mut weight_sources: Vec<(usize, usize)> = Vec::new();
-        for &n in &l.meshes {
-            if let Some(m) = scene.nodes[n].mesh {
-                if scene.meshes[m].target_count() > 0 {
-                    shape_tokens_all.extend(shape_tokens(scene, n, m));
-                    weight_sources.push((n, m));
-                }
-            }
-        }
-        let has_anim = clip_chans.iter().any(|c| !c.is_empty()) || !weight_sources.is_empty();
+        let shapes = Shapes::of(scene, bound.iter().map(|b| b.node));
+        let has_anim = shapes.is_some() || clip_times.iter().any(|t| !t.is_empty());
         o.open(&format!("def Skeleton {}", quote(&name)), &["prepend apiSchemas = [\"SkelBindingAPI\"]".to_string()]);
         o.line(&format!("uniform token[] joints = {}", list(&l.paths, |p| quote(p))));
         // A joint whose name is not a prim name (Mixamo's `mixamorig:Hips`)
@@ -1941,35 +2056,27 @@ impl<'a> Ctx<'a> {
         // name per joint", which readers name the joint by.
         // Unique, as UsdSkel asks ("a unique name per joint"): a name already
         // taken falls back to the joint's own (unique) prim name.
-        let mut taken: std::collections::HashSet<String> = std::collections::HashSet::new();
-        let joint_names: Vec<String> = l
+        // Every skeleton that holds a node as a joint says its name.
+        let said = l.joints.iter().filter_map(|&j| scene.nodes[j].name.as_ref()).map(String::len).sum();
+        self.budget.charge(Cost::Expanded, said, "usd: the names of the joints")?;
+        let mut taken: HashSet<&str> = HashSet::new();
+        let joint_names: Vec<&str> = l
             .joints
             .iter()
             .zip(&l.paths)
             .map(|(&j, p)| {
-                let leaf = p.rsplit('/').next().unwrap_or(p).to_string();
-                let name = scene.nodes[j].name.clone().filter(|n| !taken.contains(n)).unwrap_or(leaf);
-                taken.insert(name.clone());
+                let leaf = p.rsplit('/').next().unwrap_or(p);
+                let name = scene.nodes[j].name.as_deref().filter(|n| !taken.contains(n)).unwrap_or(leaf);
+                taken.insert(name);
                 name
             })
             .collect();
-        if joint_names.iter().zip(&l.paths).any(|(n, p)| p.rsplit('/').next() != Some(n.as_str())) {
+        if joint_names.iter().zip(&l.paths).any(|(n, p)| p.rsplit('/').next() != Some(n)) {
             o.line(&format!("uniform token[] jointNames = {}", list(&joint_names, |n| quote(n))));
         }
         o.line(&format!("uniform matrix4d[] bindTransforms = {}", list(&l.bind, matrix)));
         o.line(&format!("uniform matrix4d[] restTransforms = {}", list(&l.rest, matrix)));
-        // The SkelAnimation prims: one for one timeline, one for each clip of
-        // a file that holds several, those named for the clip.
-        let mut prims: Vec<String> = Vec::new();
-        if has_anim {
-            if self.plan.is_empty() {
-                prims.push(self.names.take(self.anim_name, "Animation"));
-            } else {
-                for clip in self.plan {
-                    prims.push(self.names.take(clip.name.unwrap_or(""), "Animation"));
-                }
-            }
-        }
+        let prims = if has_anim { self.clip_prims(&path, o.depth, shapes.as_ref())? } else { Vec::new() };
         // One timeline: the skeleton binds its animation itself. With clips
         // the variants of the set `Animation` do, and nothing outside them
         // does: a local opinion would beat every variant's.
@@ -1979,15 +2086,16 @@ impl<'a> Ctx<'a> {
         let mut sampled = 0usize;
         for (i, prim) in prims.iter().enumerate() {
             let meta = self.clip_meta(i, prim);
-            let whole: &[&Channel] = self.plan.get(i).map_or(self.channels, |clip| clip.channels.as_slice());
-            self.write_skel_animation(o, prim, &meta, &l.joints, &l.paths, &clip_chans[i], whole, &shape_tokens_all, &weight_sources, &mut sampled)?;
+            self.write_skel_animation(o, prim, &meta, &l.joints, &l.paths, &clip_times[i], clips[i], shapes.as_ref(), &mut sampled)?;
         }
         o.close();
         if !self.plan.is_empty() && !prims.is_empty() {
-            self.bindings.push((path.clone(), prims.iter().map(|p| format!("{path}/{p}")).collect()));
+            self.bindings.push((path, prims));
         }
-        // Skinned meshes beside the skeleton, in the same space.
-        for &n in &l.meshes {
+        // The meshes bound to it, skinned ones and parts, beside the skeleton
+        // and in the same space.
+        for b in bound {
+            let n = b.node;
             let Some(m) = scene.nodes[n].mesh else { continue };
             let mesh = &scene.meshes[m];
             for k in 0..mesh.primitives.len() {
@@ -1997,12 +2105,30 @@ impl<'a> Ctx<'a> {
                     format!("{}_{k}", mesh.name.clone().or_else(|| scene.nodes[n].name.clone()).unwrap_or_else(|| format!("skinned_{n}")))
                 };
                 let pname = self.names.take(&base, "Mesh");
-                let ppath = format!("{parent_path}/{pname}");
                 let original = if mesh.primitives.len() == 1 { scene.nodes[n].name.clone() } else { None };
-                self.write_mesh_full(o, &pname, &ppath, original.as_deref(), m, k, None, None, Some((li, n)))?;
+                self.write_mesh(o, &pname, parent_path, original.as_deref(), m, k, None, None, Some(b))?;
             }
         }
         Ok(())
+    }
+
+    /// The names of the SkelAnimation prims of the skeleton at `path`, `depth`
+    /// deep in the text: one for one timeline, one for each clip of a file that holds several, those
+    /// named for the clip.
+    ///
+    /// Each says again what the skeleton's meshes have of blend shapes, what
+    /// its clip is called and, in the variant that binds it, where it stands.
+    /// All of it is paid for here, before the first is written.
+    fn clip_prims(&mut self, path: &str, depth: usize, shapes: Option<&Shapes>) -> Result<Vec<String>, MeshError> {
+        let indented = CLIP_LINES * 4 * (depth + 2).min(MAX_INDENT);
+        let each = CLIP + indented + path.len() + shapes.map_or(0, |s| s.lines.iter().map(String::len).sum());
+        let called: usize = self.plan.iter().filter_map(|clip| clip.name).map(|name| quote(name).len()).sum();
+        let all = self.plan.len().max(1).saturating_mul(each).saturating_add(called);
+        self.budget.charge(Cost::Expanded, all, "usd: the clips of the skeletons")?;
+        if self.plan.is_empty() {
+            return Ok(vec![self.names.take(self.anim_name, "Animation")]);
+        }
+        Ok(self.plan.iter().map(|clip| self.names.take(clip.name.unwrap_or(""), "Animation")).collect())
     }
 
     /// The metadata of SkelAnimation prim `name` of clip `clip`: for a file of
@@ -2018,11 +2144,11 @@ impl<'a> Ctx<'a> {
     }
 
     /// One SkelAnimation prim: `joints` (scene nodes, with their `paths`)
-    /// posed by `joint_chans`, the blend shapes of `sources` weighted by the
-    /// weights among `clip_chans`, the clip's channels. A clip that moves no
-    /// joint here lists none, and the skeleton is at rest. `sampled` counts
-    /// the values the skeleton's clips have sampled so far, against the
-    /// budget they share.
+    /// posed at `times`, the key times of the channels that move any of them,
+    /// and the blend `shapes` weighted, both as the clip's `moves` have them.
+    /// A clip that moves no joint here lists none, and the skeleton
+    /// is at rest. `sampled` counts the values the skeleton's clips have
+    /// sampled so far, against the budget they share.
     #[allow(clippy::too_many_arguments)]
     fn write_skel_animation(
         &self,
@@ -2031,17 +2157,20 @@ impl<'a> Ctx<'a> {
         meta: &[String],
         joints: &[usize],
         paths: &[String],
-        joint_chans: &[&Channel],
-        clip_chans: &[&Channel],
-        tokens: &[String],
-        sources: &[(usize, usize)],
+        times: &[f32],
+        moves: &Moved,
+        shapes: Option<&Shapes>,
         sampled: &mut usize,
     ) -> Result<(), MeshError> {
         let scene = self.scene;
         o.open(&format!("def SkelAnimation {}", quote(name)), meta);
-        if !joint_chans.is_empty() {
+        if !times.is_empty() {
+            // As its own reader counts them: a key of three channels for each
+            // joint at each time, and at rest.
+            let what = "usd: the animation of the skeletons";
+            self.budget.charge(Cost::Keys, (times.len() + 1).saturating_mul(joints.len()).saturating_mul(3), what)?;
+            self.budget.charge(Cost::Expanded, paths.iter().map(String::len).sum(), what)?;
             o.line(&format!("uniform token[] joints = {}", list(paths, |p| quote(p))));
-            let times = channel_times(joint_chans);
             // Every joint at every key of any joint: budgeted before the
             // samples exist (`pose::MAX_RESAMPLED_VALUES`, ten values each).
             *sampled = sampled.saturating_add(times.len().saturating_mul(joints.len()).saturating_mul(10));
@@ -2051,13 +2180,16 @@ impl<'a> Ctx<'a> {
                     super::pose::MAX_RESAMPLED_VALUES
                 )));
             }
-            let rest: Vec<Trs> = joints.iter().map(|&n| trs_at(scene, &[], n, 0.0)).collect();
+            // A sheared joint has no such transform; it takes the nearest, as
+            // the glTF and FBX writers give one (`usd::losses` names it).
+            let at_rest = |n: usize| -> Trs { scene.nodes[n].transform.trs().unwrap_or_else(|| math::decompose_lossy(&scene.nodes[n].transform.matrix())) };
+            let rest: Vec<Trs> = joints.iter().map(|&n| at_rest(n)).collect();
             o.line(&format!("float3[] translations = {}", list(&rest, |r| v3(r.0.map(|v| v as f32)))));
             o.line(&format!("quatf[] rotations = {}", list(&rest, |r| quat(math::quat_normalize(r.1).map(|v| v as f32)))));
             // Halves, as Sdf stores `half3[]` (Ruling U13b): a value that
             // is not one is a value no reader sees.
             o.line(&format!("half3[] scales = {}", list(&rest, |r| v3(r.2.map(|v| super::usd::to_half_precision(v as f32))))));
-            let mut samples: Vec<Vec<Trs>> = times.iter().map(|&t| joints.iter().map(|&n| trs_at(scene, joint_chans, n, t)).collect()).collect();
+            let mut samples: Vec<Vec<Trs>> = times.iter().map(|&t| joints.iter().map(|&n| moves.trs(n, t).unwrap_or_else(|| at_rest(n))).collect()).collect();
             // Neighbouring keys on the same hemisphere, for readers that
             // do not take the short way round themselves.
             for j in 0..joints.len() {
@@ -2069,15 +2201,15 @@ impl<'a> Ctx<'a> {
                     }
                 }
             }
-            write_samples(o, "float3[] translations", &times, |i| list(&samples[i], |r| v3(r.0.map(|v| v as f32))));
-            write_samples(o, "quatf[] rotations", &times, |i| list(&samples[i], |r| quat(r.1.map(|v| v as f32))));
+            write_samples(o, "float3[] translations", times, |i| list(&samples[i], |r| v3(r.0.map(|v| v as f32))));
+            write_samples(o, "quatf[] rotations", times, |i| list(&samples[i], |r| quat(r.1.map(|v| v as f32))));
             // The samples between the keys `prepare` rounded are rounded again.
-            write_samples(o, "half3[] scales", &times, |i| list(&samples[i], |r| v3(r.2.map(|v| super::usd::to_half_precision(v as f32)))));
+            write_samples(o, "half3[] scales", times, |i| list(&samples[i], |r| v3(r.2.map(|v| super::usd::to_half_precision(v as f32)))));
         } else {
             o.line("uniform token[] joints = []");
         }
-        if !sources.is_empty() {
-            self.write_weights(o, tokens, sources, clip_chans);
+        if let Some(shapes) = shapes {
+            self.write_weights(o, shapes, moves)?;
         }
         o.close();
         Ok(())
@@ -2089,29 +2221,28 @@ impl<'a> Ctx<'a> {
     /// from the default prim, and nothing else. Skeletons whose prims share a
     /// path's start share its `over`s, so a deep hierarchy is written once per
     /// variant, not once per skeleton.
-    fn write_animation_variants(&self, o: &mut Out, root_path: &str) {
-        struct Bind {
-            name: String,
+    fn write_animation_variants(&self, o: &mut Out, root_path: &str) -> Result<(), MeshError> {
+        struct Bind<'b> {
+            name: &'b str,
             children: Vec<usize>,
-            anims: Option<Vec<String>>,
+            /// The skeleton's path, and its SkelAnimations.
+            anims: Option<(&'b str, &'b [String])>,
         }
-        let mut arena = vec![Bind { name: String::new(), children: Vec::new(), anims: None }];
+        let mut arena = vec![Bind { name: "", children: Vec::new(), anims: None }];
+        // By the bind above and a name, the one below.
+        let mut below_of: HashMap<(usize, &str), usize> = HashMap::new();
         for (skeleton, anims) in &self.bindings {
             let below = skeleton.strip_prefix(root_path).unwrap_or(skeleton);
             let mut at = 0;
             for segment in below.split('/').filter(|s| !s.is_empty()) {
-                let existing = arena[at].children.iter().copied().find(|&c| arena[c].name == segment);
-                at = match existing {
-                    Some(c) => c,
-                    None => {
-                        arena.push(Bind { name: segment.to_string(), children: Vec::new(), anims: None });
-                        let id = arena.len() - 1;
-                        arena[at].children.push(id);
-                        id
-                    }
-                };
+                at = *below_of.entry((at, segment)).or_insert_with(|| {
+                    arena.push(Bind { name: segment, children: Vec::new(), anims: None });
+                    let id = arena.len() - 1;
+                    arena[at].children.push(id);
+                    id
+                });
             }
-            arena[at].anims = Some(anims.clone());
+            arena[at].anims = Some((skeleton, anims));
         }
         enum Step {
             Open(usize),
@@ -2120,6 +2251,7 @@ impl<'a> Ctx<'a> {
         o.line(&format!("variantSet {} = {{", quote(super::usd_stage::ANIMATION_SET)));
         o.depth += 1;
         for (k, clip) in self.plan.iter().enumerate() {
+            let before = o.text.len();
             o.line(&format!("{} {{", quote(&clip.variant)));
             o.depth += 1;
             let mut stack: Vec<Step> = arena[0].children.iter().rev().map(|&c| Step::Open(c)).collect();
@@ -2127,9 +2259,9 @@ impl<'a> Ctx<'a> {
                 match step {
                     Step::Close => o.close(),
                     Step::Open(n) => {
-                        o.open(&format!("over {}", quote(&arena[n].name)), &[]);
-                        if let Some(anims) = &arena[n].anims {
-                            o.line(&format!("rel skel:animationSource = <{}>", anims[k]));
+                        o.open(&format!("over {}", quote(arena[n].name)), &[]);
+                        if let Some((skeleton, anims)) = arena[n].anims {
+                            o.line(&format!("rel skel:animationSource = <{skeleton}/{}>", anims[k]));
                         }
                         stack.push(Step::Close);
                         stack.extend(arena[n].children.iter().rev().map(|&c| Step::Open(c)));
@@ -2137,53 +2269,36 @@ impl<'a> Ctx<'a> {
                 }
             }
             o.close();
+            if k == 0 {
+                // The others say the same of their own clips.
+                let others = (self.plan.len() - 1).saturating_mul(o.text.len() - before);
+                self.budget.charge(Cost::Expanded, others, "usd: the variants of the clips")?;
+            }
         }
         o.close();
+        Ok(())
     }
 
-    fn write_weights(&self, o: &mut Out, tokens: &[String], sources: &[(usize, usize)], channels: &[&Channel]) {
-        let scene = self.scene;
-        o.line(&format!("uniform token[] blendShapes = {}", list(tokens, |t| quote(t))));
-        let rest: Vec<f32> = sources.iter().flat_map(|(n, m)| mesh_weights(scene, *n, *m)).collect();
-        o.line(&format!("float[] blendShapeWeights = {}", list(&rest, |w| fmt_f32(*w))));
-        let wchans: Vec<&Channel> = channels.iter().copied().filter(|c| c.path == AnimPath::Weights && sources.iter().any(|(n, _)| *n == c.node)).collect();
-        if wchans.is_empty() {
-            return;
+    fn write_weights(&self, o: &mut Out, shapes: &Shapes, moves: &Moved) -> Result<(), MeshError> {
+        shapes.lines.iter().for_each(|line| o.line(line));
+        let times = channel_times(shapes.nodes.iter().filter_map(|&n| moves.mover(n, AnimPath::Weights)));
+        if times.is_empty() {
+            return Ok(());
         }
-        let times = channel_times(&wchans);
-        let rows: Vec<Vec<f32>> = times
-            .iter()
-            .map(|&t| {
-                sources
-                    .iter()
-                    .flat_map(|(n, m)| {
-                        let count = scene.meshes[*m].target_count();
-                        match wchans.iter().find(|c| c.node == *n) {
-                            Some(ch) => super::pose::sample_channel(ch, t, count),
-                            None => mesh_weights(scene, *n, *m),
-                        }
-                    })
-                    .collect()
-            })
-            .collect();
-        write_samples(o, "float[] blendShapeWeights", &times, |i| list(&rows[i], |w| fmt_f32(*w)));
+        // Every weight of every mesh at every key of any: charged before the
+        // rows are made, as the reader charges the copies it gives the meshes.
+        let what = "usd: the weights of the blend shapes";
+        self.budget.charge(Cost::MorphValues, times.len().saturating_mul(shapes.count), what)?;
+        self.budget.charge(Cost::Keys, times.len().saturating_mul(shapes.nodes.len()), what)?;
+        let row = |t: f32| -> Vec<f32> { shapes.nodes.iter().flat_map(|&n| moves.weights(n, t)).collect() };
+        write_samples(o, "float[] blendShapeWeights", &times, |i| list(&row(times[i]), |w| fmt_f32(*w)));
+        Ok(())
     }
 
     fn write_morph_skeleton(&mut self, o: &mut Out, name: &str, morph_nodes: &[usize]) -> Result<(), MeshError> {
-        let scene = self.scene;
         let path = self.morph_skel.clone().unwrap_or_default();
-        let sources: Vec<(usize, usize)> = morph_nodes.iter().filter_map(|&n| scene.nodes[n].mesh.map(|m| (n, m))).collect();
-        let tokens: Vec<String> = sources.iter().flat_map(|(n, m)| shape_tokens(scene, *n, *m)).collect();
-        // One SkelAnimation for one timeline, one for each clip of a file that
-        // holds several ([`Ctx::write_skeleton`] does the same).
-        let mut prims: Vec<String> = Vec::new();
-        if self.plan.is_empty() {
-            prims.push(self.names.take(self.anim_name, "Animation"));
-        } else {
-            for clip in self.plan {
-                prims.push(self.names.take(clip.name.unwrap_or(""), "Animation"));
-            }
-        }
+        let shapes = Shapes::of(self.scene, morph_nodes.iter().copied());
+        let prims = self.clip_prims(&path, o.depth, shapes.as_ref())?;
         o.open(&format!("def Skeleton {}", quote(name)), &["prepend apiSchemas = [\"SkelBindingAPI\"]".to_string()]);
         o.line("uniform token[] joints = []");
         o.line("uniform matrix4d[] bindTransforms = []");
@@ -2194,12 +2309,12 @@ impl<'a> Ctx<'a> {
         let mut sampled = 0usize;
         for (i, prim) in prims.iter().enumerate() {
             let meta = self.clip_meta(i, prim);
-            let whole: &[&Channel] = self.plan.get(i).map_or(self.channels, |clip| clip.channels.as_slice());
-            self.write_skel_animation(o, prim, &meta, &[], &[], &[], whole, &tokens, &sources, &mut sampled)?;
+            let moves = self.plan.get(i).map_or(self.moves, |clip| &clip.moves);
+            self.write_skel_animation(o, prim, &meta, &[], &[], &[], moves, shapes.as_ref(), &mut sampled)?;
         }
         o.close();
         if !self.plan.is_empty() {
-            self.bindings.push((path.clone(), prims.iter().map(|p| format!("{path}/{p}")).collect()));
+            self.bindings.push((path, prims));
         }
         Ok(())
     }
@@ -2347,6 +2462,16 @@ mod tests {
         assert!(deindex_scene(&mut once).is_ok(), "exactly the limit is allowed");
         assert_eq!(once.meshes[0].primitives[0].positions.len(), MAX_SCENE_VERTICES);
 
+        // A mesh nothing draws is copied with the others.
+        assert!(deindex_scene(&mut scene_of(MAX_SCENE_VERTICES + 1, 0)).is_err(), "drawn by no node, and copied all the same");
+        // Each copy of a point repeats its blend shapes' offsets.
+        let mut morphed = scene_of(16_000, 1);
+        let shape = super::super::scene::MorphTarget { positions: vec![[0.0; 3]], normals: None };
+        morphed.meshes[0].primitives[0].targets = vec![shape; 1_024];
+        let e = deindex_scene(&mut morphed).unwrap_err();
+        assert!(matches!(&e, MeshError::Unsupported(m) if m.contains("morph target values")), "{e:?}");
+        assert_eq!(morphed.meshes[0].primitives[0].positions.len(), 1, "left as it was");
+
         // Triangles over one vertex are not de-indexed, and not refused.
         let mut tris = scene_of(MAX_SCENE_VERTICES + 3, 1);
         tris.meshes[0].primitives[0].topology = Topology::Triangles;
@@ -2402,5 +2527,230 @@ mod tests {
         ] {
             assert_eq!(point_width(bounds), 0.01, "{what}");
         }
+    }
+
+    /// `n` and all above it, upwards.
+    fn upwards(s: &Scene, n: usize) -> Vec<usize> {
+        let parents = s.parents();
+        std::iter::successors(Some(n), |&p| parents[p]).collect()
+    }
+
+    /// The nodes at or above every one of `listed`, upwards.
+    fn above_all(s: &Scene, listed: &[usize]) -> Vec<usize> {
+        upwards(s, listed[0]).into_iter().filter(|a| listed.iter().all(|&j| upwards(s, j).contains(a))).collect()
+    }
+
+    /// What [`skeleton_joints`] says it is, looked up node by node.
+    fn held_by_definition(s: &Scene) -> Vec<bool> {
+        let mut held = vec![false; s.nodes.len()];
+        for skin in &s.skins {
+            let meet = above_all(s, &skin.joints).first().copied();
+            for &j in &skin.joints {
+                held[j] = true;
+                if Some(j) != meet {
+                    upwards(s, j).into_iter().take_while(|a| Some(*a) != meet).for_each(|a| held[a] = true);
+                }
+            }
+        }
+        let at_or_above = |n: usize| upwards(s, n).into_iter().any(|a| held[a]);
+        let at_or_below = |n: usize| (0..s.nodes.len()).any(|m| held[m] && upwards(s, m).contains(&n));
+        (0..s.nodes.len()).map(|n| at_or_above(n) && at_or_below(n)).collect()
+    }
+
+    /// The skeleton of a skin, worked out from what [`SkeletonSet`] says of
+    /// it: the deepest node above every joint that no skeleton holds, and all
+    /// on the way up to it, in the scene's order.
+    fn by_definition(s: &Scene, held: &[bool], skin: usize) -> (Option<usize>, Vec<usize>, Vec<Option<usize>>) {
+        let listed = &s.skins[skin].joints;
+        let anchor = above_all(s, listed).into_iter().find(|&a| !held[a]);
+        let below = |n: usize| upwards(s, n).into_iter().skip(1).take_while(|a| Some(*a) != anchor).collect::<Vec<_>>();
+        let members: HashSet<usize> = listed.iter().flat_map(|&j| std::iter::once(j).chain(below(j))).collect();
+        let joints: Vec<usize> = s.topological_order().into_iter().filter(|n| members.contains(n)).collect();
+        let parents = joints.iter().map(|&j| below(j).first().map(|p| joints.iter().position(|q| q == p).unwrap())).collect();
+        (anchor, joints, parents)
+    }
+
+    /// Skeletons over many small forests, joints and groups mixed, against
+    /// their definition. Each is laid out from what is found once
+    /// for all of them, so nothing here walks the scene for each skin.
+    #[test]
+    fn skeletons_are_laid_out_as_they_are_defined() {
+        // A small generator of numbers, the same at every run.
+        let mut state = 0x2545_F491_4F6C_DD1Du64;
+        let mut next = |below: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % below as u64) as usize
+        };
+        let mut anchored = 0;
+        for round in 0..400 {
+            let count = 2 + next(14);
+            let mut s = Scene { meshes: vec![Default::default()], ..Default::default() };
+            s.nodes = vec![Default::default(); count];
+            // Each node under an earlier one, or a root; siblings in any order.
+            for n in 0..count {
+                if n == 0 || next(5) == 0 {
+                    s.roots.push(n);
+                } else {
+                    let parent = &mut s.nodes[next(n)].children;
+                    let at = next(parent.len() + 1);
+                    parent.insert(at, n);
+                }
+            }
+            for _ in 0..1 + next(3) {
+                let mut joints: Vec<usize> = (0..count).filter(|_| next(3) == 0).collect();
+                if joints.is_empty() {
+                    joints.push(next(count));
+                }
+                let turned = next(joints.len());
+                joints.rotate_left(turned);
+                s.skins.push(super::super::scene::Skin { inverse_bind_matrices: vec![math::IDENTITY; joints.len()], joints, ..Default::default() });
+                let skin = Some(s.skins.len() - 1);
+                s.nodes[next(count)].mesh = Some(0);
+                s.add_root(super::super::scene::Node { mesh: Some(0), skin, ..Default::default() });
+            }
+            let held = held_by_definition(&s);
+            assert_eq!(skeleton_joints(&s), held, "round {round}");
+            let sets = skeleton_sets(&s).unwrap();
+            assert_eq!(sets.len(), s.skins.len());
+            for set in sets {
+                let (anchor, joints, parents) = by_definition(&s, &held, set.skin);
+                assert_eq!((set.anchor, &set.joints, &set.parents), (anchor, &joints, &parents), "round {round}, skin {}", set.skin);
+                anchored += usize::from(anchor.is_some());
+            }
+        }
+        assert!(anchored > 100, "{anchored}");
+    }
+
+    /// The weights of a clip are a row of every blend shape of every mesh at
+    /// every key of any of them: charged before the rows are made. (Not run on
+    /// the old writer, which makes all 48 million.)
+    #[test]
+    fn the_rows_of_blend_shape_weights_are_charged_before_they_are_made() {
+        use super::super::scene::{Animation, Interpolation, MorphTarget, Node, SceneMesh};
+        let target = MorphTarget { positions: vec![[0.0, 0.0, 1.0]; 3], normals: None };
+        let p = Primitive { positions: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], indices: vec![0, 1, 2], targets: vec![target; 1024], ..Default::default() };
+        let mut s = Scene { meshes: vec![SceneMesh { primitives: vec![p], ..Default::default() }], ..Default::default() };
+        for _ in 0..10 {
+            s.add_root(Node { mesh: Some(0), ..Default::default() });
+        }
+        let clip = |keys: usize| Animation {
+            name: None,
+            channels: vec![Channel { node: 0, path: AnimPath::Weights, interpolation: Interpolation::Linear, times: (0..keys).map(|k| k as f32).collect(), values: vec![0.5; keys * 1024] }],
+        };
+        s.animations = vec![clip(4_700)];
+        let write = |s: &Scene| write_layer(s, TexturePlacement::None, 30.0, LightUnits::default(), UsdClips::First).map(|(text, _)| text.len());
+        let e = write(&s).unwrap_err();
+        assert!(matches!(&e, MeshError::Unsupported(m) if m.contains("the weights of the blend shapes") && m.contains("morph target values")), "{e:?}");
+        s.nodes.truncate(2);
+        s.roots.truncate(2);
+        s.animations = vec![clip(5)];
+        write(&s).unwrap();
+    }
+
+    /// `skins` skins of one joint, a node that is called `joint`, each drawing
+    /// a triangle of its own, and a second triangle of blend shapes called
+    /// `shapes` that `heads` nodes draw; and `clips` clips called `clip` and
+    /// their number, all of which move the joint and nothing else.
+    fn troupe(skins: usize, joint: &str, shapes: &[&str], heads: usize, clips: usize, clip: &str) -> Scene {
+        use super::super::scene::{Animation, Interpolation, MorphTarget, Node, SceneMesh, Skin, SkinWeights};
+        let tri = Primitive { positions: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], indices: vec![0, 1, 2], ..Default::default() };
+        let skinned = Primitive { skin: Some(SkinWeights { influences: 4, joints: vec![0; 12], weights: vec![1.0; 12] }), ..tri.clone() };
+        let target = MorphTarget { positions: vec![[0.0, 0.0, 1.0]; 3], normals: None };
+        let morphed = Primitive { targets: vec![target; shapes.len()], ..tri };
+        let mut s = Scene::default();
+        s.meshes.push(SceneMesh { primitives: vec![skinned], ..Default::default() });
+        s.meshes.push(SceneMesh { primitives: vec![morphed], target_names: shapes.iter().map(|n| n.to_string()).collect(), ..Default::default() });
+        s.add_root(Node { name: Some(joint.into()), ..Default::default() });
+        for _ in 0..skins {
+            s.skins.push(Skin { joints: vec![0], inverse_bind_matrices: vec![math::IDENTITY], ..Default::default() });
+            s.add_root(Node { mesh: Some(0), skin: Some(s.skins.len() - 1), ..Default::default() });
+        }
+        for _ in 0..heads {
+            s.add_root(Node { mesh: Some(1), ..Default::default() });
+        }
+        let nods = Channel { node: 0, path: AnimPath::Translation, interpolation: Interpolation::Linear, times: vec![0.0, 1.0], values: vec![0.0, 0.0, 0.0, 0.0, 1.0, 0.0] };
+        s.animations = (0..clips).map(|k| Animation { name: Some(format!("{clip}{k}")), channels: vec![nods.clone()] }).collect();
+        s
+    }
+
+    /// The layer of `s` with every clip, and what writing it spent of `cost`.
+    fn all_clips(s: &Scene, cost: Cost) -> (String, usize) {
+        let budget = Budget::default();
+        let (text, _) = write_layer_within(s, TexturePlacement::None, 30.0, LightUnits::default(), UsdClips::All, &budget).unwrap();
+        let spent = budget.spent(cost);
+        let e = write_layer_within(s, TexturePlacement::None, 30.0, LightUnits::default(), UsdClips::All, &Budget::default().capped(cost, spent - 1)).map(|_| ()).unwrap_err();
+        assert!(matches!(&e, MeshError::Unsupported(m) if m.contains(&format!("limit of {}", spent - 1))), "{e:?}");
+        (text, spent)
+    }
+
+    /// What a skeleton says again in every clip is charged once a
+    /// clip: the names of all the blend shapes its meshes have and the weights
+    /// they rest at, though the clip moves none of them, and a prim of its own
+    /// and the variant that binds it. Held against the text the clips add,
+    /// where the few keys of the one joint are all that is not repeated.
+    #[test]
+    fn what_a_skeleton_says_again_for_each_clip_is_charged() {
+        let shape = "a_blend_shape_by_a_name_of_many_letters";
+        // A joint far down stands far to the right in the text, line for line.
+        let down = |mut s: Scene, levels: usize| {
+            for _ in 0..levels {
+                let over = s.nodes.len();
+                s.nodes.push(super::super::scene::Node { children: vec![s.roots[0]], ..Default::default() });
+                s.roots[0] = over;
+            }
+            s
+        };
+        let table = [("blend shapes", 1, vec![shape; 40], 10, 0), ("skeletons", 60, Vec::new(), 0, 0), ("skeletons far down", 60, Vec::new(), 0, 50)];
+        for (what, skins, shapes, heads, levels) in table {
+            let of = |clips: usize| all_clips(&down(troupe(skins, "joint", &shapes, heads, clips, "clip"), levels), Cost::Expanded);
+            let ((few, spent_few), (many, spent_many)) = (of(3), of(13));
+            let (text, spent) = ((many.len() - few.len()) / 10, (spent_many - spent_few) / 10);
+            let keys = 700 * skins;
+            assert!(text > 20_000 && spent + keys >= text, "{what}: a clip adds {text} bytes of text, and is charged {spent}");
+        }
+    }
+
+    /// A name of any length is charged each time the layer
+    /// says it: a joint's in every skeleton that holds the joint, and a clip's
+    /// in every skeleton it moves.
+    #[test]
+    fn a_name_is_charged_each_time_the_layer_says_it() {
+        let long = "a name no prim can have ".repeat(200);
+        for (what, joint, clip) in [("a joint's", &long[..], "clip"), ("a clip's", "joint", &long[..])] {
+            let of = |skins: usize| all_clips(&troupe(skins, joint, &[], 0, 2, clip), Cost::Expanded);
+            let ((few, spent_few), (many, spent_many)) = (of(3), of(13));
+            let (said, spent) = ((many.matches(&long).count() - few.matches(&long).count()) / 10, (spent_many - spent_few) / 10);
+            assert!(said > 0 && spent >= said * long.len(), "{what} name of {} is said {said} times for a skeleton that is charged {spent}", long.len());
+        }
+    }
+
+    /// Of several channels for one path of a node the last counts, here as in
+    /// every other writer (`pose::sample_pose`): a joint's, a blend shape's and
+    /// a rigid node's. A clip may hold any number of them, and any number of
+    /// skeletons the same joint, so the keys of the others are not gone through
+    /// for each skeleton: none of them is a key of the file.
+    #[test]
+    fn of_several_channels_for_a_path_the_last_is_written() {
+        let mut s = troupe(2, "joint", &["smile"], 1, 1, "clip");
+        let head = s.nodes.iter().position(|n| n.mesh == Some(1)).unwrap();
+        let ch = |node, path, times: &[f32], value: &[f32]| Channel {
+            node,
+            path,
+            interpolation: super::super::scene::Interpolation::Linear,
+            times: times.to_vec(),
+            values: value.repeat(times.len()),
+        };
+        s.animations[0].channels = [(0, AnimPath::Translation, [[7.0; 3], [9.0; 3]]), (head, AnimPath::Translation, [[17.0; 3], [19.0; 3]])]
+            .iter()
+            .flat_map(|(node, path, [first, last])| [ch(*node, *path, &[0.0, 0.5, 1.0], first), ch(*node, *path, &[0.0, 1.0], last)])
+            .chain([ch(head, AnimPath::Weights, &[0.0, 0.5, 1.0], &[0.625]), ch(head, AnimPath::Weights, &[0.0, 1.0], &[0.375])])
+            .collect();
+        let (text, _) = write_layer(&s, TexturePlacement::None, 30.0, LightUnits::default(), UsdClips::First).unwrap();
+        for (what, first, last) in [("a joint", "[(7, 7, 7)]", "[(9, 9, 9)]"), ("a node", "(17, 17, 17)", "(19, 19, 19)"), ("a blend shape", "[0.625]", "[0.375]")] {
+            assert!(text.contains(&format!("0: {last},")) && !text.contains(first), "{what} is not where the last channel has it");
+        }
+        assert!(!text.lines().any(|l| l.trim_start().starts_with("15: ")), "a key at half a second, which no channel that counts has");
     }
 }

@@ -1,15 +1,17 @@
 use async_trait::async_trait;
-use reqwest::Client;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::time::Duration;
 
 use crate::capabilities::{ModelSchema, ParamSpec};
-use crate::proxy::materializer::{MaterializedRefForm, MaterializedRequest};
+use crate::proxy::materializer::MaterializedRequest;
 use crate::providers::key_check::Question;
-use crate::providers::auth::{AuthSpec, ProviderCredentials};
+use crate::providers::auth::AuthSpec;
+use crate::providers::vendor_api::VendorApi;
+use crate::providers::vendor_call::{job_id, send, with_json, Answer, Call, Refusal, Refused};
 use crate::providers::{
-    ApiKeyPool, BaseGenerationRequest, KeyCheck, ProviderError, ProviderInstanceConfig,
-    VideoExtras, VideoGenerationHandle, VideoGenerationPollResult, VideoProvider, build_cost_estimate,
+    BaseGenerationRequest, Failure, KeyCheck, Made, ProviderError, ProviderInstanceConfig, VideoExtras, VideoGenerationHandle,
+    VideoGenerationPollResult, VideoProvider,
 };
 use crate::types::*;
 
@@ -75,45 +77,14 @@ const PROMPT_EXPANSION: &str = "prompt_expansion_mode";
 ///   Verbatim: "url = f\"{BASE_URL}/v2/query/video_generation/{task_id}\""
 ///   Verbatim: "if status == \"succeeded\": return task[\"content\"][\"url\"]"
 pub struct MiniMaxVideoProvider {
-    config: Option<ProviderInstanceConfig>,
-    key_pool: Option<ApiKeyPool>,
-    auth: AuthSpec,
-    client: Client,
+    api: VendorApi,
 }
 
 impl MiniMaxVideoProvider {
-    /// The client for the vendor's API, carrying the operator's `extra_headers`
-    /// (result downloads use their own client and never carry them).
-    fn api_client(extra_headers: &std::collections::HashMap<String, String>) -> Client {
-        crate::providers::api_client(std::time::Duration::from_secs(120), extra_headers)
-    }
-
     pub fn new() -> Self {
         Self {
-            config: None,
-            key_pool: None,
-            auth: AuthSpec::bearer(),
-            client: Self::api_client(&Default::default()),
+            api: VendorApi::new("minimax", "https://api.minimax.io/v1", AuthSpec::bearer(), Duration::from_secs(120)),
         }
-    }
-
-    fn api_base(&self) -> &str {
-        self.config
-            .as_ref()
-            .and_then(|c| c.api_base.as_deref())
-            .unwrap_or("https://api.minimax.io/v1")
-    }
-
-    fn creds(&self) -> Result<ProviderCredentials, ProviderError> {
-        let base = self
-            .config
-            .as_ref()
-            .map(|c| c.credentials.clone())
-            .ok_or_else(|| ProviderError::NotConfigured("minimax".into()))?;
-        if let Some(pool) = &self.key_pool {
-            return Ok(base.with_api_key(pool.next().to_string()));
-        }
-        Ok(base)
     }
 
     fn resolve_model(model_id: &str) -> &str {
@@ -127,7 +98,7 @@ impl MiniMaxVideoProvider {
 
     /// The v2 API beside the configured v1 base ([`v2_base`]).
     fn v2_base(&self) -> String {
-        v2_base(self.api_base())
+        v2_base(self.api.base())
     }
 
     /// A param's catalog default, for V2 body fields that are required
@@ -159,30 +130,20 @@ impl MiniMaxVideoProvider {
         extras: &VideoExtras,
         materialized: &MaterializedRequest,
     ) -> Result<VideoGenerationHandle, ProviderError> {
-        let creds = self.creds()?;
-        let url = format!("{}/video_generation", self.v2_base());
-
         let mut content: Vec<Value> = vec![json!({ "type": "text", "text": base.prompt })];
         for r in &materialized.refs {
-            let img = match &r.form {
-                MaterializedRefForm::Url(u) => Some(u.clone()),
-                MaterializedRefForm::Base64(b64) => Some(crate::proxy::materializer::base64_data_uri(b64, Some("image/png"))),
-                _ => None,
+            // ContentItem.role enum: first_frame | last_frame | reference_image
+            // (reference_video / reference_audio are not image inputs).
+            let role = match r.role.as_str() {
+                "last_frame" => "last_frame",
+                "reference" | "reference_image" | "subject" => "reference_image",
+                _ => "first_frame",
             };
-            if let Some(u) = img {
-                // ContentItem.role enum: first_frame | last_frame | reference_image
-                // (reference_video / reference_audio are not image inputs).
-                let role = match r.role.as_str() {
-                    "last_frame" => "last_frame",
-                    "reference" | "reference_image" | "subject" => "reference_image",
-                    _ => "first_frame",
-                };
-                content.push(json!({ "type": "image_url", "image_url": { "url": u }, "role": role }));
-            }
+            content.push(json!({ "type": "image_url", "image_url": { "url": r.form.to_url() }, "role": role }));
         }
         let text_only = content.len() == 1;
 
-        let mut body = json!({ "model": crate::providers::wire_model(self.config.as_ref(), &model.id, Self::resolve_model(&model.id)), "content": content });
+        let mut body = json!({ "model": self.api.wire_model(&model.id, Self::resolve_model(&model.id)), "content": content });
         let duration = if extras.duration_seconds > 0.0 {
             Some(Value::Number((extras.duration_seconds.round() as i64).into()))
         } else {
@@ -230,53 +191,12 @@ impl MiniMaxVideoProvider {
             body["extra"] = json!({ PROMPT_EXPANSION: mode });
         }
 
-        let builder = crate::providers::auth::apply(
-            &self.auth,
-            &creds,
-            self.client.post(&url).header("Content-Type", "application/json").json(&body),
-        )?;
-        let resp = crate::providers::inject_trace_headers(builder)
-            .send()
-            .await
-            .map_err(|e| ProviderError::RequestFailed {
-                message: format!("MiniMax V2 video request failed: {e}"),
-                status_code: e.status().map(|s| s.as_u16()),
-                provider_error: None,
-                // A call that timed out may still run, and bill: only a
-                // connection that never opened is sent again.
-                retryable: e.is_connect(),
-            })?;
-
+        let request = with_json(self.api.request_to(reqwest::Method::POST, &format!("{}/video_generation", self.v2_base()))?, body);
         // Errors are OpenAI-style: the real HTTP status, and
         // `{type: "error", error: {type, message, http_code}, request_id}`.
-        let status = resp.status();
-        let retry_after = crate::providers::retry_after_ms(resp.headers());
-        let data: Value = resp.json().await.unwrap_or(Value::Null);
-        if !status.is_success() {
-            let msg = data["error"]["message"].as_str().unwrap_or("Unknown error").to_string();
-            let message = format!("MiniMax V2 API error (HTTP {}): {msg}", status.as_u16());
-            if let Some(e) = crate::providers::rate_limited("minimax", status, retry_after, &message, Some(&data)) {
-                return Err(e);
-            }
-            return Err(ProviderError::RequestFailed {
-                message: format!("MiniMax V2 API error (HTTP {}): {msg}", status.as_u16()),
-                status_code: Some(status.as_u16()),
-                provider_error: Some(data),
-                retryable: status.is_server_error() || status == reqwest::StatusCode::TOO_MANY_REQUESTS,
-            });
-        }
-
-        let task_id = data["task_id"].as_str().filter(|s| !s.is_empty()).ok_or_else(|| {
-            ProviderError::RequestFailed {
-                message: "MiniMax V2 response missing task_id".to_string(),
-                status_code: Some(status.as_u16()),
-                provider_error: Some(data.clone()),
-                retryable: false,
-            }
-        })?;
-
+        let data = send(request, "MiniMax", Call::Billed).await?.json()?;
         Ok(VideoGenerationHandle {
-            provider_job_id: task_id.to_string(),
+            provider_job_id: job_id(&data, "/task_id", "MiniMax")?,
             provider: "minimax".to_string(),
             model: model.id.clone(),
         })
@@ -294,19 +214,8 @@ impl MiniMaxVideoProvider {
         &self,
         handle: &VideoGenerationHandle,
     ) -> Result<VideoGenerationPollResult, ProviderError> {
-        let creds = self.creds()?;
         let url = format!("{}/query/video_generation/{}", self.v2_base(), handle.provider_job_id);
-        let builder = crate::providers::auth::apply(&self.auth, &creds, self.client.get(&url))?;
-        let resp = crate::providers::inject_trace_headers(builder)
-            .send()
-            .await
-            .map_err(|e| ProviderError::RequestFailed {
-                message: e.to_string(),
-                status_code: None,
-                provider_error: None,
-                retryable: true,
-            })?;
-        let data = super::read_poll_json(resp, "minimax").await?;
+        let data = send(self.api.request_to(reqwest::Method::GET, &url)?, "MiniMax", Call::Free).await?.json()?;
 
         let task = &data["task"];
         if !task.is_object() {
@@ -322,7 +231,7 @@ impl MiniMaxVideoProvider {
             Some("succeeded") if video_url.is_some() => (GenerationStatus::Completed, None),
             Some("succeeded") => (
                 GenerationStatus::Failed,
-                Some("MiniMax V2 task succeeded but returned no content.url".to_string()),
+                Some("MiniMax V2 task succeeded but returned no content.url".into()),
             ),
             Some(s @ ("failed" | "cancelled")) => {
                 let msg = task["error"]["message"]
@@ -331,7 +240,10 @@ impl MiniMaxVideoProvider {
                     .or_else(|| task["error"]["code"].as_str())
                     .map(String::from)
                     .unwrap_or_else(|| format!("MiniMax V2 task {s}"));
-                (GenerationStatus::Failed, Some(msg))
+                // Of a queued task that is cancelled: "processing has not
+                // started, no charge", and no other can be.
+                // @see <https://platform.minimax.io/docs/api-reference/video-generation-v2-delete.md> (2026-12-26)
+                (GenerationStatus::Failed, Some(Failure::new(msg, made_of(task))))
             }
             Some("queued") | Some("running") => (GenerationStatus::Processing, None),
             other => return Ok(super::unknown_state("minimax", other)),
@@ -350,19 +262,8 @@ impl MiniMaxVideoProvider {
 
     /// Resolve the `file.download_url` for a completed task's file.
     async fn retrieve_file_url(&self, file_id: &str) -> Result<String, ProviderError> {
-        let creds = self.creds()?;
-        let url = format!("{}/files/retrieve?file_id={}", self.api_base(), file_id);
-        let builder = crate::providers::auth::apply(&self.auth, &creds, self.client.get(&url))?;
-        let resp = crate::providers::inject_trace_headers(builder)
-            .send()
-            .await
-            .map_err(|e| ProviderError::RequestFailed {
-                message: e.to_string(),
-                status_code: None,
-                provider_error: None,
-                retryable: true,
-            })?;
-        let data = super::read_poll_json(resp, "minimax").await?;
+        let builder = self.api.get(&format!("files/retrieve?file_id={}", file_id))?;
+        let data = send(builder, "MiniMax", Call::Free).await?.json_unless(minimax_refusal)?;
         data["file"]["download_url"]
             .as_str()
             .map(String::from)
@@ -373,6 +274,42 @@ impl MiniMaxVideoProvider {
                 retryable: false,
             })
     }
+}
+
+/// What MiniMax made of a `task` it failed, by its code: V1's
+/// `base_resp.status_code`, V2's `error.code`. With "1027 | output content
+/// flagged as sensitive" it had made something, and its documents don't say that
+/// this isn't billed.
+/// @see <https://platform.minimax.io/docs/api-reference/errorcode.md> (2026-12-26)
+pub(crate) fn made_of(task: &Value) -> Made {
+    let withheld = task["base_resp"]["status_code"] == 1027 || task["error"]["code"] == "1027";
+    if withheld { Made::Maybe } else { Made::Nothing }
+}
+
+/// MiniMax's own refusal, by `base_resp.status_code` in its answer's body; 0 is
+/// a call it took. An answer that names its task's status is no refusal: a
+/// task that failed says why in the same place (1026, 1027).
+///
+/// A limit ("1002 | rate limit", "1041 | conn limit", "1045 | rate limit
+/// exceeded(task concurrency)", "2045 | rate growth limit", "2046 | token growth
+/// limit", "2047 | conn growth limit") and "2064 | The server cluster is currently
+/// under high load" turned the call away, so it may be sent again. An error of MiniMax's
+/// own ("1000 | unknown error", "1001 | request timeout", "1024 | internal error",
+/// "1033 | system error / mysql failed", "2066 | The request timed out while
+/// processing", and "1039 | token limit") doesn't say whether a submit was taken.
+/// @see <https://platform.minimax.io/docs/api-reference/errorcode.md> (2026-12-26)
+pub(crate) fn minimax_refusal(answer: &Answer) -> Option<Refusal> {
+    let json = answer.json.as_ref()?;
+    let code = json["base_resp"]["status_code"].as_i64().filter(|code| *code != 0)?;
+    if json["status"].as_str().is_some_and(|status| !status.is_empty()) {
+        return None;
+    }
+    let refused = match code {
+        1002 | 1041 | 1045 | 2045..=2047 | 2064 => Refused::ForNow,
+        1000 | 1001 | 1024 | 1033 | 1039 | 2066 => Refused::Unsaid,
+        _ => Refused::by(answer.status),
+    };
+    Some(Refusal { why: format!("{} (code {code})", answer.words()), refused })
 }
 
 impl Default for MiniMaxVideoProvider {
@@ -388,17 +325,11 @@ impl VideoProvider for MiniMaxVideoProvider {
     }
 
     fn configure(&mut self, config: ProviderInstanceConfig) {
-        if !config.api_keys.is_empty() {
-            self.key_pool = Some(ApiKeyPool::shared(config.api_keys.clone()));
-        }
-        self.client = Self::api_client(&config.extra_headers);
-        self.config = Some(config);
+        self.api.configure(config);
     }
 
     fn is_configured(&self) -> bool {
-        self.config
-            .as_ref()
-            .is_some_and(|c| self.auth.is_satisfied_by(&c.credentials) || self.key_pool.is_some())
+        self.api.is_configured()
     }
 
     /// What Hailuo cannot make, refused before anything is quoted, reserved
@@ -429,14 +360,11 @@ impl VideoProvider for MiniMaxVideoProvider {
         if Self::is_v2(&model.id) {
             return self.generate_v2(model, base, extras, materialized).await;
         }
-        let creds = self.creds()?;
         // The quote asked the same before anything was reserved.
-        let roles: Vec<&str> = materialized.refs.iter().map(|r| r.role.as_str()).collect();
+        let roles = materialized.roles();
         self.preflight(model, base, extras, &roles)?;
         let native = Self::resolve_model(&model.id);
-        let url = format!("{}/video_generation", self.api_base());
-
-        let mut body = json!({ "model": crate::providers::wire_model(self.config.as_ref(), &model.id, native) });
+        let mut body = json!({ "model": self.api.wire_model(&model.id, native) });
         // Text-to-video requires a prompt (the validator asks for it); image-to-
         // video ("required: - model - first_frame_image") and S2V-01 do not.
         // @see <https://platform.minimax.io/docs/api-reference/video-generation-i2v.md> (2026-12-23)
@@ -461,23 +389,17 @@ impl VideoProvider for MiniMaxVideoProvider {
         }
         // first/last frame images (URL or base64 data URL).
         for r in &materialized.refs {
-            let img = match &r.form {
-                MaterializedRefForm::Url(u) => Some(u.clone()),
-                MaterializedRefForm::Base64(b64) => Some(crate::proxy::materializer::base64_data_uri(b64, Some("image/png"))),
-                _ => None,
-            };
-            if let Some(f) = img {
-                match r.role.as_str() {
-                    "last_frame" => body["last_frame_image"] = Value::String(f),
-                    // The video `SubjectReference` is `{type, image: [..]}`, both
-                    // required. `image_file` is the *image* API's field; the
-                    // video schema has no such property.
-                    // @see <https://platform.minimax.io/docs/api-reference/video-generation-s2v.md>
-                    "subject" | "reference" => {
-                        body["subject_reference"] = json!([{ "type": "character", "image": [f] }])
-                    }
-                    _ => body["first_frame_image"] = Value::String(f),
+            let image = r.form.to_url();
+            match r.role.as_str() {
+                "last_frame" => body["last_frame_image"] = Value::String(image),
+                // The video `SubjectReference` is `{type, image: [..]}`, both
+                // required. `image_file` is the *image* API's field; the
+                // video schema has no such property.
+                // @see <https://platform.minimax.io/docs/api-reference/video-generation-s2v.md>
+                "subject" | "reference" => {
+                    body["subject_reference"] = json!([{ "type": "character", "image": [image] }])
                 }
+                _ => body["first_frame_image"] = Value::String(image),
             }
         }
         // `extra` adds the endpoint's own fields; it cannot replace one litegen
@@ -494,47 +416,10 @@ impl VideoProvider for MiniMaxVideoProvider {
             }
         }
 
-        let builder = crate::providers::auth::apply(
-            &self.auth,
-            &creds,
-            self.client.post(&url).header("Content-Type", "application/json").json(&body),
-        )?;
-        let resp = crate::providers::inject_trace_headers(builder)
-            .send()
-            .await
-            .map_err(|e| ProviderError::RequestFailed {
-                message: format!("MiniMax video request failed: {e}"),
-                status_code: e.status().map(|s| s.as_u16()),
-                provider_error: None,
-                // A call that timed out may still run, and bill: only a
-                // connection that never opened is sent again.
-                retryable: e.is_connect(),
-            })?;
-
-        let status = resp.status();
-        let data = crate::providers::read_vendor_json(resp, "MiniMax").await?;
-        let code = data["base_resp"]["status_code"].as_i64().unwrap_or(0);
-        if code != 0 {
-            let msg = data["base_resp"]["status_msg"].as_str().unwrap_or("Unknown error").to_string();
-            return Err(ProviderError::RequestFailed {
-                message: format!("MiniMax API error ({code}): {msg}"),
-                status_code: Some(status.as_u16()),
-                provider_error: Some(data),
-                // "`1002`, Rate limit triggered, please try again later"
-                // @see <https://platform.minimax.io/docs/api-reference/video-generation-t2v.md> (2026-10-30)
-                retryable: code == 1002,
-            });
-        }
-
-        let task_id = data["task_id"].as_str().ok_or_else(|| ProviderError::RequestFailed {
-            message: "MiniMax response missing task_id".to_string(),
-            status_code: None,
-            provider_error: Some(data.clone()),
-            retryable: false,
-        })?;
-
+        let builder = with_json(self.api.post("video_generation")?, body);
+        let data = send(builder, "MiniMax", Call::Billed).await?.json_unless(minimax_refusal)?;
         Ok(VideoGenerationHandle {
-            provider_job_id: task_id.to_string(),
+            provider_job_id: job_id(&data, "/task_id", "MiniMax")?,
             provider: "minimax".to_string(),
             model: model.id.clone(),
         })
@@ -547,43 +432,17 @@ impl VideoProvider for MiniMaxVideoProvider {
         if Self::is_v2(&handle.model) {
             return self.poll_status_v2(handle).await;
         }
-        let creds = self.creds()?;
-        let url = format!("{}/query/video_generation?task_id={}", self.api_base(), handle.provider_job_id);
-        let builder = crate::providers::auth::apply(&self.auth, &creds, self.client.get(&url))?;
-        let resp = crate::providers::inject_trace_headers(builder)
-            .send()
-            .await
-            .map_err(|e| ProviderError::RequestFailed {
-                message: e.to_string(),
-                status_code: None,
-                provider_error: None,
-                retryable: true,
-            })?;
-        let data = super::read_poll_json(resp, "minimax").await?;
-        // A query MiniMax turned away answers HTTP 200 with a non-zero
-        // `base_resp.status_code` and no status. A passing code (unknown
-        // error, timeout, rate limits, internal error) is asked again; any
-        // other is final. A task that failed (`Fail`, its code saying why:
-        // 1026, 1027) keeps its status and reason below.
-        // @see <https://platform.minimax.io/docs/api-reference/errorcode> (2026-11-03)
-        let code = data["base_resp"]["status_code"].as_i64().unwrap_or(0);
-        if code != 0 && data["status"].as_str().is_none_or(str::is_empty) {
-            return Err(ProviderError::RequestFailed {
-                message: format!(
-                    "MiniMax query answered {code}: {}",
-                    data["base_resp"]["status_msg"].as_str().unwrap_or("no message")
-                ),
-                status_code: None,
-                provider_error: Some(data.clone()),
-                retryable: matches!(code, 1000 | 1001 | 1002 | 1013 | 1039),
-            });
-        }
+        let builder = self.api.get(&format!("query/video_generation?task_id={}", handle.provider_job_id))?;
+        // A query MiniMax turned away has a code and no status; a task that
+        // failed (`Fail`) keeps its status and reason, read below.
+        let data = send(builder, "MiniMax", Call::Free).await?.json_unless(minimax_refusal)?;
 
         let status_str = data["status"].as_str().unwrap_or("");
         // `file_id` is "Returned when the task succeeds": a Success without one
         // can never be delivered. A file lookup that fails transiently is
         // asked again next tick; one that fails for good (the file is gone)
-        // is a verdict, so the job fails now, naming why, and its webhook fires.
+        // ends the job now, naming why, and its webhook fires. MiniMax made the
+        // clip all the same.
         // @see <https://platform.minimax.io/docs/api-reference/video-generation-query.md>
         let (status, video_url, error) = match status_str {
             "Success" => match data["file_id"].as_str().filter(|f| !f.is_empty()) {
@@ -592,16 +451,16 @@ impl VideoProvider for MiniMaxVideoProvider {
                     Err(ProviderError::RequestFailed { retryable: false, message, .. }) => (
                         GenerationStatus::Failed,
                         None,
-                        Some(format!("MiniMax finished the job, but its file could not be fetched: {message}")),
+                        Some(format!("MiniMax finished the job, but its file could not be fetched: {message}").into()),
                     ),
                     Err(e) => return Err(e),
                 },
-                None => (GenerationStatus::Failed, None, Some("MiniMax reported Success without a file_id".to_string())),
+                None => (GenerationStatus::Failed, None, Some("MiniMax reported Success without a file_id".into())),
             },
             "Fail" => (
                 GenerationStatus::Failed,
                 None,
-                Some(data["base_resp"]["status_msg"].as_str().unwrap_or("failed").to_string()),
+                Some(Failure::new(data["base_resp"]["status_msg"].as_str().unwrap_or("failed"), made_of(&data))),
             ),
             // "Preparing", "Queueing", "Processing", "Success", "Fail".
             "Preparing" | "Queueing" | "Processing" => (GenerationStatus::Processing, None, None),
@@ -619,36 +478,21 @@ impl VideoProvider for MiniMaxVideoProvider {
         })
     }
 
-    async fn estimate_cost(
-        &self,
-        model: &ModelSchema,
-        _request: &VideoGenerationRequest,
-    ) -> Result<CostEstimate, ProviderError> {
-        Ok(build_cost_estimate(
-            model.pricing.base_cost_usd,
-            0.0,
-            CostSource::Estimated,
-            Some(json!({ "model": model.id })),
-        ))
-    }
-
     async fn check_key(&self) -> KeyCheck {
-        KEY_QUESTION.ask(&self.client, &self.v2_base(), &self.auth, self.creds()).await
+        self.api.check_key_at(&self.v2_base(), &KEY_QUESTION).await
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::proxy::materializer::{Cleanup, MaterializedRef};
+    use crate::proxy::materializer::MaterializedRefForm;
+    use crate::proxy::materializer::MaterializedRef;
     use wiremock::matchers::{method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     fn ref_schema(id: &str) -> crate::capabilities::ModelSchema {
-        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        p.pop();
-        p.push("models");
-        let r = crate::capabilities::CapabilityRegistry::from_dir(&p).expect("load");
+        let r = crate::capabilities::CapabilityRegistry::shipped();
         r.get(id).expect("model").clone()
     }
 
@@ -702,7 +546,7 @@ mod tests {
         let schema = ref_schema("minimax/MiniMax-Hailuo-02");
         let base = make_base("a drone shot over a canyon", "minimax/MiniMax-Hailuo-02");
         let extras = make_extras();
-        let materialized = MaterializedRequest { refs: vec![], cleanup: Cleanup::empty() };
+        let materialized = MaterializedRequest { refs: vec![] };
 
         let handle = provider.generate(&schema, &base, &extras, &materialized).await.unwrap();
         assert_eq!(handle.provider_job_id, "mm-task-1");
@@ -737,7 +581,6 @@ mod tests {
                 form: MaterializedRefForm::Url("https://example.test/face.png".to_string()),
                 time_s: None,
             }],
-            cleanup: Cleanup::empty(),
         };
 
         provider.generate(&schema, &base, &extras, &materialized).await.unwrap();
@@ -804,7 +647,7 @@ mod tests {
         let provider = make_v2_provider(&server);
         let schema = ref_schema("minimax/MiniMax-H3");
         let base = make_base("a boy playing basketball by the sea", "minimax/MiniMax-H3");
-        let materialized = MaterializedRequest { refs: vec![], cleanup: Cleanup::empty() };
+        let materialized = MaterializedRequest { refs: vec![] };
 
         let handle = provider.generate(&schema, &base, &default_extras(), &materialized).await.unwrap();
         assert_eq!(handle.provider_job_id, "h3-task-1");
@@ -829,7 +672,7 @@ mod tests {
         for id in ["minimax/MiniMax-H3-Highspeed", "minimax/MiniMax-H3-Lite"] {
             let server = MockServer::start().await;
             mount_v2_submit(&server, "h3-variant").await;
-            let materialized = MaterializedRequest { refs: vec![], cleanup: Cleanup::empty() };
+            let materialized = MaterializedRequest { refs: vec![] };
             make_v2_provider(&server).generate(&ref_schema(id), &make_base("a lighthouse", id), &default_extras(), &materialized).await.unwrap_or_else(|e| panic!("{id}: {e:?}"));
             let body = sent_body(&server).await;
             assert_eq!(body["model"], id.trim_start_matches("minimax/"), "{body}");
@@ -854,7 +697,7 @@ mod tests {
         ] {
             let server = MockServer::start().await;
             mount_v2_submit(&server, "h3-ref").await;
-            let materialized = MaterializedRequest { refs: vec![url_ref("reference", "https://img.test/r.png")], cleanup: Cleanup::empty() };
+            let materialized = MaterializedRequest { refs: vec![url_ref("reference", "https://img.test/r.png")] };
             make_v2_provider(&server).generate(&ref_schema(id), &make_base("a lighthouse", id), &default_extras(), &materialized).await.unwrap_or_else(|e| panic!("{id}: {e:?}"));
             let body = sent_body(&server).await;
             assert_eq!(body["ratio"].as_str(), want, "{id}: {body}");
@@ -879,7 +722,6 @@ mod tests {
                     time_s: None,
                 },
             ],
-            cleanup: Cleanup::empty(),
         };
 
         provider.generate(&schema, &base, &extras, &materialized).await.unwrap();
@@ -911,7 +753,6 @@ mod tests {
         let base = make_base("the character follows reference image 1", "minimax/MiniMax-H3");
         let materialized = MaterializedRequest {
             refs: vec![url_ref("reference", "https://img.test/a.png"), url_ref("reference", "https://img.test/b.png")],
-            cleanup: Cleanup::empty(),
         };
 
         provider.generate(&schema, &base, &default_extras(), &materialized).await.unwrap();
@@ -948,7 +789,7 @@ mod tests {
         let provider = make_v2_provider(&server);
         let schema = ref_schema("minimax/MiniMax-H3");
         let base = make_base("x", "minimax/MiniMax-H3");
-        let materialized = MaterializedRequest { refs: vec![], cleanup: Cleanup::empty() };
+        let materialized = MaterializedRequest { refs: vec![] };
         let err = provider.generate(&schema, &base, &default_extras(), &materialized).await.unwrap_err();
         match err {
             ProviderError::RequestFailed { message, status_code, retryable, .. } => {
@@ -968,7 +809,7 @@ mod tests {
         let provider = make_v2_provider(&server);
         let schema = ref_schema("minimax/MiniMax-H3");
         let base = make_base("x", "minimax/MiniMax-H3");
-        let materialized = MaterializedRequest { refs: vec![], cleanup: Cleanup::empty() };
+        let materialized = MaterializedRequest { refs: vec![] };
         let err = provider.generate(&schema, &base, &default_extras(), &materialized).await.unwrap_err();
         assert!(err.to_string().contains("task_id"), "{err}");
         let received = server.received_requests().await.unwrap();
@@ -1029,12 +870,29 @@ mod tests {
         for (status, body) in cases {
             let server = MockServer::start().await;
             Mock::given(method("POST")).respond_with(ResponseTemplate::new(status).set_body_string(body.clone())).mount(&server).await;
-            let materialized = MaterializedRequest { refs: vec![], cleanup: Cleanup::empty() };
+            let materialized = MaterializedRequest { refs: vec![] };
             let err = make_provider(&server.uri())
                 .generate(&ref_schema("minimax/MiniMax-Hailuo-02"), &make_base("x", "minimax/MiniMax-Hailuo-02"), &make_extras(), &materialized)
                 .await
                 .unwrap_err();
             assert!(err.is_retryable(), "{status} {body}: {err:?}");
+        }
+    }
+
+    /// "1024 | internal error", "1033 | system error / mysql failed" and "2066 |
+    /// The request timed out while processing" don't say whether a submit was
+    /// taken, so it isn't sent again; one refused at a limit or under high load
+    /// wasn't, and is.
+    /// @see <https://platform.minimax.io/docs/api-reference/errorcode.md> (2026-12-26)
+    #[tokio::test]
+    async fn a_submit_that_ended_in_an_error_of_minimaxs_own_may_have_been_taken() {
+        for (code, lost) in [(1001, true), (1024, true), (1033, true), (2066, true), (1002, false), (1045, false), (2045, false), (2064, false), (1041, false), (2046, false), (2047, false)] {
+            let server = MockServer::start().await;
+            let answer = json!({ "base_resp": { "status_code": code, "status_msg": "no" } });
+            Mock::given(method("POST")).respond_with(ResponseTemplate::new(200).set_body_json(answer)).mount(&server).await;
+            let id = "minimax/MiniMax-Hailuo-02";
+            let err = make_provider(&server.uri()).generate(&ref_schema(id), &make_base("x", id), &make_extras(), &MaterializedRequest { refs: vec![] }).await.unwrap_err();
+            assert_eq!((matches!(err, ProviderError::Lost { .. }), err.is_retryable()), (lost, !lost), "{code}: {err:?}");
         }
     }
 
@@ -1128,7 +986,6 @@ mod tests {
         accept(&server).await;
         let refs = MaterializedRequest {
             refs: vec![MaterializedRef { role: "subject".into(), form: MaterializedRefForm::Url("https://x/face.png".into()), time_s: None }],
-            cleanup: Cleanup::empty(),
         };
         make_provider(&server.uri()).generate(&ref_schema("minimax/S2V-01"), &make_base("x", "minimax/S2V-01"), &make_extras(), &refs).await.unwrap();
         let body = submitted(&server).await;
@@ -1140,7 +997,7 @@ mod tests {
     async fn a_hailuo_length_it_cannot_make_is_refused() {
         let server = MockServer::start().await;
         accept(&server).await;
-        let none = MaterializedRequest { refs: vec![], cleanup: Cleanup::empty() };
+        let none = MaterializedRequest { refs: vec![] };
         let schema = ref_schema("minimax/MiniMax-Hailuo-02");
         for (secs, res, ok) in [(6.0, "1080P", true), (10.0, "768P", true), (7.0, "768P", false), (10.0, "1080P", false)] {
             let mut extras = make_extras();
@@ -1168,7 +1025,6 @@ mod tests {
                 MaterializedRef { role: "first_frame".into(), form: MaterializedRefForm::Base64(jpeg.clone()), time_s: None },
                 MaterializedRef { role: "last_frame".into(), form: MaterializedRefForm::Base64(jpeg), time_s: None },
             ],
-            cleanup: Cleanup::empty(),
         };
         let mut extras = make_extras();
         extras.extra = Some(json!({ "fast_pretreatment": true }));
@@ -1183,7 +1039,7 @@ mod tests {
     /// endpoint; the endpoint's own fields still are.
     #[tokio::test]
     async fn callback_url_is_never_sent_on_either_endpoint() {
-        let none = || MaterializedRequest { refs: vec![], cleanup: Cleanup::empty() };
+        let none = || MaterializedRequest { refs: vec![] };
         let extra = Some(json!({ "callback_url": "https://attacker.example/cb", "prompt_optimizer": false }));
         let v1 = MockServer::start().await;
         accept(&v1).await;
@@ -1211,19 +1067,22 @@ mod tests {
             .mount(&server)
             .await;
         let mut p = make_provider(&server.uri());
-        p.client = reqwest::Client::builder().timeout(std::time::Duration::from_millis(100)).build().unwrap();
-        let err = p.generate(&ref_schema("minimax/MiniMax-Hailuo-02"), &make_base("x", "minimax/MiniMax-Hailuo-02"), &make_extras(), &MaterializedRequest { refs: vec![], cleanup: Cleanup::empty() }).await.unwrap_err();
-        assert!(matches!(err, ProviderError::RequestFailed { retryable: false, .. }), "{err:?}");
+        p.api.client = reqwest::Client::builder().timeout(std::time::Duration::from_millis(100)).build().unwrap();
+        let err = p.generate(&ref_schema("minimax/MiniMax-Hailuo-02"), &make_base("x", "minimax/MiniMax-Hailuo-02"), &make_extras(), &MaterializedRequest { refs: vec![] }).await.unwrap_err();
+        assert!(matches!(err, ProviderError::Lost { .. }), "{err:?}");
     }
 
     /// MiniMax answers a query it turned away with HTTP 200 and a non-zero
-    /// `base_resp.status_code`, no `status`: a passing code (rate limit,
-    /// timeout, internal error) is asked again, never a failed job; any other
-    /// code is final. The code is read before the state.
-    /// @see <https://platform.minimax.io/docs/api-reference/errorcode> (2026-11-03)
+    /// `base_resp.status_code`, no `status`: a passing code (a limit, a timeout,
+    /// an internal error, high load) is asked again, never a failed job; any
+    /// other code is final. The code is read before the state.
+    /// @see <https://platform.minimax.io/docs/api-reference/errorcode.md> (2026-12-26)
     #[tokio::test]
     async fn a_query_turned_away_is_asked_again_not_failed() {
-        for (code, retryable) in [(1002, true), (1001, true), (1013, true), (1004, false)] {
+        for (code, retryable) in [
+            (1002, true), (1001, true), (1024, true), (1033, true), (2066, true), (2064, true), (1045, true), (2045, true), (1004, false), (2013, false),
+            (1041, true), (2046, true), (2047, true),
+        ] {
             let server = MockServer::start().await;
             Mock::given(method("GET"))
                 .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "base_resp": { "status_code": code, "status_msg": "turned away" } })))
@@ -1259,10 +1118,7 @@ mod tests {
     /// @see <https://platform.minimax.io/docs/api-reference/video-generation-v2-create.md> (2026-12-23)
     #[tokio::test]
     async fn every_video_row_goes_to_the_api_that_serves_it() {
-        let mut dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        dir.pop();
-        dir.push("models");
-        let catalog = crate::capabilities::CapabilityRegistry::from_dir(&dir).expect("load");
+        let catalog = crate::capabilities::CapabilityRegistry::shipped();
         let mut v2 = Vec::new();
         for m in catalog.for_provider("minimax").filter(|m| m.media_type == crate::capabilities::MediaType::Video) {
             let native = m.id.trim_start_matches("minimax/");
@@ -1272,7 +1128,7 @@ mod tests {
             }
             let server = MockServer::start().await;
             mount_v2_submit(&server, "h3").await;
-            let none = MaterializedRequest { refs: vec![], cleanup: Cleanup::empty() };
+            let none = MaterializedRequest { refs: vec![] };
             make_v2_provider(&server).generate(m, &make_base("a lighthouse", &m.id), &default_extras(), &none).await.unwrap_or_else(|e| panic!("{}: {e:?}", m.id));
             let body = sent_body(&server).await;
             assert_eq!((body["model"].as_str(), body["resolution"].as_str()), (Some(native), Some("768P")), "{body}");
@@ -1299,7 +1155,7 @@ mod tests {
             let mut extras = default_extras();
             extras.audio = audio;
             extras.extra = Some(json!({ "generate_audio": true, "response_format": "flat" }));
-            let none = MaterializedRequest { refs: vec![], cleanup: Cleanup::empty() };
+            let none = MaterializedRequest { refs: vec![] };
             make_v2_provider(&server).generate(&ref_schema(id), &make_base("a paper boat", id), &extras, &none).await.unwrap();
             let body = sent_body(&server).await;
             assert_eq!(body["generate_audio"].as_bool(), audio, "{audio:?}: {body}");
@@ -1319,7 +1175,7 @@ mod tests {
             mount_v2_submit(&server, "h3-expand").await;
             let mut extras = default_extras();
             extras.extra = Some(json!({ "prompt_expansion_mode": "disabled" }));
-            let none = MaterializedRequest { refs: vec![], cleanup: Cleanup::empty() };
+            let none = MaterializedRequest { refs: vec![] };
             make_v2_provider(&server).generate(&ref_schema(id), &make_base("a paper boat", id), &extras, &none).await.unwrap();
             let body = sent_body(&server).await;
             assert_eq!(body["extra"], json!({ "prompt_expansion_mode": "disabled" }), "{id}: {body}");
@@ -1346,7 +1202,7 @@ mod tests {
             accept(&server).await;
             let mut extras = default_extras();
             extras.duration_seconds = 6.0;
-            let refs = MaterializedRequest { refs: role.map(|r| url_ref(r, "https://img.test/a.png")).into_iter().collect(), cleanup: Cleanup::empty() };
+            let refs = MaterializedRequest { refs: role.map(|r| url_ref(r, "https://img.test/a.png")).into_iter().collect() };
             make_provider(&server.uri()).generate(&ref_schema(id), &make_base("x", id), &extras, &refs).await.unwrap_or_else(|e| panic!("{id}: {e:?}"));
             let body = submitted(&server).await;
             assert_eq!((body["resolution"].as_str(), body["duration"].as_i64()), (Some(want), Some(6)), "{id}: {body}");
@@ -1365,7 +1221,7 @@ mod tests {
             let mut extras = default_extras();
             extras.duration_seconds = 6.0;
             extras.extra = Some(json!({ "prompt_optimizer": false }));
-            let refs = MaterializedRequest { refs: vec![url_ref("first_frame", "https://img.test/a.png")], cleanup: Cleanup::empty() };
+            let refs = MaterializedRequest { refs: vec![url_ref("first_frame", "https://img.test/a.png")] };
             make_provider(&server.uri()).generate(&ref_schema(id), &make_base("", id), &extras, &refs).await.unwrap_or_else(|e| panic!("{id}: {e:?}"));
             assert_eq!(server.received_requests().await.unwrap()[0].url.path(), "/video_generation", "{id}");
             assert_eq!(

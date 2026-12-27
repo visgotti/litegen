@@ -1,5 +1,6 @@
 //! ZIP archives: the outer container of USDZ and 3MF, and of a package
-//! delivered as one download ([`write_package`]).
+//! delivered as one download ([`write_package`]) or sent as one file
+//! ([`PackedFiles`]).
 //!
 //! # Reading untrusted archives
 //!
@@ -34,8 +35,12 @@
 //!
 //! @see <https://pkware.cachefly.net/webdocs/casestudies/APPNOTE.TXT>
 
-use super::package;
-use super::MeshError;
+use std::cell::{Cell, OnceCell};
+use std::collections::HashMap;
+
+use super::budget::Budget;
+use super::package::{self, FileNames, Sidecars};
+use super::{MeshError, MAX_INPUT_BYTES};
 
 const SIG_LOCAL: u32 = 0x0403_4b50;
 const SIG_CENTRAL: u32 = 0x0201_4b50;
@@ -159,6 +164,8 @@ impl Entry {
 pub struct Archive<'a> {
     bytes: &'a [u8],
     pub entries: Vec<Entry>,
+    /// The place of each entry, by its name.
+    places: HashMap<String, usize>,
 }
 
 impl<'a> Archive<'a> {
@@ -243,6 +250,7 @@ impl<'a> Archive<'a> {
             .ok_or_else(|| malformed("central directory lies outside the archive"))?;
 
         let mut entries = Vec::with_capacity(count);
+        let mut places = HashMap::with_capacity(count);
         let mut total: u64 = 0;
         let mut pos = cd_offset;
         for n in 0..count {
@@ -296,7 +304,7 @@ impl<'a> Archive<'a> {
             };
             let name = package::normalize_relative(&name_text)
                 .ok_or_else(|| malformed(format!("entry name {:?} escapes the archive", truncate(&name_text, 80))))?;
-            if entries.iter().any(|e: &Entry| e.name == name) {
+            if places.insert(name.clone(), entries.len()).is_some() {
                 // Two readers can disagree about which duplicate wins; that is
                 // the ambiguity smuggling attacks are built on.
                 return Err(malformed(format!("entry {name:?} appears twice")));
@@ -328,11 +336,11 @@ impl<'a> Archive<'a> {
             let _ = data_end;
             entries.push(Entry { name, method, crc, compressed, uncompressed, data_offset });
         }
-        Ok(Archive { bytes, entries })
+        Ok(Archive { bytes, entries, places })
     }
 
     pub fn find(&self, name: &str) -> Option<&Entry> {
-        self.entries.iter().find(|e| e.name == name)
+        self.places.get(name).map(|i| &self.entries[*i])
     }
 
     /// A stored entry's bytes without copying (USDZ's in-place reads).
@@ -373,6 +381,79 @@ impl<'a> Archive<'a> {
             Some(e) => self.read(e).map(Some),
             None => Ok(None),
         }
+    }
+}
+
+/// A model and the files it names, sent as one zip: what [`write_package`]
+/// writes, or a folder somebody packed.
+///
+/// A file is unpacked when the model's reader asks for it, so what the model
+/// doesn't name costs nothing. All of what it does name may come to as much as
+/// one model may be ([`MAX_INPUT_BYTES`]), which each file is held to before it
+/// is unpacked, by the size the directory gives it.
+pub(super) struct PackedFiles<'a> {
+    archive: &'a Archive<'a>,
+    model: &'a Entry,
+    names: FileNames,
+    budget: &'a Budget,
+    unpacked: Cell<usize>,
+    /// Why a file the model names could not be unpacked. A reader does without
+    /// it as if it were not there, and that would be the wrong thing to say.
+    broken: OnceCell<MeshError>,
+}
+
+impl<'a> PackedFiles<'a> {
+    /// The files of `archive`, the `model`th of which is the model. `key` is
+    /// [`FileNames`]'.
+    pub fn new(archive: &'a Archive<'a>, model: usize, key: fn(&str) -> String, budget: &'a Budget) -> Result<PackedFiles<'a>, MeshError> {
+        let names = || archive.entries.iter().map(|e| e.name.as_str());
+        // Three tables of them, and a name grows as its case changes.
+        budget.keep(names().map(|n| 6 * n.len() + 200).sum(), "the names in the package")?;
+        Ok(PackedFiles {
+            archive,
+            model: &archive.entries[model],
+            names: FileNames::new(names(), model, key),
+            budget,
+            unpacked: Cell::new(0),
+            broken: OnceCell::new(),
+        })
+    }
+
+    /// The model's own bytes.
+    pub fn model_bytes(&self) -> Result<Vec<u8>, MeshError> {
+        let bytes = self.unpack(self.model)?;
+        self.budget.keep(bytes.len(), "the model in the package")?;
+        Ok(bytes)
+    }
+
+    /// Unpack `e` where there is room for it. Whoever keeps it pays for it.
+    fn unpack(&self, e: &Entry) -> Result<Vec<u8>, MeshError> {
+        let all = self.unpacked.get().saturating_add(e.uncompressed);
+        if all > MAX_INPUT_BYTES {
+            return Err(unsupported(format!("with {}, the files the model names come to {all} bytes, over the {MAX_INPUT_BYTES}-byte limit", super::names::quoted(&e.name))));
+        }
+        self.budget.room(e.uncompressed, format_args!("{} in the package", super::names::quoted(&e.name)))?;
+        self.unpacked.set(all);
+        self.archive.read(e)
+    }
+
+    /// The refusal of a file the model names, if there was one.
+    pub fn settle(self) -> Result<(), MeshError> {
+        self.broken.into_inner().map_or(Ok(()), Err)
+    }
+}
+
+impl Sidecars for PackedFiles<'_> {
+    fn get(&self, path: &str) -> Option<Vec<u8>> {
+        if self.broken.get().is_some() {
+            return None;
+        }
+        let e = &self.archive.entries[self.names.find(path)?];
+        self.unpack(e).map_err(|why| self.broken.set(why)).ok()
+    }
+
+    fn model(&self) -> &str {
+        &self.model.name
     }
 }
 
@@ -879,6 +960,121 @@ mod tests {
                         "{name} {fmt}: the base-colour texture survives the package"
                     );
                 }
+            }
+        }
+    }
+
+    /// Read a package as one, with nothing between its files and the reader.
+    fn read_zip(zip: &[u8], from: MeshFormat) -> Result<super::super::SceneRead, MeshError> {
+        super::super::read_package(zip, from, str::to_string, Default::default())
+    }
+
+    /// A zip of a package is the model it holds, in every container: a USDZ and
+    /// a 3MF, zips themselves, in one more. What is no zip of files is read as
+    /// ever.
+    #[test]
+    fn a_package_zip_is_read_as_its_folder() {
+        for (name, fixture) in fixtures::all() {
+            for fmt in MeshFormat::ALL {
+                let Ok(written) = write_scene(&fixture, fmt, WriteOptions { self_contained: false, ..Default::default() }) else { continue };
+                let files = written.package.files;
+                let folder = read_scene(&files[0].bytes, fmt, &MemorySidecars { files: &files }).unwrap_or_else(|e| panic!("{name} {fmt}: {e}"));
+                let zip = write_package(&Package { files: files.clone() }).unwrap();
+                assert!(super::super::is_package(&zip, fmt) && !super::super::is_package(&files[0].bytes, fmt), "{name} {fmt}");
+                let packed = read_zip(&zip, fmt).unwrap_or_else(|e| panic!("{name} {fmt}: {e}"));
+                assert!(packed.scene == folder.scene && packed.warnings == folder.warnings, "{name} {fmt}: {:?}", packed.warnings);
+                if files.len() == 1 {
+                    assert!(read_zip(&files[0].bytes, fmt).unwrap().scene == folder.scene, "{name} {fmt}: the file as it is");
+                }
+            }
+        }
+    }
+
+    /// `zip` with the size its directory gives entry `name` set to `size`.
+    fn declaring(mut zip: Vec<u8>, name: &str, size: u32) -> Vec<u8> {
+        let at = zip.windows(name.len()).rposition(|w| w == name.as_bytes()).unwrap() - 46;
+        assert_eq!(u32_at(&zip, at), Some(SIG_CENTRAL));
+        zip[at + 24..at + 28].copy_from_slice(&size.to_le_bytes());
+        zip
+    }
+
+    fn zip_of(files: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut w = Writer::new();
+        for (name, bytes) in files {
+            w.add(name, bytes, Store::Deflated).unwrap();
+        }
+        w.finish()
+    }
+
+    /// The files a model names may come to as much as one model may be, which is
+    /// known before any is unpacked: here the directory says so, and what is
+    /// in the archive is small. A file it doesn't name may say what it likes.
+    #[test]
+    fn a_package_is_unpacked_only_as_far_as_a_model_may_be_large() {
+        let package = package_of(&fixtures::textured(), MeshFormat::Gltf);
+        let files: Vec<(&str, &[u8])> = package.files.iter().map(|f| (f.path.as_str(), &f.bytes[..])).chain([("video.mp4", &b"0"[..])]).collect();
+        let zip = zip_of(&files);
+        assert_eq!(read_zip(&declaring(zip.clone(), "video.mp4", 900_000_000), MeshFormat::Gltf).unwrap().warnings, Vec::<String>::new());
+        for name in ["model.gltf", "model.bin", files[2].0] {
+            let refused = read_zip(&declaring(zip.clone(), name, MAX_INPUT_BYTES as u32), MeshFormat::Gltf).unwrap_err();
+            // Of its own it would just fit, and then isn't as long as it says.
+            let why = if name == "model.gltf" { "not the declared" } else { "byte limit" };
+            assert!(refused.to_string().contains(why), "{name}: {refused}");
+        }
+        // The memory there is says no before that, and how much it would take.
+        let within = |memory| super::super::read_package(&zip, MeshFormat::Gltf, str::to_string, super::super::ReadOptions { memory: Some(memory), ..Default::default() });
+        let needs = within(20_000).unwrap_err().memory_needed().expect("refused for the memory");
+        assert!(needs > 20_000, "{needs}");
+        assert!(within(1 << 20).is_ok());
+    }
+
+    /// A file that is in the package and can't be read is no file that wasn't
+    /// supplied.
+    #[test]
+    fn a_broken_file_of_a_package_breaks_the_model() {
+        for (fmt, name) in [(MeshFormat::Obj, "model.mtl"), (MeshFormat::Gltf, "model.bin"), (MeshFormat::Dae, "textures/"), (MeshFormat::Usda, "textures/"), (MeshFormat::Usdc, "textures/")] {
+            let package = package_of(&fixtures::textured(), fmt);
+            let mut zip = write_package(&package).unwrap();
+            let a = Archive::parse(&zip).unwrap();
+            let e = a.entries.iter().find(|e| e.name.starts_with(name)).unwrap_or_else(|| panic!("{fmt} has no {name}")).clone();
+            zip[e.data_offset + e.compressed / 2] ^= 0xFF;
+            let refused = read_zip(&zip, fmt).map(|r| r.warnings).unwrap_err();
+            assert!(matches!(&refused, MeshError::Malformed(m) if m.contains(&e.name)), "{fmt} {name}: {refused:?}");
+        }
+    }
+
+    /// The paths in a model are relative to where it lies in its package: a
+    /// layer of a USD finds the ones it composes, and an OBJ its textures, in
+    /// the folder beside its own.
+    #[test]
+    fn a_model_in_a_folder_of_its_package_reaches_the_folders_beside_it() {
+        let png = fixtures::quadrant_png();
+        let obj = b"mtllib ../mats/a.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\nusemtl m\nf 1/1 2/2 3/3\n";
+        let zip = zip_of(&[("in/a.obj", obj), ("mats/a.mtl", b"newmtl m\nKd 1 1 1\nmap_Kd ../maps/a.png\n"), ("maps/a.png", &png), ("a.png", b"another")]);
+        let read = read_zip(&zip, MeshFormat::Obj).unwrap();
+        assert_eq!((read.scene.images.len(), read.warnings), (1, vec![]));
+
+        let layer = |body: &str| format!("#usda 1.0\n(\n    defaultPrim = \"R\"\n    metersPerUnit = 1\n    upAxis = \"Y\"\n)\n{body}\n");
+        let root = layer("def Xform \"R\"\n{\n    def \"Seat\" (\n        prepend references = @../parts/in/seat.usda@\n    )\n    {\n    }\n}");
+        let seat = layer("def Mesh \"R\"\n{\n    int[] faceVertexCounts = [3]\n    int[] faceVertexIndices = [0, 1, 2]\n    point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]\n}");
+        let zip = zip_of(&[("chair/chair.usda", root.as_bytes()), ("parts/in/seat.usda", seat.as_bytes()), ("parts/out/seat.usda", b"another")]);
+        let read = read_zip(&zip, MeshFormat::Usda).unwrap();
+        assert_eq!((read.scene.triangle_count(), read.warnings), (1, vec![]));
+    }
+
+    #[test]
+    fn a_hostile_package_is_refused_and_never_panics() {
+        let packages = [MeshFormat::Obj, MeshFormat::Gltf, MeshFormat::Usda].map(|fmt| (fmt, write_package(&package_of(&fixtures::textured(), fmt)).unwrap()));
+        for (fmt, zip) in packages {
+            for cut in (0..zip.len()).step_by(97).chain(zip.len() - 200..zip.len()) {
+                assert!(read_zip(&zip[..cut], fmt).is_err(), "{fmt} cut at {cut}");
+            }
+            // The directory whole, and every hundredth byte before it.
+            let directory = u32_at(&zip, zip.len() - 6).unwrap() as usize;
+            for at in (0..directory).step_by(101).chain(directory..zip.len()) {
+                let mut v = zip.clone();
+                v[at] ^= 0x5A;
+                let _ = read_zip(&v, fmt);
             }
         }
     }

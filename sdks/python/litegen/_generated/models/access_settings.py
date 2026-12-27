@@ -1,4 +1,4 @@
-from typing import Any, Dict, List, Type, TypeVar
+from typing import Any, Dict, List, Type, TypeVar, Union, cast
 
 from attrs import define as _attrs_define
 from attrs import field as _attrs_field
@@ -6,6 +6,7 @@ from attrs import field as _attrs_field
 from ..models.access_mode import AccessMode
 from ..models.owner_scope import OwnerScope
 from ..models.signed_links import SignedLinks
+from ..types import UNSET, Unset
 
 T = TypeVar("T", bound="AccessSettings")
 
@@ -21,8 +22,14 @@ class AccessSettings:
         mode (AccessMode): How the URLs litegen hands out for stored files work.
         owner_scope (OwnerScope): Which API keys pass the owner check for a stored file.
         retention_days (int): Days after which kept files are deleted; 0 keeps them until deleted.
+            0 too where nobody set a time: then `local_store_days` says what
+            litegen's own disk does.
         signed_links (SignedLinks): Who signs a signed link.
         signed_url_ttl_seconds (int): How long a signed link works, in seconds.
+        local_store_days (Union[None, Unset, int]): How many days litegen's own disk keeps a file while nobody set a
+            `retention_days`: for the app, for the gateway or in `litegen.yaml`.
+            Null once somebody did, which holds there as it does anywhere, and
+            where litegen keeps files in a bucket.
     """
 
     keep_outputs: bool
@@ -31,6 +38,7 @@ class AccessSettings:
     retention_days: int
     signed_links: SignedLinks
     signed_url_ttl_seconds: int
+    local_store_days: Union[None, Unset, int] = UNSET
     additional_properties: Dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
@@ -46,6 +54,12 @@ class AccessSettings:
 
         signed_url_ttl_seconds = self.signed_url_ttl_seconds
 
+        local_store_days: Union[None, Unset, int]
+        if isinstance(self.local_store_days, Unset):
+            local_store_days = UNSET
+        else:
+            local_store_days = self.local_store_days
+
         field_dict: Dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -58,6 +72,8 @@ class AccessSettings:
                 "signed_url_ttl_seconds": signed_url_ttl_seconds,
             }
         )
+        if local_store_days is not UNSET:
+            field_dict["local_store_days"] = local_store_days
 
         return field_dict
 
@@ -76,6 +92,15 @@ class AccessSettings:
 
         signed_url_ttl_seconds = d.pop("signed_url_ttl_seconds")
 
+        def _parse_local_store_days(data: object) -> Union[None, Unset, int]:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            return cast(Union[None, Unset, int], data)
+
+        local_store_days = _parse_local_store_days(d.pop("local_store_days", UNSET))
+
         access_settings = cls(
             keep_outputs=keep_outputs,
             mode=mode,
@@ -83,6 +108,7 @@ class AccessSettings:
             retention_days=retention_days,
             signed_links=signed_links,
             signed_url_ttl_seconds=signed_url_ttl_seconds,
+            local_store_days=local_store_days,
         )
 
         access_settings.additional_properties = d

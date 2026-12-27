@@ -12,6 +12,18 @@ fn tri() -> Mesh {
     }
 }
 
+/// What a caller counts one conversion for: what the largest input was measured
+/// to take, and more only where the Draco limits let more through.
+#[test]
+fn a_conversion_is_counted_for_what_was_measured() {
+    let with = |mb: usize, faces: usize| super::conversion_memory(super::DracoOptions { max_decoded_bytes: mb * 1_000_000, max_faces_per_point: faces, ..Default::default() });
+    let largest_input = 13 * super::MAX_INPUT_BYTES;
+    assert_eq!(super::conversion_memory(Default::default()), largest_input, "1.7 GB");
+    assert_eq!(with(6, 5), largest_input);
+    assert_eq!(with(48, 5), 2_976_000_000, "2,974 MB measured");
+    assert_eq!(super::conversion_memory(super::DracoOptions { enabled: false, max_decoded_bytes: 192_000_000, ..Default::default() }), largest_input);
+}
+
 #[test]
 fn validate_rejects_a_partial_triangle() {
     let mut m = tri();
@@ -797,7 +809,7 @@ fn both_halves_of_a_split_mesh_keep_its_weight_animation() {
 /// The value of FBX `GlobalSettings` property `name` (its first value).
 fn fbx_global_int(bytes: &[u8], name: &str) -> Option<i64> {
     use super::fbx_dom::ROOT;
-    let dom = super::fbx::parse(bytes).unwrap();
+    let dom = super::fbx::parse(bytes, super::budget::Budget::leaked()).unwrap();
     let gs = dom.child(ROOT, "GlobalSettings")?;
     let p70 = dom.child(gs, "Properties70")?;
     let found = dom.children_named(p70, "P").find_map(|p| {
@@ -902,7 +914,7 @@ fn mixamo_joint_names_keep_their_humanoid_map_through_usd_and_collada() {
 }
 
 /// 2026-10-12 review, findings 28.3–28.5: what OBJ and Collada cannot draw
-/// of a material's or a vertex's alpha is said, and OBJ's `d` is the alpha
+/// of a material's or a blended vertex's alpha is said, and OBJ's `d` is the alpha
 /// the material is drawn with (glTF ignores it when OPAQUE). An OPAQUE
 /// material with alpha 0.6 wrote `d 0.6`, which reads back translucent.
 #[test]
@@ -920,6 +932,7 @@ fn alpha_obj_and_collada_cannot_draw_is_reported() {
     let mut s = super::fixtures::cube();
     let n = s.meshes[0].primitives[0].positions.len();
     s.meshes[0].primitives[0].colors = Some(vec![[1.0, 0.0, 0.0, 0.25]; n]);
+    s.materials[0].alpha_mode = AlphaMode::Blend;
     for to in [MeshFormat::Obj, MeshFormat::Dae] {
         let l = kinds(&s, to, true);
         assert!(l.iter().any(|x| x.contains("vertex colour alpha")), "{to}: {l:?}");
@@ -1254,14 +1267,14 @@ fn our_own_fbx_and_3mf_of_any_scene_within_the_caps_fit_their_expansion_budgets(
         let scale = (scene::MAX_SCENE_INDICES as f64 / corners as f64).min(scene::MAX_SCENE_VERTICES as f64 / vertices as f64);
 
         let fbx = write_scene(&scene, MeshFormat::Fbx, WriteOptions::default()).unwrap().package.files.remove(0).bytes;
-        let dom = super::fbx::parse(&fbx).unwrap();
-        super::fbx_read::read(&dom, &NoSidecars, FbxColorSpace::default(), LightUnits::default()).unwrap();
-        let fbx_at_caps = dom.decoded_bytes() as f64 * scale;
+        let budget = super::budget::Budget::default();
+        super::fbx::read_scene_within(&fbx, &NoSidecars, FbxColorSpace::default(), LightUnits::default(), &budget).unwrap();
+        let fbx_at_caps = budget.spent(super::budget::Cost::Expanded) as f64 * scale;
         assert!(
-            fbx_at_caps <= super::fbx_dom::MAX_DECODED_BYTES as f64,
+            fbx_at_caps <= super::MAX_EXPANDED_BYTES as f64,
             "{kind}: our FBX at the caps decodes to {:.0} MB, past the reader's {} MB",
             fbx_at_caps / 1e6,
-            super::fbx_dom::MAX_DECODED_BYTES / 1_000_000
+            super::MAX_EXPANDED_BYTES / 1_000_000
         );
 
         let tmf = write_scene(&scene, MeshFormat::ThreeMf, WriteOptions::default()).unwrap().package.files.remove(0).bytes;
@@ -1678,3 +1691,321 @@ fn a_transcoded_png_has_an_alpha_channel_only_if_the_texture_does() {
     }
 }
 
+/// An error goes back to the caller, into logs and into a
+/// generation's row, so it quotes a bounded part of the file. A word of a
+/// text file may be as long as the file, and several readers quoted it whole.
+#[test]
+fn an_error_quotes_a_bounded_part_of_the_file() {
+    let long = "x".repeat(20_000);
+    let ply = |header: &str, body: &str| format!("ply\nformat ascii 1.0\n{header}end_header\n{body}");
+    let vertex = "element vertex 1\nproperty float x\nproperty float y\nproperty float z\n";
+    let stl = |facet: &str| format!("solid s\nfacet normal 0 0 1\n{facet}\nendloop\nendfacet\nendsolid s\n");
+    let fbx = |body: &str| format!("; FBX 7.4.0 project file\nFBXHeaderExtension:  {{\n\tFBXVersion: 7400\n}}\nObjects:  {{\n{body}}}\n");
+    let cases = [
+        (MeshFormat::Obj, format!("v {long} 0 0\nf 1 1 1\n")),
+        (MeshFormat::Obj, format!("v 0 0 0 {long}\nf 1 1 1\n")),
+        (MeshFormat::Obj, format!("v 0 0 0\nf {long} 1 1\n")),
+        (MeshFormat::Obj, format!("v 0 0 0\nf 1/1/1/{long} 1 1\n")),
+        (MeshFormat::Ply, ply(vertex, &format!("{long} 0 0\n"))),
+        (MeshFormat::Ply, ply(vertex, &format!("0 0 0 {long}\n"))),
+        (MeshFormat::Ply, ply(&format!("element {} many\n", "x".repeat(200)), "")),
+        (MeshFormat::Ply, ply(&format!("element vertex 1\nproperty {long} x\n"), "")),
+        (MeshFormat::Ply, ply(&format!("{vertex}element face 1\nproperty list int int vertex_indices\n"), &format!("0 0 0\n-{}\n", "9".repeat(20_000)))),
+        (MeshFormat::Stl, stl(&format!("outer loop\nvertex {long} 0 0"))),
+        (MeshFormat::Stl, stl(&format!("outer {long}"))),
+        (MeshFormat::Stl, stl(&format!("{long} loop"))),
+        (MeshFormat::Usda, format!("#usda 1.0\n{long}")),
+        (MeshFormat::Usda, format!("#usda 1.0\ndef \"A\" {{\n int a = {long}\n}}\n")),
+        (MeshFormat::Usda, format!("#usda 1.0\ndef \"A\" {{\n float a = 1.{}e\n}}\n", "0".repeat(20_000))),
+        (MeshFormat::Usda, format!("#usda 1.0\ndef \"A\" {{\n \"{long}\"\n}}\n")),
+        (MeshFormat::Fbx, fbx(&format!("\tModel: 10, \"Model::m\", \"Mesh\" {{\n\t\tVersion: 1{long}\n\t}}\n\tX: *1 {{\n\t\ta: {long}\n\t}}\n"))),
+    ];
+    for (i, (format, text)) in cases.into_iter().enumerate() {
+        let e = read_scene(text.as_bytes(), format, &NoSidecars).map(|_| ()).unwrap_err().to_string();
+        assert!(e.chars().count() < 400, "case {i}, {format}: an error of {} characters: {}…", e.chars().count(), e.chars().take(120).collect::<String>());
+    }
+}
+
+// ─── The memory a call may take ─────────────────────────────────────────────
+
+fn read_in(bytes: &[u8], from: MeshFormat, memory: usize) -> Result<Scene, MeshError> {
+    read_scene_with(bytes, from, &NoSidecars, ReadOptions { memory: Some(memory), ..Default::default() }).map(|read| read.scene)
+}
+
+/// A caller may say how much memory a read has. Every container's reader
+/// refuses a file that takes more, by that, and with enough reads the scene it
+/// always did.
+#[test]
+fn a_read_takes_no_more_memory_than_it_is_given() {
+    for (name, fixture) in fixtures::all() {
+        for from in MeshFormat::ALL {
+            let Ok(file) = write_scene(&fixture, from, Default::default()) else { continue };
+            let bytes = &file.package.files[0].bytes;
+            match read_in(bytes, from, bytes.len()) {
+                Err(MeshError::Memory { needs, most, .. }) => assert!(needs > most && most == bytes.len(), "{name} as {from}: {needs} of {most}"),
+                other => panic!("{name} as {from}, read in its own length: {:?}", other.map(|_| "it was read")),
+            }
+            let plenty = read_in(bytes, from, 64 << 20).unwrap_or_else(|e| panic!("{name} as {from}: {e}"));
+            assert_eq!(plenty, read_scene(bytes, from, &NoSidecars).unwrap().scene, "{name} as {from}");
+        }
+    }
+}
+
+/// How much a file takes is no matter of its length: each of these is some KB,
+/// and takes megabytes for something that a KB can name thousands of.
+#[test]
+fn a_small_file_that_takes_much_memory_is_refused_by_what_it_takes() {
+    let triangle = |more: &str| {
+        let points = "AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA";
+        format!(
+            r#"{{"asset":{{"version":"2.0"}},"buffers":[{{"byteLength":36,"uri":"data:application/octet-stream;base64,{points}"}}],"bufferViews":[{{"buffer":0,"byteLength":36}}],"accessors":[{{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}}],"meshes":[{{"primitives":[{{"attributes":{{"POSITION":0}}}}]}}],"scene":0,{more}}}"#
+        )
+    };
+    let nodes = format!(r#""nodes":[{{"mesh":0}}{}],"scenes":[{{"nodes":[{}]}}]"#, ",{}".repeat(8_000), (0..=8_000).map(|n| n.to_string()).collect::<Vec<_>>().join(","));
+    let objects = format!(r#""nodes":[{{"mesh":0}}],"scenes":[{{"nodes":[0]}}],"extras":[{{"":0}}{}]"#, r#",{"":0}"#.repeat(8_000));
+    let records = format!("; FBX 7.4.0 project file\nFBXHeaderExtension:  {{\n\tFBXVersion: 7400\n}}\n{}", "a: 0\n".repeat(40_000));
+    let collada = {
+        let cube = write_scene(&fixtures::cube(), MeshFormat::Dae, Default::default()).unwrap();
+        let text = String::from_utf8(cube.package.files[0].bytes.clone()).unwrap();
+        text.replacen("<library_visual_scenes>", &format!("{}<library_visual_scenes>", "<a/>".repeat(20_000)), 1)
+    };
+    let cases = [("nodes", MeshFormat::Gltf, triangle(&nodes)), ("objects", MeshFormat::Gltf, triangle(&objects)), ("records", MeshFormat::Fbx, records), ("elements", MeshFormat::Dae, collada)];
+    for (what, from, text) in cases {
+        let refused = read_in(text.as_bytes(), from, 4_000_000);
+        assert!(matches!(&refused, Err(MeshError::Memory { most: 4_000_000, .. })), "{what} in {} KB: {:?}", text.len() / 1000, refused.map(|_| "it was read"));
+        let message = refused.unwrap_err().to_string();
+        assert!(message.starts_with("too large to work on here: ") && message.ends_with("and there are 4 MB for it"), "{message}");
+        match read_in(text.as_bytes(), from, 256 << 20) {
+            Err(e @ MeshError::Memory { .. }) => panic!("{what}: {e}"),
+            // The records are no model.
+            read => assert_eq!(read.is_ok(), what != "records", "{what}"),
+        }
+    }
+}
+
+/// A writer says what it takes before it begins, by what the scene is made of,
+/// and a scene that takes more than there is becomes nothing at all.
+#[test]
+fn a_write_is_refused_before_it_begins_where_it_takes_too_much() {
+    for (name, fixture) in fixtures::all() {
+        for to in MeshFormat::ALL {
+            let Ok(whole) = write_scene(&fixture, to, Default::default()) else { continue };
+            let write = |memory: usize| write_scene(&fixture, to, WriteOptions { memory: Some(memory), ..Default::default() });
+            let Err(MeshError::Memory { needs, most: 1000, .. }) = write(1000) else { panic!("{name} to {to} in a KB") };
+            assert!(needs > whole.package.files[0].bytes.len(), "{name} to {to}: {needs} for a file of {}", whole.package.files[0].bytes.len());
+            assert!(matches!(write(needs - 1), Err(MeshError::Memory { .. })), "{name} to {to}");
+            assert_eq!(write(needs).unwrap().package.files[0].bytes, whole.package.files[0].bytes, "{name} to {to}");
+        }
+    }
+}
+
+/// What a writer takes goes by what it writes: a clip more for each container
+/// that holds clips, and nothing for one that has none.
+#[test]
+fn every_clip_counts_where_clips_are_written() {
+    let one = fixtures::skinned();
+    let mut many = one.clone();
+    many.animations = one.animations.iter().cycle().take(40 * one.animations.len()).cloned().collect();
+    let needs = |scene: &Scene, to: MeshFormat| match write_scene(scene, to, WriteOptions { memory: Some(0), ..Default::default() }) {
+        Err(MeshError::Memory { needs, .. }) => needs as f64,
+        other => panic!("{to}: {:?}", other.map(|_| "it was written")),
+    };
+    for (to, holds) in [(MeshFormat::Fbx, true), (MeshFormat::Dae, true), (MeshFormat::Glb, true), (MeshFormat::Usda, true), (MeshFormat::Usdz, false), (MeshFormat::Obj, false), (MeshFormat::Stl, false)] {
+        let more = needs(&many, to) / needs(&one, to);
+        assert!(if holds { more > 1.3 } else { more < 1.1 }, "{to}: {more:.2} times as much for 40 times the clips");
+    }
+}
+
+/// So with textures: one that takes too much to be decoded is no texture that
+/// doesn't decode, which would be left out and the rest written without it.
+#[test]
+fn textures_are_decoded_in_the_memory_there_is() {
+    let of = |memory: Option<usize>| {
+        let mut scene = ktx2_textured(DOT_C);
+        normalize::transcode_textures_within(&mut scene, false, memory).map(|report| (scene, report))
+    };
+    let Err(MeshError::Memory { needs, most: 1000, .. }) = of(Some(1000)) else { panic!("{:?}", of(Some(1000)).map(|(_, report)| report)) };
+    assert!(needs > 128 * 128 * 4, "{needs} bytes for its 128 x 128 pixels");
+    let mut plain = ktx2_textured(DOT_C);
+    let report = normalize::transcode_textures(&mut plain);
+    assert_eq!(of(Some(4 << 20)).unwrap(), (plain, report));
+}
+
+/// A USD clip that turns a part by its angles is keyed anew, thirty times a
+/// second, and that takes memory. A read without enough of it says how much, so
+/// that whoever has more can give it more. This one was told that the file
+/// isn't supported.
+#[test]
+fn a_clip_that_lacks_the_memory_for_its_keys_says_so() {
+    let part = |n: usize| {
+        let points = "point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]";
+        let turns = "float3 xformOp:rotateXYZ.timeSamples = { 0: (0, 0, 0), 1440: (0, 360, 0) }";
+        format!("def Mesh \"P{n}\" {{\nint[] faceVertexCounts = [3]\nint[] faceVertexIndices = [0, 1, 2]\n{points}\n{turns}\nuniform token[] xformOpOrder = [\"xformOp:rotateXYZ\"]\n}}\n")
+    };
+    let parts: String = (0..40).map(part).collect();
+    let usda = format!("#usda 1.0\n(\ndefaultPrim = \"Root\"\ntimeCodesPerSecond = 24\nstartTimeCode = 0\nendTimeCode = 1440\n)\ndef Xform \"Root\" {{\n{parts}}}\n");
+    let mut most = 100_000;
+    let scene = loop {
+        match read_in(usda.as_bytes(), MeshFormat::Usda, most) {
+            Err(MeshError::Memory { needs, .. }) => assert!(needs > most, "{needs} of {most}"),
+            read => break read.unwrap_or_else(|e| panic!("in {most} bytes: {e}")),
+        }
+        most += most / 8;
+    };
+    assert_eq!((scene.animations[0].channels.len() >= 40, most > 1_000_000), (true, true), "{most}");
+}
+
+/// Only a container with Phong materials decodes a metallic-roughness map, to
+/// keep the mean of it. On a small server a scan with large maps couldn't be
+/// printed, for memory that an STL never takes.
+#[test]
+fn a_map_counts_only_where_it_is_decoded() {
+    use super::scene::{Image, ImageFormat, Material, Texture, TextureRef};
+    let mut s = fixtures::cube();
+    // One colour: a KB of file, and a quarter of a million pixels.
+    s.images = vec![Image { name: None, format: ImageFormat::Png, data: normalize::plain_png(512, [0, 128, 0, 255]) }];
+    s.textures = vec![Texture { name: None, image: 0, sampler: Default::default() }];
+    s.materials = vec![Material { metallic_roughness_texture: Some(TextureRef { texture: 0, uv_set: 0, transform: None }), ..Default::default() }];
+    for p in s.meshes.iter_mut().flat_map(|m| m.primitives.iter_mut()) {
+        (p.material, p.uvs) = (Some(0), vec![vec![[0.0, 0.0]; p.positions.len()]]);
+    }
+    let map = 512 * 512 * 12;
+    for (to, decodes) in [(MeshFormat::Fbx, true), (MeshFormat::Dae, true), (MeshFormat::Stl, false), (MeshFormat::Ply, false), (MeshFormat::ThreeMf, false)] {
+        match write_scene(&s, to, WriteOptions { memory: Some(1000), ..Default::default() }) {
+            Err(MeshError::Memory { needs, .. }) => assert_eq!(needs > map, decodes, "{to}: {needs} bytes"),
+            other => panic!("{to}: {:?}", other.map(|_| "it was written")),
+        }
+    }
+}
+
+/// Where a part turns through the pole of its angles, the FBX writer adds keys,
+/// for all that the clip moves. What it takes is counted before it begins, so it
+/// adds no more than was counted for: three times as many as all clips are
+/// sampled at, and a few beside.
+#[test]
+fn a_turn_through_the_pole_is_keyed_within_what_was_counted() {
+    let pole = |t: f64| [40.0 * t, std::f64::consts::FRAC_PI_2 - 0.02 * (9.0 * t).cos(), 31.0 * t];
+    let s = turned(long_clip(20, 4.0), 4.0, pole);
+    let sampled = super::pose::resample_times(&s, 0, 30.0).len();
+    let keys = fbx_keys(&s);
+    let added: usize = keys.iter().map(|n| n - sampled).sum();
+    assert_eq!(keys.len(), 63, "curves");
+    assert!(added > 0 && added <= (3 * sampled + 512) * keys.len(), "{added} more than {sampled} on each");
+}
+
+/// What a clip leaves to the next is counted by what its keys take, not by how
+/// many they are: a part that moves, turns and grows has nine to a time, and one
+/// that only turns needs more for each time than three of them pay.
+#[test]
+fn one_part_gets_no_more_than_a_hundred_have_left() {
+    let swings = fixtures::crowds(300).into_iter().find(|(what, _)| *what == "swings").unwrap().1;
+    let sampled = |clip: usize| super::pose::resample_times(&swings, clip, 30.0).len();
+    let keys = fbx_keys(&swings);
+    let (plain, turned) = (keys[0], keys[keys.len() - 1]);
+    assert_eq!((keys.len(), plain), (903, sampled(0)), "a hundred parts on nine curves, and none has a key more");
+    // Its own share, three times what a hundred parts are sampled at, and what
+    // there is beside: 8 MiB in such a file, at 160 bytes for a part and time.
+    let most = 4 * sampled(1) + 3 * 100 * sampled(0) + (8 << 20) / 160;
+    assert!(turned > 4 * sampled(1) && turned <= most, "{turned} keys of at most {most}");
+}
+
+/// A blow that lasts a fifth of a second turns as far as a walk of four, and has
+/// a few samples to do it in. It gets the keys that the other clips of the file
+/// don't need, wherever it stands among them, and some there are for one that is
+/// alone. So it is as exact as they are.
+#[test]
+fn a_short_blow_is_as_exact_as_a_long_walk() {
+    use super::scene::{AnimPath, Channel};
+    let blow = |t: f64| [60.0 * t, 0.9 * (51.0 * t).sin(), 39.0 * t];
+    let moving = |scene: Scene| -> super::scene::Animation {
+        let mut clip = scene.animations.into_iter().next().unwrap();
+        for ch in clip.channels.clone().into_iter().filter(|ch| ch.path == AnimPath::Translation) {
+            clip.channels.push(Channel { path: AnimPath::Scale, values: vec![1.0; ch.values.len()], ..ch });
+        }
+        clip
+    };
+    // A character has some hundred joints, and each is keyed when one is.
+    for parts in [1, 120] {
+        let mut s = turned(long_clip(parts, 0.2), 0.2, blow);
+        let (sampled, last) = (super::pose::resample_times(&s, 0, 30.0).len(), moving(s.clone()));
+        let walk = moving(long_clip(parts, 4.0));
+        for (what, clips, at) in [
+            ("alone", vec![last.clone()], 0),
+            ("before a walk", vec![last.clone(), walk.clone()], 0),
+            ("after one", vec![walk, last], 1),
+        ] {
+            s.animations = clips;
+            let fbx = write_scene(&s, MeshFormat::Fbx, Default::default()).unwrap().package.files.remove(0).bytes;
+            let back = read_scene(&fbx, MeshFormat::Fbx, &NoSidecars).unwrap().scene;
+            let node = back.nodes.iter().position(|n| n.name.as_deref() == Some("n0")).unwrap();
+            let turn = |s: &Scene, node: usize, t: f32| super::pose::sample_pose(s, at, t).trs[node].unwrap().1;
+            let off = |t: f32| 2.0 * super::math::quat_dot(turn(&s, 0, t), turn(&back, node, t)).abs().min(1.0).acos().to_degrees();
+            let off = (0..=1000).map(|k| off(0.2 * k as f32 / 1000.0)).fold(0.0, f64::max);
+            assert!(off < 0.1, "{parts} parts, the blow {what}: {off:.3} degrees off");
+        }
+        assert!(fbx_keys(&s)[0] > 0 && sampled < 20, "{sampled} samples");
+    }
+}
+
+/// A path that steps has a key more before each of its own, for readers that would
+/// ramp. They are among the keys that were counted.
+#[test]
+fn the_keys_before_steps_are_among_those_counted() {
+    use super::scene::{AnimPath, Channel, Interpolation};
+    let far = |t: f64| [2.9 * 30.0 * t, 1.4 * (2.3 * 30.0 * t).sin(), 1.9 * 30.0 * t];
+    let mut s = turned(long_clip(1, 20.0), 20.0, far);
+    // Between the frames, or the frames themselves would be its keys.
+    let times: Vec<f32> = (0..3_000).map(|k| (k as f32 + 0.37) / 150.0).collect();
+    let values = times.iter().enumerate().flat_map(|(k, _)| [1.0 + (k % 2) as f32, 1.0, 1.0]).collect();
+    s.animations[0].channels.push(Channel { node: 0, path: AnimPath::Scale, interpolation: Interpolation::Step, times, values });
+    let counted = super::pose::resample_times(&s, 0, 30.0).len();
+    let keys = fbx_keys(&s)[0];
+    assert!(keys > 2 * counted && keys <= 4 * counted + 512, "{keys} keys, and {counted} were counted for four each");
+}
+
+/// So with several, one after another and no walk among them: a fighter's file has
+/// little else.
+#[test]
+fn blows_alone_in_a_file_are_all_exact() {
+    let blow = |t: f64| [60.0 * t, 0.9 * (51.0 * t).sin(), 39.0 * t];
+    let mut s = turned(long_clip(2, 0.4), 0.4, blow);
+    s.animations = vec![s.animations[0].clone()];
+    let one = fbx_keys(&s)[0];
+    s.animations = vec![s.animations[0].clone(); 10];
+    let keys = fbx_keys(&s);
+    assert!(keys.iter().all(|n| *n == one), "one alone has {one} keys, and ten have {keys:?}");
+}
+
+/// How many keys each curve of `scene` has as an FBX. As the file has them, a
+/// list of whole numbers behind each curve's name for it: what reads them adds
+/// its own.
+fn fbx_keys(scene: &Scene) -> Vec<usize> {
+    let fbx = write_scene(scene, MeshFormat::Fbx, Default::default()).unwrap().package.files.remove(0).bytes;
+    let name = b"KeyTimel";
+    fbx.windows(name.len() + 4).filter_map(|at| at.strip_prefix(name)).map(|n| u32::from_le_bytes(n.try_into().unwrap()) as usize).collect()
+}
+
+/// `s`, whose first node turns in its first clip as well, by the angles that
+/// `angles` has for each thirtieth of a second.
+fn turned(mut s: Scene, seconds: f32, angles: impl Fn(f64) -> [f64; 3]) -> Scene {
+    use super::math::{euler_to_quat, EulerOrder};
+    use super::scene::{AnimPath, Channel, Interpolation};
+    let times: Vec<f32> = (0..=(seconds * 30.0).round() as usize).map(|k| k as f32 / 30.0).collect();
+    let values = times.iter().flat_map(|t| euler_to_quat(angles(f64::from(*t)), EulerOrder::Xyz).map(|v| v as f32)).collect();
+    s.animations[0].channels.push(Channel { node: 0, path: AnimPath::Rotation, interpolation: Interpolation::Linear, times, values });
+    s
+}
+
+/// The tables of a lossless WebP count with its pixels: this one takes 13 MB of
+/// them for a picture of 464 x 464.
+#[test]
+fn a_textures_tables_count_with_its_pixels() {
+    let of = |sets: u32, memory: usize| {
+        let mut textured = ktx2_textured(DOT_C);
+        (textured.images[0].format, textured.images[0].data) = (scene::ImageFormat::Webp, fixtures::lossless_webp(464, sets));
+        normalize::transcode_textures_within(&mut textured, false, Some(memory)).map(|report| report.dropped.len())
+    };
+    assert!(matches!(of(2_600, 8_000_000), Err(MeshError::Memory { needs, .. }) if needs > 17_000_000));
+    assert_eq!(of(2_600, 32_000_000), Ok(1), "its pixels are missing");
+    assert_eq!(of(13_456, 32_000_000), Ok(1), "more than an encoder makes: it is no picture");
+}

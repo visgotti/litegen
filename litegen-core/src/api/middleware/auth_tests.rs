@@ -4,15 +4,6 @@
 mod tests {
     use std::sync::Arc;
 
-    #[tokio::test]
-    async fn an_internal_error_names_its_code_as_a_string() {
-        let resp = crate::api::middleware::internal_error_response("the key store is unreachable");
-        assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
-        let body = axum::body::to_bytes(resp.into_body(), 1 << 16).await.unwrap();
-        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(v["error"]["code"], "internal_error", "{v}");
-    }
-
     use axum::{
         body::Body,
         extract::Request,
@@ -31,10 +22,9 @@ mod tests {
     use crate::db::DatabaseStore;
     use crate::db::prelude::*;
     use crate::proxy::cache::GenerationCache;
-    use crate::proxy::materializer::{Materializer, MaterializeError, TempStorage};
+    use crate::proxy::materializer::Materializer;
     use crate::proxy::registry::ProviderRegistry;
     use crate::proxy::router::ProxyRouter;
-    use crate::proxy::storage::LocalStore;
     use crate::types::*;
 
     // ─── No-op database ────────────────────────────────────────────────────────
@@ -59,12 +49,6 @@ mod tests {
         async fn get_generation(&self, _id: &str) -> Result<Option<crate::types::Generation>, sqlx::Error> { Ok(None) }
 
         async fn list_active_generations(&self, _limit: u32) -> Result<Vec<crate::types::Generation>, sqlx::Error> { Ok(vec![]) }
-
-        async fn list_generations(&self, _key_id: Option<&Uuid>, _page: u32, _per_page: u32) -> Result<Vec<crate::types::Generation>, sqlx::Error> { Ok(vec![]) }
-
-        async fn count_generations(&self, _key_id: Option<&Uuid>) -> Result<i64, sqlx::Error> { Ok(0) }
-
-        async fn cancel_generation(&self, _id: &str) -> Result<Option<crate::types::Generation>, sqlx::Error> { Ok(None) }
     }
 
     #[async_trait::async_trait]
@@ -75,31 +59,11 @@ mod tests {
     impl RequestLogStore for NoopDb {
         async fn update_request_log_status(&self, _id: &str, _status: &str, _error: Option<&str>) -> Result<(), sqlx::Error> { Ok(()) }
 
-        async fn log_request(
-            &self,
-            _id: &str, _model: &str, _provider: &str, _status: &str,
-            _media_type: &str, _cost_usd: f64, _latency_ms: i64,
-            _error: Option<&str>, _metadata: Option<&serde_json::Value>,
-            _org_id: Option<&str>, _app_id: Option<&str>,
-        ) -> Result<(), sqlx::Error> { Ok(()) }
-
-        async fn get_request_logs(&self, _page: u32, _per_page: u32)
-            -> Result<(Vec<RequestLog>, u64), sqlx::Error> { Ok((vec![], 0)) }
-
-        async fn get_request_logs_filtered(&self, _filters: &crate::types::LogFilters, _page: u32, _per_page: u32)
-            -> Result<(Vec<RequestLog>, u64), sqlx::Error> { Ok((vec![], 0)) }
+        async fn log(&self, _: &crate::db::LoggedRequest<'_>) -> Result<(), sqlx::Error> { Ok(()) }
     }
 
     #[async_trait::async_trait]
     impl StatsStore for NoopDb {
-        async fn get_stats(&self) -> Result<ProxyStats, sqlx::Error> {
-            Ok(ProxyStats {
-                total_requests: 0, successful_requests: 0, failed_requests: 0,
-                total_cost_usd: 0.0, avg_latency_ms: 0.0, requests_per_minute: 0.0,
-                models_used: vec![], providers_used: vec![],
-                latency_percentiles: LatencyPercentiles { p50_ms: 0.0, p95_ms: 0.0, p99_ms: 0.0, sample_count: 0, window_minutes: 60 },
-            })
-        }
     }
 
     #[async_trait::async_trait]
@@ -108,30 +72,6 @@ mod tests {
 
     #[async_trait::async_trait]
     impl ApiKeyStore for NoopDb {
-        async fn create_api_key(
-            &self, name: &str, key_hash: &str, key_prefix: &str,
-            _token_quota: Option<f64>, _rpm_limit: Option<u32>, _scopes: &str, _webhook_url: Option<&str>,
-        ) -> Result<ApiKey, sqlx::Error> {
-            Ok(ApiKey {
-                id: Uuid::new_v4(),
-                name: name.to_string(),
-                key_hash: key_hash.to_string(),
-                key_prefix: key_prefix.to_string(),
-                created_at: chrono::Utc::now(),
-                expires_at: None,
-                is_active: true,
-                token_quota: None,
-                tokens_used: 0.0,
-                rpm_limit: None,
-                scopes: "generate,read".to_string(),
-                webhook_url: None,
-                owner_user_id: None,
-                org_id: None,
-                app_id: None,
-                public_id: None,
-            })
-        }
-
         async fn get_api_key(&self, _id: &Uuid) -> Result<Option<ApiKey>, sqlx::Error> { Ok(None) }
 
         async fn update_api_key(&self, _id: &Uuid, _req: &crate::types::UpdateApiKeyRequest) -> Result<Option<ApiKey>, sqlx::Error> { Ok(None) }
@@ -139,9 +79,6 @@ mod tests {
         async fn lookup_api_key_by_hash(&self, _key_hash: &str) -> Result<Option<ApiKey>, sqlx::Error> { Ok(None) }
 
         async fn atomic_charge_tokens(&self, _id: &Uuid, _cost_usd: f64) -> Result<f64, sqlx::Error> { Ok(0.0) }
-
-        async fn validate_api_key(&self, _key_hash: &str)
-            -> Result<Option<ApiKey>, sqlx::Error> { Ok(None) }
 
         async fn list_api_keys(&self) -> Result<Vec<ApiKey>, sqlx::Error> { Ok(vec![]) }
 
@@ -168,17 +105,6 @@ mod tests {
     impl DatabaseStore for NoopDb {
     }
 
-    // ─── Minimal TempStorage ──────────────────────────────────────────────────
-
-    struct NoopStorage;
-
-    #[async_trait::async_trait]
-    impl TempStorage for NoopStorage {
-        async fn put(&self, key: &str, _bytes: bytes::Bytes, _ct: &str)
-            -> Result<String, MaterializeError> { Ok(format!("local://{}", key)) }
-        async fn delete(&self, _key: &str) -> Result<(), MaterializeError> { Ok(()) }
-    }
-
     // ─── Build a minimal AppState with a given master_key ────────────────────
 
     async fn build_state(master_key: Option<&str>) -> Arc<AppState> {
@@ -200,19 +126,12 @@ mod tests {
         let registry = Arc::new(ProviderRegistry::new());
         let config = Arc::new(AppConfig::default());
         let cache = Arc::new(GenerationCache::new(&CacheGlobalConfig::default()));
-        let image_store = Arc::new(LocalStore);
-        let router = Arc::new(ProxyRouter::new(registry, cache, config, image_store));
+        let router = Arc::new(ProxyRouter::new(registry, cache, config));
 
-        let materializer = Arc::new(Materializer::new(
-            Arc::new(NoopStorage),
-            reqwest::Client::new(),
-        ));
+        let materializer = Arc::new(Materializer::new());
 
-        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        p.pop();
-        p.push("models");
         let cap_registry = Arc::new(
-            CapabilityRegistry::from_dir(&p).expect("load shipped models")
+            CapabilityRegistry::shipped()
         );
 
         Arc::new(AppState {
@@ -365,12 +284,6 @@ mod tests {
         async fn get_generation(&self, _id: &str) -> Result<Option<crate::types::Generation>, sqlx::Error> { Ok(None) }
 
         async fn list_active_generations(&self, _limit: u32) -> Result<Vec<crate::types::Generation>, sqlx::Error> { Ok(vec![]) }
-
-        async fn list_generations(&self, _key_id: Option<&Uuid>, _page: u32, _per_page: u32) -> Result<Vec<crate::types::Generation>, sqlx::Error> { Ok(vec![]) }
-
-        async fn count_generations(&self, _key_id: Option<&Uuid>) -> Result<i64, sqlx::Error> { Ok(0) }
-
-        async fn cancel_generation(&self, _id: &str) -> Result<Option<crate::types::Generation>, sqlx::Error> { Ok(None) }
     }
 
     #[async_trait::async_trait]
@@ -381,28 +294,11 @@ mod tests {
     impl RequestLogStore for ValidKeyDb {
         async fn update_request_log_status(&self, _id: &str, _status: &str, _error: Option<&str>) -> Result<(), sqlx::Error> { Ok(()) }
 
-        async fn log_request(&self, _id: &str, _model: &str, _provider: &str, _status: &str,
-            _media_type: &str, _cost_usd: f64, _latency_ms: i64,
-            _error: Option<&str>, _metadata: Option<&serde_json::Value>,
-            _org_id: Option<&str>, _app_id: Option<&str>) -> Result<(), sqlx::Error> { Ok(()) }
-
-        async fn get_request_logs(&self, _page: u32, _per_page: u32)
-            -> Result<(Vec<RequestLog>, u64), sqlx::Error> { Ok((vec![], 0)) }
-
-        async fn get_request_logs_filtered(&self, _filters: &crate::types::LogFilters, _page: u32, _per_page: u32)
-            -> Result<(Vec<RequestLog>, u64), sqlx::Error> { Ok((vec![], 0)) }
+        async fn log(&self, _: &crate::db::LoggedRequest<'_>) -> Result<(), sqlx::Error> { Ok(()) }
     }
 
     #[async_trait::async_trait]
     impl StatsStore for ValidKeyDb {
-        async fn get_stats(&self) -> Result<ProxyStats, sqlx::Error> {
-            Ok(ProxyStats {
-                total_requests: 0, successful_requests: 0, failed_requests: 0,
-                total_cost_usd: 0.0, avg_latency_ms: 0.0, requests_per_minute: 0.0,
-                models_used: vec![], providers_used: vec![],
-                latency_percentiles: LatencyPercentiles { p50_ms: 0.0, p95_ms: 0.0, p99_ms: 0.0, sample_count: 0, window_minutes: 60 },
-            })
-        }
     }
 
     #[async_trait::async_trait]
@@ -411,18 +307,6 @@ mod tests {
 
     #[async_trait::async_trait]
     impl ApiKeyStore for ValidKeyDb {
-        async fn create_api_key(&self, name: &str, key_hash: &str, key_prefix: &str,
-            _token_quota: Option<f64>, _rpm_limit: Option<u32>, _scopes: &str, _webhook_url: Option<&str>,
-        ) -> Result<ApiKey, sqlx::Error> {
-            Ok(ApiKey {
-                id: Uuid::new_v4(), name: name.to_string(), key_hash: key_hash.to_string(),
-                key_prefix: key_prefix.to_string(), created_at: chrono::Utc::now(),
-                expires_at: None, is_active: true, token_quota: None, tokens_used: 0.0,
-                rpm_limit: None, scopes: "generate,read".to_string(), webhook_url: None,
-                owner_user_id: None, org_id: None, app_id: None, public_id: None,
-            })
-        }
-
         async fn get_api_key(&self, _id: &Uuid) -> Result<Option<ApiKey>, sqlx::Error> { Ok(None) }
 
         async fn update_api_key(&self, _id: &Uuid, _req: &crate::types::UpdateApiKeyRequest) -> Result<Option<ApiKey>, sqlx::Error> { Ok(None) }
@@ -445,7 +329,7 @@ mod tests {
                     owner_user_id: None,
                     org_id: None,
                     app_id: None,
-                    public_id: None,
+                    public_id: None, revoked_at: None,
                 }))
             } else {
                 Ok(None)
@@ -453,10 +337,6 @@ mod tests {
         }
 
         async fn atomic_charge_tokens(&self, _id: &Uuid, _cost_usd: f64) -> Result<f64, sqlx::Error> { Ok(0.0) }
-
-        async fn validate_api_key(&self, key_hash: &str) -> Result<Option<ApiKey>, sqlx::Error> {
-            self.lookup_api_key_by_hash(key_hash).await
-        }
 
         async fn list_api_keys(&self) -> Result<Vec<ApiKey>, sqlx::Error> { Ok(vec![]) }
 
@@ -496,14 +376,9 @@ mod tests {
         let registry = Arc::new(crate::proxy::registry::ProviderRegistry::new());
         let config = Arc::new(AppConfig::default());
         let cache = Arc::new(GenerationCache::new(&CacheGlobalConfig::default()));
-        let image_store = Arc::new(crate::proxy::storage::LocalStore);
-        let router = Arc::new(ProxyRouter::new(registry, cache, config, image_store));
-        let materializer = Arc::new(Materializer::new(
-            Arc::new(NoopStorage), reqwest::Client::new(),
-        ));
-        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        p.pop(); p.push("models");
-        let cap_registry = Arc::new(CapabilityRegistry::from_dir(&p).expect("load shipped models"));
+        let router = Arc::new(ProxyRouter::new(registry, cache, config));
+        let materializer = Arc::new(Materializer::new());
+        let cap_registry = Arc::new(CapabilityRegistry::shipped());
         Arc::new(AppState {
             router, db: Arc::new(db),
             master_key: Some("master".to_string()),
@@ -579,10 +454,12 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED, "Inactive key should return 401");
     }
 
-    // ─── Test: quota exceeded → 402 ─────────────────────────────────────────
+    // ─── Test: a key at its quota still authenticates ───────────────────────
 
+    /// Only a billed request is refused for its key's quota
+    /// (tests/api/budgets_api.rs). Every request of the key used to be.
     #[tokio::test]
-    async fn quota_exceeded_key_returns_402() {
+    async fn a_key_at_its_quota_still_authenticates() {
         let hash = sha256_hex("quota-exceeded-key");
         let mut db = ValidKeyDb::active(&hash, "generate,read");
         db.token_quota = Some(1.0);
@@ -597,7 +474,7 @@ mod tests {
             .body(Body::empty()).unwrap();
 
         let resp = app.oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::PAYMENT_REQUIRED, "Quota-exceeded key should return 402");
+        assert_eq!(resp.status(), StatusCode::OK, "it reads what it paid for");
     }
 
     // ─── Test: DB key with rpm_limit gets X-RateLimit-* headers ───────────────

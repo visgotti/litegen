@@ -38,6 +38,7 @@ use crate::config::AppConfig;
 pub mod breaker;
 pub mod cache_tier;
 pub mod events;
+pub mod key_rests;
 pub mod provider_breaker;
 pub mod rate_limit;
 pub mod slots;
@@ -53,6 +54,7 @@ pub use throttle::Throttle;
 
 /// The most one Redis call may take, from asking for a connection to the
 /// answer. Longer than that is a failure, as far as the breaker is concerned.
+/// No variable changes it ([`RedisSettings::call_timeout`]).
 pub const CALL_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// A call that gets its turn to connect with less than this left does not
@@ -82,6 +84,8 @@ pub struct SharedRedis {
     /// makes one connection, not one each.
     connecting: tokio::sync::Mutex<()>,
     breaker: RedisBreaker,
+    /// [`CALL_TIMEOUT`], but in a test that gives a busy machine more.
+    call_timeout: Duration,
     /// An answer this slow or slower counts as a breaker failure; zero, never
     /// (see [`Self::answered`]).
     slow_call: Duration,
@@ -127,7 +131,8 @@ enum CallError {
 }
 
 impl SharedRedis {
-    /// A client for `settings`, with every key under `key_prefix` (`litegen:`).
+    /// A client for `settings`, with every key under `key_prefix`
+    /// (`settings.key_prefix`, unless a test wants one of its own).
     /// Fails only on settings that cannot work: a URL that does not parse, or a
     /// CA file that cannot be read. It never fails because Redis is
     /// unreachable: the connection is made on the first call, and again after
@@ -141,7 +146,8 @@ impl SharedRedis {
             // Never under the time one call can take: a call that started before
             // the breaker opened could otherwise settle after it half-opens, and
             // be taken for the probe.
-            breaker: RedisBreaker::new(settings.breaker_failure_threshold, settings.breaker_recovery.max(CALL_TIMEOUT)),
+            breaker: RedisBreaker::new(settings.breaker_failure_threshold, settings.breaker_recovery.max(settings.call_timeout)),
+            call_timeout: settings.call_timeout,
             slow_call: settings.slow_call,
             slow_counted_at: Mutex::new(None),
             slow_warning: Throttle::new(),
@@ -167,6 +173,20 @@ impl SharedRedis {
     /// `litegen:rl:abc`.
     pub fn key(&self, parts: &[&str]) -> String {
         format!("{}{}", self.key_prefix, parts.join(":"))
+    }
+
+    /// Leave the mark of the deployment `ours` under this prefix, and give the
+    /// one found there when it was another's.
+    async fn replace_mark(&self, ours: &str) -> Result<Option<String>, SharedError> {
+        let key = self.key(&["deployment"]);
+        let found: Option<String> = self
+            .run(|mut c| async move {
+                let found = redis::cmd("GET").arg(&key).query_async(&mut c).await?;
+                redis::cmd("SET").arg(&key).arg(ours).arg("EX").arg(MARK_SECS).query_async::<()>(&mut c).await?;
+                Ok(found)
+            })
+            .await?;
+        Ok(found.filter(|found| found != ours))
     }
 
     /// Whether limits refuse requests, rather than fall back to this
@@ -203,8 +223,8 @@ impl SharedRedis {
         // took to answer. Connecting, and waiting behind another call's
         // connect, are not Redis being slow to answer.
         let sent = OnceLock::new();
-        let outcome = tokio::time::timeout(CALL_TIMEOUT, async {
-            let (generation, connection) = self.connection(started + CALL_TIMEOUT, &reached).await?;
+        let outcome = tokio::time::timeout(self.call_timeout, async {
+            let (generation, connection) = self.connection(started + self.call_timeout, &reached).await?;
             used.store(generation, Ordering::Relaxed);
             let _ = sent.set(Instant::now());
             op(connection).await.map_err(CallError::Command)
@@ -237,7 +257,7 @@ impl SharedRedis {
         if !self.breaker.allow(Instant::now()) {
             return Err(SharedError::Unavailable);
         }
-        let outcome = tokio::time::timeout(CALL_TIMEOUT, async {
+        let outcome = tokio::time::timeout(self.call_timeout, async {
             let mut pubsub = self.client.get_async_pubsub().await.map_err(CallError::Connect)?;
             pubsub.subscribe(channel).await.map_err(CallError::Command)?;
             Ok(pubsub)
@@ -275,8 +295,8 @@ impl SharedRedis {
         // once the breaker opens no call reaches a manager to start another.
         let config = ConnectionManagerConfig::new()
             .set_number_of_retries(0)
-            .set_connection_timeout(Some(CALL_TIMEOUT))
-            .set_response_timeout(Some(CALL_TIMEOUT));
+            .set_connection_timeout(Some(self.call_timeout))
+            .set_response_timeout(Some(self.call_timeout));
         let manager = ConnectionManager::new_with_config(self.client.clone(), config).await.map_err(CallError::Connect)?;
         let mut slot = self.slot();
         slot.generation += 1;
@@ -334,8 +354,8 @@ impl SharedRedis {
                 self.answered(sent, now);
                 Ok(value)
             }
-            Ok(Err(CallError::Queued)) => Err(queued_out()),
-            Err(_) if !reached => Err(queued_out()),
+            Ok(Err(CallError::Queued)) => Err(queued_out(self.call_timeout)),
+            Err(_) if !reached => Err(queued_out(self.call_timeout)),
             Ok(Err(CallError::Connect(e))) => {
                 self.breaker.record(false, now);
                 Err(describe(&e))
@@ -352,7 +372,7 @@ impl SharedRedis {
                 if self.lose(generation) {
                     self.breaker.record(false, now);
                 }
-                Err(SharedError::Redis(format!("timed out after {} ms", CALL_TIMEOUT.as_millis())))
+                Err(SharedError::Redis(format!("timed out after {} ms", self.call_timeout.as_millis())))
             }
         }
     }
@@ -399,10 +419,10 @@ impl SharedRedis {
 
 /// What a call that spent its time queued behind another call's connection
 /// is told.
-fn queued_out() -> SharedError {
+fn queued_out(after: Duration) -> SharedError {
     SharedError::Redis(format!(
         "timed out after {} ms waiting for a connection that another call was making",
-        CALL_TIMEOUT.as_millis()
+        after.as_millis()
     ))
 }
 
@@ -556,6 +576,34 @@ pub struct StartupNote {
     /// A warning (something to change) rather than information.
     pub warn: bool,
     pub text: String,
+}
+
+/// How long a deployment's mark stays after its last start.
+const MARK_SECS: u64 = 30 * 86_400;
+
+/// Warn when another deployment keeps its keys under this one's prefix: each
+/// leaves its [`mark`] there as it starts.
+pub async fn warn_of_another_deployment(db: &dyn crate::db::DatabaseStore, database_url: &str, shared: &SharedRedis) {
+    let new_id = || uuid::Uuid::new_v4().to_string();
+    let Ok(id) = db.server_secret("deployment_id", &new_id).await else { return };
+    if let Ok(Some(_)) = shared.replace_mark(&mark(&id, database_url)).await {
+        tracing::warn!(
+            "another litegen deployment, with another database, uses this Redis under the same key prefix, {}: the two share rate limits, \
+             parallel slots, circuit breakers and cached answers. Give each its own LITEGEN_REDIS_KEY_PREFIX, or a Redis of its own. \
+             (If that deployment is gone, this is said once.)",
+            shared.key(&[])
+        );
+    }
+}
+
+/// What tells a deployment from another: the `id` kept in its database, and
+/// where that database is, since staging's may be a copy of production's, id
+/// and all. Hashed: Redis learns no address. Who signs in to the database, and
+/// how, makes no difference.
+fn mark(id: &str, database_url: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let place = reqwest::Url::parse(database_url).map(|url| format!("{}:{}{}", url.host_str().unwrap_or_default(), url.port().unwrap_or_default(), url.path()));
+    hex::encode(Sha256::digest(format!("{id}@{}", place.unwrap_or_default())))
 }
 
 /// What `config` says about running several replicas: information when Redis
@@ -975,17 +1023,19 @@ iqpV3oUwNG5PuZeKHyYAzCICPaAVvzqLlCTVOAIgOpf/HuTPb1shoX8I5vrfsnij
         assert_eq!(ping(&off).await, Ok("PONG".to_string()), "a setting of 0 counts no answer as slow");
     }
 
-    /// The clients the `testing` helpers build count no answer as slow: on a
-    /// busy test runner, five answers that happen to take 250 ms must not open
-    /// the breaker in a test that is about something else.
+    /// The clients the `testing` helpers build count no answer as slow, and
+    /// wait for one that takes longer than a request would: on a busy test
+    /// runner, a call held up for half a second must not send a replica to its
+    /// own counters in a test that is about something else.
     #[tokio::test]
-    async fn the_test_helpers_clients_count_no_answer_as_slow() {
+    async fn the_test_helpers_clients_wait_for_a_slow_answer() {
         let Some((s, _)) = two_shared().await else { return };
         assert_eq!(ping(&s).await.unwrap(), "PONG"); // connected
         for _ in 0..5 {
             assert_eq!(slow_ping(&s, Duration::from_millis(260)).await.unwrap(), "PONG");
         }
-        assert_eq!(ping(&s).await, Ok("PONG".to_string()), "five slow answers opened the breaker of a test helper's client");
+        assert_eq!(slow_ping(&s, CALL_TIMEOUT + Duration::from_millis(100)).await, Ok("PONG".to_string()), "and it waits for this one");
+        assert_eq!(ping(&s).await, Ok("PONG".to_string()), "slow answers opened the breaker of a test helper's client");
     }
 
     #[tokio::test]
@@ -1142,6 +1192,38 @@ iqpV3oUwNG5PuZeKHyYAzCICPaAVvzqLlCTVOAIgOpf/HuTPb1shoX8I5vrfsnij
         assert!(matches!(s.subscribe("c").await, Err(SharedError::Redis(_))));
         assert!(s.ping().await.is_err());
         assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+    }
+
+    /// A copy of a database is another deployment, though it has the
+    /// first one's id; a new password for the same database makes none.
+    #[test]
+    fn a_deployment_is_known_by_its_id_and_its_databases_place() {
+        let ours = mark("an-id", "postgres://litegen:one@db.example:5432/litegen?sslmode=require");
+        assert_eq!(mark("an-id", "postgres://admin:two@db.example:5432/litegen"), ours);
+        for (id, url) in [
+            ("another-id", "postgres://litegen:one@db.example:5432/litegen"),
+            ("an-id", "postgres://litegen:one@staging.example:5432/litegen"),
+            ("an-id", "postgres://litegen:one@db.example:5433/litegen"),
+            ("an-id", "postgres://litegen:one@db.example:5432/staging"),
+        ] {
+            assert_ne!(mark(id, url), ours, "{id} {url}");
+        }
+        assert!(!ours.contains("example") && !ours.contains("an-id"), "{ours}");
+    }
+
+    /// A deployment finds the mark of another that uses its prefix,
+    /// and never takes a replica of its own, or an earlier start, for one.
+    #[tokio::test]
+    async fn a_deployment_finds_another_ones_mark_under_its_prefix() {
+        let Some((a, b)) = two_shared().await else { return };
+        assert_eq!(a.replace_mark("production").await.unwrap(), None, "the first to start");
+        assert_eq!(b.replace_mark("production").await.unwrap(), None, "its second replica");
+        assert_eq!(b.replace_mark("staging").await.unwrap().as_deref(), Some("production"));
+        assert_eq!(a.replace_mark("production").await.unwrap().as_deref(), Some("staging"), "the other is told too, at its next start");
+        let key = a.key(&["deployment"]);
+        let left: i64 = a.run(|mut c| async move { redis::cmd("TTL").arg(key).query_async(&mut c).await }).await.unwrap();
+        assert!(left > 0 && left <= MARK_SECS as i64, "{left}");
+        testing::flush_keys(&a).await;
     }
 
     #[tokio::test]

@@ -1,0 +1,59 @@
+# Known vulnerabilities in what this repository locks: both Cargo.lock files and
+# every package-lock.json (.github/scripts/audit-dependencies.mjs). ci.yml calls
+# this on every push. It also runs by itself each morning, on the default branch:
+# an advisory is published on a day nobody pushes. Then alone it also looks for
+# models whose vendor has stopped serving them, which no push is to blame for.
+
+name: Audit
+
+on:
+  workflow_call:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 6 * * *'
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  lock-files:
+    name: known vulnerabilities in the lock files
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '26'
+      - name: cargo-audit 0.23.0
+        run: |
+          name=cargo-audit-x86_64-unknown-linux-musl-v0.23.0
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/cargo-audit.tgz" \
+            "https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.23.0/$name.tgz"
+          echo "4f01c74ed84b2dffd0b1d37012a62cdf2a92c96e25bdf8eec7fcc0d4d3eb7811  $RUNNER_TEMP/cargo-audit.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/cargo-audit.tgz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
+      - name: Nothing locked has a known vulnerability that isn't accepted, with a reason
+        run: node .github/scripts/audit-dependencies.mjs
+
+  retired-rows:
+    name: models past their vendor's shutdown date
+    # `github.workflow` is the caller's name when ci.yml calls this one.
+    if: github.workflow == 'Audit'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '26'
+      - name: No row of models/ is past the day its vendor stops serving it
+        run: node scripts/model-drift/retired.mjs

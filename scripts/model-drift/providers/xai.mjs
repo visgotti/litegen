@@ -112,6 +112,7 @@ export default {
   sources: [
     {
       key: 'models',
+      prices: true,
       typings: false,
       url: 'https://docs.grok.com/developers/models',
       expect: 'html',

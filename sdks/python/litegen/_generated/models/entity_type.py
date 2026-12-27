@@ -7,6 +7,7 @@ class EntityType(str, Enum):
     KEY = "key"
     MEMBER = "member"
     ORG = "org"
+    ORG_CAP = "org_cap"
 
     def __str__(self) -> str:
         return str(self.value)

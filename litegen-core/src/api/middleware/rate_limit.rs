@@ -2,12 +2,12 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
-use axum::Json;
+use axum::http::{header::RETRY_AFTER, HeaderValue, StatusCode};
+use axum::response::Response;
 use tokio::sync::RwLock;
 use uuid::Uuid;
 
+use crate::api::errors::error_with;
 use crate::shared::{rate_limit as shared_bucket, SharedError, SharedRedis, Throttle};
 
 struct Bucket {
@@ -24,6 +24,15 @@ pub struct RateLimitSnapshot {
     pub reset_in: Duration,
 }
 
+impl RateLimitSnapshot {
+    /// How long until a bucket of `rpm` that has no token left has one: `None`
+    /// when there is one now.
+    pub fn next_in(&self, rpm: u32) -> Option<Duration> {
+        let all_but_one = Duration::from_secs(60) * rpm.saturating_sub(1) / rpm.max(1);
+        (self.remaining == 0).then(|| self.reset_in.saturating_sub(all_but_one).max(Duration::from_secs(1)))
+    }
+}
+
 /// Why a request did not get a token.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LimitRefusal {
@@ -37,18 +46,13 @@ pub enum LimitRefusal {
 
 /// The fixed 503 for [`LimitRefusal::Unverifiable`].
 pub fn unverifiable_response() -> Response {
-    (
-        StatusCode::SERVICE_UNAVAILABLE,
-        [("retry-after", "1")],
-        Json(serde_json::json!({ "error": {
-            "message": "Rate limit enforcement unavailable: request counters could not be verified \
-                        against Redis, and LITEGEN_FAIL_CLOSED_RATE_LIMIT_ENFORCEMENT is on, so the \
-                        request was refused to avoid exceeding the configured limit. Retry shortly.",
-            "type": "rate_limit_unverifiable",
-            "code": "rate_limit_unverifiable"
-        } })),
-    )
-        .into_response()
+    let message = "Rate limit enforcement unavailable: request counters could not be verified against Redis, and \
+                   LITEGEN_FAIL_CLOSED_RATE_LIMIT_ENFORCEMENT is on, so the request was refused to avoid exceeding \
+                   the configured limit. Retry shortly.";
+    let fields = serde_json::json!({ "type": "rate_limit_unverifiable" });
+    let mut resp = error_with(StatusCode::SERVICE_UNAVAILABLE, "rate_limit_unverifiable", message, fields);
+    resp.headers_mut().insert(RETRY_AFTER, HeaderValue::from_static("1"));
+    resp
 }
 
 /// Token-bucket rate limiter, keyed by API key UUID (or a principal's id).
@@ -136,12 +140,23 @@ impl RateLimiter {
     /// they report the snapshot its own [`Self::try_take`] returned, which
     /// costs no second round trip.
     pub async fn snapshot(&self, key_id: Uuid, rpm: u32) -> RateLimitSnapshot {
+        match self.foresee(key_id, rpm).await {
+            Ok(there) => there,
+            Err(_) => self.snapshot_local(key_id, rpm).await,
+        }
+    }
+
+    /// What [`Self::try_take`] would find, taking nothing: like it, it can't
+    /// say while Redis is out and fail-closed is on.
+    pub async fn foresee(&self, key_id: Uuid, rpm: u32) -> Result<RateLimitSnapshot, LimitRefusal> {
         if let Some(shared) = &self.shared {
-            if let Ok(tokens) = shared_bucket::peek(shared, &key_id.to_string(), rpm).await {
-                return snapshot_of(tokens, rpm);
+            match shared_bucket::peek(shared, &key_id.to_string(), rpm).await {
+                Ok(tokens) => return Ok(snapshot_of(tokens, rpm)),
+                Err(_) if shared.fail_closed() => return Err(LimitRefusal::Unverifiable),
+                Err(_) => {}
             }
         }
-        self.snapshot_local(key_id, rpm).await
+        Ok(self.snapshot_local(key_id, rpm).await)
     }
 
     async fn take_local(&self, key_id: Uuid, rpm: u32) -> Result<RateLimitSnapshot, LimitRefusal> {
@@ -676,7 +691,8 @@ mod tests {
                             against Redis, and LITEGEN_FAIL_CLOSED_RATE_LIMIT_ENFORCEMENT is on, so the \
                             request was refused to avoid exceeding the configured limit. Retry shortly.",
                 "type": "rate_limit_unverifiable",
-                "code": "rate_limit_unverifiable"
+                "code": "rate_limit_unverifiable",
+                "retryable": true
             } })
         );
     }

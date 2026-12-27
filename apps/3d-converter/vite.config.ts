@@ -8,7 +8,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 
 export default defineConfig({
   // Relative asset URLs: the tool is a static site that works under any
-  // path, tools.litegen.ai/3d-converter/ included. It has no router.
+  // path, litegen.ai/3d-converter/ included. It has no router.
   base: './',
   plugins: [react()],
   // @litegen/3d-viewer is linked source with its own dev copies of these

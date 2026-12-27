@@ -1,4 +1,5 @@
 use super::*;
+use crate::api::errors;
 
 /// `resp` with `X-Litegen-Dropped-Params` naming `dropped`, when anything
 /// was (a quote drops what its generation would, N1).
@@ -9,46 +10,24 @@ pub(super) fn with_dropped(mut resp: axum::response::Response, dropped: &[String
     resp
 }
 
-/// 403 used by tenant-data routes when the caller has no active organization
-/// (e.g. a hosted master/platform context where `ctx.org_id == None`).
-pub(super) fn forbidden_no_org() -> axum::response::Response {
-    (
-        StatusCode::FORBIDDEN,
-        Json(error_response("no active organization", 403)),
-    ).into_response()
-}
-
-pub(super) fn forbidden_perm_resp(perm: &str) -> axum::response::Response {
-    (
-        StatusCode::FORBIDDEN,
-        Json(error_response(&format!("Permission '{perm}' required"), 403)),
-    ).into_response()
-}
-
-/// A 500 that tells the caller nothing about its cause (SEC-DBERR): the
-/// error goes to the server log at error level, with `context`, and the body
-/// says "internal server error" (`internal_error`). A database error's own
-/// text names tables, columns and constraints, and can echo the caller's
-/// input.
+/// [`errors::internal`], with `context` in the log beside the cause.
+#[track_caller]
 pub(super) fn internal_error_response(context: &str, e: &dyn std::fmt::Display) -> axum::response::Response {
-    error!(error = %e, "{context}");
-    (StatusCode::INTERNAL_SERVER_ERROR, Json(error_response("internal server error", 500))).into_response()
+    errors::internal(format_args!("{context}: {e}"))
 }
 
-/// An error body; its `code` is the error's type, a string like every `code`
-/// litegen sends (PixelGenie L15).
-pub(super) fn error_response(message: &str, code: u16) -> serde_json::Value {
-    let kind = match code {
-        400 => "invalid_request_error",
-        401 => "authentication_error",
-        403 => "forbidden",
-        404 => "not_found_error",
-        424 => "provider_not_configured",
-        429 => "rate_limit_error",
-        502 => "provider_error",
-        503 => "service_unavailable",
-        504 => "vendor_timeout",
-        _ => "internal_error",
-    };
-    serde_json::json!({ "error": { "message": message, "type": kind, "code": kind } })
+/// The outermost layer of every route: a handler that panics, or a layer
+/// around it, is answered as any other failure of litegen's own. Without it
+/// the connection drops and the caller gets nothing. The log says where it
+/// was, with what the panic said.
+pub(super) async fn answer_panics(req: axum::extract::Request, next: axum::middleware::Next) -> axum::response::Response {
+    use futures::FutureExt as _;
+    let (method, route) = (req.method().clone(), crate::api::requests::route_of(&req).to_string());
+    match std::panic::AssertUnwindSafe(next.run(req)).catch_unwind().await {
+        Ok(resp) => resp,
+        Err(panic) => {
+            error!(%method, %route, panic = %crate::supervise::panic_text(&*panic), "a request's handler panicked");
+            errors::error(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", "internal server error")
+        }
+    }
 }

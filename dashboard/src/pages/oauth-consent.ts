@@ -1,7 +1,8 @@
 // The OAuth consent page's logic, kept free of React so it is unit-tested on
 // its own: what each scope means, which orgs the person may approve in, what
 // starts ticked, and what the approval sends.
-import { LiteGenAPIError, type ApproveOAuthRequest, type OAuthRequestView } from '@litegen/sdk';
+import type { ApproveOAuthRequest, OAuthRequestView } from '@litegen/sdk';
+import { statusOf } from '../errors';
 
 type OrgChoice = OAuthRequestView['orgs'][number];
 
@@ -21,12 +22,10 @@ export interface ScopeRow {
 
 const SCOPE_DESCRIPTIONS: Record<string, string> = {
   'ai:generate': "Generate images, video and 3D models (spends this org's budget)",
-  'ai:read': 'See models and your generations',
+  'ai:read': 'See models, and every generation you can see, prompts included',
   'admin:read': 'See keys, budgets, spend, logs and members',
   'admin:write': 'Change keys, budgets, end users, members and settings',
 };
-
-export const EXPIRED_MESSAGE = 'This sign-in request has expired. Go back to the app and connect again.';
 
 export function describeScope(scope: string): string {
   return SCOPE_DESCRIPTIONS[scope] ?? scope;
@@ -78,8 +77,8 @@ export function approveBody(choice: ConsentChoice): ApproveOAuthRequest {
   return { org_id: choice.orgId, ...(choice.appId ? { app_id: choice.appId } : {}), scopes: choice.scopes };
 }
 
-/** What to tell the person when loading or deciding failed. */
-export function consentError(err: unknown): string {
-  if (err instanceof LiteGenAPIError && (err.status === 404 || err.status === 409)) return EXPIRED_MESSAGE;
-  return err instanceof Error ? err.message : String(err);
+/** Whether a refusal says the request is over: decided already, or its time ran out. */
+export function isOver(e: unknown): boolean {
+  const status = statusOf(e);
+  return status === 404 || status === 409;
 }

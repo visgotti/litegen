@@ -1,28 +1,69 @@
 use super::*;
+use crate::api::audit::{audit, Change};
+use crate::api::errors::{error, field_error, internal, missing_permission};
+use crate::api::middleware::{is_platform_admin, no_active_org_response};
+use crate::api::names::Names;
+use crate::api::narrow::{self, said};
+use crate::api::pagination::{rows_between, RowsQuery};
+use crate::auth::permissions::Permission;
+use crate::db::{ApiKeyFilter, KeySwitch, Named, NewApiKey};
+use crate::management::types::{EntityType, LimitsInput};
+use axum::response::Response;
 
 /// An `rpm_limit` must be at least 1, a key's as a budget's (sweep of
 /// 2026-11-16): a key limited to 0 requests a minute answered every request
 /// 429, forever, and many APIs read 0 as "no limit". To stop a key, block it.
 /// The one check behind the key routes and the limits API.
-pub(crate) fn refuse_zero_rpm_limit(rpm_limit: Option<u32>) -> Result<(), axum::response::Response> {
+pub(crate) fn refuse_zero_rpm_limit(field: &str, rpm_limit: Option<u32>) -> Result<(), Response> {
     if rpm_limit == Some(0) {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({
-                "error": {
-                    "code": "invalid_limits",
-                    "message": "rpm_limit must be at least 1 (0 would refuse every request; to stop a key, block it)",
-                    "type": "invalid_request_error"
-                }
-            })),
-        )
-            .into_response());
+        let message = format!("{field} must be at least 1 (0 would refuse every request; to stop a key, block it)");
+        return Err(field_error(StatusCode::BAD_REQUEST, "invalid_limits", &message, Some(field)));
     }
     Ok(())
 }
 
+/// A spending cap, named `field`, is a number of dollars: 0 lets nothing be spent, and less than that, or no number at
+/// all, says nothing. The one check behind the key routes and the limits API.
+pub(crate) fn refuse_bad_amount(field: &str, usd: Option<f64>) -> Result<(), Response> {
+    if usd.is_some_and(|usd| !usd.is_finite() || usd < 0.0) {
+        return Err(field_error(StatusCode::BAD_REQUEST, "invalid_limits", &format!("{field} must be a number of dollars, 0 or more"), Some(field)));
+    }
+    Ok(())
+}
+
+/// A key whose expiry has passed never works: its first request would be
+/// refused, with nothing to say that its maker mistyped the year.
+fn refuse_past_expiry(expires_at: Option<chrono::DateTime<chrono::Utc>>) -> Result<(), Response> {
+    if expires_at.is_some_and(|at| at <= chrono::Utc::now()) {
+        let message = "expires_at has passed, so the key would not work: name a time to come, or null for none (to stop a key, block or revoke it)";
+        return Err(field_error(StatusCode::BAD_REQUEST, "invalid_expires_at", message, Some("expires_at")));
+    }
+    Ok(())
+}
+
+/// What `key` is called, for an entry about something that was done to it.
+pub(crate) fn named(key: &ApiKey) -> serde_json::Value {
+    serde_json::json!({ "name": key.name, "public_id": key.public_id })
+}
+
+pub(super) fn key_not_found() -> Response {
+    error(StatusCode::NOT_FOUND, "key_not_found", "API key not found")
+}
+
+/// The key `id`, when it is one of the caller's organization's. Another org's looks like one that doesn't exist.
+async fn key_of_callers_org(state: &AppState, key_ctx: Option<&KeyContext>, id: &Uuid) -> Result<ApiKey, Response> {
+    let org_id = key_ctx.and_then(|c| c.org_id.as_deref()).ok_or_else(no_active_org_response)?;
+    match state.db.get_api_key(id).await {
+        Ok(Some(key)) if key.org_id.as_deref() == Some(org_id) => Ok(key),
+        Ok(_) => Err(key_not_found()),
+        Err(e) => Err(internal(&e)),
+    }
+}
+
 #[derive(Deserialize, utoipa::ToSchema)]
 pub struct CreateApiKeyRequest {
+    /// A name to tell the key by.
+    #[schema(max_length = 256)]
     pub name: String,
     /// USD budget cap; None = unlimited.
     #[serde(default)]
@@ -32,24 +73,32 @@ pub struct CreateApiKeyRequest {
     #[serde(default)]
     #[schema(minimum = 1)]
     pub rpm_limit: Option<u32>,
-    /// CSV of scopes (default: "generate,read"). `generate`: create generations,
-    /// quote costs, and read the model catalog and the key's generations, so a
-    /// `generate` key is an AI-only key. `read`: read the catalog, generations,
-    /// request logs, stats, spend, limits and end users. `admin`: manage keys,
-    /// budgets, end users and settings. A key gets only scopes its creator may
-    /// grant.
-    #[serde(default = "default_key_scopes")]
-    pub scopes: String,
+    /// What the key may do ([`crate::types::key_scopes`]); [`DEFAULT_SCOPES`]
+    /// when left out.
+    #[serde(default, deserialize_with = "crate::types::key_scopes")]
+    #[schema(schema_with = crate::types::new_key_scopes, required = false)]
+    pub scopes: Option<String>,
     /// Webhook URL for async callbacks; `""` or none sets no webhook.
     #[serde(default)]
+    #[schema(max_length = 2048)]
     pub webhook_url: Option<String>,
-    /// Optional expiry; after this instant the key is rejected at auth. None =
-    /// never expires. Enforced in auth_middleware and honoured on PATCH too.
+    /// When the key stops working. Left out, never.
     #[serde(default)]
     pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// Limits the key has from its first request on, as `PUT
+    /// /v1/keys/{id}/limits` takes them: a budget for a day or a month, the models
+    /// it may use, how many requests at once. Limits that are refused make no key.
+    #[serde(default)]
+    pub limits: Option<LimitsInput>,
 }
 
-fn default_key_scopes() -> String { "generate,read".to_string() }
+/// The scopes of a key whose maker names none.
+const DEFAULT_SCOPES: &str = "generate,read";
+
+/// Whether `url` is a whole `http` or `https` address, wherever that is.
+fn is_on_the_web(url: &str) -> bool {
+    reqwest::Url::parse(url).is_ok_and(|url| matches!(url.scheme(), "http" | "https") && url.has_host())
+}
 
 /// SSRF guard for a key's webhook URL, which the server POSTs to (poller +
 /// test-webhook). A URL on a private, loopback or link-local address (e.g.
@@ -59,19 +108,20 @@ fn default_key_scopes() -> String { "generate,read".to_string() }
 /// active Owner or Admin of the deployment's org, or every key when
 /// `webhooks.internal_targets` is `everyone`. `owner` is the key's owner, or
 /// the person a new key will belong to. `Ok(true)`: the key may reach inside,
-/// so any URL passes; `Ok(false)`: it may not, and the URL is public (or
-/// empty). `Err` is the response to send instead: a 400 for a URL the key may
-/// not use, a 500 when the owner can't be looked up.
-pub(super) async fn validate_tenant_webhook_url(state: &AppState, url: &str, owner: Option<&str>) -> Result<bool, axum::response::Response> {
+/// so any address passes; `Ok(false)`: it may not, and the URL is public (or
+/// empty). `Err` is the response to send instead: a 400 for a URL that is no
+/// address on the web, or one the key may not use, a 500 when the owner can't be
+/// looked up.
+pub(super) async fn validate_tenant_webhook_url(state: &AppState, url: &str, owner: Option<&str>) -> Result<bool, Response> {
+    if !url.is_empty() && !is_on_the_web(url) {
+        let message = "webhook_url must be a whole http or https address, such as https://example.com/hook";
+        return Err(field_error(StatusCode::BAD_REQUEST, "invalid_webhook_url", message, Some("webhook_url")));
+    }
     // Whether this key's webhook may reach the deployment's own network
     // (SEC-STWEBHOOK); every other key's is held to public addresses.
-    let inside = match crate::proxy::webhook::may_reach_inside(&*state.db, state.mode, state.router.config.webhooks.internal_targets, owner).await {
-        Ok(inside) => inside,
-        Err(e) => {
-            error!(error = %e, "could not look up a webhook key's owner");
-            return Err((StatusCode::INTERNAL_SERVER_ERROR, Json(error_response("could not check where this webhook may point; retry shortly", 500))).into_response());
-        }
-    };
+    let inside = crate::proxy::webhook::may_reach_inside(&*state.db, state.mode, state.router.config.webhooks.internal_targets, owner)
+        .await
+        .map_err(|e| internal(&e))?;
     if inside || url.is_empty() {
         return Ok(inside);
     }
@@ -82,17 +132,7 @@ pub(super) async fn validate_tenant_webhook_url(state: &AppState, url: &str, own
                 "; only the deployment's own keys and keys of its Owners and Admins may reach its network (webhooks.internal_targets)"
             }
         };
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({
-                "error": {
-                    "code": "invalid_webhook_url",
-                    "message": format!("webhook_url is not allowed: {reason}{whose}"),
-                    "type": "invalid_request_error"
-                }
-            })),
-        )
-            .into_response());
+        return Err(error(StatusCode::BAD_REQUEST, "invalid_webhook_url", &format!("webhook_url is not allowed: {reason}{whose}")));
     }
     Ok(false)
 }
@@ -104,40 +144,25 @@ pub(super) async fn validate_tenant_webhook_url(state: &AppState, url: &str, own
     request_body = CreateApiKeyRequest,
     responses(
         (status = 201, description = "API key created", body = ApiKeyCreatedResponse),
-        (status = 400, description = "An unknown scope; `invalid_limits` for an `rpm_limit` of 0 (to stop a key, block it); or `invalid_webhook_url`: a `webhook_url` this key may not use. It must be a public address unless, in single-tenant mode, the key is the deployment's own (made with the master key, or by an Owner or Admin of its org; `webhooks.internal_targets`)", body = ErrorResponse),
+        (status = 400, description = "An unknown scope; `invalid_limits` for an `rpm_limit` of 0 (to stop a key, block it), a `token_quota` below 0, or `limits` that can't be; `unknown_model` in their `allowed_models`; `invalid_expires_at`: an `expires_at` that has passed; or `invalid_webhook_url`: a `webhook_url` that is no http or https address, or one this key may not use. It must be a public address unless, in single-tenant mode, the key is the deployment's own (made with the master key, or by an Owner or Admin of its org; `webhooks.internal_targets`)", body = ErrorResponse),
+        (status = 403, description = "`forbidden`: a scope the caller may not grant. An Owner, an Admin, the master key and a key with the `admin` scope grant every scope; a Member, `generate` and `read`. `forbidden_permission`: a Viewer makes no keys. `no_active_org`: the caller acts in no organization", body = ErrorResponse),
     ),
     tag = "Admin"
 )]
 pub async fn create_api_key(
     State(state): State<Arc<AppState>>,
     OptionalKeyContext(key_ctx): OptionalKeyContext,
-    Json(request): Json<CreateApiKeyRequest>,
-) -> impl IntoResponse {
+    ApiJson(request): ApiJson<CreateApiKeyRequest>,
+) -> Response {
     // Session-auth users need KeyWriteOwn or KeyWriteAny; Bearer/master key passes through
-    if let Some(ref ctx) = key_ctx {
-        if ctx.user.is_some() {
-            use crate::auth::permissions::Permission;
-            if !ctx.permissions.contains(&Permission::KeyWriteOwn)
-                && !ctx.permissions.contains(&Permission::KeyWriteAny)
-            {
-                return (
-                    StatusCode::FORBIDDEN,
-                    Json(error_response("key:write:own permission required", 403)),
-                ).into_response();
-            }
-        }
+    if key_ctx.as_ref().is_some_and(|c| c.user.is_some() && !c.permissions.contains(&Permission::KeyWriteOwn) && !c.permissions.contains(&Permission::KeyWriteAny)) {
+        return missing_permission("key:write:own");
     }
 
     // Tenant scope: a key is always issued into a specific org + app. A hosted
     // master/platform context (org_id None) cannot mint tenant keys → 403.
-    let org_id = match key_ctx.as_ref().and_then(|c| c.org_id.as_deref()) {
-        Some(o) => o,
-        None => return forbidden_no_org(),
-    };
-    let app_id = match key_ctx.as_ref().and_then(|c| c.app_id.as_deref()) {
-        Some(a) => a,
-        None => return forbidden_no_org(),
-    };
+    let tenant = key_ctx.as_ref().and_then(|c| c.org_id.as_deref().zip(c.app_id.as_deref()));
+    let Some((org_id, app_id)) = tenant else { return no_active_org_response() };
 
     // The key belongs to the person who makes it, and a key made by a key to
     // that key's maker, so it ends with them (the middleware's
@@ -156,76 +181,72 @@ pub async fn create_api_key(
         }
     }
 
-    // Privilege check: a key must never be granted more authority than its
-    // creator holds. In particular the `admin` scope bypasses permission gates
-    // on the Bearer path, so a Member (or a non-admin key) must not be able to
-    // mint an admin-scope key. Reject unknown scope tokens too, so a typo is a
-    // 400 rather than a silently dropped (and thus missing) scope.
+    // Privilege check: a key never gets a scope whoever makes it may not
+    // grant. In particular the `admin` scope bypasses permission gates on the
+    // Bearer path, so a Member (or a key without it) must not be able to mint
+    // an admin-scope key. Reject unknown scope tokens too, so a typo is a 400
+    // rather than a silently dropped (and thus missing) scope.
+    let scopes = request.scopes.as_deref().unwrap_or(DEFAULT_SCOPES);
     if let Some(ref ctx) = key_ctx {
-        if let Err(resp) = crate::api::middleware::validate_grant(ctx, &request.scopes) {
+        if let Err(resp) = crate::api::middleware::validate_grant(ctx, scopes) {
             return resp;
         }
     }
 
-    if let Err(resp) = refuse_zero_rpm_limit(request.rpm_limit) {
+    let refused = refuse_zero_rpm_limit("rpm_limit", request.rpm_limit).and_then(|()| refuse_bad_amount("token_quota", request.token_quota));
+    if let Err(resp) = refused.and_then(|()| refuse_past_expiry(request.expires_at)) {
         return resp;
     }
+    let limits = match &request.limits {
+        None => None,
+        Some(sent) => {
+            use super::management::{limits, store};
+            if let Err(resp) = store(&state).and_then(|_| limits::validate_input(&state, EntityType::Key, Some(org_id), sent, "limits.")) {
+                return resp;
+            }
+            Some(limits::starting(sent, chrono::Utc::now()))
+        }
+    };
 
     // Mint a pk_live_/sk_live_ id+secret pair. The secret_hash is what auth looks up.
     let kp = crate::auth::secrets::generate_key_pair();
 
-    match state.db.create_api_key_scoped(
-        org_id, app_id, &kp.public_id, &request.name,
-        &kp.secret_hash, &kp.prefix,
-        request.token_quota, request.rpm_limit,
-        &request.scopes, request.webhook_url.as_deref(),
-        request.expires_at,
-    ).await {
-        Ok(key) => {
-            if let Some(ref uid) = owner_user_id {
-                if let Err(e) = state.db.set_api_key_owner(&key.id, uid).await {
-                    // Without its owner the key would belong to the org and
-                    // outlive its maker. Its secret never leaves this call, so
-                    // revoking it is only tidying up.
-                    error!(error = %e, "Failed to record an API key's owner");
-                    let _ = state.db.revoke_api_key(&key.id).await;
-                    return (StatusCode::INTERNAL_SERVER_ERROR, Json(error_response("could not record the key's owner", 500))).into_response();
-                }
-            }
-            log_audit(
-                state.db.clone(),
-                key_ctx.as_ref(),
-                "key.create",
-                "api_key",
-                &key.id.to_string(),
-                None,
-                serde_json::to_value(serde_json::json!({
-                    "name": key.name,
-                    "scopes": key.scopes,
-                    "token_quota": key.token_quota,
-                    "rpm_limit": key.rpm_limit,
-                })).ok(),
-            );
-            (
-                StatusCode::CREATED,
-                Json(ApiKeyCreatedResponse {
-                    id: key.id,
-                    public_id: kp.public_id,
-                    key: kp.secret,
-                    prefix: kp.prefix,
-                    name: key.name,
-                    created_at: key.created_at,
-                    token_quota: key.token_quota,
-                    rpm_limit: key.rpm_limit,
-                    scopes: key.scopes,
-                }),
-            )
-                .into_response()
-        }
-        Err(e) => {
-            internal_error_response("Failed to create API key", &e)
-        }
+    let new = NewApiKey {
+        org_id,
+        app_id,
+        public_id: &kp.public_id,
+        name: &request.name,
+        key_hash: &kp.secret_hash,
+        key_prefix: &kp.prefix,
+        token_quota: request.token_quota,
+        rpm_limit: request.rpm_limit,
+        scopes,
+        webhook_url: request.webhook_url.as_deref(),
+        expires_at: request.expires_at,
+        owner_user_id: owner_user_id.as_deref(),
+        limits: limits.as_ref().map(|(limits, ends)| (limits, *ends)),
+    };
+    let key = match state.db.make_api_key(&new).await {
+        Ok(key) => key,
+        Err(e) => return internal(&e),
+    };
+    let mut after = serde_json::json!({ "name": key.name, "scopes": key.scopes, "token_quota": key.token_quota, "rpm_limit": key.rpm_limit });
+    if let Some((limits, _)) = &limits {
+        after["limits"] = serde_json::json!(limits);
     }
+    audit(&state, key_ctx.as_ref(), None, "key.create", "api_key", &key.id.to_string(), Some(after));
+    let made = ApiKeyCreatedResponse {
+        id: key.id,
+        public_id: kp.public_id,
+        key: kp.secret,
+        prefix: kp.prefix,
+        name: key.name,
+        created_at: key.created_at,
+        token_quota: key.token_quota,
+        rpm_limit: key.rpm_limit,
+        scopes: key.scopes,
+    };
+    (StatusCode::CREATED, Json(made)).into_response()
 }
 
 /// The person a key made or rotated by `ctx` acts for, so that it ends with
@@ -234,7 +255,7 @@ pub async fn create_api_key(
 /// calling key that belongs to the org. A calling key whose row is gone (its
 /// org or app was deleted mid-request) is refused, since what it made would
 /// belong to nobody and outlive everyone.
-async fn acting_person(state: &AppState, ctx: Option<&KeyContext>) -> Result<Option<String>, axum::response::Response> {
+async fn acting_person(state: &AppState, ctx: Option<&KeyContext>) -> Result<Option<String>, Response> {
     let Some(ctx) = ctx else { return Ok(None) };
     if let Some(user) = &ctx.user {
         return Ok(Some(user.user_id.clone()));
@@ -242,95 +263,85 @@ async fn acting_person(state: &AppState, ctx: Option<&KeyContext>) -> Result<Opt
     let Some(key_id) = ctx.key_id else { return Ok(None) };
     match state.db.get_api_key(&key_id).await {
         Ok(Some(key)) => Ok(key.owner_user_id),
-        Ok(None) => Err((StatusCode::UNAUTHORIZED, Json(error_response("the calling API key no longer exists", 401))).into_response()),
-        Err(e) => {
-            error!(error = %e, "Failed to look up the calling key");
-            Err((StatusCode::INTERNAL_SERVER_ERROR, Json(error_response("could not look up the calling key", 500))).into_response())
-        }
+        Ok(None) => Err(error(StatusCode::UNAUTHORIZED, "authentication_error", "the calling API key no longer exists")),
+        Err(e) => Err(internal(&e)),
     }
 }
 
-/// GET /v1/keys — List API keys.
+#[derive(Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct KeysQuery {
+    /// Only keys with this in their name, their public id or what is shown of their secret (`prefix`), in any case
+    pub q: Option<String>,
+    /// Only keys of this status, of which the `active` ones work
+    #[param(value_type = KeyStatus, inline, required = false)]
+    pub status: Option<String>,
+}
+
+/// GET /v1/keys — List API keys: whose each is, and when it was last used.
 #[utoipa::path(
     get,
     path = "/v1/keys",
+    params(RowsQuery, KeysQuery),
     responses(
-        (status = 200, description = "API keys", body = ApiKeyListResponse),
+        (status = 200, description = "API keys, the newest first", body = ApiKeyListResponse),
+        (status = 400, description = "`invalid_status`: no key has that status; the message lists them", body = ErrorResponse),
+        (status = 403, description = "`forbidden_permission`: a role that reads no keys. `no_active_org`: the caller acts in no organization", body = ErrorResponse),
     ),
     tag = "Admin"
 )]
 pub async fn list_api_keys(
     State(state): State<Arc<AppState>>,
     OptionalKeyContext(key_ctx): OptionalKeyContext,
-) -> impl IntoResponse {
-    use crate::auth::permissions::Permission;
-
+    ApiQuery(rows): ApiQuery<RowsQuery>,
+    ApiQuery(query): ApiQuery<KeysQuery>,
+) -> Response {
     // Tenant scope: keys are listed within the active application. A hosted
     // master/platform context (app_id None) has no tenant → 403.
-    let app_id = match key_ctx.as_ref().and_then(|c| c.app_id.as_deref()) {
-        Some(a) => a,
-        None => return forbidden_no_org(),
-    };
+    let Some(app_id) = key_ctx.as_ref().and_then(|c| c.app_id.as_deref()) else { return no_active_org_response() };
 
-    // Determine what the caller can see, scoped to the active app.
-    let keys_result = if let Some(ref ctx) = key_ctx {
-        if let Some(ref user) = ctx.user {
-            // Session auth: admins see the whole app; members only their own keys.
-            if ctx.permissions.contains(&Permission::KeyReadAny) {
-                state.db.list_api_keys_for_app(app_id).await
-            } else if ctx.permissions.contains(&Permission::KeyReadOwn) {
-                state.db.list_api_keys_for_app(app_id).await.map(|keys| {
-                    keys.into_iter()
-                        .filter(|k| k.owner_user_id.as_deref() == Some(user.user_id.as_str()))
-                        .collect()
-                })
-            } else {
-                return (StatusCode::FORBIDDEN, Json(error_response("key:read:own permission required", 403))).into_response();
-            }
-        } else {
-            // Bearer/master key path: all keys in the active app.
-            state.db.list_api_keys_for_app(app_id).await
-        }
-    } else {
-        // No auth context (dev mode) — keys in the active app.
-        state.db.list_api_keys_for_app(app_id).await
+    // An API key and the master key see every key of the app, and so do people
+    // who may read any; a Member sees their own.
+    let only_of = match key_ctx.as_ref().and_then(|c| c.user.as_ref().map(|u| (c, u))) {
+        Some((ctx, _)) if ctx.permissions.contains(&Permission::KeyReadAny) => None,
+        Some((ctx, user)) if ctx.permissions.contains(&Permission::KeyReadOwn) => Some(user.user_id.as_str()),
+        Some(_) => return missing_permission("key:read:own"),
+        None => None,
     };
-
-    match keys_result {
-        Ok(keys) => {
-            let data: Vec<ApiKeyInfo> = keys
-                .into_iter()
-                .map(|k| ApiKeyInfo {
-                    id: k.id,
-                    name: k.name,
-                    prefix: k.key_prefix,
-                    created_at: k.created_at,
-                    expires_at: k.expires_at,
-                    is_active: k.is_active,
-                    token_quota: k.token_quota,
-                    tokens_used: k.tokens_used,
-                    rpm_limit: k.rpm_limit,
-                    scopes: k.scopes,
-                    webhook_url: k.webhook_url,
-                    public_id: k.public_id,
-                    app_id: k.app_id,
-                })
-                .collect();
-            Json(ApiKeyListResponse { data }).into_response()
+    let status = match narrow::key_status(said(&query.status)) {
+        Ok(status) => status,
+        Err(resp) => return resp,
+    };
+    let filter = ApiKeyFilter { owner: only_of, q: said(&query.q), status };
+    let (page, most) = rows.page();
+    let found = async {
+        let (keys, total) = state.db.list_api_keys_for_app(app_id, &filter, page, most).await?;
+        let names = Names::told(&*state.db, key_ctx.as_ref(), key_ctx.as_ref().and_then(|c| c.org_id.as_deref()));
+        let owners = names.of(Named::Person, keys.iter().map(|key| key.owner_user_id.as_deref())).await?;
+        Ok::<_, sqlx::Error>((keys, owners, total))
+    };
+    match found.await {
+        // An `ApiKeyListResponse`.
+        Ok((keys, owners, total)) => {
+            let row = |key: ListedApiKey| {
+                let owner = key.owner_user_id.clone().map(|user_id| ApiKeyOwner { email: owners.get(&user_id).cloned(), user_id });
+                ApiKeyInfo::of(key, owner)
+            };
+            rows_between(r#"{"data":"#, keys.into_iter().map(row), "}", total, (page, most))
         }
-        Err(e) => {
-            internal_error_response("Failed to list API keys", &e)
-        }
+        Err(e) => internal(&e),
     }
 }
 
-/// DELETE /v1/keys/:id — Revoke an API key.
+/// DELETE /v1/keys/:id — Revoke an API key for good. To stop one for a while, block it. The master key may revoke any
+/// organization's key.
 #[utoipa::path(
     delete,
     path = "/v1/keys/{id}",
     params(("id" = Uuid, Path, description = "API key ID")),
     responses(
-        (status = 200, description = "Key revoked", body = RevokeKeyResponse),
+        (status = 200, description = "Key revoked: it never works again, and nothing switches it back on (`409 key_revoked`)", body = RevokeKeyResponse),
+        (status = 403, description = "`forbidden_permission`: not a key the caller may revoke", body = ErrorResponse),
         (status = 404, description = "Key not found", body = ErrorResponse),
     ),
     tag = "Admin"
@@ -338,49 +349,30 @@ pub async fn list_api_keys(
 pub async fn revoke_api_key(
     State(state): State<Arc<AppState>>,
     OptionalKeyContext(key_ctx): OptionalKeyContext,
-    Path(id): Path<Uuid>,
-) -> impl IntoResponse {
-    use crate::auth::permissions::Permission;
-    // Tenant scope: require an org and only operate on keys in that org. A key
-    // belonging to another org (or absent) is indistinguishable → 404.
-    let ctx_org = match key_ctx.as_ref().and_then(|c| c.org_id.as_deref()) {
-        Some(o) => o,
-        None => return forbidden_no_org(),
+    ApiPath(id): ApiPath<Uuid>,
+) -> Response {
+    // Whoever runs the gateway ends a stolen key in any org, as they may block it there.
+    let found = match key_ctx.as_ref() {
+        Some(ctx) if is_platform_admin(ctx) => match state.db.get_api_key(&id).await {
+            Ok(key) => key.ok_or_else(key_not_found),
+            Err(e) => Err(internal(&e)),
+        },
+        ctx => key_of_callers_org(&state, ctx, &id).await,
     };
-    match state.db.get_api_key(&id).await {
-        Ok(Some(k)) if k.org_id.as_deref() == Some(ctx_org) => {}
-        Ok(_) => return (StatusCode::NOT_FOUND, Json(error_response("Key not found", 404))).into_response(),
-        Err(e) => return internal_error_response("Failed to revoke API key", &e),
-    }
-    // Check ownership for session-authed users
-    if let Some(ref ctx) = key_ctx {
-        if let Some(ref user) = ctx.user {
-            if !ctx.permissions.contains(&Permission::KeyDeleteAny) {
-                // Need KeyDeleteOwn + must own the key
-                if ctx.permissions.contains(&Permission::KeyDeleteOwn) {
-                    match state.db.get_api_key(&id).await {
-                        Ok(Some(k)) if k.owner_user_id.as_deref() != Some(&user.user_id) => {
-                            return (StatusCode::FORBIDDEN, Json(error_response("Forbidden", 403))).into_response();
-                        }
-                        Ok(None) => return (StatusCode::NOT_FOUND, Json(error_response("Key not found", 404))).into_response(),
-                        Err(e) => return internal_error_response("Failed to revoke API key", &e),
-                        _ => {}
-                    }
-                } else {
-                    return (StatusCode::FORBIDDEN, Json(error_response("key:delete:own permission required", 403))).into_response();
-                }
-            }
-        }
+    let key = match found {
+        Ok(key) => key,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = authorize_key_for_session(key_ctx.as_ref(), &key, Permission::KeyDeleteAny, Permission::KeyDeleteOwn, "key:delete:own") {
+        return resp;
     }
     match state.db.revoke_api_key(&id).await {
         Ok(true) => {
-            log_audit(state.db.clone(), key_ctx.as_ref(), "key.revoke", "api_key", &id.to_string(), None, None);
-            (StatusCode::OK, Json(RevokeKeyResponse { revoked: true })).into_response()
+            audit(&state, key_ctx.as_ref(), key.org_id.as_deref(), "key.revoke", "api_key", &id.to_string(), Change::of(named(&key)));
+            Json(RevokeKeyResponse { revoked: true }).into_response()
         }
-        Ok(false) => (StatusCode::NOT_FOUND, Json(error_response("Key not found", 404))).into_response(),
-        Err(e) => {
-            internal_error_response("Failed to revoke API key", &e)
-        }
+        Ok(false) => key_not_found(),
+        Err(e) => internal(&e),
     }
 }
 
@@ -392,6 +384,7 @@ pub async fn revoke_api_key(
     params(("id" = Uuid, Path, description = "API key ID")),
     responses(
         (status = 200, description = "API key detail", body = ApiKeyDetail),
+        (status = 403, description = "`forbidden_permission`: not a key the caller may read", body = ErrorResponse),
         (status = 404, description = "Key not found", body = ErrorResponse),
     ),
     tag = "Admin"
@@ -399,53 +392,20 @@ pub async fn revoke_api_key(
 pub async fn get_api_key_handler(
     State(state): State<Arc<AppState>>,
     OptionalKeyContext(key_ctx): OptionalKeyContext,
-    Path(id): Path<Uuid>,
-) -> impl IntoResponse {
-    use crate::auth::permissions::Permission;
-    // Tenant scope: require an org; never reveal another org's key (→ 404).
-    let ctx_org = match key_ctx.as_ref().and_then(|c| c.org_id.as_deref()) {
-        Some(o) => o,
-        None => return forbidden_no_org(),
+    ApiPath(id): ApiPath<Uuid>,
+) -> Response {
+    let key = match key_of_callers_org(&state, key_ctx.as_ref(), &id).await {
+        Ok(key) => key,
+        Err(resp) => return resp,
     };
-    match state.db.get_api_key(&id).await {
-        Ok(Some(key)) if key.org_id.as_deref() == Some(ctx_org) => {
-            // Ownership check for session-authed users
-            if let Some(ref ctx) = key_ctx {
-                if let Some(ref user) = ctx.user {
-                    if !ctx.permissions.contains(&Permission::KeyReadAny) {
-                        if ctx.permissions.contains(&Permission::KeyReadOwn) {
-                            if key.owner_user_id.as_deref() != Some(&user.user_id) {
-                                return (StatusCode::FORBIDDEN, Json(error_response("Forbidden", 403))).into_response();
-                            }
-                        } else {
-                            return (StatusCode::FORBIDDEN, Json(error_response("key:read:own permission required", 403))).into_response();
-                        }
-                    }
-                }
-            }
-            let detail = ApiKeyDetail {
-                id: key.id,
-                name: key.name,
-                key_prefix: key.key_prefix,
-                created_at: key.created_at,
-                expires_at: key.expires_at,
-                is_active: key.is_active,
-                token_quota: key.token_quota,
-                tokens_used: key.tokens_used,
-                rpm_limit: key.rpm_limit,
-                scopes: key.scopes,
-                webhook_url: key.webhook_url,
-            };
-            (StatusCode::OK, Json(serde_json::to_value(detail).unwrap())).into_response()
-        }
-        // None, or a key belonging to another org → 404 (don't reveal other orgs).
-        Ok(_) => (StatusCode::NOT_FOUND, Json(error_response("Key not found", 404))).into_response(),
-        Err(e) => internal_error_response("Failed to get API key", &e),
+    if let Err(resp) = authorize_key_for_session(key_ctx.as_ref(), &key, Permission::KeyReadAny, Permission::KeyReadOwn, "key:read:own") {
+        return resp;
     }
+    Json(ApiKeyDetail::from(key)).into_response()
 }
 
 /// PATCH /v1/keys/:id — Update an API key's quota/rpm/scopes/etc.
-/// Live: `curl -X PATCH https://app.litegen.ai/api/v1/keys/{id} -H "Authorization: Bearer sk_live_..." -d '{"rpm_limit":120}'`
+/// Live: `curl -X PATCH https://app.litegen.ai/api/v1/keys/{id} -H "Authorization: Bearer sk_live_..." -H "Content-Type: application/json" -d '{"rpm_limit":120}'`
 #[utoipa::path(
     patch,
     path = "/v1/keys/{id}",
@@ -453,47 +413,25 @@ pub async fn get_api_key_handler(
     request_body = UpdateApiKeyRequest,
     responses(
         (status = 200, description = "Updated API key", body = ApiKeyDetail),
-        (status = 400, description = "An unknown scope; `invalid_limits` for an `rpm_limit` of 0 (to stop a key, block it); or `invalid_webhook_url`: a `webhook_url` the key may not use (a public address unless, in single-tenant mode, the key's owner is an Owner or Admin of the deployment's org, or it has none)", body = ErrorResponse),
-        (status = 403, description = "`forbidden`: the caller may not edit this key, or grant a scope it lists; or the key's owner can't hold one (`admin` unless their role can grant it, `generate` for a Viewer), since a key acts for its owner. The key is unchanged.", body = ErrorResponse),
+        (status = 400, description = "An unknown scope; `invalid_limits` for an `rpm_limit` of 0 (to stop a key, block it) or a `token_quota` below 0; `invalid_expires_at`: a new `expires_at` that has passed; or `invalid_webhook_url`: a new `webhook_url` that is no http or https address, or one the key may not use (a public address unless, in single-tenant mode, the key's owner is an Owner or Admin of the deployment's org, or it has none)", body = ErrorResponse),
+        (status = 403, description = "`forbidden_permission`: not a key the caller may edit; `forbidden`: they may not grant a scope it lists, or the key's owner can't hold one (`admin` unless their role can grant it, `generate` for a Viewer), since a key acts for its owner; `blocked_by_another`: `is_active: true` for a key of the caller's own that somebody else blocked, unless the caller is the organization's Owner. The key is unchanged.", body = ErrorResponse),
         (status = 404, description = "Key not found", body = ErrorResponse),
+        (status = 409, description = "`key_revoked`: `is_active: true` for a key that was revoked, which nothing undoes. The key is unchanged.", body = ErrorResponse),
     ),
     tag = "Admin"
 )]
 pub async fn patch_api_key_handler(
     State(state): State<Arc<AppState>>,
     OptionalKeyContext(key_ctx): OptionalKeyContext,
-    Path(id): Path<Uuid>,
-    Json(req): Json<UpdateApiKeyRequest>,
-) -> impl IntoResponse {
-    use crate::auth::permissions::Permission;
-    // Tenant scope: require an org; a key in another org (or absent) → 404.
-    let ctx_org = match key_ctx.as_ref().and_then(|c| c.org_id.as_deref()) {
-        Some(o) => o,
-        None => return forbidden_no_org(),
+    ApiPath(id): ApiPath<Uuid>,
+    ApiJson(req): ApiJson<UpdateApiKeyRequest>,
+) -> Response {
+    let existing = match key_of_callers_org(&state, key_ctx.as_ref(), &id).await {
+        Ok(key) => key,
+        Err(resp) => return resp,
     };
-    let existing = match state.db.get_api_key(&id).await {
-        Ok(Some(k)) if k.org_id.as_deref() == Some(ctx_org) => k,
-        Ok(_) => return (StatusCode::NOT_FOUND, Json(error_response("Key not found", 404))).into_response(),
-        Err(e) => return internal_error_response("Failed to update API key", &e),
-    };
-    // Ownership check for session-authed users
-    if let Some(ref ctx) = key_ctx {
-        if let Some(ref user) = ctx.user {
-            if !ctx.permissions.contains(&Permission::KeyWriteAny) {
-                if ctx.permissions.contains(&Permission::KeyWriteOwn) {
-                    match state.db.get_api_key(&id).await {
-                        Ok(Some(k)) if k.owner_user_id.as_deref() != Some(&user.user_id) => {
-                            return (StatusCode::FORBIDDEN, Json(error_response("Forbidden", 403))).into_response();
-                        }
-                        Ok(None) => return (StatusCode::NOT_FOUND, Json(error_response("Key not found", 404))).into_response(),
-                        Err(e) => return internal_error_response("Failed to update API key", &e),
-                        _ => {}
-                    }
-                } else {
-                    return (StatusCode::FORBIDDEN, Json(error_response("key:write:own permission required", 403))).into_response();
-                }
-            }
-        }
+    if let Err(resp) = authorize_key_for_session(key_ctx.as_ref(), &existing, Permission::KeyWriteAny, Permission::KeyWriteOwn, "key:write:own") {
+        return resp;
     }
     // The same privilege check as creation: without it a Member could create a
     // `generate,read` key and then edit it to `admin`.
@@ -513,43 +451,61 @@ pub async fn patch_api_key_handler(
     }
     // SSRF guard: the rule follows the key's owner, whoever edits it
     // (SEC-STWEBHOOK), and holds every key to public addresses when hosted.
-    if let Some(Some(wh)) = req.webhook_url.as_ref() {
+    // One from before that is no address at all reaches nothing, and may come
+    // back with whatever else is changed.
+    let as_it_was = |wh: &&Option<String>| **wh == existing.webhook_url && wh.as_deref().is_some_and(|wh| !is_on_the_web(wh));
+    if let Some(Some(wh)) = req.webhook_url.as_ref().filter(|wh| !as_it_was(wh)) {
         if let Err(resp) = validate_tenant_webhook_url(&state, wh, existing.owner_user_id.as_deref()).await {
             return resp;
         }
     }
-    if let Err(resp) = refuse_zero_rpm_limit(req.rpm_limit.flatten()) {
+    let refused = refuse_zero_rpm_limit("rpm_limit", req.rpm_limit.flatten()).and_then(|()| refuse_bad_amount("token_quota", req.token_quota.flatten()));
+    if let Err(resp) = refused.and_then(|()| refuse_past_expiry(req.expires_at.flatten().filter(|at| Some(*at) != existing.expires_at))) {
         return resp;
+    }
+    // On or off first: a refusal there leaves the rest as it was.
+    if let Some(on) = req.is_active {
+        if let Err(resp) = switch_key(&state, key_ctx.as_ref(), &id, on).await {
+            return resp;
+        }
     }
     match state.db.update_api_key(&id, &req).await {
         Ok(Some(key)) => {
-            let detail = ApiKeyDetail {
-                id: key.id,
-                name: key.name,
-                key_prefix: key.key_prefix,
-                created_at: key.created_at,
-                expires_at: key.expires_at,
-                is_active: key.is_active,
-                token_quota: key.token_quota,
-                tokens_used: key.tokens_used,
-                rpm_limit: key.rpm_limit,
-                scopes: key.scopes,
-                webhook_url: key.webhook_url,
-            };
-            log_audit(
-                state.db.clone(),
-                key_ctx.as_ref(),
-                "key.update",
-                "api_key",
-                &id.to_string(),
-                None,
-                serde_json::to_value(&detail).ok(),
-            );
-            (StatusCode::OK, Json(serde_json::to_value(detail).unwrap())).into_response()
+            let (was, detail) = (ApiKeyDetail::from(existing), ApiKeyDetail::from(key));
+            let change = Change { before: serde_json::to_value(&was).ok(), after: serde_json::to_value(&detail).ok() };
+            audit(&state, key_ctx.as_ref(), None, "key.update", "api_key", &id.to_string(), change);
+            Json(detail).into_response()
         }
-        Ok(None) => (StatusCode::NOT_FOUND, Json(error_response("Key not found", 404))).into_response(),
-        Err(e) => internal_error_response("Failed to update API key", &e),
+        Ok(None) => key_not_found(),
+        Err(e) => internal(&e),
     }
+}
+
+/// Switch the key `id` on or off for `ctx`, who may write it: what a PATCH's `is_active`, a block and an unblock all do.
+/// A revoked key stays off, and a person can't lift a block somebody else made on their own key, unless they are its
+/// organization's Owner.
+pub(crate) async fn switch_key(state: &AppState, ctx: Option<&KeyContext>, id: &Uuid, on: bool) -> Result<(), Response> {
+    // Whose block it is: a person's, whichever key or session they act through; a key's that belongs to its org; or
+    // the master key's.
+    let by = match acting_person(state, ctx).await? {
+        Some(person) => person,
+        None => ctx.and_then(|c| c.key_id).map_or_else(|| "master-key".to_string(), |id| id.to_string()),
+    };
+    // A block from before blocks were signed is anyone's to lift who may write every key of the org.
+    let any = ctx.is_none_or(|c| c.user.is_none() || c.permissions.contains(&Permission::KeyWriteAny));
+    match state.db.switch_api_key(id, on, &by, any).await {
+        Ok(Some(KeySwitch::Done)) => Ok(()),
+        Ok(Some(KeySwitch::Revoked)) => Err(key_revoked()),
+        Ok(Some(KeySwitch::BlockedByAnother)) => {
+            Err(error(StatusCode::FORBIDDEN, "blocked_by_another", "Somebody else blocked your key, so you can't unblock it yourself: ask the Owner or an Admin of its organization"))
+        }
+        Ok(None) => Err(key_not_found()),
+        Err(e) => Err(internal(&e)),
+    }
+}
+
+fn key_revoked() -> Response {
+    error(StatusCode::CONFLICT, "key_revoked", "This key was revoked, which can't be undone: make a new one")
 }
 
 /// POST /v1/keys/{id}/rotate — Issue a new secret for an existing key in place.
@@ -561,39 +517,27 @@ pub async fn patch_api_key_handler(
     params(("id" = Uuid, Path, description = "API key ID")),
     responses(
         (status = 200, description = "Rotated key with the new one-time secret", body = crate::types::RotatedKeyResponse),
+        (status = 403, description = "`forbidden_permission`: not a key the caller may rotate", body = ErrorResponse),
         (status = 404, description = "Key not found", body = ErrorResponse),
+        (status = 409, description = "`key_revoked`: the key was revoked, so it gets no new secret", body = ErrorResponse),
     ),
     tag = "Admin"
 )]
 pub async fn rotate_api_key(
     State(state): State<Arc<AppState>>,
     OptionalKeyContext(key_ctx): OptionalKeyContext,
-    Path(id): Path<Uuid>,
-) -> impl IntoResponse {
-    // Tenant scope: require an org; a key in another org (or absent) → 404.
-    let ctx_org = match key_ctx.as_ref().and_then(|c| c.org_id.as_deref()) {
-        Some(o) => o,
-        None => return forbidden_no_org(),
-    };
-
-    // 1. Fetch the existing key and verify it belongs to the caller's org.
-    let existing = match state.db.get_api_key(&id).await {
-        Ok(Some(k)) if k.org_id.as_deref() == Some(ctx_org) => k,
-        Ok(_) => return (StatusCode::NOT_FOUND, Json(error_response("Key not found", 404))).into_response(),
-        Err(e) => {
-            return internal_error_response("Failed to fetch key for rotate", &e);
-        }
+    ApiPath(id): ApiPath<Uuid>,
+) -> Response {
+    let existing = match key_of_callers_org(&state, key_ctx.as_ref(), &id).await {
+        Ok(key) => key,
+        Err(resp) => return resp,
     };
 
     // Rotation mints a new working secret — gate it like patch/revoke: session
     // users need key:write:any, or key:write:own on a key they own. (Without
     // this, any session — including a read-only Viewer — could rotate any key
     // in the org, since all sessions carry the Admin scope.)
-    use crate::auth::permissions::Permission;
-    if let Err(resp) = authorize_key_for_session(
-        key_ctx.as_ref(), &existing,
-        Permission::KeyWriteAny, Permission::KeyWriteOwn, "key:write:own",
-    ) {
+    if let Err(resp) = authorize_key_for_session(key_ctx.as_ref(), &existing, Permission::KeyWriteAny, Permission::KeyWriteOwn, "key:write:own") {
         return resp;
     }
 
@@ -606,28 +550,25 @@ pub async fn rotate_api_key(
         Err(resp) => return resp,
     };
 
-    // 2. Mint a fresh id/secret pair and update the same row in place.
+    // Mint a fresh id/secret pair and update the same row in place.
     let kp = crate::auth::secrets::generate_key_pair();
     let rotated = match state.db.rotate_api_key(&id, &kp.public_id, &kp.secret_hash, &kp.prefix, new_owner.as_deref()).await {
         Ok(Some(k)) => k,
-        Ok(None) => return (StatusCode::NOT_FOUND, Json(error_response("Key not found", 404))).into_response(),
-        Err(e) => {
-            return internal_error_response("Failed to rotate key", &e);
+        // Nothing to write to: a revoked key takes no new secret, or it is gone.
+        Ok(None) => {
+            return match state.db.get_api_key(&id).await {
+                Ok(Some(k)) if k.revoked_at.is_some() => key_revoked(),
+                Ok(_) => key_not_found(),
+                Err(e) => internal(&e),
+            }
         }
+        Err(e) => return internal(&e),
     };
+    let change = Change { before: Some(named(&existing)), after: Some(serde_json::json!({ "public_id": kp.public_id })) };
+    audit(&state, key_ctx.as_ref(), None, "key.rotate", "api_key", &id.to_string(), change);
 
-    log_audit(
-        state.db.clone(),
-        key_ctx.as_ref(),
-        "key.rotate",
-        "api_key",
-        &id.to_string(),
-        None,
-        serde_json::to_value(serde_json::json!({ "public_id": kp.public_id })).ok(),
-    );
-
-    // 3. Return the new secret (only time it's visible).
-    let body = crate::types::RotatedKeyResponse {
+    // The new secret, the only time it's visible.
+    Json(crate::types::RotatedKeyResponse {
         id: rotated.id,
         public_id: kp.public_id,
         key: kp.secret,
@@ -638,22 +579,21 @@ pub async fn rotate_api_key(
         rpm_limit: rotated.rpm_limit,
         webhook_url: rotated.webhook_url,
         expires_at: rotated.expires_at,
-    };
-    (StatusCode::OK, Json(serde_json::to_value(body).unwrap())).into_response()
+    })
+    .into_response()
 }
 
 /// Enforce a key-scoped permission boundary for SESSION (cookie) users on a
-/// single key. Bearer/master principals (`ctx.user` is None) are not
-/// permission-gated here — they are scope+org gated upstream — matching the
-/// pattern in `patch_api_key_handler`/`revoke_api_key`. `any_label` is the
-/// permission string used in the 403 message.
+/// single key: one they own with `own_perm`, any with `any_perm`. Bearer/master
+/// principals (`ctx.user` is None) are not permission-gated here — they are
+/// scope+org gated upstream. `any_label` is the permission named in the 403.
 pub(super) fn authorize_key_for_session(
     key_ctx: Option<&KeyContext>,
     key: &crate::types::ApiKey,
-    any_perm: crate::auth::permissions::Permission,
-    own_perm: crate::auth::permissions::Permission,
+    any_perm: Permission,
+    own_perm: Permission,
     any_label: &str,
-) -> Result<(), axum::response::Response> {
+) -> Result<(), Response> {
     let Some(ctx) = key_ctx else { return Ok(()) };
     let Some(user) = ctx.user.as_ref() else { return Ok(()) };
     if ctx.permissions.contains(&any_perm) {
@@ -664,7 +604,7 @@ pub(super) fn authorize_key_for_session(
     {
         return Ok(());
     }
-    Err(forbidden_perm_resp(any_label))
+    Err(missing_permission(any_label))
 }
 
 #[cfg(test)]
@@ -679,35 +619,18 @@ mod key_endpoint_tests {
     use crate::proxy::cache::GenerationCache;
     use crate::proxy::registry::ProviderRegistry;
     use crate::proxy::router::ProxyRouter;
-    use crate::proxy::storage::LocalStore;
-    use crate::proxy::materializer::{Materializer, MaterializeError, TempStorage};
+    use crate::proxy::materializer::Materializer;
     use crate::api::middleware::rate_limit::RateLimiter;
-    use bytes::Bytes;
-
-    struct NoopStorage;
-
-    #[async_trait::async_trait]
-    impl TempStorage for NoopStorage {
-        async fn put(&self, key: &str, _bytes: Bytes, _ct: &str) -> Result<String, MaterializeError> {
-            Ok(format!("local://{}", key))
-        }
-        async fn delete(&self, _key: &str) -> Result<(), MaterializeError> { Ok(()) }
-    }
 
     async fn build_test_state() -> Arc<AppState> {
         let db = Arc::new(SqliteDatabase::connect("sqlite::memory:").await.expect("in-memory db"));
         let registry = Arc::new(ProviderRegistry::new());
         let config = Arc::new(AppConfig::default());
         let cache = Arc::new(GenerationCache::new(&CacheGlobalConfig::default()));
-        let image_store = Arc::new(LocalStore);
-        let router = Arc::new(ProxyRouter::new(registry, cache, config, image_store));
-        let materializer = Arc::new(Materializer::new(
-            Arc::new(NoopStorage), reqwest::Client::new(),
-        ));
-        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        p.pop(); p.push("models");
+        let router = Arc::new(ProxyRouter::new(registry, cache, config));
+        let materializer = Arc::new(Materializer::new());
         let cap_registry = Arc::new(
-            CapabilityRegistry::from_dir(&p).expect("load shipped models")
+            CapabilityRegistry::shipped()
         );
         Arc::new(AppState {
             router, db, master_key: None, registry: cap_registry, materializer,

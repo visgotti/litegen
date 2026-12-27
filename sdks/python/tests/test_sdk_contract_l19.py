@@ -43,12 +43,14 @@ def test_response_meta_reads_litegens_headers() -> None:
         "rate_limit": {"limit": 60, "remaining": 59, "reset_at": 1793404800},
         "idempotent_replayed": True,
         "retry_after": None,
+        "request_id": None,
     }
     assert response_meta(httpx.Headers()) == {
         "dropped_params": [],
         "rate_limit": None,
         "idempotent_replayed": False,
         "retry_after": None,
+        "request_id": None,
     }
 
 
@@ -112,3 +114,14 @@ def test_polling_waits_past_the_servers_reap_age() -> None:
     for fn in pollers + methods:
         default = inspect.signature(fn).parameters["timeout"].default
         assert default == JOB_DEFAULT_TIMEOUT, f"{fn.__qualname__}: {default}"
+
+
+def test_every_generated_class_the_package_names_is_there() -> None:
+    """The re-export skips a name the generated package lacks, so that a partial
+    regeneration still imports. A schema that left the document would go
+    without a word."""
+    import litegen
+    from litegen._generated import models
+
+    assert [name for name in litegen._GENERATED if not hasattr(models, name)] == []
+    assert [name for name in litegen._GENERATED if name not in litegen.__all__] == []

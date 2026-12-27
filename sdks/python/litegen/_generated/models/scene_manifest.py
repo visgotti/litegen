@@ -18,7 +18,7 @@ T = TypeVar("T", bound="SceneManifest")
 
 @_attrs_define
 class SceneManifest:
-    """What litegen measured in a delivered mesh (3D doc §3D). Every delivered
+    """What litegen measured in a delivered mesh. Every delivered
     mesh is in glTF's conventions: metres, +Y up, the subject facing +Z with
     its right side at −X.
 
@@ -35,7 +35,7 @@ class SceneManifest:
             uv_sets (int):
             vertex_colors (bool):
             vertex_count (int):
-            bounds (Union['SceneBounds', None, Unset]):
+            bounds (Union['SceneBounds', None, Unset]): World-space bounds at rest, in metres.
             notes (Union[Unset, List[str]]): What delivery could not keep or do for this file: a texture litegen
                 could not decode, a joint naming the rig could not take, what this
                 container cannot hold of the scene. Empty when nothing was lost.

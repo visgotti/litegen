@@ -1,18 +1,18 @@
 use async_trait::async_trait;
-use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use reqwest::Client;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
 use crate::capabilities::ModelSchema;
-use crate::proxy::materializer::{MaterializedRefForm, MaterializedRequest};
+use crate::proxy::materializer::MaterializedRequest;
 use crate::providers::key_check::Question;
-use crate::providers::auth::{AuthSpec, ProviderCredentials};
+use crate::providers::auth::AuthSpec;
+use crate::providers::vendor_api::VendorApi;
+use crate::providers::vendor_call::{send, with_json, Call};
 use crate::providers::{
-    ApiKeyPool, BaseGenerationRequest, GenerationOutput, ImageExtras,
-    ImageProvider, KeyCheck, ProviderError, ProviderInstanceConfig, build_cost_estimate,
+    BaseGenerationRequest, GenerationOutput, ImageExtras,
+    ImageProvider, KeyCheck, ProviderError, ProviderInstanceConfig,
 };
-use crate::types::*;
 
 /// ModelArk's free question about a key: one of the account's video tasks. A
 /// key it doesn't take gets a 401; a 403 is about the account or the
@@ -82,12 +82,8 @@ pub(crate) fn ark_model_id(model_id: &str, api_base: &str) -> String {
 ///   Verbatim: "Model Version" — "seedream-4-0-250828"; "Charged based on the actual number of generated images; no charge for failed generation."
 ///   Verbatim: "Unit price is 0.03USD / image." (the model-pricing table lists it the same way: $0.03 per image, input images free)
 pub struct ByteDanceImageProvider {
-    config: Option<ProviderInstanceConfig>,
-    key_pool: Option<ApiKeyPool>,
-    auth: AuthSpec,
-    client: Client,
-    /// Result downloads: no redirects, so a URL that passed the public-address
-    /// check cannot bounce into a private one.
+    api: VendorApi,
+    /// Result downloads ([`super::fetch_result`]).
     asset_client: Client,
     /// Whether a result URL must resolve to a public address. Only the tests,
     /// whose mock vendor runs on loopback, turn it off.
@@ -95,43 +91,12 @@ pub struct ByteDanceImageProvider {
 }
 
 impl ByteDanceImageProvider {
-    /// The client for the vendor's API, carrying the operator's `extra_headers`
-    /// (result downloads use their own client and never carry them).
-    fn api_client(extra_headers: &std::collections::HashMap<String, String>) -> Client {
-        crate::providers::api_client(std::time::Duration::from_secs(180), extra_headers)
-    }
-
     pub fn new() -> Self {
         Self {
-            config: None,
-            key_pool: None,
-            auth: AuthSpec::bearer(),
-            client: Self::api_client(&Default::default()),
-            asset_client: crate::util::ssrf::public_only_download_client(
-                std::time::Duration::from_secs(120),
-                std::time::Duration::from_secs(30),
-            ),
+            api: VendorApi::new("bytedance", "https://ark.ap-southeast.bytepluses.com/api/v3", AuthSpec::bearer(), super::LONGEST_CALL),
+            asset_client: super::download_client(),
             public_assets_only: true,
         }
-    }
-
-    fn api_base(&self) -> &str {
-        self.config
-            .as_ref()
-            .and_then(|c| c.api_base.as_deref())
-            .unwrap_or("https://ark.ap-southeast.bytepluses.com/api/v3")
-    }
-
-    fn creds(&self) -> Result<ProviderCredentials, ProviderError> {
-        let base = self
-            .config
-            .as_ref()
-            .map(|c| c.credentials.clone())
-            .ok_or_else(|| ProviderError::NotConfigured("bytedance".into()))?;
-        if let Some(pool) = &self.key_pool {
-            return Ok(base.with_api_key(pool.next().to_string()));
-        }
-        Ok(base)
     }
 }
 
@@ -148,17 +113,11 @@ impl ImageProvider for ByteDanceImageProvider {
     }
 
     fn configure(&mut self, config: ProviderInstanceConfig) {
-        if !config.api_keys.is_empty() {
-            self.key_pool = Some(ApiKeyPool::shared(config.api_keys.clone()));
-        }
-        self.client = Self::api_client(&config.extra_headers);
-        self.config = Some(config);
+        self.api.configure(config);
     }
 
     fn is_configured(&self) -> bool {
-        self.config
-            .as_ref()
-            .is_some_and(|c| self.auth.is_satisfied_by(&c.credentials) || self.key_pool.is_some())
+        self.api.is_configured()
     }
 
     async fn generate(
@@ -168,12 +127,10 @@ impl ImageProvider for ByteDanceImageProvider {
         extras: &ImageExtras,
         materialized: &MaterializedRequest,
     ) -> Result<GenerationOutput, ProviderError> {
-        let creds = self.creds()?;
-        let native = ark_model_id(&model.id, self.api_base());
-        let url = format!("{}/images/generations", self.api_base());
+        let native = ark_model_id(&model.id, self.api.base());
 
         let mut body = json!({
-            "model": crate::providers::wire_model(self.config.as_ref(), &model.id, &native),
+            "model": self.api.wire_model(&model.id, &native),
             "prompt": base.prompt,
             "response_format": "b64_json",
         });
@@ -196,19 +153,11 @@ impl ImageProvider for ByteDanceImageProvider {
             body["background"] = Value::String(background.to_string());
         }
         // image-to-image / multi-reference: `image` accepts url or base64 data URI.
-        let mut images: Vec<String> = Vec::new();
-        for r in &materialized.refs {
-            match &r.form {
-                MaterializedRefForm::Url(u) => images.push(u.clone()),
-                // "data:image/<image format>;base64,…": the bytes' own type.
-                MaterializedRefForm::Base64(b64) => images.push(crate::proxy::materializer::base64_data_uri(b64, Some("image/png"))),
-                _ => {}
-            }
-        }
-        if images.len() == 1 {
-            body["image"] = Value::String(images.remove(0));
-        } else if !images.is_empty() {
-            body["image"] = Value::Array(images.into_iter().map(Value::String).collect());
+        let mut images: Vec<Value> = materialized.refs.iter().map(|r| json!(r.form.to_url())).collect();
+        match images.len() {
+            0 => {}
+            1 => body["image"] = images.remove(0),
+            _ => body["image"] = Value::Array(images),
         }
         // `extra` adds the endpoint's own fields; it cannot replace one litegen
         // sets (rule 11) — `response_format: url` would have the image fetched
@@ -220,77 +169,14 @@ impl ImageProvider for ByteDanceImageProvider {
             }
         }
 
-        let builder = crate::providers::auth::apply(
-            &self.auth,
-            &creds,
-            self.client.post(&url).header("Content-Type", "application/json").json(&body),
-        )?;
-        let resp = crate::providers::inject_trace_headers(builder)
-            .send()
-            .await
-            .map_err(|e| ProviderError::RequestFailed {
-                message: format!("ByteDance request failed: {e}"),
-                status_code: e.status().map(|s| s.as_u16()),
-                provider_error: None,
-                // A call that timed out may still run, and bill: only a
-                // connection that never opened is sent again.
-                retryable: e.is_connect(),
-            })?;
-
-        let data = crate::providers::read_vendor_json(resp, "ByteDance").await?;
-
-        let first = data["data"].get(0).ok_or_else(|| ProviderError::RequestFailed {
-            message: "ByteDance response missing data[0]".to_string(),
-            status_code: None,
-            provider_error: Some(data.clone()),
-            retryable: false,
-        })?;
-        let bytes = if let Some(b64) = first["b64_json"].as_str() {
-            B64.decode(b64).map_err(|e| ProviderError::RequestFailed {
-                message: format!("Failed to decode ByteDance b64_json: {e}"),
-                status_code: None,
-                provider_error: None,
-                retryable: false,
-            })?
-        } else if let Some(u) = first["url"].as_str() {
-            super::fetch_result(&self.asset_client, u, self.public_assets_only, "bytedance image").await?
-        } else {
-            return Err(ProviderError::RequestFailed {
-                message: "ByteDance data[0] has neither b64_json nor url".to_string(),
-                status_code: None,
-                provider_error: Some(data.clone()),
-                retryable: false,
-            });
-        };
-
-        let mut metadata = HashMap::new();
-        metadata.insert("model".to_string(), Value::String(native));
-        // The bytes say what they are; else the answer's own `output_format`
-        // ("The output image format (`png` or `jpeg`)"); else jpeg, most rows'
-        // default.
-        let content_type = crate::util::content::image_content_type(&bytes).map_or_else(
-            || if first["output_format"] == "png" { "image/png".to_string() } else { "image/jpeg".to_string() },
-            str::to_string,
-        );
-
-        Ok(GenerationOutput { data: bytes, content_type, metadata, more: Vec::new() })
-    }
-
-    async fn estimate_cost(
-        &self,
-        model: &ModelSchema,
-        _request: &ImageGenerationRequest,
-    ) -> Result<CostEstimate, ProviderError> {
-        Ok(build_cost_estimate(
-            model.pricing.base_cost_usd,
-            0.0,
-            CostSource::Estimated,
-            Some(json!({ "model": model.id })),
-        ))
+        let answer = send(with_json(self.api.post("images/generations")?, body), "ByteDance", Call::Billed).await?.json()?;
+        let bytes = super::image_at(&answer, "/data/0", &self.asset_client, self.public_assets_only, "ByteDance").await?;
+        // A JPEG is most rows' default.
+        Ok(super::output(bytes, "image/jpeg", HashMap::from([("model".to_string(), json!(native))])))
     }
 
     async fn check_key(&self) -> KeyCheck {
-        KEY_QUESTION.ask(&self.client, self.api_base(), &self.auth, self.creds()).await
+        self.api.check_key(&KEY_QUESTION).await
     }
 }
 
@@ -298,15 +184,14 @@ impl ImageProvider for ByteDanceImageProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::proxy::materializer::Cleanup;
+    use crate::types::*;
+    use crate::proxy::materializer::MaterializedRefForm;
+    use base64::{engine::general_purpose::STANDARD as B64, Engine};
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     fn ref_schema(id: &str) -> crate::capabilities::ModelSchema {
-        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        p.pop();
-        p.push("models");
-        let r = crate::capabilities::CapabilityRegistry::from_dir(&p).expect("load");
+        let r = crate::capabilities::CapabilityRegistry::shipped();
         r.get(id).expect("model").clone()
     }
 
@@ -359,7 +244,7 @@ mod tests {
         let schema = ref_schema("bytedance/seedream-4-0-250828");
         let base = make_base("an ornate ancient map", "bytedance/seedream-4-0-250828");
         let extras = make_extras();
-        let materialized = MaterializedRequest { refs: vec![], cleanup: Cleanup::empty() };
+        let materialized = MaterializedRequest { refs: vec![] };
 
         let result = provider.generate(&schema, &base, &extras, &materialized).await;
         assert!(result.is_ok(), "generate failed: {:?}", result.err());
@@ -433,10 +318,7 @@ mod tests {
     /// @see <https://docs.byteplus.com/en/docs/modelark/model-list> (2026-12-23)
     #[test]
     fn every_bytedance_row_has_its_own_byteplus_id() {
-        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        p.pop();
-        p.push("models");
-        let reg = crate::capabilities::CapabilityRegistry::from_dir(&p).expect("load");
+        let reg = crate::capabilities::CapabilityRegistry::shipped();
         let sent: std::collections::BTreeSet<String> =
             reg.for_provider("bytedance").map(|m| ark_model_id(&m.id, "https://ark.ap-southeast.bytepluses.com/api/v3")).collect();
         assert_eq!(sent.len(), reg.for_provider("bytedance").count(), "two rows send one id: {sent:?}");
@@ -464,7 +346,6 @@ mod tests {
         let jpeg = B64.encode([0xFF, 0xD8, 0xFF, 0xE0, 0, 0x10, b'J', b'F', b'I', b'F', 0, 1]);
         let refs = crate::proxy::materializer::MaterializedRequest {
             refs: vec![crate::proxy::materializer::MaterializedRef { role: "init".into(), form: MaterializedRefForm::Base64(jpeg), time_s: None }],
-            cleanup: crate::proxy::materializer::Cleanup::empty(),
         };
         make_provider(&server.uri()).generate(&ref_schema("bytedance/seedream-4-0-250828"), &make_base("x", "bytedance/seedream-4-0-250828"), &extras, &refs).await.unwrap();
         let body: Value = serde_json::from_slice(&server.received_requests().await.unwrap()[0].body).unwrap();
@@ -491,7 +372,7 @@ mod tests {
             .await;
         let id = "bytedance/seedream-5-0-lite-260128";
         let provider = make_provider(&server.uri());
-        let none = MaterializedRequest { refs: vec![], cleanup: Cleanup::empty() };
+        let none = MaterializedRequest { refs: vec![] };
         let out = provider.generate(&ref_schema(id), &make_base("x", id), &make_extras(), &none).await.unwrap();
         assert_eq!(out.content_type, "image/jpeg", "the vendor's default answer is a JPEG");
         let mut extras = make_extras();
@@ -520,7 +401,7 @@ mod tests {
             .await;
         let id = "bytedance/dola-seedream-5-5-261028";
         let provider = make_provider(&server.uri());
-        let none = MaterializedRequest { refs: vec![], cleanup: Cleanup::empty() };
+        let none = MaterializedRequest { refs: vec![] };
         let out = provider.generate(&ref_schema(id), &make_base("a sticker of a fox", id), &make_extras(), &none).await.unwrap();
         assert_eq!(out.content_type, "image/png", "5.5 answers a PNG by default");
         let mut extras = make_extras();
@@ -549,7 +430,7 @@ mod tests {
         let id = "bytedance/seedream-4-5-251128";
         let mut base = make_base("x", id);
         base.seed = Some(7);
-        let none = MaterializedRequest { refs: vec![], cleanup: Cleanup::empty() };
+        let none = MaterializedRequest { refs: vec![] };
         make_provider(&server.uri()).generate(&ref_schema(id), &base, &make_extras(), &none).await.unwrap();
         let body: Value = serde_json::from_slice(&server.received_requests().await.unwrap()[0].body).unwrap();
         assert!(body.get("seed").is_none(), "{body}");
@@ -566,9 +447,9 @@ mod tests {
             .mount(&server)
             .await;
         let mut p = make_provider(&server.uri());
-        p.client = reqwest::Client::builder().timeout(std::time::Duration::from_millis(100)).build().unwrap();
+        p.api.client = reqwest::Client::builder().timeout(std::time::Duration::from_millis(100)).build().unwrap();
         let err = p.generate(&ref_schema("bytedance/seedream-4-0-250828"), &make_base("x", "bytedance/seedream-4-0-250828"), &make_extras(), &crate::proxy::materializer::MaterializedRequest::default()).await.unwrap_err();
-        assert!(matches!(err, ProviderError::RequestFailed { retryable: false, .. }), "{err:?}");
+        assert!(matches!(err, ProviderError::Lost { .. }), "{err:?}");
     }
 
     /// W14: a gateway's 5xx page is not JSON and a 429 turned the call away;
@@ -578,7 +459,7 @@ mod tests {
         for (status, body) in [(502, "<html>bad gateway</html>"), (429, "too many requests")] {
             let server = MockServer::start().await;
             Mock::given(method("POST")).respond_with(ResponseTemplate::new(status).set_body_string(body)).mount(&server).await;
-            let materialized = MaterializedRequest { refs: vec![], cleanup: Cleanup::empty() };
+            let materialized = MaterializedRequest { refs: vec![] };
             let err = make_provider(&server.uri())
                 .generate(&ref_schema("bytedance/seedream-4-0-250828"), &make_base("x", "bytedance/seedream-4-0-250828"), &make_extras(), &materialized)
                 .await

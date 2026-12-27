@@ -67,6 +67,36 @@ pub(crate) fn hold_process_subscriber() {
     });
 }
 
+/// The lines `run` logs on this thread, at any level.
+pub(crate) async fn log_lines_of(run: impl std::future::Future<Output = ()>) -> Vec<String> {
+    #[derive(Clone, Default)]
+    struct Logs(std::sync::Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for Logs {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap_or_else(|p| p.into_inner()).extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Logs {
+        type Writer = Logs;
+        fn make_writer(&'a self) -> Logs {
+            self.clone()
+        }
+    }
+    hold_process_subscriber();
+    let logs = Logs::default();
+    let subscriber = tracing_subscriber::fmt().with_writer(logs.clone()).with_ansi(false).with_max_level(tracing::Level::TRACE).finish();
+    {
+        let _guard = tracing::subscriber::set_default(subscriber);
+        run.await;
+    }
+    let text = String::from_utf8_lossy(&logs.0.lock().unwrap_or_else(|p| p.into_inner())).into_owned();
+    text.lines().map(str::to_string).collect()
+}
+
 /// What sqlx logged about its statements while this lives.
 pub(crate) struct SqlxLogs;
 

@@ -23,7 +23,9 @@ models:
       seed: { kind: seed, min: 0, max: 2147483647 }
       # Sent as init_strength ("How strongly the generated images should
       # reflect the original image in image2image. Must be a float between
-      # 0.1 and 0.9"), so a text-only request ignores it.
+      # 0.1 and 0.9"), the other way round: 0.8 goes as 0.2. A text-only
+      # request ignores it.
+      # @see https://docs.leonardo.ai/v1.0/reference/creategeneration (2026-12-27)
       strength: { kind: float, min: 0.1, max: 0.9 }
       size:
         kind: size

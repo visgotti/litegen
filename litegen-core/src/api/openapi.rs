@@ -6,15 +6,17 @@ use utoipa::OpenApi;
     info(
         title = "LiteGen API",
         version = env!("CARGO_PKG_VERSION"),
-        description = "Universal proxy for AI image, video and 3D model generation."
+        description = "Universal proxy for AI image, video and 3D model generation.\n\nEvery answer has the header `X-Request-Id`: the one its request came with, if that is 1 to 128 visible ASCII characters, else a new one. The server's log has it on every line about the request."
     ),
-    modifiers(&OpenAllOfMembers, &ServedOnlyFields),
+    modifiers(&OnTheField, &OpenAllOfMembers, &ServedOnlyFields, &SharedAnswers, &EditsAsGenerations, &UnreadBodies, &ListsInTurn, &Credentials),
     paths(
         crate::api::handlers::generate_image,
+        crate::api::handlers::edit_image,
         crate::api::handlers::segment_image,
         crate::api::handlers::estimate_image_cost,
         crate::api::handlers::generate_video,
         crate::api::handlers::estimate_video_cost,
+        crate::api::handlers::get_image_status,
         crate::api::handlers::get_video_status,
         crate::api::handlers::generate_3d,
         crate::api::handlers::estimate_3d_cost,
@@ -28,6 +30,7 @@ use utoipa::OpenApi;
         crate::api::handlers::liveness,
         crate::api::handlers::get_stats,
         crate::api::handlers::get_logs_filtered,
+        crate::api::handlers::get_log,
         crate::api::handlers::create_api_key,
         crate::api::handlers::list_api_keys,
         crate::api::handlers::revoke_api_key,
@@ -36,9 +39,11 @@ use utoipa::OpenApi;
         crate::api::handlers::rotate_api_key,
         crate::api::handlers::test_webhook,
         crate::api::handlers::list_webhook_deliveries,
+        crate::api::handlers::get_webhook_delivery,
         crate::api::handlers::redeliver_webhook_delivery,
         crate::api::handlers::clear_cache,
         crate::api::handlers::list_audit,
+        crate::api::handlers::get_audit_entry,
         // Readiness probe
         crate::api::handlers::readiness,
         // Generations (DB-backed list / get / cancel) + log artifact
@@ -61,16 +66,18 @@ use utoipa::OpenApi;
         crate::api::handlers::auth_password::signup,
         crate::api::handlers::auth_password::login,
         crate::api::handlers::auth_password::logout,
+        crate::api::handlers::auth_key::who_am_i,
         crate::api::handlers::auth_password::me,
         crate::api::handlers::auth_password::csrf_token,
         crate::api::handlers::auth_password::password_reset_request,
         crate::api::handlers::auth_password::password_reset_confirm,
         // Auth — OAuth
         crate::api::handlers::oauth::github_start,
-        crate::api::handlers::oauth::github_callback,
         crate::api::handlers::oauth::google_start,
-        crate::api::handlers::oauth::google_callback,
         crate::api::handlers::oauth::oauth_redirect,
+        crate::api::handlers::oauth::connect_provider,
+        crate::api::handlers::oauth::disconnect_provider,
+        crate::api::handlers::users::accept_invitation_signed_in,
         // Users + invitations
         crate::api::handlers::users::list_users,
         crate::api::handlers::users::invite_user,
@@ -109,6 +116,7 @@ use utoipa::OpenApi;
         crate::api::handlers::orgs::list_org_provider_credentials,
         crate::api::handlers::orgs::create_org_provider_credential,
         crate::api::handlers::orgs::delete_org_provider_credential,
+        crate::api::handlers::orgs::check_org_provider_credential,
         // BYO app storage
         crate::api::handlers::orgs::get_app_storage,
         crate::api::handlers::orgs::put_app_storage,
@@ -154,6 +162,7 @@ use utoipa::OpenApi;
         crate::api::handlers::management::end_users::reset_end_user_limits,
         crate::api::handlers::management::spend::spend_report,
         crate::api::handlers::management::spend::spend_logs,
+        crate::api::handlers::management::admin::test_alert,
         crate::api::handlers::management::admin::list_models,
         crate::api::handlers::management::admin::create_model,
         crate::api::handlers::management::admin::get_model,
@@ -164,6 +173,7 @@ use utoipa::OpenApi;
         crate::api::handlers::management::admin::get_provider,
         crate::api::handlers::management::admin::put_provider,
         crate::api::handlers::management::admin::import_provider_keys,
+        crate::api::handlers::management::admin::check_provider,
         crate::api::handlers::management::admin::patch_provider,
         crate::api::handlers::management::admin::delete_provider,
         crate::api::handlers::management::admin::get_routes,
@@ -171,6 +181,13 @@ use utoipa::OpenApi;
         crate::api::handlers::management::admin::delete_routes,
         crate::api::handlers::management::admin::get_settings,
         crate::api::handlers::management::admin::put_settings,
+        crate::api::handlers::management::org_caps::list_org_caps,
+        crate::api::handlers::management::org_caps::get_org_cap,
+        crate::api::handlers::management::org_caps::put_org_cap,
+        crate::api::handlers::management::org_caps::delete_org_cap,
+        crate::api::handlers::management::org_caps::reset_org_cap,
+        crate::api::handlers::management::suspension::suspend_org,
+        crate::api::handlers::management::suspension::resume_org,
         crate::mcp::oauth::authorize::get_request,
         crate::mcp::oauth::authorize::approve_request,
         crate::mcp::oauth::authorize::deny_request,
@@ -181,7 +198,9 @@ use utoipa::OpenApi;
         // Request / response types (from `types`)
         crate::types::BaseGenerationRequest,
         crate::types::ImageGenerationRequest,
+        crate::types::ImageResponseFormat,
         crate::types::ImageGenerationResponse,
+        crate::types::ImageGenerationState,
         crate::types::ImageGenerationAccepted,
         crate::types::ImageSegmentationRequest,
         crate::types::ImageSegmentationResponse,
@@ -240,26 +259,19 @@ use utoipa::OpenApi;
         crate::types::ModelInfo,
         crate::types::ModelCapabilities,
         crate::types::ModelPricing,
-        crate::types::ProviderConfig,
-        crate::types::ApiKeyEntry,
-        crate::types::CredentialEntry,
         crate::types::ProviderCatalogEntry,
         crate::types::CredentialFieldSpec,
-        crate::types::ModelRoute,
-        crate::types::Deployment,
-        crate::types::RoutingStrategy,
-        crate::types::CacheConfig,
-        crate::types::ProviderHealth,
+        crate::types::ProviderHealth, crate::types::KeyHealth, crate::types::KeyLeftAlone, crate::types::RecentRequests, crate::types::OpenCircuit,
+        crate::providers::KeyTrouble,
         crate::types::RequestLog,
         crate::types::ProxyStats,
         crate::types::ModelUsageStat,
         crate::types::ProviderUsageStat,
         crate::types::ErrorResponse,
         crate::types::ErrorDetail,
-        crate::types::ApiKey,
         crate::types::LivenessResponse,
         crate::types::CacheStatus,
-        crate::types::HealthResponse,
+        crate::types::HealthResponse, crate::types::VersionInfo,
         crate::types::ModelListResponse,
         crate::types::ApiKeyInfo,
         crate::types::ApiKeyListResponse,
@@ -281,17 +293,13 @@ use utoipa::OpenApi;
         crate::types::RequestArtifact,
         crate::types::ReadinessResponse,
         crate::types::ReadinessChecks,
-        // User / session / invitation domain types
-        crate::types::User,
         crate::types::Role,
-        crate::types::Session,
-        crate::types::Invitation,
-        crate::types::PasswordReset,
         // Auth handler schemas
         crate::api::handlers::auth_password::AuthConfigResponse,
         crate::api::handlers::auth_password::McpEndpoints,
         crate::api::handlers::auth_password::PublicUser,
         crate::api::handlers::auth_password::AuthResponse,
+        crate::api::handlers::auth_password::SignupResponse,
         crate::api::handlers::auth_password::SignupRequest,
         crate::api::handlers::auth_password::LoginRequest,
         crate::api::handlers::auth_password::CsrfResponse,
@@ -312,15 +320,16 @@ use utoipa::OpenApi;
         // Account handler schemas
         crate::api::handlers::account::AccountUser,
         crate::api::handlers::account::SessionInfo,
+        crate::api::handlers::oauth::ConnectionStart,
         crate::api::handlers::account::PatchAccountRequest,
         // Tenancy domain types
-        crate::types::Organization,
         crate::types::Application,
-        crate::types::OrganizationMember,
         crate::types::ProviderCredentialInfo,
         crate::types::AppStorageInfo,
         // Orgs handler schemas (views + request bodies)
         crate::api::handlers::orgs::OrgView,
+        crate::types::Suspension,
+        crate::api::handlers::management::suspension::SuspendOrgRequest,
         crate::api::handlers::orgs::OrgSummary,
         crate::api::handlers::orgs::MemberView,
         crate::api::handlers::orgs::PendingInvitation,
@@ -331,6 +340,9 @@ use utoipa::OpenApi;
         crate::api::handlers::orgs::AddMemberRequest,
         crate::api::handlers::orgs::UpdateMemberRequest,
         crate::api::handlers::orgs::TransferOwnerRequest,
+        crate::api::handlers::auth_key::KeyIdentity,
+        crate::api::handlers::auth_key::WhereItActs,
+        crate::types::ApiKeyOwner,
         crate::api::handlers::orgs::CreateProviderCredentialRequest,
         crate::api::handlers::orgs::PutAppStorageRequest,
         // Stored-file access (docs/storage-access.md)
@@ -373,7 +385,10 @@ use utoipa::OpenApi;
         crate::management::types::EntityType,
         crate::management::types::EntityLimits,
         crate::management::types::LimitsInput,
+        crate::management::types::EffectiveBudget,
         crate::management::types::LimitsListResponse,
+        crate::management::types::OrgCapView,
+        crate::management::types::OrgCapListResponse,
         crate::management::types::EndUser,
         crate::management::types::EndUserView,
         crate::management::types::CreateEndUserRequest,
@@ -438,6 +453,122 @@ use utoipa::OpenApi;
 )]
 pub struct ApiDoc;
 
+/// An answer that refuses, for the document: `said`, in the shape every error has.
+fn refusal(said: &str) -> utoipa::openapi::RefOr<utoipa::openapi::response::Response> {
+    use utoipa::openapi::{content::Content, Ref, RefOr, ResponseBuilder};
+    let body = Content::new(Some(Ref::from_schema_name("ErrorResponse")));
+    RefOr::T(ResponseBuilder::new().description(said).content("application/json", body).build())
+}
+
+/// Puts what an optional field says on the field. utoipa hangs it on the type the field refers to, inside its `oneOf`, where
+/// neither the reference page nor the types generated for the SDKs look.
+struct OnTheField;
+
+impl utoipa::Modify for OnTheField {
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        use utoipa::openapi::schema::{ArrayItems, Schema};
+        use utoipa::openapi::RefOr;
+        fn lift(schema: &mut RefOr<Schema>) {
+            match schema {
+                RefOr::T(Schema::Object(object)) => object.properties.values_mut().for_each(|field| {
+                    if let RefOr::T(Schema::OneOf(one)) = field {
+                        let said = one.items.iter_mut().find_map(|item| match item {
+                            RefOr::Ref(named) if !named.description.is_empty() => Some(std::mem::take(&mut named.description)),
+                            _ => None,
+                        });
+                        one.description = one.description.take().or(said);
+                    }
+                    lift(field);
+                }),
+                RefOr::T(Schema::Array(array)) => {
+                    if let ArrayItems::RefOrSchema(items) = &mut array.items {
+                        lift(items);
+                    }
+                }
+                RefOr::T(Schema::OneOf(one)) => one.items.iter_mut().for_each(lift),
+                RefOr::T(Schema::AllOf(all)) => all.items.iter_mut().for_each(lift),
+                RefOr::T(Schema::AnyOf(any)) => any.items.iter_mut().for_each(lift),
+                _ => {}
+            }
+        }
+        openapi.components.iter_mut().flat_map(|components| components.schemas.values_mut()).for_each(lift);
+    }
+}
+
+/// Says how a request shows who sends it, what an operation answers when it doesn't, which operations
+/// ([`PUBLIC_OPERATIONS`]) ask no one, and which ([`FOR_PEOPLE`]) take no key.
+struct Credentials;
+
+/// `(method, path)`: each operation that answers a signed-in person alone, and tells a key so (403 `session_required`).
+/// `tests/api/access_api.rs` holds the list to the router.
+const FOR_PEOPLE: [(&str, &str); 14] = [
+    ("delete", "/v1/account/connections/{provider}"),
+    ("delete", "/v1/account/sessions/{id}"),
+    ("get", "/v1/account"),
+    ("get", "/v1/account/sessions"),
+    ("get", "/v1/auth/csrf"),
+    ("get", "/v1/auth/me"),
+    ("get", "/v1/oauth/requests/{id}"),
+    ("get", "/v1/orgs"),
+    ("patch", "/v1/account"),
+    ("post", "/v1/account/connections/{provider}"),
+    ("post", "/v1/account/invitations/{token}/accept"),
+    ("post", "/v1/oauth/requests/{id}/approve"),
+    ("post", "/v1/oauth/requests/{id}/deny"),
+    ("post", "/v1/orgs"),
+];
+
+/// `(method, path)`: each operation that takes no credentials. `tests/api/access_api.rs` holds the list to the router.
+const PUBLIC_OPERATIONS: [(&str, &str); 14] = [
+    ("get", "/auth/redirect"),
+    ("get", "/health/live"),
+    ("get", "/health/ready"),
+    ("get", "/v1/auth/config"),
+    ("get", "/v1/auth/invitations/{token}"),
+    ("get", "/v1/auth/oauth/github/start"),
+    ("get", "/v1/auth/oauth/google/start"),
+    ("get", "/v1/generations/{id}/assets/{index}/signed"),
+    ("post", "/v1/auth/invitations/{token}/accept"),
+    ("post", "/v1/auth/login"),
+    ("post", "/v1/auth/password-reset/confirm"),
+    ("post", "/v1/auth/password-reset/request"),
+    ("post", "/v1/auth/signup"),
+    ("put", "/v1/uploads/{id}"),
+];
+
+impl utoipa::Modify for Credentials {
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        use utoipa::openapi::security::{ApiKey, ApiKeyValue, HttpAuthScheme, HttpBuilder, SecurityRequirement, SecurityScheme};
+        let key = HttpBuilder::new()
+            .scheme(HttpAuthScheme::Bearer)
+            .description(Some("An API key (`sk_live_…`) or the master key: `Authorization: Bearer <key>`."))
+            .build();
+        let session = ApiKeyValue::with_description(
+            "litegen_session",
+            "A dashboard sign-in. A request that changes something also sends its CSRF token (`GET /v1/auth/csrf`) as `X-CSRF-Token`.",
+        );
+        let components = openapi.components.get_or_insert_with(Default::default);
+        components.add_security_scheme("api_key", SecurityScheme::Http(key));
+        components.add_security_scheme("session", SecurityScheme::ApiKey(ApiKey::Cookie(session)));
+        openapi.security = Some(["api_key", "session"].map(|scheme| SecurityRequirement::new(scheme, [] as [&str; 0])).to_vec());
+        for (path, item) in &mut openapi.paths.paths {
+            let operations = [("get", &mut item.get), ("post", &mut item.post), ("put", &mut item.put), ("patch", &mut item.patch), ("delete", &mut item.delete)];
+            for (method, operation) in operations {
+                let Some(operation) = operation else { continue };
+                if PUBLIC_OPERATIONS.contains(&(method, path.as_str())) {
+                    operation.security = Some(Vec::new());
+                } else {
+                    if FOR_PEOPLE.contains(&(method, path.as_str())) {
+                        operation.security = Some(vec![SecurityRequirement::new("session", [] as [&str; 0])]);
+                    }
+                    let answers = &mut operation.responses.responses;
+                    answers.entry("401".into()).or_insert_with(|| refusal("`authentication_error`: the key or the sign-in is missing, wrong, expired or revoked"));
+                }
+            }
+        }
+    }
+}
+
 /// D2: the catalog structs deny unknown fields, which utoipa draws as
 /// `additionalProperties: false`. Right for a plain struct; but a tagged
 /// payload (a `ParamSpec*` beside its `kind`) is drawn as a `$ref` member of
@@ -501,6 +632,161 @@ impl utoipa::Modify for ServedOnlyFields {
     }
 }
 
+/// What the layers around the generation routes and their vendors answer, the
+/// same on each: sign-in, limits, the vendor's refusals. Declared here once, so
+/// no route's own list can leave one out.
+struct SharedAnswers;
+
+/// The routes that generate, and are billed.
+const GENERATES: [&str; 4] = ["/v1/images/generations", "/v1/images/segmentations", "/v1/videos/generations", "/v1/models3d/generations"];
+/// The one of them that takes JSON alone: its image travels in it, as base64.
+const SEGMENTS: &str = "/v1/images/segmentations";
+/// Their quotes.
+const QUOTES: [&str; 3] = ["/v1/images/cost", "/v1/videos/cost", "/v1/models3d/cost"];
+/// Those of both that read an input the request names. A clip's length is the
+/// price of its edit, so that quote reads it.
+const READ_INPUTS: [&str; 4] = ["/v1/images/generations", "/v1/videos/generations", "/v1/models3d/generations", "/v1/videos/cost"];
+
+const UNSERVED: &str = "`provider_not_configured`: neither the organization nor the gateway has a key for the model's vendor, or the key lacks what the model needs beside it (its `needs_setting`); the message says which, and where it goes.";
+const NO_MODEL: &str = "`model_not_found`: litegen has no model by this id.";
+const NO_SOURCE: &str = "`source_not_found`: a generation or upload named as an input isn't there, or isn't one you can read.";
+const NOT_READY: &str = "`source_not_ready`: a generation named as an input hasn't finished yet.";
+const TOO_MANY: &str = "`rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again).";
+const UNCOUNTED: &str = "`rate_limit_unverifiable`: a limit is counted in Redis, which doesn't answer, and the gateway refuses what it can't count; retry shortly (`Retry-After` is set).";
+const RETIRED: &str = "`model_retired`: the model is past its retirement; `replaced_by` names its successor";
+
+/// `(status, what it says, what it says on a quote, which asks for no budget)`.
+const SHARED_ANSWERS: [(&str, &str, Option<&str>); 11] = [
+    ("400", UNSERVED, Some(UNSERVED)),
+    ("402", "`quota_exceeded`: what is left of the key's quota doesn't cover the price. `budget_exceeded`: a budget of the key, its app, its organization, the member or the end user is spent, or what the gateway lets the organization use on the gateway's own vendor keys. Nothing was sent to a vendor.", None),
+    ("403", "`model_not_allowed`: the key, app or organization doesn't allow this model, or the gateway doesn't allow it to the organization. `end_user_blocked`: the end user named is blocked. `forbidden_scope`, `no_active_org`: the credential may not do this, or acts in no organization.",
+        Some("`model_not_allowed`: the key, app or organization doesn't allow this model, or the gateway doesn't allow it to the organization. `forbidden_scope`, `no_active_org`: the credential may not do this, or acts in no organization.")),
+    ("404", NO_MODEL, Some(NO_MODEL)),
+    ("404", NO_SOURCE, Some(NO_SOURCE)),
+    ("409", NOT_READY, Some(NOT_READY)),
+    ("410", RETIRED, Some(RETIRED)),
+    ("424", "`vendor_rejected`: the vendor refused the account that the request went out on: its key is wrong, it can't pay, or it may not use the model. Only the gateway's operator can mend that, or the organization's admin for a key of its own. Nothing was made, and the `Idempotency-Key` isn't spent.", None),
+    ("429", "`rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again). `parallel_limit_exceeded`: as many requests as a limit allows are running. `vendor_error`: the vendor takes no more on the account it was called on for now, with `Retry-After` where it said for how long.", Some(TOO_MANY)),
+    ("502", "`vendor_error`: the vendor failed (its 5xx, or no answer at all); the body's provider_error holds the vendor's own status, code and message, `vendor_job_id` the job it had taken, and `retryable` says whether the same request may work later (never once the vendor took the job). `provider_error`: on a model route, no deployment's vendor was called, since some were left alone for now (a circuit breaker open, a file that can't be read just now) and the others refused the request or aren't set up; the message names why each did not serve it, and `retryable` is true.", None),
+    ("503", UNCOUNTED, Some(UNCOUNTED)),
+];
+
+/// Those of [`SHARED_ANSWERS`] that the route at `path` gives.
+fn shared_answers(path: &str) -> impl Iterator<Item = (&'static str, &'static str)> {
+    let (quote, reads) = (QUOTES.contains(&path), READ_INPUTS.contains(&path));
+    SHARED_ANSWERS
+        .into_iter()
+        .filter(move |(_, said, _)| reads || ![NO_SOURCE, NOT_READY].contains(said))
+        .filter_map(move |(status, said, on_a_quote)| Some((status, if quote { on_a_quote? } else { said })))
+}
+
+/// A form that carries the JSON of schema `request` in a part of that name, and a file in every other part.
+fn form_of(request: utoipa::openapi::RefOr<utoipa::openapi::Schema>) -> utoipa::openapi::Content {
+    use utoipa::openapi::schema::{KnownFormat, ObjectBuilder, SchemaFormat, Type};
+    let file = ObjectBuilder::new().schema_type(Type::String).format(Some(SchemaFormat::KnownFormat(KnownFormat::Binary)));
+    let form = ObjectBuilder::new().property("request", request).required("request").additional_properties(Some(file)).build();
+    let as_json = utoipa::openapi::encoding::EncodingBuilder::new().content_type(Some("application/json")).build();
+    utoipa::openapi::ContentBuilder::new().schema(Some(utoipa::openapi::Schema::Object(form))).encoding("request", as_json).build()
+}
+
+impl utoipa::Modify for SharedAnswers {
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        use utoipa::openapi::{response::Response, RefOr};
+        for path in GENERATES.iter().chain(&QUOTES) {
+            let Some(operation) = openapi.paths.paths.get_mut(*path).and_then(|item| item.post.as_mut()) else { continue };
+            for (status, said) in shared_answers(path) {
+                match operation.responses.responses.get_mut(status) {
+                    // The route's own words stay, and what they leave out follows.
+                    Some(RefOr::T(Response { description, .. })) => {
+                        let missing: Vec<&str> = said.split_inclusive(". ").filter(|s| s.split('`').nth(1).is_some_and(|code| !description.contains(code))).collect();
+                        if !missing.is_empty() {
+                            *description = format!("{}. {}", description.trim_end_matches('.'), missing.concat().trim_end());
+                        }
+                    }
+                    Some(RefOr::Ref(_)) => {}
+                    None => {
+                        operation.responses.responses.insert(status.to_string(), refusal(said));
+                    }
+                }
+            }
+            // The same request with its files beside it (`reference_images` of type `blob`).
+            if let Some(body) = operation.request_body.as_mut().filter(|_| *path != SEGMENTS) {
+                if let Some(json) = body.content.get("application/json").and_then(|json| json.schema.clone()) {
+                    body.content.entry("multipart/form-data".to_string()).or_insert_with(|| form_of(json));
+                }
+                body.description.get_or_insert_with(|| {
+                    "As JSON, or as `multipart/form-data` with that JSON in a part named `request` and each file in a part a `blob` reference names (docs/uploads.md).".to_string()
+                });
+            }
+        }
+    }
+}
+
+/// What an edit sent as OpenAI has it takes beside its body, and answers: all that `POST /v1/images/generations` does, whose
+/// request it becomes. The document has each once, in the words of that route.
+struct EditsAsGenerations;
+
+impl utoipa::Modify for EditsAsGenerations {
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        let paths = &mut openapi.paths.paths;
+        let Some((takes, answers)) = paths.get("/v1/images/generations").and_then(|item| item.post.as_ref()).map(|made| (made.parameters.clone(), made.responses.clone())) else { return };
+        if let Some(edit) = paths.get_mut(crate::api::middleware::openai_edit::ROUTE).and_then(|item| item.post.as_mut()) {
+            (edit.parameters, edit.responses) = (takes, answers);
+        }
+    }
+}
+
+/// What every route that takes a JSON body answers to one it can't read
+/// ([`crate::api::extract::ApiJson`]), documented where the route says nothing
+/// of that status itself. The generation routes read their own requests
+/// ([`SharedAnswers`]).
+struct UnreadBodies;
+
+impl utoipa::Modify for UnreadBodies {
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        use utoipa::openapi::{Content, Ref, RefOr, ResponseBuilder};
+        const TOO_LONG: &str = "`param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have";
+        const REFUSALS: [(&str, &str); 6] = [
+            ("400", "The body isn't valid JSON (`malformed_request`), or a string in it holds the character U+0000 (`nul_character`, with `param`)"),
+            ("408", "The body took too long to arrive (`body_timeout`)"),
+            ("413", "The body is too large (`body_too_large`), or holds too many values (`too_many_values`)"),
+            ("415", "The body isn't sent as JSON (`unsupported_media_type`)"),
+            ("422", "A field is missing or of the wrong kind (`malformed_request`, with `param`)"),
+            ("503", "There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`)"),
+        ];
+        let others = openapi.paths.paths.iter_mut().filter(|(path, _)| !GENERATES.contains(&path.as_str()) && !QUOTES.contains(&path.as_str()));
+        for (path, item) in others {
+            for operation in [&mut item.post, &mut item.put, &mut item.patch, &mut item.delete].into_iter().flatten() {
+                if !operation.request_body.as_ref().is_some_and(|body| body.content.contains_key("application/json")) {
+                    continue;
+                }
+                for (status, description) in REFUSALS {
+                    let refusal = || ResponseBuilder::new().description(description).content("application/json", Content::new(Some(Ref::from_schema_name("ErrorResponse")))).build();
+                    operation.responses.responses.entry(status.to_string()).or_insert_with(|| refusal().into());
+                }
+                // A model's row has its own rules. Elsewhere this follows whatever the route says.
+                if let Some(RefOr::T(own)) = operation.responses.responses.get_mut("400").filter(|_| !path.starts_with("/v1/admin/models")) {
+                    own.description = format!("{}. {TOO_LONG}", own.description.trim_end_matches('.'));
+                }
+            }
+        }
+    }
+}
+
+/// What a list answers while as many are made as litegen makes at once
+/// ([`turns`](crate::api::middleware::turns)).
+struct ListsInTurn;
+
+impl utoipa::Modify for ListsInTurn {
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        for path in crate::api::middleware::turns::LISTS {
+            let Some(operation) = openapi.paths.paths.get_mut(path).and_then(|item| item.get.as_mut()) else { continue };
+            let said = "`server_at_capacity`: litegen is making as many lists as it makes at once, and had no turn for this one within 30 s, or has no room for it beside the ones that nobody has read yet; ask again shortly (`Retry-After` is set)";
+            operation.responses.responses.entry("503".into()).or_insert_with(|| refusal(said));
+        }
+    }
+}
+
 /// A key a request body sent that its published schema documents no property
 /// for (E2).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -509,6 +795,19 @@ pub(crate) struct UnknownField {
     pub path: String,
     /// Sent at the top level: `path` is the key itself.
     pub top_level: bool,
+}
+
+/// Where a row of a list names what it leaves out.
+pub(crate) const LEFT_OUT: &str = "left_out";
+
+/// A text of a body that is longer than its field may be, or free JSON that is
+/// larger ([`free_json`](crate::types::free_json)).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TooLong {
+    /// Where it sits, as [`UnknownField::path`] does.
+    pub path: String,
+    /// How much it may have: `256 characters`.
+    pub most: String,
 }
 
 /// The request schemas whose fields the validator knows (E2).
@@ -524,6 +823,14 @@ pub(crate) const REQUEST_SCHEMAS: [&str; 4] =
 fn document() -> &'static serde_json::Value {
     static DOC: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
     DOC.get_or_init(|| serde_json::to_value(ApiDoc::openapi()).expect("the OpenAPI document serialises"))
+}
+
+/// The address of every documented route that takes `method`, as the document writes it: `/v1/generations/{id}`.
+pub(crate) fn routes_taking(method: &axum::http::Method) -> impl Iterator<Item = &'static str> {
+    // A route that takes GET answers HEAD.
+    let method = if method == axum::http::Method::HEAD { "get".to_string() } else { method.as_str().to_ascii_lowercase() };
+    let paths = document()["paths"].as_object().into_iter().flatten();
+    paths.filter(move |(_, operations)| operations.get(&method).is_some()).map(|(path, _)| path.as_str())
 }
 
 /// The top-level property names a request schema documents (E2): one of
@@ -544,6 +851,24 @@ pub(crate) fn request_fields(schema: &str) -> &'static std::collections::BTreeSe
     all.get(schema).unwrap_or_else(|| panic!("{schema} is not one of the request schemas {REQUEST_SCHEMAS:?}"))
 }
 
+/// The fields of the schema `name` that are true or false.
+pub(crate) fn yes_or_no_fields(name: &str) -> impl Iterator<Item = &'static str> {
+    let fields = document()["components"]["schemas"][name]["properties"].as_object().into_iter().flatten();
+    fields.filter(|(_, field)| field["type"] == "boolean").map(|(name, _)| name.as_str())
+}
+
+/// Whether the field `name` of a request schema takes a text. `None` when it has no such field.
+pub(crate) fn takes_text(schema: &str, name: &str) -> Option<bool> {
+    fn text(doc: &serde_json::Value, s: &serde_json::Value, depth: u8) -> bool {
+        let s = deref(doc, s);
+        let parts = ["allOf", "oneOf", "anyOf"].iter().filter_map(|k| s.get(*k).and_then(serde_json::Value::as_array)).flatten();
+        depth < MAX_SCHEMA_DEPTH && (type_is(s, "string") || parts.into_iter().any(|part| text(doc, part, depth + 1)))
+    }
+    let doc = document();
+    let Keys::Closed(fields) = keys(doc, &doc["components"]["schemas"][schema], None, 0) else { return None };
+    fields.get(name).map(|field| text(doc, field, 0))
+}
+
 /// Every key of `body` that the request schema `schema` (one of
 /// [`REQUEST_SCHEMAS`]) documents no property for, at any depth, depth first
 /// in key order (E2, N6). A key sent as `null` asks for nothing and is not
@@ -554,6 +879,127 @@ pub(crate) fn unknown_fields(schema: &str, body: &serde_json::Value) -> Vec<Unkn
     let mut out = Vec::new();
     walk(doc, &doc["components"]["schemas"][schema], body, "", &mut out);
     out
+}
+
+/// The fields an operation takes in its JSON body, by the published document.
+pub(crate) struct BodyFields {
+    request: &'static serde_json::Value,
+    /// What it may come back in, changed: the operation's own answer, what a
+    /// `GET` shows at the same address, and an entry of the list one up. None
+    /// for a `POST`: nobody had what it makes.
+    views: Vec<&'static serde_json::Value>,
+    /// A second name it has for a field of its own, which the document tells in words.
+    alias: Option<&'static str>,
+}
+
+impl BodyFields {
+    /// Those of `method` on `route`, as axum writes the route. `None` when the
+    /// document has no JSON body for it, or a model row: the catalog's loader
+    /// refuses what one doesn't have itself.
+    pub(crate) fn of(method: &axum::http::Method, route: &str) -> Option<Self> {
+        let (paths, path) = (&document()["paths"], route.replace("{*", "{"));
+        let operation = &paths[&path][method.as_str().to_ascii_lowercase()];
+        let request = json_schema(&operation["requestBody"])?;
+        let named = request["$ref"].as_str();
+        if named == Some("#/components/schemas/ModelSchema") {
+            return None;
+        }
+        let answer = |operation: &'static serde_json::Value| ["200", "201"].iter().find_map(|status| json_schema(&operation["responses"][*status]));
+        let list = path.rsplit_once('/').and_then(|(list, _)| answer(&paths[list]["get"]));
+        let shown = [answer(operation), answer(&paths[&path]["get"]), list.and_then(entry_of)];
+        let views = shown.into_iter().flatten().filter(|_| *method != axum::http::Method::POST).collect();
+        // The two transfers of an ownership name the next owner each its own way, and take the other's.
+        let alias = match named.and_then(|named| named.rsplit('/').next()) {
+            Some("TransferOwnerRequest") => Some("new_owner_user_id"),
+            Some("OrgTransferOwnerRequest") => Some("new_owner_id"),
+            _ => None,
+        };
+        Some(Self { request, views, alias })
+    }
+
+    /// The keys of `body` the request has no field for, at any depth. Those of
+    /// an answer that came back whole are no fault: a client may change what it
+    /// was given and send all of it.
+    pub(crate) fn unknown(&self, body: &serde_json::Value) -> Vec<UnknownField> {
+        let not_in = |schema| {
+            let mut out = Vec::new();
+            walk(document(), schema, body, "", &mut out);
+            out
+        };
+        let mut unknown = not_in(self.request);
+        unknown.retain(|field| !(field.top_level && self.alias == Some(field.path.as_str())));
+        if !unknown.is_empty() {
+            for view in self.views.iter().filter(|view| self.came_back(body, view)) {
+                // A body may have tens of thousands of them.
+                let not_shown: std::collections::HashSet<String> = not_in(view).into_iter().map(|field| field.path).collect();
+                unknown.retain(|field| down_to(&field.path).any(|path| not_shown.contains(path)));
+            }
+        }
+        unknown
+    }
+
+    /// The first text of `body` that is longer than the document lets it be.
+    /// What is stored goes into lists, hundreds of rows at a time.
+    pub(crate) fn too_long(&self, body: &serde_json::Value) -> Option<TooLong> {
+        too_long(document(), self.request, body, "")
+    }
+
+    /// Whether `body` is an answer of `view`'s shape, sent back: it has all
+    /// that such an answer always has and the request takes none of. Less than
+    /// that is somebody's own request, and `{"name": "ci", "status": "revoked"}`
+    /// revokes no key. It has a field of the request's too: a `PUT` of nothing
+    /// clears everything, and an app's access is shown with what was set inside
+    /// its `overrides`. And it says of nothing that it was left out, as a list's
+    /// row does: a `PUT` would clear that.
+    fn came_back(&self, body: &serde_json::Value, view: &'static serde_json::Value) -> bool {
+        let (Some(sent), own, always) = (body.as_object(), self.names(), self.only_in(view)) else { return false };
+        let whole = sent.get(LEFT_OUT).and_then(serde_json::Value::as_array).is_none_or(Vec::is_empty);
+        whole
+            && own.iter().any(|name| sent.contains_key(*name)) && !always.is_empty() && always.iter().all(|name| sent.contains_key(*name))
+    }
+
+    /// The fields an answer of `view`'s shape always has and the request takes
+    /// none of.
+    fn only_in(&self, view: &'static serde_json::Value) -> Vec<&'static str> {
+        let own = self.names();
+        always_in(document(), view, 0).into_iter().filter(|name| !own.contains(name)).collect()
+    }
+
+    /// The names of the fields it does take.
+    pub(crate) fn names(&self) -> Vec<&str> {
+        match keys(document(), self.request, None, 0) {
+            Keys::Closed(fields) => fields.into_keys().collect(),
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// The fields every object of schema `s` has.
+fn always_in<'a>(doc: &'a serde_json::Value, s: &'a serde_json::Value, depth: u8) -> Vec<&'a str> {
+    if depth >= MAX_SCHEMA_DEPTH {
+        return Vec::new();
+    }
+    let s = deref(doc, s);
+    let listed = |name: &str| s.get(name).and_then(serde_json::Value::as_array).into_iter().flatten();
+    listed("required").filter_map(serde_json::Value::as_str).chain(listed("allOf").flat_map(|part| always_in(doc, part, depth + 1))).collect()
+}
+
+/// `path`, after everything it is inside of: what isn't shown has nothing in it
+/// that is.
+fn down_to(path: &str) -> impl Iterator<Item = &str> {
+    path.match_indices(['.', '[']).map(|(at, _)| &path[..at]).chain([path])
+}
+
+/// The schema of one entry of what a list answers with, a page of it or all.
+fn entry_of(list: &'static serde_json::Value) -> Option<&'static serde_json::Value> {
+    let list = deref(document(), list);
+    let entries = if list["type"] == "array" { list } else { deref(document(), &list["properties"]["data"]) };
+    Some(&entries["items"]).filter(|entry| !entry.is_null())
+}
+
+/// The schema of the JSON in `body`, a request's or an answer's.
+fn json_schema(body: &serde_json::Value) -> Option<&serde_json::Value> {
+    Some(&body["content"]["application/json"]["schema"]).filter(|schema| !schema.is_null())
 }
 
 /// What a schema allows for an object's keys.
@@ -653,20 +1099,58 @@ fn type_is(s: &serde_json::Value, wanted: &str) -> bool {
     }
 }
 
-/// The schema of an array's items, through `$ref`, `allOf` and `oneOf`.
-fn items<'a>(doc: &'a serde_json::Value, s: &'a serde_json::Value, depth: u8) -> Option<&'a serde_json::Value> {
+/// What schema `s` says under `keyword` (`items`, `maxLength`), itself or
+/// through `$ref`, `allOf` and `oneOf`.
+fn says<'a>(doc: &'a serde_json::Value, s: &'a serde_json::Value, keyword: &str, depth: u8) -> Option<&'a serde_json::Value> {
     if depth >= MAX_SCHEMA_DEPTH {
         return None;
     }
     let s = deref(doc, s);
-    if let Some(item) = s.get("items") {
-        return Some(item);
+    if let Some(said) = s.get(keyword) {
+        return Some(said);
     }
     ["allOf", "oneOf", "anyOf"]
         .iter()
         .filter_map(|k| s.get(*k).and_then(serde_json::Value::as_array))
         .flatten()
-        .find_map(|part| items(doc, part, depth + 1))
+        .find_map(|part| says(doc, part, keyword, depth + 1))
+}
+
+/// The first part of `body`, at `path`, that is longer than `schema` says.
+fn too_long(doc: &serde_json::Value, schema: &serde_json::Value, body: &serde_json::Value, path: &str) -> Option<TooLong> {
+    use serde_json::Value;
+    let most = |schema, keyword| says(doc, schema, keyword, 0).and_then(Value::as_u64);
+    // Its bytes bound its characters, and are known without counting.
+    let over = |text: &str, most: u64| text.len() as u64 > most && text.chars().count() as u64 > most;
+    let found = |path: &str, most: String| Some(TooLong { path: path.to_string(), most });
+    if let Some(most) = most(schema, crate::types::free_json::MOST).filter(|most| body.to_string().len() as u64 > *most) {
+        return found(path, format!("{} KiB as JSON", most / 1024));
+    }
+    match body {
+        Value::String(text) => most(schema, "maxLength").filter(|most| over(text, *most)).and_then(|most| found(path, format!("{most} characters"))),
+        Value::Object(map) => {
+            let fields = match keys(doc, schema, Some(map), 0) {
+                Keys::Closed(fields) => fields,
+                Keys::Open => Default::default(),
+                Keys::NotObject => return None,
+            };
+            let (any_other, any_name) = (says(doc, schema, "additionalProperties", 0), says(doc, schema, "propertyNames", 0));
+            let mut names: Vec<&String> = map.keys().collect();
+            names.sort();
+            names.into_iter().find_map(|name| {
+                let at = if path.is_empty() { name.clone() } else { format!("{path}.{name}") };
+                if let Some(most) = any_name.and_then(|s| most(s, "maxLength")).filter(|most| over(name, *most)) {
+                    return found(&at, format!("{most} characters, its name too"));
+                }
+                too_long(doc, fields.get(name.as_str()).copied().or(any_other)?, &map[name], &at)
+            })
+        }
+        Value::Array(list) => {
+            let item = says(doc, schema, "items", 0)?;
+            list.iter().enumerate().find_map(|(i, value)| too_long(doc, item, value, &format!("{path}[{i}]")))
+        }
+        _ => None,
+    }
 }
 
 fn walk(doc: &serde_json::Value, schema: &serde_json::Value, body: &serde_json::Value, path: &str, out: &mut Vec<UnknownField>) {
@@ -688,7 +1172,7 @@ fn walk(doc: &serde_json::Value, schema: &serde_json::Value, body: &serde_json::
             }
         }
         serde_json::Value::Array(list) => {
-            if let Some(item) = items(doc, schema, 0) {
+            if let Some(item) = says(doc, schema, "items", 0) {
                 for (i, value) in list.iter().enumerate() {
                     walk(doc, item, value, &format!("{path}[{i}]"), out);
                 }
@@ -725,6 +1209,121 @@ mod tests {
 
     fn mentions(v: &Value, needle: &str) -> bool {
         v.to_string().contains(needle)
+    }
+
+    /// What somebody sends is kept, and a list brings hundreds of it at once.
+    /// So each text of a body says how many characters it may have, and free
+    /// JSON how many bytes. The generation routes hold their own requests to
+    /// the model (`middleware::validator`), and the catalog's loader a model's row.
+    #[test]
+    fn every_text_that_a_body_brings_has_a_length() {
+        fn endless(doc: &Value, schema: &Value, at: &str, depth: u8, out: &mut Vec<String>) {
+            assert!(depth < 20, "{at}");
+            let schema = super::deref(doc, schema);
+            for part in ["allOf", "oneOf", "anyOf"].iter().filter_map(|k| schema[*k].as_array()).flatten() {
+                endless(doc, part, at, depth + 1, out);
+            }
+            let one_of_a_few = !schema["enum"].is_null() || !schema["format"].is_null();
+            let text = super::type_is(schema, "string") && !one_of_a_few && schema["maxLength"].is_null();
+            let says_nothing = ["type", "allOf", "oneOf", "anyOf", "enum", "const"].iter().all(|k| schema[*k].is_null());
+            if text || (says_nothing && schema["x-max-json-bytes"].is_null()) {
+                out.push(at.to_string());
+            }
+            for (name, field) in schema["properties"].as_object().into_iter().flatten() {
+                endless(doc, field, &format!("{at}.{name}"), depth + 1, out);
+            }
+            for (key, inside) in [("items", "[]"), ("additionalProperties", ".*"), ("propertyNames", ".*'s name")] {
+                if schema[key].is_object() {
+                    endless(doc, &schema[key], &format!("{at}{inside}"), depth + 1, out);
+                }
+            }
+        }
+        let doc = doc();
+        let (mut without, mut read) = (Vec::new(), 0);
+        for (path, methods) in doc["paths"].as_object().unwrap() {
+            for (method, operation) in methods.as_object().unwrap() {
+                let own_rules = super::GENERATES.contains(&path.as_str()) || super::QUOTES.contains(&path.as_str());
+                let Some(body) = super::json_schema(&operation["requestBody"]).filter(|_| !own_rules) else { continue };
+                if body["$ref"] != "#/components/schemas/ModelSchema" {
+                    read += 1;
+                    endless(&doc, body, &format!("{method} {path} "), 0, &mut without);
+                }
+            }
+        }
+        assert!(read > 30, "only {read} bodies");
+        assert!(without.is_empty(), "{} texts without an end: {without:#?}", without.len());
+    }
+
+    /// What somebody looks up on the reference page, or hovers over in an editor: every field that a generation takes says
+    /// what it is, down to the objects inside, and so do the limits of a budget.
+    #[test]
+    fn every_field_of_a_generation_request_says_what_it_is() {
+        fn silent(doc: &Value, schema: &Value, at: &str, depth: u8, out: &mut Vec<String>) {
+            assert!(depth < 20, "{at}");
+            let schema = super::deref(doc, schema);
+            for part in ["allOf", "oneOf"].iter().filter_map(|k| schema[*k].as_array()).flatten() {
+                silent(doc, part, at, depth + 1, out);
+            }
+            if schema["items"].is_object() {
+                silent(doc, &schema["items"], at, depth + 1, out);
+            }
+            for (name, field) in schema["properties"].as_object().into_iter().flatten() {
+                let at = format!("{at}.{name}");
+                // A variant's `type` is its name.
+                if field["description"].as_str().is_none_or(str::is_empty) && field["enum"].as_array().is_none_or(|e| e.len() > 1) {
+                    out.push(at.clone());
+                }
+                silent(doc, field, &at, depth + 1, out);
+            }
+        }
+        let doc = doc();
+        let mut out = Vec::new();
+        for name in super::REQUEST_SCHEMAS.iter().chain(&["LimitsInput", "CreateApiKeyRequest"]) {
+            silent(&doc, &doc["components"]["schemas"][*name], name, 0, &mut out);
+        }
+        out.sort();
+        out.dedup();
+        assert!(out.is_empty(), "{} fields say nothing: {out:#?}", out.len());
+    }
+
+    /// utoipa hangs what an optional field says on the type it refers to, one level down, where neither the generated
+    /// SDK types nor the reference page look: 58 fields had their words and showed none.
+    #[test]
+    fn what_a_field_says_stands_on_the_field() {
+        fn buried(v: &Value, at: &str, out: &mut Vec<String>) {
+            match v {
+                Value::Object(fields) => {
+                    for (name, field) in fields.get("properties").and_then(Value::as_object).into_iter().flatten() {
+                        let inside = ["oneOf", "anyOf", "allOf"].iter().filter_map(|k| field[*k].as_array()).flatten().any(|m| m["$ref"].is_string() && m["description"].is_string());
+                        if inside {
+                            out.push(format!("{at}.{name}"));
+                        }
+                    }
+                    fields.iter().for_each(|(k, v)| buried(v, if k == "properties" || k == "schemas" { at } else { k.as_str() }, out));
+                }
+                Value::Array(items) => items.iter().for_each(|v| buried(v, at, out)),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        buried(&doc()["components"], "", &mut out);
+        assert!(out.is_empty(), "{} fields: {out:?}", out.len());
+    }
+
+    /// Utoipa takes the place of a query type from axum's own extractor,
+    /// which the handlers don't use. A type that doesn't say
+    /// `into_params(parameter_in = Query)` itself would be published as path
+    /// parameters.
+    #[test]
+    fn a_path_parameter_is_one_its_path_names() {
+        for (path, methods) in doc()["paths"].as_object().unwrap() {
+            for (method, operation) in methods.as_object().unwrap() {
+                for parameter in operation["parameters"].as_array().into_iter().flatten() {
+                    let name = parameter["name"].as_str().unwrap();
+                    assert_eq!(parameter["in"] == "path", path.contains(&format!("{{{name}}}")), "{method} {path}: {parameter}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -781,8 +1380,7 @@ mod tests {
         for format in crate::types::Model3dFormat::ALL {
             assert!(listed.contains(&format.as_str()), "{}", format.as_str());
         }
-        let models = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../models");
-        let catalog = crate::capabilities::CapabilityRegistry::from_dir(&models).expect("the catalog loads");
+        let catalog = crate::capabilities::CapabilityRegistry::shipped();
         let mut clips = 0;
         for model in catalog.all() {
             let Some(crate::capabilities::ParamSpec::SourceVideo(clip)) = model.params.get("source_video") else { continue };
@@ -855,10 +1453,10 @@ mod tests {
         for f in ["supports_source_video", "extend_output", "supports_time_range"] {
             property(&s["ModelCapabilities"], f);
         }
-        for f in ["formats", "max_duration_s", "own_generations_only", "extend_output"] {
+        for f in ["formats", "max_duration_s", "max_bytes", "own_generations_only", "extend_output"] {
             property(&s["ParamSpecSourceVideo"], f);
         }
-        for f in ["min_window_s", "whole_seconds"] {
+        for f in ["min_window_s", "max_window_s", "whole_seconds"] {
             property(&s["ParamSpecTimeRange"], f);
         }
     }
@@ -915,6 +1513,54 @@ mod tests {
         assert!(mentions(required, "boolean") && mentions(required, "param_required"), "{required}");
         assert!(!required_of(&s["ParamSpecExpand"]).contains(&json!("required")), "the flag itself is optional");
         assert!(mentions(&s["ParamSpec"], "\"expand\""), "the union names the new kind");
+    }
+
+    /// A generated client names a type after each operation, and two of one
+    /// name don't compile.
+    #[test]
+    fn every_operation_has_a_name_of_its_own() {
+        let mut named = std::collections::BTreeMap::<String, Vec<String>>::new();
+        for (path, item) in doc()["paths"].as_object().unwrap() {
+            for (method, operation) in item.as_object().unwrap() {
+                let name = operation["operationId"].as_str().unwrap_or_else(|| panic!("{method} {path} has no name"));
+                named.entry(name.to_string()).or_default().push(format!("{method} {path}"));
+            }
+        }
+        let shared: Vec<_> = named.into_iter().filter(|(_, routes)| routes.len() > 1).collect();
+        assert!(shared.is_empty(), "{shared:#?}");
+    }
+
+    /// The document publishes what a route takes or answers and
+    /// nothing else. Fourteen of litegen's own types, its key and session rows
+    /// among them, were types in both SDKs that no route used.
+    #[test]
+    fn every_published_schema_is_one_a_route_uses() {
+        fn named(v: &Value, out: &mut std::collections::BTreeSet<String>) {
+            match v {
+                Value::Object(fields) => fields.iter().for_each(|(k, v)| match v.as_str().filter(|_| k == "$ref") {
+                    Some(reference) => out.extend(reference.strip_prefix("#/components/schemas/").map(str::to_string)),
+                    None => named(v, out),
+                }),
+                Value::Array(items) => items.iter().for_each(|v| named(v, out)),
+                _ => {}
+            }
+        }
+        // Published by name, though no route's schema refers to it: a field the Python generator can only read as plain JSON
+        // (`ParamSpec`, `RefProviderFormat`), the words a clip's free `preset` knows, and the rows of two listings, which utoipa
+        // writes out in place.
+        const BY_NAME: [&str; 5] = ["AuditLogEntry", "Model3dAnimationPreset", "ParamSpec", "RefProviderFormat", "WebhookDelivery"];
+        let doc = doc();
+        let schemas = doc["components"]["schemas"].as_object().unwrap();
+        let mut used: std::collections::BTreeSet<String> = BY_NAME.into_iter().map(str::to_string).collect();
+        named(&doc["paths"], &mut used);
+        let mut look_in: Vec<String> = used.iter().cloned().collect();
+        while let Some(name) = look_in.pop() {
+            let mut within = std::collections::BTreeSet::new();
+            named(schemas.get(&name).unwrap_or_else(|| panic!("{name} is named and not published")), &mut within);
+            look_in.extend(within.into_iter().filter(|name| used.insert(name.clone())));
+        }
+        let unused: Vec<&String> = schemas.keys().filter(|name| !used.contains(*name)).collect();
+        assert!(unused.is_empty(), "{unused:?}");
     }
 
     #[test]
@@ -1384,7 +2030,7 @@ mod tests {
     /// E11b: a client may hold a generation back on its quote's refusal (the
     /// dashboard's playground does), so each quote route says what makes that
     /// sound: the generation's own validation, and no vendor call.
-    /// `tests/model3d_api.rs::the_quote_runs_the_generations_request_validation`
+    /// `tests/api/model3d_api.rs::the_quote_runs_the_generations_request_validation`
     /// pins the behaviour.
     #[test]
     fn each_quote_says_it_validates_as_its_generation_does() {
@@ -1565,7 +2211,7 @@ mod tests {
 
     /// Round 3 (2026-11-15): the settings view says the range of each numeric
     /// setting, typed, so a client (the dashboard's Gateway form) reads it
-    /// rather than keeping a copy (tests/gateway_settings_api.rs holds the PUT
+    /// rather than keeping a copy (tests/api/gateway_settings_api.rs holds the PUT
     /// to exactly these ranges).
     #[test]
     fn the_settings_view_documents_each_settings_range() {
@@ -1619,17 +2265,22 @@ mod tests {
     fn the_health_check_documents_every_answer() {
         assert_answers(
             "/health",
-            &[("200", Some("HealthResponse"), &[]), ("403", Some("ErrorResponse"), &[]), ("503", Some("HealthResponse"), &["status: degraded"])],
+            &[
+                ("200", Some("HealthResponse"), &[]),
+                ("401", Some("ErrorResponse"), &["authentication_error"]),
+                ("403", Some("ErrorResponse"), &[]),
+                ("503", Some("HealthResponse"), &["status: degraded"]),
+            ],
         );
     }
 
     /// Every answer of the file route (`get_generation_asset`, its
     /// `file_access` hooks, `serve_generation_file`, `vendor_file_response`).
-    /// It left out the 410s (`files_deleted`: tests/retention_api.rs;
-    /// `vendor_file_gone`: tests/keep_nothing_api.rs), the 502s (a store that
+    /// It left out the 410s (`files_deleted`: tests/api/retention_api.rs;
+    /// `vendor_file_gone`: tests/api/keep_nothing_api.rs), the 502s (a store that
     /// failed: `stored_file_tests`; `vendor_file_unreachable`:
-    /// tests/keep_nothing_api.rs), the 500 of a generation that could not be
-    /// read and the 503 of a hook that failed (tests/hooks_api.rs).
+    /// tests/api/keep_nothing_api.rs), the 500 of a generation that could not be
+    /// read and the 503 of a hook that failed (tests/api/hooks_api.rs).
     #[test]
     fn the_file_route_documents_every_answer() {
         assert_answers(
@@ -1638,12 +2289,13 @@ mod tests {
                 ("200", None, &[]),
                 ("206", None, &[]),
                 ("307", None, &[]),
-                ("403", Some("ErrorResponse"), &["forbidden", "not_file_owner", "refused_by_hook"]),
+                ("401", Some("ErrorResponse"), &["authentication_error"]),
+                ("403", Some("ErrorResponse"), &["forbidden_scope", "no_active_org", "forbidden_permission", "not_file_owner", "refused_by_hook"]),
                 ("404", Some("ErrorResponse"), &[]),
                 ("410", Some("ErrorResponse"), &["files_deleted", "vendor_file_gone"]),
                 ("416", Some("ErrorResponse"), &["range_not_satisfiable"]),
                 ("500", Some("ErrorResponse"), &[]),
-                ("502", Some("ErrorResponse"), &["provider_error", "vendor_file_unreachable"]),
+                ("502", Some("ErrorResponse"), &["storage_unreadable", "vendor_file_unreachable"]),
                 ("503", Some("ErrorResponse"), &["hook_failed"]),
             ],
         );
@@ -1666,7 +2318,7 @@ mod tests {
                 ("410", Some("ErrorResponse"), &["files_deleted", "vendor_file_gone"]),
                 ("416", Some("ErrorResponse"), &["range_not_satisfiable"]),
                 ("500", Some("ErrorResponse"), &[]),
-                ("502", Some("ErrorResponse"), &["provider_error", "vendor_file_unreachable"]),
+                ("502", Some("ErrorResponse"), &["storage_unreadable", "vendor_file_unreachable"]),
             ],
         );
     }
@@ -1725,9 +2377,171 @@ mod tests {
         assert_eq!(video["content"]["application/json"]["schema"]["$ref"], json!("#/components/schemas/ErrorResponse"), "{video}");
         let image = d["paths"]["/v1/images/generations"]["post"]["responses"]["502"]["description"].as_str().expect("the image route's 502");
         let text = video["description"].as_str().unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ");
-        assert!(text.starts_with(image), "in the image route's words ({image:?}): {text:?}");
-        for needle in ["`vendor_error`", "`provider_error`", "`retryable`", "skipped"] {
+        assert_eq!(text, image, "in the image route's words");
+        for needle in ["`vendor_error`", "`provider_error`", "`retryable`", "left alone"] {
             assert!(text.contains(needle), "the description names {needle}: {text:?}");
+        }
+    }
+
+    /// Customers read the descriptions: on the website, in their editor, as
+    /// the text of an MCP tool. Our own notes' numbers say nothing to them.
+    #[test]
+    fn no_description_points_to_our_own_notes() {
+        fn descriptions<'a>(of: &'a Value, all: &mut Vec<&'a str>) {
+            match of {
+                Value::Object(fields) => {
+                    all.extend(["description", "summary"].iter().filter_map(|name| fields.get(*name)?.as_str()));
+                    fields.values().for_each(|v| descriptions(v, all));
+                }
+                Value::Array(items) => items.iter().for_each(|v| descriptions(v, all)),
+                _ => {}
+            }
+        }
+        let (d, note) = (doc(), regex::Regex::new(r"PixelGenie|3D\s+doc|\u{a7}|\bFU-[A-Z]|[(,]\s*L[0-9]+\b").unwrap());
+        let mut all = Vec::new();
+        descriptions(&d, &mut all);
+        let ours: Vec<&str> = all.iter().filter(|text| note.is_match(text)).copied().collect();
+        assert!(all.len() > 1000 && ours.is_empty(), "{} of {}: {:?}", ours.len(), all.len(), ours.first());
+    }
+
+    /// A quote refuses a model its caller may not use, as the generation does.
+    /// It asks for no budget and names no end user, so it says nothing of
+    /// either.
+    #[test]
+    fn a_quote_names_no_refusal_it_never_makes() {
+        let d = doc();
+        for path in super::QUOTES {
+            let answers = &d["paths"][path]["post"]["responses"];
+            let said = answers["403"]["description"].as_str().unwrap();
+            assert!(said.contains("`forbidden_scope`") && said.contains("`model_not_allowed`") && !said.contains("end_user_blocked"), "{path}: {said}");
+            assert!(answers["402"].is_null(), "{path}: {}", answers["402"]);
+        }
+    }
+
+    /// A `PUT` replaces all it takes, so an answer it takes back whole shows
+    /// every field it would clear. The server keeps what no answer shows: a
+    /// key, a header's value.
+    #[test]
+    fn what_a_put_takes_back_shows_every_field_it_would_clear() {
+        const KEPT: [(&str, &[&str]); 2] = [
+            ("/v1/admin/providers/{name}", &["api_key", "api_keys", "extra_headers", "key_id", "key_secret"]),
+            ("/v1/apps/{app_id}/storage", &["access_key_id", "secret_access_key"]),
+        ];
+        let mut taken_back = 0;
+        for (path, item) in doc()["paths"].as_object().unwrap() {
+            let Some(put) = item.get("put").and_then(|_| super::BodyFields::of(&axum::http::Method::PUT, path)) else { continue };
+            let kept = KEPT.iter().find(|(of, _)| of == path).map_or(&[][..], |(_, kept)| *kept);
+            for view in &put.views {
+                let super::Keys::Closed(shown) = super::keys(super::document(), view, None, 0) else { panic!("{path} answers with an object") };
+                // One that has none of them has them inside a field of its own, and is no request.
+                if !put.names().iter().any(|field| shown.contains_key(field)) {
+                    continue;
+                }
+                taken_back += 1;
+                let hidden: Vec<&str> = put.names().into_iter().filter(|field| !shown.contains_key(field) && !kept.contains(field)).collect();
+                assert!(hidden.is_empty(), "{path}: its answer is taken back, and says nothing of {hidden:?}");
+            }
+        }
+        assert!(taken_back >= 5, "{taken_back}");
+    }
+
+    /// An answer that comes back is known by the fields only it has. One that
+    /// always has none of those would be told from no request.
+    #[test]
+    fn what_can_be_sent_back_can_be_told_from_a_request() {
+        let mut told = 0;
+        for (path, item) in doc()["paths"].as_object().unwrap() {
+            for method in [axum::http::Method::PUT, axum::http::Method::PATCH] {
+                let Some(takes) = item.get(method.as_str().to_ascii_lowercase()).and_then(|_| super::BodyFields::of(&method, path)) else { continue };
+                for view in &takes.views {
+                    let super::Keys::Closed(shown) = super::keys(super::document(), view, None, 0) else { panic!("{path} answers with an object") };
+                    let own = takes.names();
+                    if shown.keys().all(|field| own.contains(field)) {
+                        continue;
+                    }
+                    told += 1;
+                    assert!(!takes.only_in(view).is_empty(), "{method} {path}: an answer needn't have any of {:?}", shown.keys().filter(|field| !own.contains(field)).collect::<Vec<_>>());
+                }
+            }
+        }
+        assert!(told >= 15, "{told}");
+    }
+
+    /// `source_not_found` is an answer of the routes that read an input the
+    /// request names: each generation, and the quote of a clip's edit, whose
+    /// length is its price. An image's quote and a mesh's read none, and a
+    /// segmentation's image travels in the request.
+    #[test]
+    fn only_a_route_that_reads_an_input_says_it_may_be_missing() {
+        let d = doc();
+        for (path, reads) in [
+            ("/v1/images/generations", true),
+            ("/v1/videos/generations", true),
+            ("/v1/models3d/generations", true),
+            ("/v1/videos/cost", true),
+            ("/v1/images/cost", false),
+            ("/v1/models3d/cost", false),
+            ("/v1/images/segmentations", false),
+        ] {
+            let said = d["paths"][path]["post"]["responses"]["404"]["description"].as_str().unwrap();
+            assert!(said.contains("`model_not_found`"), "{path}: {said}");
+            assert_eq!(said.contains("`source_not_found`"), reads, "{path}: {said}");
+        }
+    }
+
+    /// A quote is in flight like a generation while it reads the clip it is
+    /// priced by, and only then.
+    #[test]
+    fn the_quote_that_reads_a_clip_says_that_it_counts_as_in_flight() {
+        let d = doc();
+        for (path, reads) in [("/v1/videos/cost", true), ("/v1/images/cost", false), ("/v1/models3d/cost", false)] {
+            let said = d["paths"][path]["post"]["responses"]["429"]["description"].as_str().unwrap();
+            assert_eq!(said.contains("`parallel_limit_exceeded`"), reads, "{path}: {said}");
+        }
+    }
+
+    /// A limit nobody can count is an answer of every one of them, and an input
+    /// that isn't finished one of those that read an input.
+    #[test]
+    fn what_passes_with_time_is_said_of_each_generation_route() {
+        let d = doc();
+        for path in super::GENERATES.iter().chain(&super::QUOTES) {
+            let said = |status: &str| d["paths"][*path]["post"]["responses"][status]["description"].as_str().unwrap_or_default().to_string();
+            // A key's requests a minute stand before every route, a quote's too.
+            assert!(said("503").contains("`rate_limit_unverifiable`") && said("429").contains("`rate_limit_exceeded`"), "{path}: {} {}", said("503"), said("429"));
+            assert_eq!(said("409").contains("`source_not_ready`"), super::READ_INPUTS.contains(path), "{path}: {}", said("409"));
+        }
+    }
+
+    /// Every route that generates says what limits, sign-in and
+    /// vendors answer, with the error body they come with, and takes its files
+    /// in the request, where the route reads a form; a quote says what it
+    /// shares with them.
+    #[test]
+    fn every_generation_route_documents_the_answers_they_share() {
+        let d = doc();
+        use super::{shared_answers, GENERATES, QUOTES, SEGMENTS};
+        for paths in [GENERATES.as_slice(), QUOTES.as_slice()] {
+            for path in paths {
+                let post = &d["paths"][*path]["post"];
+                for (status, said) in shared_answers(path) {
+                    let answer = &post["responses"][status];
+                    assert_eq!(answer["content"]["application/json"]["schema"]["$ref"], json!("#/components/schemas/ErrorResponse"), "{path} {status}: {answer}");
+                    let words = answer["description"].as_str().unwrap_or_default();
+                    for code in said.split(". ").filter_map(|s| s.split('`').nth(1)) {
+                        assert_eq!(words.matches(&format!("`{code}`")).count(), 1, "{path} {status} names {code} once: {words}");
+                    }
+                }
+                let body = &post["requestBody"]["content"];
+                let (json, form) = (&body["application/json"]["schema"], &body["multipart/form-data"]["schema"]);
+                assert!(json["$ref"].is_string(), "{path}: {body}");
+                if *path == SEGMENTS {
+                    assert!(form.is_null(), "{path} reads JSON alone: {body}");
+                    continue;
+                }
+                assert_eq!((&form["properties"]["request"], &form["required"]), (json, &json!(["request"])), "{path}: the JSON is one part of the form");
+                assert_eq!(form["additionalProperties"], json!({ "type": "string", "format": "binary" }), "{path}: every other part is a file");
+            }
         }
     }
 

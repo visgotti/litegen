@@ -35,9 +35,11 @@ test('the tarball holds exactly the built package', () => {
 // lights and cameras; 1041 KiB on 2026-11-06, once mesh/ decoded Draco
 // (draco-core) and meshopt glTF; 1157 KiB on 2026-11-10, once it wrote,
 // among others, Collada morph controllers and USDC crates with animation clip
-// variants (mesh-gaps items 8 and 6). A build 10% past the last is a
-// regression to look at, not a drift to accept.
-const BASELINE_KIB = 1157;
+// variants (mesh-gaps items 8 and 6); 1307 KiB on 2026-12-27, once it read and
+// wrote FBX as text, read animation layers and zipped models, and kept count
+// of the memory a file may take. A build 10% past the last is a regression to
+// look at, not a drift to accept.
+const BASELINE_KIB = 1307;
 
 test('the wasm stays within its size budget', () => {
   const wasm = readFileSync(new URL('../dist/litegen_3d_converter_bg.wasm', import.meta.url));

@@ -22,23 +22,24 @@
 //!
 //! The prim hierarchy is walked with an explicit stack, values nest at most
 //! [`MAX_VALUE_DEPTH`] deep, every array (and every attribute metadata entry)
-//! is charged to a value budget before it grows, an attribute holds at most
-//! [`MAX_ATTR_METADATA`] metadata fields, and error messages quote at most a
-//! short snippet.
+//! is charged to the read's budget before it grows, and so is every prim,
+//! property, string and path, which a few bytes of text can make a record of
+//! hundreds. A list and an attribute's metadata are capped, and error messages
+//! quote at most a short snippet.
 
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use super::budget::{Budget, Cost};
 use super::usd_stage::{
-    absolutize, child_path, AttrSpec, Layer, ListOp, PrimSpec, Prop, Reference, RelSpec, Specifier, Value, Variability,
-    MAX_LIST_OP_ITEMS, MAX_PATH_LEN,
+    absolutize, child_path, short, AttrSpec, Layer, ListOp, PrimSpec, Prop, Reference, RelSpec, Specifier, Value, Variability,
+    MAX_LIST_OP_ITEMS, MAX_PATH_LEN, TEXT,
 };
 use super::{MeshError, MeshFormat};
 
 /// Nesting of tuples, lists and dictionaries inside one value. A matrix array
 /// is three deep; dictionaries in customData rarely exceed four.
 const MAX_VALUE_DEPTH: usize = 32;
-/// Numbers (and strings) one layer may decode, across all arrays. The same
-/// ceiling `glb.rs` puts on decoded attribute values: more than a 128 MB text
-/// file of honest numbers holds.
-pub const MAX_VALUES: usize = 48_000_000;
 /// Open prims and variant blocks at once.
 const MAX_NESTING: usize = 1024;
 /// Metadata fields one attribute may carry, over all the statements that
@@ -363,20 +364,28 @@ pub(crate) fn type_of(name: &str) -> Type {
 
 // ─── parser ─────────────────────────────────────────────────────────────────
 
+/// A prim (or variant) whose body is open: properties and child prims go to
+/// its spec, which joins the layer when the body closes.
+struct Body {
+    path: String,
+    /// `path` without its variant selections: what relative paths authored in
+    /// it are anchored to.
+    anchor: String,
+    spec: PrimSpec,
+    /// Each of its variant sets' place in `spec.variant_sets`.
+    sets: HashMap<String, usize>,
+}
+
 enum Frame {
-    /// A prim (or variant) body; properties and child prims go to this spec.
-    Body { path: String },
+    Body(Box<Body>),
     /// Inside `variantSet "set" = { ... }`, expecting `"variant" { ... }`.
-    VariantSet { prim: String, set: String },
+    VariantSet { set: String },
 }
 
 struct Parser<'a> {
     lx: Lexer<'a>,
     layer: Layer,
-    values: usize,
-    /// Where each (prim path, property name) sits in its spec's `props`: a
-    /// scan of the list per property was quadratic in a prim's properties.
-    prop_at: std::collections::HashMap<(String, String), usize>,
+    budget: &'a Budget,
 }
 
 /// Parse a USDA layer. `id` is its path inside the package.
@@ -386,7 +395,7 @@ struct Parser<'a> {
 /// `Sdf_EvalQuotedString`'s escapes (parserHelpers.cpp#L679-L732: `\x` takes up
 /// to two hex digits, octal up to three), and dictionaries
 /// (textFileFormatParser.h#L504-L547).
-pub fn parse(bytes: &[u8], id: &str) -> Result<Layer, MeshError> {
+pub fn parse(bytes: &[u8], id: &str, budget: &Budget) -> Result<Layer, MeshError> {
     if !looks_like_usda(bytes) {
         return Err(not_usda("a USDA layer starts with `#usda 1.0`"));
     }
@@ -399,10 +408,10 @@ pub fn parse(bytes: &[u8], id: &str) -> Result<Layer, MeshError> {
     if !version.starts_with("1.") {
         return Err(MeshError::Unsupported(format!(
             "usda: text format version {:?}; only 1.x is read",
-            super::usd_stage::short(version)
+            short(version)
         )));
     }
-    let mut p = Parser { lx: Lexer::new(text, header_end), layer: Layer { id: id.to_string(), ..Default::default() }, values: 0, prop_at: std::collections::HashMap::new() };
+    let mut p = Parser { lx: Lexer::new(text, header_end), layer: Layer { id: id.to_string(), ..Default::default() }, budget };
     p.layer_metadata()?;
     p.body()?;
     Ok(p.layer)
@@ -428,14 +437,13 @@ impl<'a> Parser<'a> {
         Ok(false)
     }
 
-    fn charge(&mut self, n: usize) -> Result<(), MeshError> {
-        self.values = self.values.saturating_add(n);
-        if self.values > MAX_VALUES {
-            return Err(MeshError::Unsupported(format!(
-                "usda: the layer holds more than {MAX_VALUES} values; more than this converter will hold"
-            )));
-        }
-        Ok(())
+    fn charge(&self, n: usize) -> Result<(), MeshError> {
+        self.budget.charge(Cost::Values, n, format_args!("usda line {}", self.lx.line))
+    }
+
+    /// Something of `bytes` bytes about to be kept in the layer.
+    fn hold(&self, bytes: usize) -> Result<(), MeshError> {
+        self.budget.hold(1, bytes, format_args!("usda line {}", self.lx.line))
     }
 
     fn ident(&mut self, what: &str) -> Result<&'a str, MeshError> {
@@ -463,9 +471,13 @@ impl<'a> Parser<'a> {
                 Tok::Punct(b')') => return Ok(()),
                 Tok::Punct(b';') => {}
                 // A bare string in the metadata is Sdf's `comment`; `doc = ` is `documentation`.
-                Tok::Str(comment) => self.layer.meta.push(("comment".into(), Value::Str(comment))),
+                Tok::Str(comment) => {
+                    self.hold(size_of::<(String, Value)>() + TEXT + comment.len())?;
+                    self.layer.meta.push(("comment".into(), Value::Str(comment)));
+                }
                 Tok::Ident(key) => {
                     self.expect(b'=')?;
+                    self.hold(size_of::<(String, Value)>() + TEXT + key.len())?;
                     if key == "subLayers" {
                         self.sublayers()?;
                     } else {
@@ -526,58 +538,47 @@ impl<'a> Parser<'a> {
         let mut stack: Vec<Frame> = Vec::new();
         loop {
             let tok = self.lx.next()?;
-            match (stack.last(), tok) {
+            match (stack.last_mut(), tok) {
                 (None, Tok::Eof) => return Ok(()),
                 (Some(_), Tok::Eof) => return Err(self.err("the file ends inside a prim; a '}' is missing")),
-                (Some(Frame::VariantSet { .. }), Tok::Punct(b'}')) | (Some(Frame::Body { .. }), Tok::Punct(b'}')) => {
-                    stack.pop();
+                (Some(_), Tok::Punct(b'}')) => {
+                    if let Some(Frame::Body(done)) = stack.pop() {
+                        let Body { path, spec, .. } = *done;
+                        self.layer.specs.insert(path, Rc::new(spec));
+                    }
                 }
-                (Some(Frame::VariantSet { prim, set }), Tok::Str(variant)) => {
-                    let (prim, set) = (prim.clone(), set.clone());
-                    let vpath = format!("{prim}{{{set}={variant}}}");
-                    if self.layer.specs.contains_key(&vpath) {
-                        return Err(self.err(format!("variant {variant:?} of set {set:?} is defined twice")));
-                    }
-                    let mut spec = PrimSpec { specifier: Specifier::Over, ..Default::default() };
-                    if *self.lx.peek()? == Tok::Punct(b'(') {
-                        self.lx.next()?;
-                        self.prim_metadata(&mut spec, &prim)?;
-                    }
-                    self.expect(b'{')?;
-                    let owner = self.layer.specs.get_mut(&prim).ok_or_else(|| MeshError::Malformed("usda: a variant set outside its prim".into()))?;
-                    match owner.variant_sets.iter_mut().find(|(n, _)| *n == set) {
-                        Some((_, vs)) => vs.push(variant),
-                        None => owner.variant_sets.push((set, vec![variant])),
-                    }
-                    self.layer.specs.insert(vpath.clone(), spec);
+                (Some(Frame::VariantSet { .. }), Tok::Str(variant)) => {
+                    let [.., Frame::Body(owner), Frame::VariantSet { set }] = stack.as_mut_slice() else {
+                        return Err(MeshError::Malformed("usda: a variant set outside its prim".into()));
+                    };
+                    let body = self.variant(owner, set, variant)?;
                     if stack.len() >= MAX_NESTING {
                         return Err(self.err("prims nest deeper than any real hierarchy"));
                     }
-                    stack.push(Frame::Body { path: vpath });
+                    stack.push(Frame::Body(Box::new(body)));
                 }
                 (Some(Frame::VariantSet { .. }), other) => {
                     return Err(self.err(format!("expected a variant name, found {}", describe(&other))));
                 }
                 (frame, Tok::Ident(kw @ ("def" | "over" | "class"))) => {
                     let parent = match frame {
-                        Some(Frame::Body { path }) => Some(path.clone()),
+                        Some(Frame::Body(parent)) => Some(&mut **parent),
                         _ => None,
                     };
-                    let path = self.prim_header(kw, parent.as_deref())?;
+                    let body = self.prim_header(kw, parent)?;
                     if stack.len() >= MAX_NESTING {
                         return Err(self.err("prims nest deeper than any real hierarchy"));
                     }
-                    stack.push(Frame::Body { path });
+                    stack.push(Frame::Body(Box::new(body)));
                 }
-                (Some(Frame::Body { path }), Tok::Ident("variantSet")) => {
-                    let prim = path.clone();
+                (Some(Frame::Body(_)), Tok::Ident("variantSet")) => {
                     let set = self.string("a variant set name")?;
                     self.expect(b'=')?;
                     self.expect(b'{')?;
                     if stack.len() >= MAX_NESTING {
                         return Err(self.err("variant sets nest deeper than any real hierarchy"));
                     }
-                    stack.push(Frame::VariantSet { prim, set });
+                    stack.push(Frame::VariantSet { set });
                 }
                 (None, Tok::Ident("reorder")) => {
                     // `reorder rootPrims = [...]`: ordering only.
@@ -585,18 +586,36 @@ impl<'a> Parser<'a> {
                     self.expect(b'=')?;
                     self.generic(0)?;
                 }
-                (Some(Frame::Body { path }), Tok::Ident(first)) => {
-                    let path = path.clone();
-                    self.property(&path, first)?;
-                }
-                (Some(Frame::Body { .. }), Tok::Punct(b';')) => {}
+                (Some(Frame::Body(body)), Tok::Ident(first)) => self.property(body, first)?,
+                (Some(Frame::Body(_)), Tok::Punct(b';')) => {}
                 (_, other) => return Err(self.err(format!("unexpected {}", describe(&other)))),
             }
         }
     }
 
-    /// `def Type "name" (metadata) {` — returns the new prim's path.
-    fn prim_header(&mut self, kw: &str, parent: Option<&str>) -> Result<String, MeshError> {
+    /// `"variant" (metadata) {` inside `owner`'s variant set `set`.
+    fn variant(&mut self, owner: &mut Body, set: &str, variant: String) -> Result<Body, MeshError> {
+        let path = format!("{}{{{set}={variant}}}", owner.path);
+        if self.layer.specs.contains_key(&path) {
+            return Err(self.err(format!("variant {:?} of set {:?} is defined twice", short(&variant), short(set))));
+        }
+        self.hold(size_of::<PrimSpec>() + 2 * TEXT + path.len() + variant.len())?;
+        let mut spec = PrimSpec { specifier: Specifier::Over, ..Default::default() };
+        if self.eat(b'(')? {
+            self.prim_metadata(&mut spec, &owner.anchor)?;
+        }
+        self.expect(b'{')?;
+        let sets = &mut owner.spec.variant_sets;
+        let at = *owner.sets.entry(set.to_string()).or_insert_with(|| {
+            sets.push((set.to_string(), Vec::new()));
+            sets.len() - 1
+        });
+        sets[at].1.push(variant);
+        Ok(Body { path, anchor: owner.anchor.clone(), spec, sets: HashMap::new() })
+    }
+
+    /// `def Type "name" (metadata) {`, inside `parent`'s body or at the root.
+    fn prim_header(&mut self, kw: &str, parent: Option<&mut Body>) -> Result<Body, MeshError> {
         let specifier = match kw {
             "def" => Specifier::Def,
             "over" => Specifier::Over,
@@ -612,37 +631,33 @@ impl<'a> Parser<'a> {
             other => return Err(self.err(format!("expected a prim type or name, found {}", describe(&other)))),
         };
         if !valid_prim_name(&name) {
-            return Err(self.err(format!("{:?} is not a valid prim name", super::usd_stage::short(&name))));
+            return Err(self.err(format!("{:?} is not a valid prim name", short(&name))));
         }
-        let path = child_path(parent.unwrap_or("/"), &name);
+        let (path, anchor) = match &parent {
+            Some(p) => (child_path(&p.path, &name), child_path(&p.anchor, &name)),
+            None => (child_path("/", &name), child_path("/", &name)),
+        };
         if path.len() > MAX_PATH_LEN {
             return Err(self.err("a prim path is longer than any real hierarchy"));
         }
         if self.layer.specs.contains_key(&path) {
-            return Err(self.err(format!("prim {} is defined twice in one layer", super::usd_stage::short(&path))));
+            return Err(self.err(format!("prim {} is defined twice in one layer", short(&path))));
         }
+        self.hold(size_of::<PrimSpec>() + 3 * TEXT + path.len() + name.len() + type_name.len())?;
         let mut spec = PrimSpec { specifier, type_name, ..Default::default() };
-        if *self.lx.peek()? == Tok::Punct(b'(') {
-            self.lx.next()?;
-            self.prim_metadata(&mut spec, &path)?;
+        if self.eat(b'(')? {
+            self.prim_metadata(&mut spec, &anchor)?;
         }
         self.expect(b'{')?;
         match parent {
-            Some(pp) => self
-                .layer
-                .specs
-                .get_mut(pp)
-                .ok_or_else(|| MeshError::Malformed("usda: a prim outside its parent".into()))?
-                .children
-                .push(name),
+            Some(parent) => parent.spec.children.push(name),
             None => self.layer.root_children.push(name),
         }
-        self.layer.specs.insert(path.clone(), spec);
-        Ok(path)
+        Ok(Body { path, anchor, spec, sets: HashMap::new() })
     }
 
-    fn prim_metadata(&mut self, spec: &mut PrimSpec, path: &str) -> Result<(), MeshError> {
-        let anchor = strip_variants(path);
+    /// A prim's `( … )`, whose relative paths are anchored to `anchor`.
+    fn prim_metadata(&mut self, spec: &mut PrimSpec, anchor: &str) -> Result<(), MeshError> {
         loop {
             let (op, key) = match self.lx.next()? {
                 Tok::Punct(b')') => return Ok(()),
@@ -655,31 +670,38 @@ impl<'a> Parser<'a> {
             self.expect(b'=')?;
             match key {
                 "references" | "payload" => {
-                    let refs = self.reference_list(&anchor)?;
+                    let refs = self.reference_list(anchor)?;
                     let target = if key == "references" { &mut spec.references } else { &mut spec.payloads };
                     edit(target, op, refs);
                 }
                 "inherits" | "specializes" => {
-                    let paths = self.path_list(&anchor)?;
+                    let paths = self.path_list(anchor)?;
                     let target = if key == "inherits" { &mut spec.inherits } else { &mut spec.specializes };
                     edit(target, op, paths);
                 }
                 "apiSchemas" | "variantSets" => {
                     let v = self.generic(0)?;
                     let names = string_list(&v).ok_or_else(|| self.err(format!("{key} is not a list of names")))?;
+                    if names.len() > MAX_LIST_OP_ITEMS {
+                        return Err(self.err(format!("too many names in one {key} list")));
+                    }
                     let target = if key == "apiSchemas" { &mut spec.api_schemas } else { &mut spec.variant_set_names };
                     edit(target, op, names);
                 }
                 "variants" => {
-                    let v = self.generic(0)?;
-                    if let Value::Dict(d) = v {
-                        for (k, sel) in d {
-                            if let Some(s) = sel.as_str() {
-                                spec.variant_selection.retain(|(n, _)| *n != k);
-                                spec.variant_selection.push((k, s.to_string()));
-                            }
-                        }
+                    let Value::Dict(d) = self.generic(0)? else { continue };
+                    let chosen = d.into_iter().filter_map(|(set, v)| Some((set, v.as_str()?.to_string())));
+                    let mut all: Vec<(String, String)> = std::mem::take(&mut spec.variant_selection).into_iter().chain(chosen).collect();
+                    if all.len() > MAX_LIST_OP_ITEMS {
+                        return Err(self.err("too many variant selections on one prim"));
                     }
+                    // A set selected again keeps the later variant, in its
+                    // later place.
+                    let mut later = std::collections::HashSet::new();
+                    let keep: Vec<bool> = all.iter().rev().map(|(set, _)| later.insert(set.as_str())).collect();
+                    let mut keep = keep.into_iter().rev();
+                    all.retain(|_| keep.next() == Some(true));
+                    spec.variant_selection = all;
                 }
                 "active" => spec.active = self.generic(0)?.as_bool(),
                 "kind" => spec.kind = self.generic(0)?.as_str().map(str::to_string),
@@ -695,8 +717,8 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// A property statement inside a prim body; `first` is its first word.
-    fn property(&mut self, prim: &str, first: &'a str) -> Result<(), MeshError> {
+    /// A property statement inside `body`; `first` is its first word.
+    fn property(&mut self, body: &mut Body, first: &'a str) -> Result<(), MeshError> {
         let mut word = first;
         let mut op: Option<&str> = None;
         if matches!(word, "prepend" | "append" | "add" | "delete" | "reorder") {
@@ -722,26 +744,21 @@ impl<'a> Parser<'a> {
             });
             word = self.ident("a property type")?;
         }
-        let anchor = strip_variants(prim);
         if word == "rel" {
-            let name = self.ident("a relationship name")?.to_string();
+            let name = self.ident("a relationship name")?;
             if self.eat(b'.')? {
                 // `rel x.default = <..>`, the old spelling of a target.
                 self.ident("a relationship suffix")?;
             }
             let mut targets = None;
             if self.eat(b'=')? {
-                targets = Some(self.path_list(&anchor)?);
+                targets = Some(self.path_list(&body.anchor)?);
             }
             if *self.lx.peek()? == Tok::Punct(b'(') {
                 self.lx.next()?;
                 self.skip_property_metadata()?;
             }
-            let at = self.prop_slot(prim, &name, || Prop::Rel(RelSpec::default()))?;
-            let rel = match &mut self.spec_mut(prim)?.props[at].1 {
-                Prop::Rel(r) => r,
-                _ => return Err(MeshError::Malformed(format!("usda: property {name:?} is both an attribute and a relationship"))),
-            };
+            let Prop::Rel(rel) = self.prop(body, name, || Prop::Rel(RelSpec::default()))? else { return Err(both(name)) };
             if let Some(t) = targets {
                 edit(&mut rel.targets, op, t);
             }
@@ -754,7 +771,7 @@ impl<'a> Parser<'a> {
             self.expect(b']')?;
             type_name.push_str("[]");
         }
-        let name = self.ident("an attribute name")?.to_string();
+        let name = self.ident("an attribute name")?;
         let mut suffix = "";
         if self.eat(b'.')? {
             suffix = self.ident("an attribute suffix")?;
@@ -767,13 +784,14 @@ impl<'a> Parser<'a> {
             match suffix {
                 "" | "default" => default = Some(self.typed(&ty)?),
                 "timeSamples" => samples = Some(self.time_samples(&ty)?),
-                "connect" => connections = Some(self.path_list(&anchor)?),
+                "connect" => connections = Some(self.path_list(&body.anchor)?),
                 "spline" => {
                     return Err(MeshError::Unsupported(format!(
-                        "usda: attribute {name:?} is animated with a spline, which is not read"
+                        "usda: attribute {:?} is animated with a spline, which is not read",
+                        short(name)
                     )))
                 }
-                other => return Err(self.err(format!("unknown attribute suffix .{other}"))),
+                other => return Err(self.err(format!("unknown attribute suffix .{}", short(other)))),
             }
         }
         let mut interpolation = None;
@@ -788,27 +806,25 @@ impl<'a> Parser<'a> {
                     // A bare string in the metadata is Sdf's `comment`; `doc = ` is `documentation`.
                     Tok::Str(comment) => {
                         self.charge(1)?;
-                        put(&mut metadata, "comment", Value::Str(comment), &name)?;
+                        self.hold(size_of::<(String, Value)>() + TEXT + comment.len())?;
+                        put(&mut metadata, "comment", Value::Str(comment), name)?;
                     }
                     Tok::Ident(k) => {
                         self.charge(1)?;
+                        self.hold(size_of::<(String, Value)>() + TEXT + k.len())?;
                         self.expect(b'=')?;
                         let v = self.generic(0)?;
                         match k {
                             "interpolation" => interpolation = v.as_str().map(str::to_string),
                             "elementSize" => element_size = v.as_i64(),
-                            _ => put(&mut metadata, field_name(k), schema_typed(k, v), &name)?,
+                            _ => put(&mut metadata, field_name(k), schema_typed(k, v), name)?,
                         }
                     }
                     other => return Err(self.err(format!("unexpected {} in attribute metadata", describe(&other)))),
                 }
             }
         }
-        let at = self.prop_slot(prim, &name, || Prop::Attr(AttrSpec::default()))?;
-        let a = match &mut self.spec_mut(prim)?.props[at].1 {
-            Prop::Attr(a) => a,
-            _ => return Err(MeshError::Malformed(format!("usda: property {name:?} is both an attribute and a relationship"))),
-        };
+        let Prop::Attr(a) = self.prop(body, name, || Prop::Attr(AttrSpec::default()))? else { return Err(both(name)) };
         if a.type_name.is_empty() {
             a.type_name = type_name;
         }
@@ -816,7 +832,7 @@ impl<'a> Parser<'a> {
             a.variability = v;
         }
         for (k, v) in metadata {
-            put(&mut a.metadata, &k, v, &name)?;
+            put(&mut a.metadata, &k, v, name)?;
         }
         if default.is_some() {
             a.default = default;
@@ -850,22 +866,14 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// The position of property `name` in prim `prim`'s spec, appended as
-    /// `fresh()` when the prim has none of that name yet.
-    fn prop_slot(&mut self, prim: &str, name: &str, fresh: impl FnOnce() -> Prop) -> Result<usize, MeshError> {
-        let key = (prim.to_string(), name.to_string());
-        if let Some(&at) = self.prop_at.get(&key) {
-            return Ok(at);
+    /// Property `name` of `body`'s prim, added as `fresh()` when it has none
+    /// of that name yet.
+    fn prop<'p>(&self, body: &'p mut Body, name: &str, fresh: impl FnOnce() -> Prop) -> Result<&'p mut Prop, MeshError> {
+        if body.spec.props.get(name).is_none() {
+            // The record, its name twice (the list and its index), its type's.
+            self.hold(size_of::<(String, Prop)>() + 3 * TEXT + 3 * name.len())?;
         }
-        let spec = self.spec_mut(prim)?;
-        spec.props.push((name.to_string(), fresh()));
-        let at = spec.props.len() - 1;
-        self.prop_at.insert(key, at);
-        Ok(at)
-    }
-
-    fn spec_mut(&mut self, path: &str) -> Result<&mut PrimSpec, MeshError> {
-        self.layer.specs.get_mut(path).ok_or_else(|| MeshError::Malformed("usda: a property outside its prim".into()))
+        Ok(body.spec.props.entry(name, fresh))
     }
 
     // ── values ──────────────────────────────────────────────────────────────
@@ -894,12 +902,15 @@ impl<'a> Parser<'a> {
         Ok(out)
     }
 
+    /// `<p>` as the layer keeps it. A step up and a name are a few bytes, and
+    /// the path they make is as long as the anchor.
     fn absolute(&self, anchor: &str, p: &str) -> Result<String, MeshError> {
         let p = p.trim();
         if p.is_empty() {
             return Err(self.err("an empty <> path"));
         }
-        absolutize(anchor, p).ok_or_else(|| self.err(format!("path <{}> climbs above the root", super::usd_stage::short(p))))
+        self.hold(TEXT + anchor.len() + p.len())?;
+        absolutize(anchor, p).ok_or_else(|| self.err(format!("path <{}> climbs above the root", short(p))))
     }
 
     /// `@a@</p>`, `</p>`, `@a@`, a list of those, or `None`.
@@ -930,6 +941,8 @@ impl<'a> Parser<'a> {
                     _ => {}
                 }
             }
+            // Its asset's text; a prim's path is held as it is resolved.
+            self.hold(size_of::<Reference>() + TEXT)?;
             let mut r = Reference { asset: String::new(), prim: String::new(), offset: 0.0, scale: 1.0 };
             match self.lx.next()? {
                 Tok::Asset(a) => {
@@ -959,7 +972,7 @@ impl<'a> Parser<'a> {
 
     fn number(&mut self, tok: Tok<'a>) -> Result<f64, MeshError> {
         match tok {
-            Tok::Num(n) => n.parse::<f64>().map_err(|_| self.err(format!("{n:?} is not a number"))),
+            Tok::Num(n) => n.parse::<f64>().map_err(|_| self.err(format!("{:?} is not a number", short(n)))),
             Tok::Ident("inf") => Ok(f64::INFINITY),
             Tok::Ident("nan") => Ok(f64::NAN),
             Tok::Ident("true") => Ok(1.0),
@@ -972,7 +985,7 @@ impl<'a> Parser<'a> {
         match tok {
             // Parsed straight to f32: going through f64 double-rounds, and the
             // writer's shortest-repr floats must come back bit for bit.
-            Tok::Num(n) => n.parse::<f32>().map_err(|_| self.err(format!("{n:?} is not a number"))),
+            Tok::Num(n) => n.parse::<f32>().map_err(|_| self.err(format!("{:?} is not a number", short(n)))),
             other => Ok(self.number(other)? as f32),
         }
     }
@@ -981,7 +994,7 @@ impl<'a> Parser<'a> {
         match tok {
             Tok::Num(n) => n
                 .parse::<i64>()
-                .map_err(|_| self.err(format!("{:?} is not an integer", super::usd_stage::short(n)))),
+                .map_err(|_| self.err(format!("{:?} is not an integer", short(n)))),
             Tok::Ident("true") => Ok(1),
             Tok::Ident("false") => Ok(0),
             other => Err(self.err(format!("expected an integer, found {}", describe(&other)))),
@@ -1160,11 +1173,13 @@ impl<'a> Parser<'a> {
             Base::Str | Base::Token | Base::Asset => {
                 let mut v: Vec<String> = Vec::new();
                 array!(v, {
-                    match self.lx.next()? {
-                        Tok::Str(s) | Tok::Asset(s) => v.push(s),
-                        Tok::Ident(s) => v.push(s.to_string()),
+                    let s = match self.lx.next()? {
+                        Tok::Str(s) | Tok::Asset(s) => s,
+                        Tok::Ident(s) => s.to_string(),
                         other => return Err(self.err(format!("expected a string, found {}", describe(&other)))),
-                    }
+                    };
+                    self.hold(TEXT + s.len())?;
+                    v.push(s);
                 });
                 match ty.base {
                     Base::Asset => Value::Assets(v),
@@ -1192,6 +1207,8 @@ impl<'a> Parser<'a> {
                     self.expect(b':')?;
                     let v = self.typed(ty)?;
                     self.charge(1)?;
+                    // A tuple is an allocation of its own.
+                    self.hold(size_of::<(f64, Value)>() + 16 + 8 * ty.width)?;
                     out.push((time, v));
                 }
             }
@@ -1206,6 +1223,7 @@ impl<'a> Parser<'a> {
             return Err(self.err("a value nests deeper than any real file"));
         }
         let tok = self.lx.next()?;
+        self.hold(size_of::<Value>() + 16)?;
         Ok(match tok {
             Tok::Str(s) => Value::Str(s),
             Tok::Num(n) => {
@@ -1310,12 +1328,17 @@ impl<'a> Parser<'a> {
                 self.typed_at(&type_of(&type_name), depth)?
             };
             self.charge(1)?;
+            self.hold(size_of::<(String, Value)>() + TEXT + key.len())?;
             out.push((key, v));
         }
     }
 }
 
-fn edit<T: Clone + PartialEq>(target: &mut Option<ListOp<T>>, op: Option<&str>, items: Vec<T>) {
+fn both(name: &str) -> MeshError {
+    MeshError::Malformed(format!("usda: property {:?} is both an attribute and a relationship", short(name)))
+}
+
+fn edit<T>(target: &mut Option<ListOp<T>>, op: Option<&str>, items: Vec<T>) {
     let l = target.get_or_insert_with(ListOp::default);
     match op {
         None => {
@@ -1338,7 +1361,7 @@ fn put(list: &mut Vec<(String, Value)>, key: &str, v: Value, attr: &str) -> Resu
         None if list.len() >= MAX_ATTR_METADATA => {
             return Err(MeshError::Unsupported(format!(
                 "usda: attribute {:?} has more than {MAX_ATTR_METADATA} metadata fields; no real attribute does",
-                super::usd_stage::short(attr)
+                short(attr)
             )))
         }
         None => list.push((key.to_string(), v)),
@@ -1382,33 +1405,6 @@ fn string_list(v: &Value) -> Option<Vec<String>> {
     }
 }
 
-/// A prim path without its variant selections: what relative paths authored
-/// inside a variant are anchored to.
-fn strip_variants(path: &str) -> String {
-    let mut out = String::with_capacity(path.len());
-    let mut depth = 0usize;
-    for c in path.chars() {
-        match c {
-            '{' => depth += 1,
-            '}' => {
-                depth = depth.saturating_sub(1);
-                // `/A{v=x}B` continues as `/A/B`.
-                if depth == 0 {
-                    out.push('/');
-                }
-            }
-            _ if depth == 0 => out.push(c),
-            _ => {}
-        }
-    }
-    let trimmed = out.trim_end_matches('/');
-    if trimmed.is_empty() {
-        "/".to_string()
-    } else {
-        trimmed.replace("//", "/")
-    }
-}
-
 /// USD's prim-name rule: an identifier, UTF-8 letters allowed (24.03+).
 pub fn valid_prim_name(name: &str) -> bool {
     let mut chars = name.chars();
@@ -1420,11 +1416,11 @@ pub fn valid_prim_name(name: &str) -> bool {
 
 fn describe(t: &Tok<'_>) -> String {
     match t {
-        Tok::Ident(s) => format!("`{}`", super::usd_stage::short(s)),
-        Tok::Num(n) => format!("number {}", super::usd_stage::short(n)),
-        Tok::Str(s) => format!("string {:?}", super::usd_stage::short(s)),
-        Tok::Asset(a) => format!("asset @{}@", super::usd_stage::short(a)),
-        Tok::Path(p) => format!("path <{}>", super::usd_stage::short(p)),
+        Tok::Ident(s) => format!("`{}`", short(s)),
+        Tok::Num(n) => format!("number {}", short(n)),
+        Tok::Str(s) => format!("string {:?}", short(s)),
+        Tok::Asset(a) => format!("asset @{}@", short(a)),
+        Tok::Path(p) => format!("path <{}>", short(p)),
         Tok::Punct(c) => format!("'{}'", *c as char),
         Tok::Eof => "the end of the file".into(),
     }
@@ -1433,7 +1429,8 @@ fn describe(t: &Tok<'_>) -> String {
 // ─── writing helpers ────────────────────────────────────────────────────────
 
 /// A string literal: double-quoted, with every character USD's text format
-/// would misread escaped.
+/// would misread escaped. A NUL is left out: a crate separates its strings by
+/// one, so it holds none, and a layer says the same in either form.
 pub fn quote(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
@@ -1444,6 +1441,7 @@ pub fn quote(s: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
+            '\0' => {}
             c if (c as u32) < 0x20 || c as u32 == 0x7f => out.push_str(&format!("\\x{:02x}", c as u32)),
             c => out.push(c),
         }
@@ -1478,6 +1476,10 @@ pub fn fmt_f64(v: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn parse(bytes: &[u8], id: &str) -> Result<Layer, MeshError> {
+        super::parse(bytes, id, &Budget::default())
+    }
     use super::super::usd_stage::Prop;
 
     fn layer(text: &str) -> Layer {
@@ -1731,17 +1733,7 @@ over "OverOnly" { def Xform "AddedByOver" { } }
     /// attributes each carry a few.
     #[test]
     fn attribute_metadata_is_charged_to_the_values_budget() {
-        let parse_with_left = |text: &str, left: usize| -> Result<Layer, MeshError> {
-            let mut p = Parser {
-                lx: Lexer::new(text, text.find('\n').unwrap()),
-                layer: Layer::default(),
-                values: MAX_VALUES - left,
-                prop_at: std::collections::HashMap::new(),
-            };
-            p.layer_metadata()?;
-            p.body()?;
-            Ok(p.layer)
-        };
+        let parse_with_left = |text: &str, left: usize| super::parse(text.as_bytes(), "x", &Budget::default().capped(Cost::Values, left));
         let two = "#usda 1.0\ndef \"A\"\n{\n    float x = 1 (\n        a = 1\n        b = 2\n    )\n}\n";
         let bare = "#usda 1.0\ndef \"A\"\n{\n    float x = 1 (\"doc\"\n        a = 1\n    )\n}\n";
         assert!(parse_with_left(two, 2).is_ok(), "two entries fit a budget of two");
@@ -1858,5 +1850,69 @@ def Xform "Root" (prepend references = @a.usda@</X> (offset = 1))
         w.add("model.usda", text.as_bytes(), super::super::zip::Store::Stored { align: 64 }).unwrap();
         let usdz = w.finish();
         assert!(super::super::usd::read_usdz(&usdz, &super::super::package::NoSidecars).is_err());
+    }
+
+    /// A layer is paid for while it is parsed, not when its stage is
+    /// composed: every value it lists, and the prims, properties and paths
+    /// kept of it. The refusal names the line it stopped at.
+    #[test]
+    fn a_layer_is_charged_as_it_is_parsed() {
+        let numbers = (0..100).map(|i| i.to_string()).collect::<Vec<_>>().join(", ");
+        let props: String = (0..100).map(|i| format!("    float p{i} = 1\n")).collect();
+        let prims: String = (0..100).map(|i| format!("def \"p{i}\" {{}}\n")).collect();
+        for (what, body, cost, cap) in [
+            ("an array", format!("def \"A\" {{\n    int[] a = [{numbers}]\n}}\n"), Cost::Values, 50),
+            ("a dictionary", format!("def \"A\" (customData = {{\n    int[] a = [{numbers}]\n}}) {{}}\n"), Cost::Values, 50),
+            ("properties", format!("def \"A\" {{\n{props}}}\n"), Cost::Memory, 4_000),
+            ("prims", prims, Cost::Memory, 4_000),
+            ("a list", format!("def \"A\" (inherits = [{}]) {{}}\n", vec!["</B>"; 100].join(", ")), Cost::Memory, 2_000),
+        ] {
+            let text = format!("#usda 1.0\n{body}");
+            let free = Budget::default();
+            super::parse(text.as_bytes(), "t.usda", &free).unwrap_or_else(|e| panic!("{what}: {e}"));
+            assert!(free.spent(cost) > cap, "{what}: {} of {cost:?}", free.spent(cost));
+            let e = super::parse(text.as_bytes(), "t.usda", &Budget::default().capped(cost, cap)).map(|_| ()).unwrap_err();
+            assert!(matches!(&e, MeshError::Unsupported(m) if m.contains("line ") && m.contains(&format!("limit of {cap}"))), "{what}: {e:?}");
+        }
+    }
+
+    /// Every prim is kept under its whole path, so the paths of a deep chain
+    /// add up to the square of its depth: they are charged whole.
+    #[test]
+    fn the_paths_of_a_deep_chain_are_charged() {
+        let depth = 200;
+        let text = format!("#usda 1.0\n{}{}", "def \"twenty_letters_a_name\" {\n".repeat(depth), "}\n".repeat(depth));
+        let budget = Budget::default();
+        let layer = super::parse(text.as_bytes(), "t.usda", &budget).unwrap();
+        let paths: usize = layer.specs.keys().map(String::len).sum();
+        assert_eq!(paths, 22 * depth * (depth + 1) / 2);
+        assert!(budget.spent(Cost::Memory) >= paths, "{} bytes charged for {paths} of paths", budget.spent(Cost::Memory));
+    }
+
+    /// A target of a few bytes is kept as the whole path it names,
+    /// longer than the prim it is written in. It is charged so, whether it is
+    /// the only one or one of a list.
+    #[test]
+    fn a_target_is_charged_the_path_it_is_kept_as() {
+        let prim = "p".repeat(4_000);
+        let spent = |line: &str, count: usize| {
+            let lines: String = (0..count).map(|i| line.replace('#', &i.to_string()) + "\n").collect();
+            let budget = Budget::default();
+            super::parse(format!("#usda 1.0\ndef \"{prim}\" {{\n{lines}}}\n").as_bytes(), "t.usda", &budget).unwrap_or_else(|e| panic!("{line}: {e}"));
+            budget.spent(Cost::Memory)
+        };
+        // Each line, and how many paths under the prim the layer keeps for it.
+        for (line, paths) in [
+            ("rel r# = <a>", 1),
+            ("rel r# = [<a>]", 1),
+            ("float f#.connect = <a.x>", 1),
+            ("float f#.connect = [<a.x>]", 1),
+            ("def \"c#\" (inherits = <a>) {}", 2),
+            ("def \"c#\" (specializes = [<a>]) {}", 2),
+            ("def \"c#\" (references = <a>) {}", 2),
+        ] {
+            let each = (spent(line, 20) - spent(line, 10)) / 10;
+            assert!(each >= paths * prim.len(), "{line}: {each} bytes for {paths} path(s) of over {}", prim.len());
+        }
     }
 }

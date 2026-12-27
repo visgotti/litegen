@@ -2,10 +2,11 @@
 // model itself: litegen's file route (`fileRouteOf`) goes through the
 // dashboard's own client, with its credentials and active tenant, as
 // `useFileSrc` does for an <img>. Every other URL is fetched as it is.
+import type { LiteGenClient } from '@litegen/sdk';
 import { fileRouteOf } from './file-route';
 
-/** The client's file download: `client.generations.downloadAsset`. */
-export type DownloadAsset = (generationId: string, index: number, signal?: AbortSignal) => Promise<Blob>;
+/** The client's file download. */
+export type DownloadAsset = LiteGenClient['generations']['downloadAsset'];
 
 const urlOf = (input: RequestInfo | URL) => (typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
 

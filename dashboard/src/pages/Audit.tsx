@@ -1,317 +1,141 @@
-import React, { useEffect, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useState } from 'react';
+import { Link } from 'react-router-dom';
+import CopyButton from '../components/CopyButton';
+import ErrorBanner from '../components/ErrorBanner';
+import FilterBar from '../components/FilterBar';
+import ListHead from '../components/ListHead';
+import Pager from '../components/Pager';
+import Table from '../components/Table';
+import When from '../components/When';
+import { keyChoices } from '../components/requests';
+import { useCan } from '../components/useCan';
+import { useTenant } from '../context/tenant';
+import { rangeEnd, rangeStart } from '../dates';
+import { useListFilters } from '../hooks/useListFilters';
+import { useLoad } from '../hooks/useLoad';
+import { useOrgs } from '../hooks/useOrgs';
+import { queryOf } from '../query';
+import { exportCsv, readAudit, type AuditEntry } from '../reads';
 import { client } from '../sdk-client';
-import type { AuditLogEntry } from '@litegen/sdk';
+import { NOBODYS, actorOf, changesOf, doneBy, pageOf, targetId, targetName } from './audit-data';
 
-function downloadBlob(blob: Blob, filename: string) {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  a.click();
-  URL.revokeObjectURL(url);
+const PER_PAGE = 50;
+
+/** What an entry kept of its target, laid out; as it came when it is not JSON. */
+function pretty(kept: string): string {
+  try {
+    return JSON.stringify(JSON.parse(kept), null, 2);
+  } catch {
+    return kept;
+  }
 }
 
-const ACTION_OPTIONS = [
-  '',
-  'key.create',
-  'key.update',
-  'key.revoke',
-  'key.rotate',
-  'key.test_webhook',
-  'generation.cancel',
-];
-
+/** Who changed what, and when: the organization's, or for a hosted gateway's operator the gateway's own, or any one organization's. */
 export default function Audit() {
-  const [searchParams, setSearchParams] = useSearchParams();
+  const can = useCan();
+  const { activeOrg, apps, who } = useTenant();
+  const orgs = useOrgs();
+  const list = useListFilters(['org_id', 'actor', 'action', 'target_id', 'from', 'to']);
+  const asked = { ...list.applied, from: rangeStart(list.applied.from), to: rangeEnd(list.applied.to) };
+  const audit = useLoad(JSON.stringify([asked, list.page]), signal => readAudit({ ...asked, page: list.page, per_page: PER_PAGE }, signal));
+  const people = useLoad(activeOrg && can('member:read') ? 'people' : null, signal => client.orgs.members.list(activeOrg!, signal));
+  const keys = useLoad(!orgs.operator && can('key:read:any') ? 'keys' : null, signal => client.keys.list(signal));
+  const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
 
-  const pageParam = parseInt(searchParams.get('page') ?? '1', 10);
-  const actionParam = searchParams.get('action') ?? '';
-  const actorParam = searchParams.get('actor_key_id') ?? '';
-  const fromParam = searchParams.get('from') ?? '';
-  const toParam = searchParams.get('to') ?? '';
-
-  // Filter form state (not yet applied)
-  const [filterActor, setFilterActor] = useState(actorParam);
-  const [filterAction, setFilterAction] = useState(actionParam);
-  const [filterFrom, setFilterFrom] = useState(fromParam);
-  const [filterTo, setFilterTo] = useState(toParam);
-
-  const [entries, setEntries] = useState<AuditLogEntry[]>([]);
-  const [total, setTotal] = useState(0);
-  const [totalPages, setTotalPages] = useState(1);
-  // How the list's fetch and the last CSV export ended, each for the query it
-  // ran with: the page is loading until the current query's fetch settles,
-  // and a new query starts with no error shown.
-  const query = JSON.stringify([pageParam, actorParam, actionParam, fromParam, toParam]);
-  const [fetched, setFetched] = useState<{ query: string; error: string } | null>(null);
-  const [exportFailed, setExportFailed] = useState<{ query: string; error: string } | null>(null);
-  const loading = fetched?.query !== query;
-  const error = (exportFailed?.query === query && exportFailed.error) || (fetched?.query === query ? fetched.error : '');
-
-  // Expanded rows map: id -> open
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
-
-  useEffect(() => {
-    let current = true;
-    client.audit.list({
-      page: pageParam,
-      per_page: 50,
-      actor_key_id: actorParam || undefined,
-      action: actionParam || undefined,
-      from: fromParam || undefined,
-      to: toParam || undefined,
-    })
-      .then(r => {
-        if (!current) return;
-        setEntries(r.data);
-        setTotal(r.total);
-        setTotalPages(r.total_pages);
-        setFetched({ query, error: '' });
-      })
-      .catch(e => { if (current) setFetched({ query, error: e.message }); });
-    return () => { current = false; };
-  }, [query, pageParam, actorParam, actionParam, fromParam, toParam]);
-
-  const applyFilters = () => {
-    const p: Record<string, string> = { page: '1' };
-    if (filterActor.trim()) p['actor_key_id'] = filterActor.trim();
-    if (filterAction) p['action'] = filterAction;
-    if (filterFrom.trim()) p['from'] = filterFrom.trim();
-    if (filterTo.trim()) p['to'] = filterTo.trim();
-    setSearchParams(p);
-  };
-
-  const clearFilters = () => {
-    setFilterActor('');
-    setFilterAction('');
-    setFilterFrom('');
-    setFilterTo('');
-    setSearchParams({ page: '1' });
-  };
-
-  const toggleExpand = (id: string) => {
-    setExpanded(prev => ({ ...prev, [id]: !prev[id] }));
-  };
-
-  const truncate = (s: string | null, len = 80) => {
-    if (!s) return '—';
-    return s.length > len ? s.slice(0, len) + '…' : s;
-  };
-
-  const handleExportCsv = async () => {
-    const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-    try {
-      const blob = await client.audit.exportCsv({
-        actor_key_id: actorParam || undefined,
-        action: actionParam || undefined,
-        from: fromParam || undefined,
-        to: toParam || undefined,
-      });
-      downloadBlob(blob, `audit-${today}.csv`);
-    } catch (e) {
-      setExportFailed({ query, error: e instanceof Error ? e.message : 'CSV export failed' });
-    }
-  };
+  const toggle = (id: string) => setOpen(shown => {
+    const next = new Set(shown);
+    if (!next.delete(id)) next.add(id);
+    return next;
+  });
+  const rows = audit.data?.data ?? [];
+  const byKey = keyChoices(keys.data ?? []).map(c => ({ ...c, group: 'API keys' }));
+  const members = people.data ?? [];
+  const byPerson = members.map(m => ({ value: m.user_id, label: m.email, group: 'People' }));
+  const names = Object.fromEntries([
+    ...members.map(m => [m.user_id, m.email]), ...(keys.data ?? []).map(k => [k.id, k.name]), ...apps.map(a => [a.id, a.name]),
+    ...orgs.choices.map(o => [o.value, o.label]), ...(who?.org?.name ? [[who.org.id, who.org.name]] : []),
+  ]);
 
   return (
     <div>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-        <h2 className="page-title" style={{ margin: 0 }}>Audit Log</h2>
-        <button
-          className="btn btn-secondary"
-          data-testid="audit-export-csv"
-          onClick={handleExportCsv}
-        >
-          Export CSV
-        </button>
-      </div>
+      <ListHead title="Audit Log" testid="audit" onRefresh={audit.reload} csv={() => exportCsv('audit', asked)} />
+      <FilterBar testid="audit" list={list} filters={[
+        orgs.operator && { name: 'org_id', label: 'Organization', choices: orgs.choices, placeholder: 'the gateway’s own' },
+        { name: 'actor', label: 'Who', choices: [...Object.entries(NOBODYS).map(([value, label]) => ({ value, label })), ...byPerson, ...byKey] },
+        // Any action can be typed; the ones on this page are suggested.
+        { name: 'action', label: 'Action', placeholder: 'e.g. key.create', suggested: [...new Set(rows.map(e => e.action))].sort() },
+        {
+          name: 'target_id', label: 'Done to',
+          choices: [...byPerson, ...byKey, ...apps.map(a => ({ value: a.id, label: a.name, group: 'Applications' }))],
+        },
+        { name: 'from', label: 'From', when: true },
+        { name: 'to', label: 'To', when: true },
+      ]} />
 
-      {error && <div className="alert alert-error">{error}</div>}
-
-      {/* Filter row */}
-      <div
-        style={{
-          background: '#161b22',
-          border: '1px solid #30363d',
-          borderRadius: 8,
-          padding: 12,
-          marginBottom: 16,
-          display: 'flex',
-          gap: 8,
-          flexWrap: 'wrap',
-          alignItems: 'flex-end',
-        }}
-      >
-        <div>
-          <label style={{ display: 'block', marginBottom: 4, color: '#8b949e', fontSize: 12 }}>Actor Key ID</label>
-          <input
-            className="input"
-            data-testid="audit-filter-actor"
-            placeholder="key-uuid"
-            value={filterActor}
-            onChange={e => setFilterActor(e.target.value)}
-          />
-        </div>
-        <div>
-          <label style={{ display: 'block', marginBottom: 4, color: '#8b949e', fontSize: 12 }}>Action</label>
-          <select
-            className="input"
-            data-testid="audit-filter-action"
-            value={filterAction}
-            onChange={e => setFilterAction(e.target.value)}
-            style={{ minWidth: 160 }}
-          >
-            {ACTION_OPTIONS.map(a => (
-              <option key={a} value={a}>{a || '— all —'}</option>
-            ))}
-          </select>
-        </div>
-        <div>
-          <label style={{ display: 'block', marginBottom: 4, color: '#8b949e', fontSize: 12 }}>From</label>
-          <input
-            className="input"
-            data-testid="audit-filter-from"
-            type="datetime-local"
-            value={filterFrom}
-            onChange={e => setFilterFrom(e.target.value)}
-          />
-        </div>
-        <div>
-          <label style={{ display: 'block', marginBottom: 4, color: '#8b949e', fontSize: 12 }}>To</label>
-          <input
-            className="input"
-            data-testid="audit-filter-to"
-            type="datetime-local"
-            value={filterTo}
-            onChange={e => setFilterTo(e.target.value)}
-          />
-        </div>
-        <button
-          className="btn btn-primary"
-          data-testid="audit-filter-apply"
-          onClick={applyFilters}
-        >
-          Apply
-        </button>
-        <button
-          className="btn btn-secondary"
-          data-testid="audit-filter-clear"
-          onClick={clearFilters}
-        >
-          Clear
-        </button>
-      </div>
-
-      {loading && <div className="loading">Loading audit log…</div>}
-
-      <div className="table-container">
-        <table data-testid="audit-table">
-          <thead>
-            <tr>
-              <th>Timestamp</th>
-              <th>Actor</th>
-              <th>Action</th>
-              <th>Target Type</th>
-              <th>Target ID</th>
-              <th>Before</th>
-              <th>After</th>
-            </tr>
-          </thead>
-          <tbody>
-            {entries.map(e => (
-              <React.Fragment key={e.id}>
-                <tr
-                  data-testid={`audit-row-${e.id}`}
-                  onClick={() => toggleExpand(e.id)}
-                  style={{ cursor: 'pointer' }}
-                >
-                  <td style={{ whiteSpace: 'nowrap' }}>
-                    {new Date(e.created_at).toLocaleString()}
-                  </td>
-                  <td>{e.actor_label}</td>
-                  <td><code>{e.action}</code></td>
-                  <td>{e.target_type}</td>
-                  <td><code style={{ fontSize: 11 }}>{e.target_id.slice(0, 12)}…</code></td>
-                  <td style={{ fontSize: 11, color: '#8b949e' }}>{truncate(e.before_json)}</td>
-                  <td style={{ fontSize: 11, color: '#8b949e' }}>{truncate(e.after_json)}</td>
-                </tr>
-                {expanded[e.id] && (
-                  <tr key={`detail-${e.id}`} data-testid={`audit-detail-${e.id}`}>
-                    <td colSpan={7}>
-                      <div
-                        style={{
-                          background: '#0d1117',
-                          border: '1px solid #30363d',
-                          borderRadius: 6,
-                          padding: 12,
-                          fontSize: 12,
-                          fontFamily: 'monospace',
-                        }}
-                      >
-                        <div style={{ marginBottom: 8 }}>
-                          <strong style={{ color: '#8b949e' }}>Full ID:</strong>{' '}
-                          <span>{e.id}</span>
-                        </div>
-                        <div style={{ marginBottom: 8 }}>
-                          <strong style={{ color: '#8b949e' }}>Actor Key ID:</strong>{' '}
-                          <span>{e.actor_key_id ?? 'master-key'}</span>
-                        </div>
-                        {e.before_json && (
-                          <div style={{ marginBottom: 8 }}>
-                            <strong style={{ color: '#8b949e' }}>Before:</strong>
-                            <pre style={{ margin: '4px 0 0 0', overflowX: 'auto', color: '#e6edf3' }}>
-                              {JSON.stringify(JSON.parse(e.before_json), null, 2)}
-                            </pre>
-                          </div>
-                        )}
-                        {e.after_json && (
-                          <div>
-                            <strong style={{ color: '#8b949e' }}>After:</strong>
-                            <pre style={{ margin: '4px 0 0 0', overflowX: 'auto', color: '#e6edf3' }}>
-                              {JSON.stringify(JSON.parse(e.after_json), null, 2)}
-                            </pre>
-                          </div>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                )}
-              </React.Fragment>
-            ))}
-            {!loading && entries.length === 0 && (
-              <tr>
-                <td colSpan={7} style={{ textAlign: 'center', color: '#8b949e' }}>
-                  No audit log entries
-                </td>
-              </tr>
-            )}
-          </tbody>
-        </table>
-      </div>
-
-      {/* Pagination */}
-      {totalPages > 1 && (
-        <div style={{ display: 'flex', gap: 8, marginTop: 12, alignItems: 'center' }}>
-          <button
-            className="btn btn-secondary"
-            disabled={pageParam <= 1}
-            onClick={() => setSearchParams({ ...Object.fromEntries(searchParams), page: String(pageParam - 1) })}
-          >
-            Previous
-          </button>
-          <span style={{ color: '#8b949e', fontSize: 13 }}>
-            Page {pageParam} / {totalPages} ({total} entries)
-          </span>
-          <button
-            className="btn btn-secondary"
-            disabled={pageParam >= totalPages}
-            onClick={() => setSearchParams({ ...Object.fromEntries(searchParams), page: String(pageParam + 1) })}
-          >
-            Next
-          </button>
-        </div>
+      <ErrorBanner error={orgs.error} testid="audit-orgs-error" onRetry={orgs.reload} />
+      <ErrorBanner error={people.error || keys.error} testid="audit-names-error" onRetry={() => { people.reload(); keys.reload(); }} />
+      <ErrorBanner error={audit.error} testid="audit-error" onRetry={audit.reload} />
+      {audit.loading && <div className="loading">Loading audit log…</div>}
+      {audit.data && (
+        <>
+          <Table testid="audit-table" rows={rows} idOf={e => e.id} rowTestid={e => `audit-row-${e.id}`} busy={audit.pending}
+            empty={`No audit log entries${Object.values(list.applied).some(Boolean) ? ' match these filters' : ''}`}
+            opens={{ onPress: e => toggle(e.id), expanded: e => open.has(e.id), label: e => `Details of ${e.action}, ${new Date(e.created_at).toLocaleString()}` }}
+            columns={[
+              { head: 'Time', cell: e => <When at={e.created_at} /> },
+              { head: 'Who', share: 22, cell: e => <span title={doneBy(e, names)}>{doneBy(e, names)}</span> },
+              { head: 'Action', className: 'nowrap', cell: e => <code>{e.action}</code> },
+              {
+                head: 'Done to',
+                share: 28,
+                cell: e => <><span title={targetName(e, names)}>{targetName(e, names)}</span><span className="mg-muted mg-small">{e.target_type.replaceAll('_', ' ')}</span></>,
+              },
+              { head: 'What changed', share: 50, cell: e => <span className="mg-muted" title={changesOf(e)}>{changesOf(e) || '—'}</span> },
+            ]}
+            detail={e => <div data-testid={`audit-detail-${e.id}`}><Entry row={e} names={names} orgId={list.applied.org_id} /></div>} />
+          <Pager testid="audit" page={list.page} pages={audit.data.total_pages} total={`${audit.data.total.toLocaleString()} entries`} onPage={list.goTo} />
+        </>
       )}
     </div>
+  );
+}
+
+/** One entry, all of it: what its row in the list leaves out is read with it. */
+function Entry({ row, names, orgId }: { row: AuditEntry; names: Readonly<Record<string, string>>; orgId: string }) {
+  const { who } = useTenant();
+  const whole = useLoad(row.left_out?.length ? 'whole' : null, signal => client.audit.get(row.id, { org_id: row.org_id ?? undefined }, signal));
+  const e: AuditEntry = whole.data ?? row;
+  // Whose address or key it is, where the entry's own word for them is another.
+  const person = e.actor_user_id && names[e.actor_user_id];
+  // The operator reads another organization's log, and opens none of its pages.
+  const page = who?.kind === 'key' && !who.org ? null : pageOf(e);
+  const all = (asked: Record<string, string>) => `/audit?${queryOf({ org_id: orgId, ...asked })}`;
+  return (
+    <>
+      <dl className="facts">
+        <dt>Who</dt>
+        <dd>
+          {doneBy(e, names)}
+          {person && person !== doneBy(e, names) && <span className="mg-muted">{e.actor_key_id ? `, a key of ${person}` : `, now ${person}`}</span>}
+          {e.actor_key_id && <span className="mg-muted mg-mono"> {e.actor_key_id}</span>}{' '}
+          <Link className="text-link mg-small" data-testid="audit-same-actor" to={all({ actor: actorOf(e) })}>everything they did</Link>
+        </dd>
+        <dt>Done to</dt>
+        <dd>
+          {page ? <Link className="text-link" to={page}>{targetName(e, names)}</Link> : targetName(e, names)}
+          <span className="mg-muted"> {e.target_type.replaceAll('_', ' ')}</span>{' '}
+          <Link className="text-link mg-small" data-testid="audit-same-target" to={all({ target_id: e.target_id })}>everything done to it</Link>
+        </dd>
+        <dt>Its id</dt>
+        <dd className="row-actions"><span className="mg-mono">{targetId(e)}</span><CopyButton small text={targetId(e)} what="the id" /></dd>
+        {e.org_id && <><dt>Organization</dt><dd>{names[e.org_id] ?? <span className="mg-mono">{e.org_id}</span>}</dd></>}
+        <dt>Entry</dt>
+        <dd className="mg-mono">{e.id}</dd>
+      </dl>
+      <ErrorBanner error={whole.error} testid={`audit-entry-error-${e.id}`} onRetry={whole.reload} />
+      {whole.loading && <div className="mg-muted">Loading what it changed…</div>}
+      {e.before_json && <><strong>Before</strong><pre className="code-box">{pretty(e.before_json)}</pre></>}
+      {e.after_json && <><strong>After</strong><pre className="code-box">{pretty(e.after_json)}</pre></>}
+    </>
   );
 }

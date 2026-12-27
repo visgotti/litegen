@@ -1,31 +1,46 @@
-import { useEffect, useRef, useState } from 'react';
-import { client } from '../sdk-client';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ModelSchema } from '@litegen/sdk';
+import { errorText } from '../errors';
+import { client } from '../sdk-client';
 
-/** Fetch + session-cache ModelSchema for a set of model ids. */
-export function useModelSchemas(ids: string[]): Record<string, ModelSchema> {
-  const cache = useRef<Map<string, ModelSchema>>(new Map());
-  const [schemas, setSchemas] = useState<Record<string, ModelSchema>>({});
+export interface ModelSchemas {
+  /** By model id, each as soon as it has been read. */
+  schemasById: Record<string, ModelSchema>;
+  /** The models whose schema could not be read, and why the first of them couldn't. */
+  unread: string[];
+  unreadWhy: string;
+  retry: () => void;
+}
 
-  useEffect(() => {
-    let cancelled = false;
-    const missing = ids.filter(id => !cache.current.has(id));
-    Promise.all(missing.map(id =>
-      client.models.getSchema(id)
-        .then(s => { cache.current.set(id, s as ModelSchema); })
-        .catch(() => { /* skip unresolved schema */ }),
-    )).then(() => {
-      if (cancelled) return;
-      const next: Record<string, ModelSchema> = {};
-      for (const id of ids) {
-        const s = cache.current.get(id);
-        if (s) next[id] = s;
-      }
-      setSchemas(next);
-    });
-    return () => { cancelled = true; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ids.join(',')]);
+/** What each of these models takes. A schema is read once while the page is open. */
+export function useModelSchemas(ids: string[]): ModelSchemas {
+  const [read, setRead] = useState<Record<string, ModelSchema>>({});
+  const [failed, setFailed] = useState<Record<string, string>>({});
+  const asked = useRef(new Set<string>());
 
-  return schemas;
+  const ask = useCallback((id: string) => {
+    if (asked.current.has(id)) return;
+    asked.current.add(id);
+    client.models.getSchema(id).then(
+      schema => setRead(now => ({ ...now, [id]: schema })),
+      e => {
+        asked.current.delete(id);
+        setFailed(now => ({ ...now, [id]: errorText(e) }));
+      },
+    );
+  }, []);
+
+  const key = ids.join(',');
+  useEffect(() => { if (key) key.split(',').forEach(ask); }, [key, ask]);
+
+  const schemasById = useMemo(
+    () => Object.fromEntries(key.split(',').filter(id => id in read).map(id => [id, read[id]])),
+    [key, read],
+  );
+  const unread = ids.filter(id => id in failed && !(id in read));
+  const retry = () => {
+    setFailed({});
+    unread.forEach(ask);
+  };
+  return { schemasById, unread, unreadWhy: unread.length ? failed[unread[0]] : '', retry };
 }

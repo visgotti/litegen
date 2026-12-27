@@ -6,20 +6,54 @@ import httpx
 from ... import errors
 from ...client import AuthenticatedClient, Client
 from ...models.error_response import ErrorResponse
+from ...models.list_generations_media_type import ListGenerationsMediaType
+from ...models.list_generations_status import ListGenerationsStatus
 from ...models.paginated_response_generation import PaginatedResponseGeneration
 from ...types import UNSET, Response, Unset
 
 
 def _get_kwargs(
     *,
-    page: Union[Unset, int] = UNSET,
-    per_page: Union[Unset, int] = UNSET,
+    page: Union[Unset, int] = 1,
+    per_page: Union[Unset, int] = 50,
+    status: Union[Unset, ListGenerationsStatus] = UNSET,
+    media_type: Union[Unset, ListGenerationsMediaType] = UNSET,
+    model: Union[Unset, str] = UNSET,
+    key_id: Union[Unset, str] = UNSET,
+    end_user: Union[Unset, str] = UNSET,
+    from_: Union[Unset, str] = UNSET,
+    to: Union[Unset, str] = UNSET,
+    org_id: Union[Unset, str] = UNSET,
 ) -> Dict[str, Any]:
     params: Dict[str, Any] = {}
 
     params["page"] = page
 
     params["per_page"] = per_page
+
+    json_status: Union[Unset, str] = UNSET
+    if not isinstance(status, Unset):
+        json_status = status.value
+
+    params["status"] = json_status
+
+    json_media_type: Union[Unset, str] = UNSET
+    if not isinstance(media_type, Unset):
+        json_media_type = media_type.value
+
+    params["media_type"] = json_media_type
+
+    params["model"] = model
+
+    params["key_id"] = key_id
+
+    params["end_user"] = end_user
+
+    params["from"] = from_
+
+    params["to"] = to
+
+    params["org_id"] = org_id
 
     params = {k: v for k, v in params.items() if v is not UNSET and v is not None}
 
@@ -39,10 +73,22 @@ def _parse_response(
         response_200 = PaginatedResponseGeneration.from_dict(response.json())
 
         return response_200
+    if response.status_code == 400:
+        response_400 = ErrorResponse.from_dict(response.json())
+
+        return response_400
+    if response.status_code == 401:
+        response_401 = ErrorResponse.from_dict(response.json())
+
+        return response_401
     if response.status_code == 403:
         response_403 = ErrorResponse.from_dict(response.json())
 
         return response_403
+    if response.status_code == 503:
+        response_503 = ErrorResponse.from_dict(response.json())
+
+        return response_503
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
     else:
@@ -63,16 +109,35 @@ def _build_response(
 def sync_detailed(
     *,
     client: Union[AuthenticatedClient, Client],
-    page: Union[Unset, int] = UNSET,
-    per_page: Union[Unset, int] = UNSET,
+    page: Union[Unset, int] = 1,
+    per_page: Union[Unset, int] = 50,
+    status: Union[Unset, ListGenerationsStatus] = UNSET,
+    media_type: Union[Unset, ListGenerationsMediaType] = UNSET,
+    model: Union[Unset, str] = UNSET,
+    key_id: Union[Unset, str] = UNSET,
+    end_user: Union[Unset, str] = UNSET,
+    from_: Union[Unset, str] = UNSET,
+    to: Union[Unset, str] = UNSET,
+    org_id: Union[Unset, str] = UNSET,
 ) -> Response[Union[ErrorResponse, PaginatedResponseGeneration]]:
-    r"""GET /v1/generations — Paginated list of generations.
-    Live: `curl https://app.litegen.ai/api/v1/generations?page=1&per_page=50 -H \"Authorization: Bearer
-    sk_live_...\"`
+    r"""GET /v1/generations — Paginated list of generations. A person who may read
+    only their own (a Member or a Viewer) finds those they made, signed in or
+    with an API key they own. What is large isn't in a list: a row whose request
+    is over 16 KiB says so in `left_out`, and `GET /v1/generations/{id}` has it.
+    Live: `curl \"https://app.litegen.ai/api/v1/generations?status=failed&per_page=50\" -H
+    \"Authorization: Bearer sk_live_...\"`
 
     Args:
-        page (Union[Unset, int]):
-        per_page (Union[Unset, int]):
+        page (Union[Unset, int]):  Default: 1.
+        per_page (Union[Unset, int]):  Default: 50.
+        status (Union[Unset, ListGenerationsStatus]):
+        media_type (Union[Unset, ListGenerationsMediaType]):
+        model (Union[Unset, str]):
+        key_id (Union[Unset, str]):
+        end_user (Union[Unset, str]):
+        from_ (Union[Unset, str]):
+        to (Union[Unset, str]):
+        org_id (Union[Unset, str]):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -85,6 +150,14 @@ def sync_detailed(
     kwargs = _get_kwargs(
         page=page,
         per_page=per_page,
+        status=status,
+        media_type=media_type,
+        model=model,
+        key_id=key_id,
+        end_user=end_user,
+        from_=from_,
+        to=to,
+        org_id=org_id,
     )
 
     response = client.get_httpx_client().request(
@@ -97,16 +170,35 @@ def sync_detailed(
 def sync(
     *,
     client: Union[AuthenticatedClient, Client],
-    page: Union[Unset, int] = UNSET,
-    per_page: Union[Unset, int] = UNSET,
+    page: Union[Unset, int] = 1,
+    per_page: Union[Unset, int] = 50,
+    status: Union[Unset, ListGenerationsStatus] = UNSET,
+    media_type: Union[Unset, ListGenerationsMediaType] = UNSET,
+    model: Union[Unset, str] = UNSET,
+    key_id: Union[Unset, str] = UNSET,
+    end_user: Union[Unset, str] = UNSET,
+    from_: Union[Unset, str] = UNSET,
+    to: Union[Unset, str] = UNSET,
+    org_id: Union[Unset, str] = UNSET,
 ) -> Optional[Union[ErrorResponse, PaginatedResponseGeneration]]:
-    r"""GET /v1/generations — Paginated list of generations.
-    Live: `curl https://app.litegen.ai/api/v1/generations?page=1&per_page=50 -H \"Authorization: Bearer
-    sk_live_...\"`
+    r"""GET /v1/generations — Paginated list of generations. A person who may read
+    only their own (a Member or a Viewer) finds those they made, signed in or
+    with an API key they own. What is large isn't in a list: a row whose request
+    is over 16 KiB says so in `left_out`, and `GET /v1/generations/{id}` has it.
+    Live: `curl \"https://app.litegen.ai/api/v1/generations?status=failed&per_page=50\" -H
+    \"Authorization: Bearer sk_live_...\"`
 
     Args:
-        page (Union[Unset, int]):
-        per_page (Union[Unset, int]):
+        page (Union[Unset, int]):  Default: 1.
+        per_page (Union[Unset, int]):  Default: 50.
+        status (Union[Unset, ListGenerationsStatus]):
+        media_type (Union[Unset, ListGenerationsMediaType]):
+        model (Union[Unset, str]):
+        key_id (Union[Unset, str]):
+        end_user (Union[Unset, str]):
+        from_ (Union[Unset, str]):
+        to (Union[Unset, str]):
+        org_id (Union[Unset, str]):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -120,22 +212,49 @@ def sync(
         client=client,
         page=page,
         per_page=per_page,
+        status=status,
+        media_type=media_type,
+        model=model,
+        key_id=key_id,
+        end_user=end_user,
+        from_=from_,
+        to=to,
+        org_id=org_id,
     ).parsed
 
 
 async def asyncio_detailed(
     *,
     client: Union[AuthenticatedClient, Client],
-    page: Union[Unset, int] = UNSET,
-    per_page: Union[Unset, int] = UNSET,
+    page: Union[Unset, int] = 1,
+    per_page: Union[Unset, int] = 50,
+    status: Union[Unset, ListGenerationsStatus] = UNSET,
+    media_type: Union[Unset, ListGenerationsMediaType] = UNSET,
+    model: Union[Unset, str] = UNSET,
+    key_id: Union[Unset, str] = UNSET,
+    end_user: Union[Unset, str] = UNSET,
+    from_: Union[Unset, str] = UNSET,
+    to: Union[Unset, str] = UNSET,
+    org_id: Union[Unset, str] = UNSET,
 ) -> Response[Union[ErrorResponse, PaginatedResponseGeneration]]:
-    r"""GET /v1/generations — Paginated list of generations.
-    Live: `curl https://app.litegen.ai/api/v1/generations?page=1&per_page=50 -H \"Authorization: Bearer
-    sk_live_...\"`
+    r"""GET /v1/generations — Paginated list of generations. A person who may read
+    only their own (a Member or a Viewer) finds those they made, signed in or
+    with an API key they own. What is large isn't in a list: a row whose request
+    is over 16 KiB says so in `left_out`, and `GET /v1/generations/{id}` has it.
+    Live: `curl \"https://app.litegen.ai/api/v1/generations?status=failed&per_page=50\" -H
+    \"Authorization: Bearer sk_live_...\"`
 
     Args:
-        page (Union[Unset, int]):
-        per_page (Union[Unset, int]):
+        page (Union[Unset, int]):  Default: 1.
+        per_page (Union[Unset, int]):  Default: 50.
+        status (Union[Unset, ListGenerationsStatus]):
+        media_type (Union[Unset, ListGenerationsMediaType]):
+        model (Union[Unset, str]):
+        key_id (Union[Unset, str]):
+        end_user (Union[Unset, str]):
+        from_ (Union[Unset, str]):
+        to (Union[Unset, str]):
+        org_id (Union[Unset, str]):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -148,6 +267,14 @@ async def asyncio_detailed(
     kwargs = _get_kwargs(
         page=page,
         per_page=per_page,
+        status=status,
+        media_type=media_type,
+        model=model,
+        key_id=key_id,
+        end_user=end_user,
+        from_=from_,
+        to=to,
+        org_id=org_id,
     )
 
     response = await client.get_async_httpx_client().request(**kwargs)
@@ -158,16 +285,35 @@ async def asyncio_detailed(
 async def asyncio(
     *,
     client: Union[AuthenticatedClient, Client],
-    page: Union[Unset, int] = UNSET,
-    per_page: Union[Unset, int] = UNSET,
+    page: Union[Unset, int] = 1,
+    per_page: Union[Unset, int] = 50,
+    status: Union[Unset, ListGenerationsStatus] = UNSET,
+    media_type: Union[Unset, ListGenerationsMediaType] = UNSET,
+    model: Union[Unset, str] = UNSET,
+    key_id: Union[Unset, str] = UNSET,
+    end_user: Union[Unset, str] = UNSET,
+    from_: Union[Unset, str] = UNSET,
+    to: Union[Unset, str] = UNSET,
+    org_id: Union[Unset, str] = UNSET,
 ) -> Optional[Union[ErrorResponse, PaginatedResponseGeneration]]:
-    r"""GET /v1/generations — Paginated list of generations.
-    Live: `curl https://app.litegen.ai/api/v1/generations?page=1&per_page=50 -H \"Authorization: Bearer
-    sk_live_...\"`
+    r"""GET /v1/generations — Paginated list of generations. A person who may read
+    only their own (a Member or a Viewer) finds those they made, signed in or
+    with an API key they own. What is large isn't in a list: a row whose request
+    is over 16 KiB says so in `left_out`, and `GET /v1/generations/{id}` has it.
+    Live: `curl \"https://app.litegen.ai/api/v1/generations?status=failed&per_page=50\" -H
+    \"Authorization: Bearer sk_live_...\"`
 
     Args:
-        page (Union[Unset, int]):
-        per_page (Union[Unset, int]):
+        page (Union[Unset, int]):  Default: 1.
+        per_page (Union[Unset, int]):  Default: 50.
+        status (Union[Unset, ListGenerationsStatus]):
+        media_type (Union[Unset, ListGenerationsMediaType]):
+        model (Union[Unset, str]):
+        key_id (Union[Unset, str]):
+        end_user (Union[Unset, str]):
+        from_ (Union[Unset, str]):
+        to (Union[Unset, str]):
+        org_id (Union[Unset, str]):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -182,5 +328,13 @@ async def asyncio(
             client=client,
             page=page,
             per_page=per_page,
+            status=status,
+            media_type=media_type,
+            model=model,
+            key_id=key_id,
+            end_user=end_user,
+            from_=from_,
+            to=to,
+            org_id=org_id,
         )
     ).parsed

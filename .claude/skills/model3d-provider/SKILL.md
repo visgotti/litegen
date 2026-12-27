@@ -18,11 +18,11 @@ parsed as untrusted input. Read this whole skill before writing code.
 
 | You're asked to | Path |
 |---|---|
-| Add a 3D model on an existing 3D adapter (today only `model3d/fal.rs`) | [A](#a-model-on-an-existing-3d-adapter) |
+| Add a 3D model on an existing 3D adapter (`model3d/{fal,meshy,runway,tokenhub,tripo}.rs`) | [A](#a-model-on-an-existing-3d-adapter) |
 | Update a carried 3D model (formats, params, price) | `provider-standards/references/touchpoints.md` section B, plus [Writing the adapter](#writing-the-adapter) if the request shape changes |
 | Retire or rename a 3D model | `provider-standards/references/touchpoints.md` section C |
-| Add 3D for a vendor litegen already has (runway, hunyuan, replicate…) | [B](#b-3d-for-a-vendor-litegen-already-has) |
-| Add a new 3D vendor (meshy, tripo3d, rodin…) | [C](#c-a-new-3d-vendor) |
+| Add 3D for a vendor litegen already has (hunyuan, replicate…) | [B](#b-3d-for-a-vendor-litegen-already-has) |
+| Add a new 3D vendor (rodin, stability…) | [C](#c-a-new-3d-vendor) |
 | Fix a 3D adapter | Write the failing test first (wiremock, conformance or the 3D API suite), then fix the adapter, then work through [Done](#done) |
 
 ## How 3D generation works here
@@ -32,7 +32,10 @@ parsed as untrusted input. Read this whole skill before writing code.
     the job and returns a `Model3dGenerationHandle { provider_job_id,
     provider, model, stage_context }`.
   - `poll_status(handle)` returns `Model3dGenerationPollResult { status,
-    progress, files, error, metadata }`.
+    progress, files, error, metadata, notes }`, built with its `at`, `failed`
+    and `standing_aside`. `notes` is what the result lacks though the job is
+    worth delivering (a texture that is gone): every mesh delivered lists it
+    in its manifest.
   - `files` holds **downloaded bytes**: `Model3dFile { kind:
     Mesh|Texture|Preview, format, content_type, bytes, polycount, width,
     height }`.
@@ -43,17 +46,20 @@ parsed as untrusted input. Read this whole skill before writing code.
   `view-front`, and a gap in a row's `ref_inputs.view_order`.
 - **`generate()` only submits.** It runs under the router's 120 s attempt
   timeout and up to two retries, and each retry is a new billed vendor job.
-- **`stage_context` is your polling state.** Put the endpoint, the vendor's
-  status and result URLs, and the job's mode there. The handler persists it
-  to the row as `metadata.stage_context` at submit, and the poller reads it
-  back after a restart. A poll that reports a new `stage_context` (or a
-  `next_stage` to start) has it persisted by whichever observer sees it
-  (`proxy/model3d_stages.rs`; see
-  [below](#multi-stage-and-synchronous-vendors)).
+- **`stage_context` is what finds the job again.** Put the endpoint, the
+  vendor's status and result URLs, and the job's mode there. The handler
+  persists it to the row as `metadata.stage_context` at submit, and the
+  poller reads it back after a restart. It never changes after that. The row
+  is written before the context is, so a poll without one must still find
+  the job, by its id and the model (fal's `any_endpoint`).
+- **A generation is one billed vendor call.** What a vendor sells as a next
+  step on a result (a rig, an animation) is a generation of its own, chained
+  by `source_model`. Never start a second billed call from a poll: the
+  client's poll and the poller would each start, and each bill, their own.
 - **A free vendor check before the billed call** (Tripo's `rig-check`) is
   `Model3dProvider::preflight`. The handler runs it after the caller's
   limits and before the submit; `Preflight::Refuse { code, .. }` answers 422
-  and bills nothing, and `Proceed { context }` reaches `generate` as
+  (400 for a `param_…` code) and bills nothing, and `Proceed { context }` reaches `generate` as
   `extras.preflight` (an uploaded file's token, say).
 - **Two observers.** Client polls (`GET /v1/models3d/{id}`) go through the
   router, reusing the instance that submitted the job, and fall back to the
@@ -85,9 +91,10 @@ parsed as untrusted input. Read this whole skill before writing code.
      the global store, under
      `{prefix}/{generation_id}/{model|texture|preview|original}[_n].{ext}`
      (a package as `package_{format}.zip`), all in the same tick.
-  3. The guard checks that every promised container was delivered. If any is
-     missing, the generation becomes `failed` and the webhook fires. The
-     poller, `get_3d_status` and the row read-back all enforce this.
+  3. A job without a mesh, or without every promised container, has failed.
+     `deliver_poll` decides it between the two steps, so nothing is stored
+     for a failed job, and one litegen couldn't write itself is named with
+     the writer's reason. The row read-back enforces the same.
 
   A generation that keeps nothing (`keep_outputs: false`,
   `DeliveryPlan.keep_nothing`) skips steps 1 and 2. Its assets are the
@@ -103,7 +110,8 @@ parsed as untrusted input. Read this whole skill before writing code.
   `format_needs_keeping` too. Its files aren't downloaded: the delivery gate
   answers `Fetch::LinksOnly` and the adapter checks each link instead (see
   [Poll](#writing-the-adapter)).
-- **Billing** is a flat `base_cost_usd` per generation.
+- **Billing** is once per generation, at submit, by the row's price and its
+  `variable_pricing` rules.
 - **The consumer contract.** aipix, the first 3D consumer, coded against
   wire shapes that are now fixed:
   - media type `model3d` and routes under `/v1/models3d/…`;
@@ -283,13 +291,14 @@ use the `runway` key, for example), and you're adding 3D.
    docs. Settle these questions before writing code:
    - Is access self-serve? (Rodin direct is a Business-tier purchase.)
    - Is generation sync or async?
-   - Is it single-stage or multi-stage?
+   - Is a finished mesh one billed call, or several?
    - Which formats come out natively?
    - Are textures inside the mesh or separate?
    - When do download URLs expire?
-2. If the vendor is multi-stage or synchronous, read
-   [Multi-stage and synchronous vendors](#multi-stage-and-synchronous-vendors)
-   first. Either may need a core change, and that is the user's call.
+2. If the vendor answers with the mesh itself, read
+   [Synchronous vendors](#synchronous-vendors) first. If one mesh takes
+   several billed calls, stop: litegen makes one per generation. Either may
+   need a core change, and that is the user's call.
 3. Build the adapter from `references/adapter-template.md`, tests first.
 4. Wire everything in `provider-standards/references/touchpoints.md`
    sections D and E.
@@ -316,10 +325,9 @@ use the `runway` key, for example), and you're adding 3D.
   accepts one), a vendor file token after an upload (Tripo), or multipart
   (Stability, Rodin direct). If a ref can't be sent, refuse the request
   rather than submitting without it, because the caller paid to upload it.
-  A `url`-form row reliably works only with caller-supplied public URLs. Base64
-  and blob refs arrive as a `local://` URL or an inline `data:` URI, depending
-  on the materializer version (known-gaps.md), so check whether the vendor
-  accepts `data:` URIs.
+  On a `url`-form row, base64 and blob refs arrive as an inline `data:` URI,
+  so check whether the vendor accepts those; where it doesn't, the row says
+  `data_uri: false` and litegen publishes the image at its own address.
 - **Canonical params map to vendor fields:**
 
   | litegen param | Vendor field |
@@ -348,73 +356,68 @@ use the `runway` key, for example), and you're adding 3D.
   again. Read the docs for each vendor, list its in-progress states, and
   fail any other state at once, naming it
   (`providers::video::unknown_state_message`), as the video adapters do.
-- **Ask the delivery gate before you download.** Put the poll's body in
-  `poll_status_gated(handle, gate: &dyn FetchGate)`, and have `poll_status`
-  call it with `&crate::providers::AlwaysFetch`. Call `gate.ask()` once,
-  after the vendor reports success and before any download (fal asks before
-  it even reads the result):
-  - `Fetch::StandAside`: another observer delivers. Download nothing, and
-    return the poll passed through `model3d_deliver::stand_aside` (still
-    `processing`, no files, no error).
-  - `Fetch::Go { waited }` with `waited >= REFRESH_LINKS_AFTER` (10 s): read
-    the job again before you download, since signed URLs can expire while the
-    poller waits for a delivery slot (Tripo and Meshy do this).
-  - `Fetch::LinksOnly { waited }`: the job keeps nothing (`keep_outputs:
-    false`), so its vendor links are handed out and nothing is downloaded.
-    Call `download::fetch_or_check(.., links_only)` for each file in place
-    of the download: one ranged GET per file (`Range: bytes=0-0`, never
-    HEAD, since a presigned link's signature covers the method; the body is
-    never read), with the size from `Content-Range` in
-    `Model3dFile.size_bytes` and `bytes` left empty, and the same Gone and
-    Transient rules as a download. `waited` works as for `Go`. A dead mesh
-    link fails the job and a dead preview or texture is skipped, as in a
-    download; a requested container the vendor makes (Meshy's fbx) whose
-    link is dead fails the job too, since nothing converts it.
-    `a_job_that_keeps_nothing_checks_each_link_and_downloads_nothing` in
-    `tripo.rs`, `meshy.rs` and `fal.rs` is the test.
+- **On terminal success, name the files and hand them on.** Write a
+  `files_of(&task) -> Result<Vec<ResultFile>, String>`: every file the job
+  wants, or why it has failed (`Err`: "finished without a glb"). Then
+  `ResultFiles::deliver(gate, named, again, meta)`
+  (`providers/model3d/download.rs`) does the rest, the same for every
+  vendor. Never download, or ask the gate, yourself.
+  - Put the poll's body in `poll_status_gated(handle, gate: &dyn FetchGate)`,
+    and have `poll_status` call it with `&crate::providers::AlwaysFetch`.
+  - `deliver` asks the gate once, before any download. When another observer
+    delivers the job, it reports the job still `processing`. When the turn
+    was long in coming (`REFRESH_LINKS_AFTER`, 10 s), it awaits `again`, a
+    future that reads the task once more and names its fresh links, since a
+    signed URL can expire while the poller waits for a delivery slot.
+  - fal reads its result only after the gate, so it asks `download::turn`
+    first and then calls `ResultFiles::finish`.
+  - A job that keeps nothing (`keep_outputs: false`) has its links handed
+    out, so each is only checked: one ranged GET per file
+    (`Range: bytes=0-0`, never HEAD, since a presigned link's signature
+    covers the method; the body is never read), with the size from
+    `Content-Range` in `Model3dFile.size_bytes` and `bytes` left empty.
+  - Downloads carry no key, follow no redirect, reach public addresses only
+    and stop at 128 MiB. Error messages never hold the link: it is signed.
+  - An adapter that downloads nothing in its poll (a synchronous vendor's
+    stashed bytes) keeps the trait's default, which never asks: the caller
+    then claims after the poll.
+- **Say what each file is to the job (`Part`).** That decides what one that
+  is gone (404, expired, refused, too large) costs:
 
-  An adapter that downloads nothing in its poll (a synchronous vendor's
-  stashed bytes) keeps the trait's default, which never asks: the caller
-  then claims after the poll. `a_gate_that_says_stand_aside_downloads_nothing`
-  in `tripo.rs`, `meshy.rs` and `fal.rs` is the test.
-- **On terminal success, find every mesh URL**: fal's `model_mesh` or
-  `model_glb`, Meshy's per-format `model_urls`, or Rodin's separate download
-  call. **Download in the same call** (Tripo URLs expire about 5 minutes
-  after success):
-  - cap the size before buffering (`MAX_ASSET_BYTES`, 128 MiB in fal) and
-    again after;
-  - check the HTTP status;
-  - send no API credentials to CDN hosts.
-- **Work out each file's format** from the URL's extension first (object
-  stores label everything `application/octet-stream`), then the content
-  type, then `glb`.
-- **Fill `files`:**
-  - one `Mesh` per container the vendor delivered;
-  - `Texture` for separate maps (Rodin's `textures` array, Meshy's
-    `texture_urls`);
-  - `Preview` for thumbnails;
-  - `polycount` only if the vendor reports it. Never echo the request's
-    `target_polycount`.
+  | `Part` | Gone | The job keeps nothing |
+  |---|---|---|
+  | `Mesh` (the glb, or the one container asked for) | the job fails | fails |
+  | `Container` (the vendor's own fbx beside its glb) | litegen makes it from the mesh | fails: nothing converts it |
+  | `Texture` (Rodin's `textures`) | delivered without it, with a note on the mesh | delivered without it |
+  | `Preview` | skipped | skipped |
+
+  A failure that may pass (5xx, 408, 429, a dropped connection) is a
+  retryable `Err` for every part but a preview: the caller pays for them
+  all, so the next tick asks again.
+- **Give the format the vendor names.** Without one (`None`), it is the
+  link's extension (object stores label everything
+  `application/octet-stream`), then the content type, then `glb`. Set
+  `name`, `content_type`, `width` and `height` where the vendor gives them.
 - **Completed without a mesh, or with an error, is `Failed`** with the
   vendor's own message. The guard would fail it anyway, but this way the
   vendor's reason reaches the caller.
-- **A texture or preview that won't download shouldn't fail a good mesh.**
-  Skip it with a `warn!`. The mesh is the deliverable.
 - **Verdicts are `Ok(Failed)`; `Err` means "we don't know yet"** (from the
   trait docs on `Model3dGenerationPollResult`).
   - A vendor failure, or a job that finished but whose result can no longer
     be fetched (an expired or gone asset URL), is
-    `Ok(… status: Failed, error: Some(reason) …)`. That takes the terminal
-    path and fires the webhook.
+    `Ok(Model3dGenerationPollResult::failed(why, metadata))`. That takes the
+    terminal path and fires the webhook. `why` is a `Failure`
+    (`providers/failure.rs`): `Failure::by_vendor(words)` when the vendor says
+    that it made nothing, or its pages that it doesn't bill it, and
+    `"words".into()` for everything it may bill all the same (a success that
+    names no file, a result that is lost or withheld).
   - A transient poll or download error (5xx, 408, 429, timeout) is a
     retryable `Err`, and the poller retries the whole poll next tick.
   - A non-retryable `Err` is only for a state you can never learn, such as
-    a 401 or 404 on the status call. The poller reaps those rows: failed,
-    refunded and webhooked, with the poll error as their only reason.
+    a 404 on the status call. The poller reaps those rows: failed, refunded
+    and webhooked, with the poll error as their only reason. (After a 401 it
+    waits: it sees that the key is the trouble.)
 
-  `fetch_or_check` (and `fetch_asset`) in `model3d/download.rs`, which every
-  3D adapter calls, returns `AssetError::{Transient, Gone}` so that its
-  caller can map each case correctly.
 - **Progress** is the vendor's percentage when given. fal reports only queue
   position, so it uses a fixed 50 rather than inventing a curve.
 
@@ -423,23 +426,20 @@ use the `runway` key, for example), and you're adding 3D.
 - `Model3dProvider::cancel(handle)` is a best-effort hook. When a caller
   cancels, the row is already `cancelled`, and this call only decides
   whether the *vendor* keeps working and billing. If the vendor has a cancel
-  endpoint (fal does), implement it, and return `Requested`,
+  endpoint (fal does), implement it, and return `NeverRan` when its answer
+  (or its documents) says that the job never ran, else `Requested`; or
   `AlreadyFinished` or `NotFound` (`CancelOutcome` in `providers/mod.rs`).
+  litegen's row being `pending` says nothing of what the vendor had begun.
   Otherwise keep the default `Unsupported`. A synchronous vendor's adapter
-  can drop the stashed bytes and answer `AlreadyFinished`.
+  can drop the stashed bytes and answer `AlreadyFinished`. After either of
+  these litegen polls once, with a gate that stands aside, to hear whether the
+  job had failed and what the vendor bills of it: `poll_status_gated` downloads
+  nothing then.
 
-## Multi-stage and synchronous vendors
+## Synchronous vendors
 
-- **Multi-stage** (Meshy text-to-3D: `preview`, then `refine` referencing
-  `preview_task_id`). Never start stage two from inside `poll_status`: the
-  client's poll and the poller would each start, and each bill, their own.
-  Report the boundary instead: return `next_stage` from the poll that sees
-  stage one finish and implement `start_stage`. `proxy/model3d_stages.rs`
-  claims the stage on the row so exactly one observer starts it, persists
-  the context `start_stage` returns, and fails the generation rather than
-  re-send a start it cannot prove did not land.
-- **Synchronous** (Stability SF3D and SPAR3D return the GLB in the response
-  body). The trait is submit-and-poll, so the adapter calls the vendor inside
+- Some vendors (Stability SF3D and SPAR3D) return the GLB in the response
+  body. The trait is submit-and-poll, so the adapter calls the vendor inside
   `generate()`, keeps the bytes, and returns a handle whose poll returns
   `Completed` with those bytes. Getting this right:
   - **Use a process-wide store.** Make it a `static` (`OnceLock<RwLock<HashMap<…>>>`,
@@ -480,10 +480,10 @@ specific to 3D:
   never reaches a schema that lacks the field.
 - **`docs_url`** is required, along with the `@see` schema and pricing
   lines.
-- **Price** is the vendor's flat per-generation price. Put conditional
-  multipliers in `variable_pricing` (Hunyuan3D `textured_mesh_multiplier: 3`,
-  Rodin `addons_highpack_multiplier: 3`), and raise them with the user,
-  because flat billing under-charges textured or add-on requests.
+- **Price** is the vendor's price for the default request. Give what the
+  vendor charges more for (textures, an add-on, more faces) its own
+  `variable_pricing` rule, as provider-standards' `references/catalog-yaml.md`
+  describes: litegen charges by them.
 - **`display_name`** names an aggregator host: "TRELLIS (Fal)".
 - **`native_orientation`** (`{up, front, evidence}`) only once a live run has
   shown the axes the vendor builds along: open a real result and see which
@@ -539,20 +539,19 @@ Write these in the adapter's `#[cfg(test)] mod tests`, using the idioms in
       message (fal has three).
 - [ ] **Conformance facts**: `output_formats` native values and `max_items`,
       the seed range, required roles, mode capabilities and `docs_url`.
-- [ ] **Core suites still pass**: `cargo test --test model3d_api --test
-      model3d_validation`, and `--lib proxy::poller` if you touched
-      anything near them.
+- [ ] **Core suites still pass**: `cargo test --test api model3d_api::` and
+      `cargo test --test model3d_validation`, and `--lib proxy::poller` if you
+      touched anything near them.
 
 ## Live verification (the bar for 3D)
 
 The 3D bar is higher, because a wrong claim costs a billed generation that
-then fails. The 2026-09-12 fal runs set the standard
-(`docs/superpowers/param-mapping-matrix.md`, 3D section):
+then fails. The 2026-09-12 fal runs set the standard:
 
-- Put live tests in `litegen-core/tests/live_model3d.rs`. Its fal TRELLIS
-  test submits, polls, and runs the downloaded GLB through
-  `synthesize_missing_formats`; start from it. It's `#[ignore]`d and billed;
-  run it with
+- Put live tests in `litegen-core/tests/live_model3d.rs`. Each one there
+  submits, polls, and has litegen's delivery step make the other containers
+  from the downloaded GLB (`delivers_four_containers_from_one_glb`): call it
+  for your model. They're `#[ignore]`d and billed; run them with
   `cargo test --manifest-path litegen-core/Cargo.toml --test live_model3d -- --ignored --nocapture`.
 - Run one real generation per endpoint and mode you added. Ask for every
   format you advertise, including any fbx or usdz.
@@ -577,9 +576,8 @@ then fails. The 2026-09-12 fal runs set the standard
   polling.
 - Fire each new validation rejection and confirm it costs $0 (no vendor
   call).
-- Record the date, cost, what was proven and what wasn't in the 3D section
-  of the param-mapping matrix. If you couldn't run it, write "not verified
-  live", plainly, in the report.
+- Give the date, cost, what was proven and what wasn't in the report. If you
+  couldn't run it, write "not verified live" there, plainly.
 
 ## Vendors that do more than 3D
 
@@ -601,8 +599,6 @@ then fails. The 2026-09-12 fal runs set the standard
 - [ ] The touch points for your path, checked against
       `provider-standards/references/touchpoints.md` (whichever of sections
       A–E applies).
-- [ ] The 3D rows of `docs/superpowers/param-mapping-matrix.md` updated:
-      vendor columns, the proof, and the live-run record.
 - [ ] Your model's column added to the canonical-vocabulary table in the
       module docs of `litegen-core/src/providers/model3d/mod.rs`. Fill a cell
       only where the vendor's schema has the field and a test asserts the

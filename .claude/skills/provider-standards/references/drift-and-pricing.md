@@ -144,8 +144,10 @@ Committing an unreviewed snapshot buries any mismatch it shows.
    description with `DEPRECATED: <date>`. The model stays advertised while
    the vendor still serves it; from the day after `retires_at`, litegen
    neither lists nor serves it.
-2. **The day after the date,** `models_past_their_announced_shutdown_are_removed`
-   fails. Remove the row and its drift mapping, and move the id to
+2. **The day after the date,** `node scripts/model-drift/retired.mjs` names the
+   row and exits 1. The Audit workflow runs it each morning and the weekly run
+   prints it as a step; no test of the code fails, so nobody's branch goes red
+   on a vendor's date. Remove the row and its drift mapping, and move the id to
    `no_retired_model_ids_are_advertised`. Run the consistency sweep in
    touchpoints.md, section C.
 3. **If the vendor still lists the id,** acknowledge it so it doesn't come
@@ -172,21 +174,13 @@ comparison mechanical:
   credits) to the default request.
 - **Use one URL with a date.** Use the machine-readable pricing source if the
   vendor has one (`llms.txt`, `pricing.md`, a pricing API).
-- **List the expensive variants** the row allows: higher resolution, longer
-  duration, texture, add-ons. Flat billing under-charges them, and listing
-  them makes the gap visible. Put clean multipliers in `variable_pricing` as
-  well.
+- **Price the dearer variants** the row allows, each with a
+  `variable_pricing` rule: higher resolution, longer duration, texture,
+  add-ons. Name in the comment any that no rule can say.
 - **Mark an unverifiable price**: "price unverified: published only behind a
   login".
 - **Changing a carried model's price is the user's decision.** Report both
   prices with the URL.
-
-`apps/price-api` is a separate pricing service. Its seeds are generated from
-`models/*.yaml` (`npm run coverage:fix`), each model at its `base_cost_usd`,
-and its coverage gate (`npm run coverage:check`) fails until they match the
-catalog. Only fal's classic image rows are scraped; everything else is
-curated there by hand. `base_cost_usd` in the YAML is what litegen-core
-actually bills.
 
 ## Acting on drift decisions
 

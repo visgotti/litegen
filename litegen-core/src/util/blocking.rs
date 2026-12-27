@@ -27,6 +27,42 @@ pub fn cpu_heavy<T>(bytes: usize, f: impl FnOnce() -> T) -> T {
     }
 }
 
+/// Run `work` on pictures (`util::content::decode_image`) on a blocking
+/// thread, one of as many at once as there are cores, 2 to 8, and once there is
+/// the `memory` it takes (`util::content::picture_memory`, [`super::heavy`]).
+/// Its turn and its memory last until the work ends, whoever still waits for
+/// it.
+pub async fn image_work<T: Send + 'static>(memory: u64, work: impl FnOnce() -> T + Send + 'static) -> Result<T, tokio::task::JoinError> {
+    let turn = turns().clone().acquire_owned().await.expect("the semaphore is never closed");
+    let memory = super::heavy::share(memory).await;
+    tokio::task::spawn_blocking(move || {
+        let _held = (turn, memory);
+        work()
+    })
+    .await
+}
+
+/// How many work on pictures at once.
+fn turns() -> &'static std::sync::Arc<tokio::sync::Semaphore> {
+    static TURNS: std::sync::OnceLock<std::sync::Arc<tokio::sync::Semaphore>> = std::sync::OnceLock::new();
+    TURNS.get_or_init(|| std::sync::Arc::new(tokio::sync::Semaphore::new(at_once())))
+}
+
+fn at_once() -> usize {
+    std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(2, 8)
+}
+
+/// Test support: others' pictures in every turn there is, until `ended` says so.
+#[cfg(test)]
+pub(crate) async fn every_turn_for_pictures(mut ended: tokio::sync::watch::Receiver<bool>) -> impl std::future::Future<Output = ()> {
+    let all = turns().clone().acquire_many_owned(at_once() as u32).await.expect("the semaphore is never closed");
+    let held = tokio::spawn(async move {
+        let _ = ended.wait_for(|over| *over).await;
+        drop(all);
+    });
+    async move { held.await.unwrap() }
+}
+
 /// Test support for P15's timing tests: the longest a task on the runtime's
 /// one worker waited to run while `work` ran in a task of its own on that
 /// worker, and `work`'s value. Call it from

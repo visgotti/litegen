@@ -7,7 +7,7 @@ T = TypeVar("T", bound="NativeOrientation")
 
 @_attrs_define
 class NativeOrientation:
-    """The axes a 3D model's vendor builds its meshes along (3D doc §2 rule 3).
+    """The axes a 3D model's vendor builds its meshes along.
     Where they differ from glTF's (+Y up, +Z front), litegen adds a root
     rotation and the manifest says `oriented_by: "litegen"`. An operation that
     hands back its source's own geometry says `source` for both: its output

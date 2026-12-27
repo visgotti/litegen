@@ -123,6 +123,7 @@ export default {
     },
     {
       key: 'pricing',
+      prices: true,
       url: 'https://docs.dev.runwayml.com/guides/pricing.md',
       expect: 'text',
       index: true,

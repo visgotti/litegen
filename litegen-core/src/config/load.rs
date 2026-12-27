@@ -14,6 +14,8 @@ pub struct Args {
     pub config: Option<PathBuf>,
     /// `--help` or `-h`: print the usage and exit.
     pub help: bool,
+    /// `--version` or `-V`: print which litegen this is and exit.
+    pub version: bool,
 }
 
 /// What `litegen --help` prints, and what follows a refused command line.
@@ -26,25 +28,31 @@ Options:
                        (yaml, yml, toml, json, json5, ini, ron); with none or any
                        other it is read as YAML. The environment variable
                        LITEGEN_CONFIG_FILE_PATH names it too.
+  -V, --version        Print the version and the commit it was built from.
   -h, --help           Print this help.
 
 Every setting can also come from an environment variable: docs/configuration.md.
 ";
 
 /// The command line, without the program's name. litegen takes `--config
-/// <file>` (also `--config=<file>`, and LiteLLM's `-c <file>`) and `--help`;
+/// <file>` (also `--config=<file>`, and LiteLLM's `-c <file>`), `--version` and `--help`;
 /// anything else is an error, so that a mistyped or foreign flag (LiteLLM's
 /// `--port`) is never silently ignored. Naming the file twice is an error too.
 pub fn parse_args<I: IntoIterator<Item = OsString>>(args: I) -> Result<Args, String> {
+    const TAKES: &str = "litegen takes --config <file>, --version and --help";
     let mut parsed = Args::default();
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         let Some(text) = arg.to_str() else {
-            return Err(format!("unknown argument {}: litegen takes --config <file> and --help", arg.to_string_lossy()));
+            return Err(format!("unknown argument {}: {TAKES}", arg.to_string_lossy()));
         };
         let file = match text {
             "-h" | "--help" => {
                 parsed.help = true;
+                continue;
+            }
+            "-V" | "--version" => {
+                parsed.version = true;
                 continue;
             }
             "-c" | "--config" => match args.next() {
@@ -53,7 +61,7 @@ pub fn parse_args<I: IntoIterator<Item = OsString>>(args: I) -> Result<Args, Str
             },
             _ => match text.strip_prefix("--config=") {
                 Some(file) => PathBuf::from(file),
-                None => return Err(format!("unknown argument {text}: litegen takes --config <file> and --help")),
+                None => return Err(format!("unknown argument {text}: {TAKES}")),
             },
         };
         if file.as_os_str().is_empty() {
@@ -106,7 +114,8 @@ const LITEGEN_ALIASES: &[(&str, &str)] = &[
 /// The `LITEGEN__` variables, each filling the setting its name spells:
 /// `LITEGEN__PROVIDERS__OPENAI__API_KEY` is `providers.openai.api_key`. An
 /// empty value is still a value (`LITEGEN__PROVIDERS__MOCK__API_KEY=` turns
-/// the mock vendor on).
+/// the mock vendor on), but for the master key: a blank one, as a compose file
+/// passes a variable nobody set, would hide the file's and leave none.
 fn litegen_variables(env: &HashMap<String, String>) -> Vec<Setting> {
     let mut settings: Vec<Setting> = env
         .iter()
@@ -115,6 +124,7 @@ fn litegen_variables(env: &HashMap<String, String>) -> Vec<Setting> {
             let path = lower.strip_prefix("litegen__")?.replace("__", ".");
             Some(Setting { path, variable: variable.clone(), value: value.clone() })
         })
+        .filter(|s| s.path != "master_key" || !s.value.trim().is_empty())
         .collect();
     // One name in two letter cases is rare; a fixed order picks the same one each time.
     settings.sort_by(|a, b| a.variable.cmp(&b.variable));
@@ -231,6 +241,52 @@ fn hidden_settings(file: &config::Config, layers: &[&[Setting]]) -> Vec<String> 
     warnings
 }
 
+/// A startup warning for each setting of the config file, or `LITEGEN__`
+/// variable, that litegen doesn't have: a misspelt one changes nothing, which
+/// the operator should hear of. It names where it was written and never its
+/// value, which may be a secret meant for another name.
+fn unread_settings(file: Option<&ConfigFile>, variables: &[Setting]) -> Result<Vec<String>, config::ConfigError> {
+    let mut written = config::Config::builder();
+    if let Some(file) = file {
+        written = written.add_source(Tree(file.tree.clone()));
+    }
+    let written = written.add_source(Layer(variables.to_vec())).build()?;
+    Ok(super::unread::settings_litegen_lacks(written.cache)
+        .into_iter()
+        .map(|(written_in, path)| {
+            if variables.iter().any(|v| v.variable == written_in) {
+                format!("{written_in} changes nothing: litegen has no setting {path}")
+            } else {
+                format!("{path} in {written_in} changes nothing: litegen has no such setting")
+            }
+        })
+        .collect())
+}
+
+/// The compose file's own name for the public address, which means nothing to litegen itself.
+const COMPOSE_ADDRESS: (&str, &str) = ("LITEGEN_PUBLIC_BASE_URL", "LITEGEN__SERVER__PUBLIC_BASE_URL");
+
+/// A startup warning for each variable that is a setting's name with one
+/// underscore too few. `LITEGEN_OWNER_EMAIL` changes nothing, and whoever wrote
+/// it should hear that anybody may still sign up as the Owner.
+fn one_underscore(env: &HashMap<String, String>) -> Vec<String> {
+    let mut said: Vec<String> = env
+        .iter()
+        .filter(|(_, value)| !value.trim().is_empty())
+        .filter_map(|(variable, _)| {
+            let name = variable.strip_prefix("LITEGEN_").filter(|name| !name.starts_with('_') && !["DATABASE_URL", "DATABASE_MAX_CONNECTIONS"].contains(name))?;
+            let first = name.split("__").next().unwrap_or_default().to_lowercase();
+            super::setting_names().contains(&first.as_str()).then(|| format!("{variable} changes nothing: the setting is LITEGEN__{name}"))
+        })
+        .collect();
+    let given = |name: &str| env.get(name).is_some_and(|value| !value.trim().is_empty());
+    if given(COMPOSE_ADDRESS.0) && !given(COMPOSE_ADDRESS.1) {
+        said.push(format!("{} changes nothing here: it is docker-compose.yml's name for it, and the setting is {}", COMPOSE_ADDRESS.0, COMPOSE_ADDRESS.1));
+    }
+    said.sort();
+    said
+}
+
 /// The `image_storage` section, merged from every source, checked once:
 /// storage on S3 needs a bucket, so litegen refuses to start without one,
 /// rather than keep files on local disk where no other replica sees them.
@@ -287,6 +343,15 @@ const FORMATS: &[(&str, config::FileFormat)] = &[
     ("ini", config::FileFormat::Ini),
     ("ron", config::FileFormat::Ron),
 ];
+
+/// The settings in `text`, a file whose `extension` says it is in one of the
+/// formats litegen reads its own config file in, as its loader reads them;
+/// `None` for any other extension. The error is the format it isn't: a
+/// parser's own quotes the text it stopped at, which may be a key.
+pub(crate) fn settings_in(extension: &str, text: &str) -> Option<Result<config::Map<String, config::Value>, &'static str>> {
+    let (_, format) = FORMATS.iter().find(|(known, _)| extension.eq_ignore_ascii_case(known))?;
+    Some(config::Format::parse(format, None, text).map_err(|_| format_name(*format)))
+}
 
 fn format_name(format: config::FileFormat) -> &'static str {
     match format {
@@ -554,8 +619,13 @@ pub fn load_config_with(cwd: &Path, file: Option<&ConfigFile>, env: &HashMap<Str
         None => config::Config::default(),
     };
     config.startup_warnings.extend(hidden_settings(&file_alone, &[&vendor, &litegen, &aliases]));
-    let retired = config.retired_setting_warnings();
-    config.startup_warnings.extend(retired);
+    let idle = config.idle_setting_warnings();
+    config.startup_warnings.extend(idle);
+    config.startup_warnings.extend(unread_settings(file, &litegen)?);
+    config.startup_warnings.extend(one_underscore(env));
+    // The file's own may be blank too (`os.environ/` names a variable that is
+    // empty): a key no one could send would answer every request 401.
+    config.master_key = config.master_key.filter(|key| !key.trim().is_empty());
     settle_image_storage(&mut config)?;
 
     // The database and Redis connection settings, which have a URL form and a
@@ -563,8 +633,21 @@ pub fn load_config_with(cwd: &Path, file: Option<&ConfigFile>, env: &HashMap<Str
     let connections =
         connections::resolve_connections(env, &config.database_url, file.map(|f| f.name.as_str())).map_err(config::ConfigError::Message)?;
     config.database_url = connections.database_url;
+    config.database_named_by = connections.database_named_by;
     config.redis = connections.redis;
+    config.database_allows_other_tables = connections.database_allows_other_tables;
     config.startup_warnings.extend(connections.warnings);
+    match connections.database_max_connections {
+        Some((name, most)) => {
+            if ![most, crate::db::PostgresSettings::MAX_CONNECTIONS].contains(&config.database_max_connections) {
+                config.startup_warnings.push(connections::ignored(&["database_max_connections"], name));
+            }
+            config.database_max_connections = most;
+        }
+        None => {
+            connections::enough_connections("database_max_connections", config.database_max_connections).map_err(config::ConfigError::Message)?;
+        }
+    }
     // No setting names a database: data/litegen.db, unless the old default's
     // litegen.db is still in use in `cwd`. A file that names the default's
     // own URL has chosen it.
@@ -683,6 +766,74 @@ mod tests {
         assert!(!unset.startup_warnings.iter().any(|w| w.contains("request_timeout_seconds")), "{:?}", unset.startup_warnings);
     }
 
+    /// A default budget's window without its amount bounds nothing. The
+    /// dashboard is refused one; a file that holds one loads, and is told.
+    #[test]
+    fn a_default_window_without_its_amount_is_said_to_bound_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let said = |set: &[(&str, &str)]| {
+            let c = loaded(load(dir.path(), set), "a window alone");
+            c.startup_warnings.iter().filter(|w| w.contains("bounds nothing")).cloned().collect::<Vec<_>>()
+        };
+        let org = said(&[("LITEGEN__DEFAULT_ORG_BUDGET_DURATION", "1mo")]);
+        assert_eq!(org.len(), 1, "{org:?}");
+        assert!(org[0].contains("default_org_budget_duration") && org[0].contains("default_org_max_budget_usd"), "{org:?}");
+        let end_user = said(&[("LITEGEN__DEFAULT_END_USER_BUDGET_DURATION", "1d"), ("LITEGEN__DEFAULT_ORG_MAX_BUDGET_USD", "0"), ("LITEGEN__DEFAULT_ORG_BUDGET_DURATION", "1d")]);
+        assert_eq!(end_user.len(), 1, "{end_user:?}");
+        assert!(end_user[0].contains("default_end_user_max_budget_usd"), "{end_user:?}");
+        assert_eq!(said(&[("LITEGEN__DEFAULT_ORG_MAX_BUDGET_USD", "5")]), Vec::<String>::new());
+    }
+
+    /// A misspelt setting changes nothing, so it is named at start:
+    /// `LITEGEN__STORAGE_ACCESS_MODE=private`, an underscore short, left every
+    /// stored file public without a word. The variables only the environment
+    /// sets, a provider's own options and a hook's environment are no
+    /// misspellings, and the message never holds a value.
+    #[test]
+    fn a_setting_nothing_reads_is_named_never_its_value() {
+        let file = "backpresure:\n  max_in_flight: 7\nserver:\n  prot: 4111\nproviders:\n  fal:\n    api_kye: s3cret\n    options:\n      anything: at all\n\
+                    hooks:\n  - path: a.py\n    env:\n      ANYTHING: at all\n";
+        let dir = dir_with(&[("litegen.yaml", file)]);
+        let c = loaded(
+            load(
+                dir.path(),
+                &[
+                    ("LITEGEN__STORAGE_ACCESS_MODE", "s3cret"),
+                    ("LITEGEN__CONFIG_FILE_PATH", "s3cret"),
+                    ("LITEGEN__ALLOW_NO_AUTH", "true"),
+                    ("LITEGEN__COOKIE_INSECURE_DEV", "true"),
+                    ("LITEGEN__OAUTH__GITHUB__CLIENT_ID", "id"),
+                    ("LITEGEN__PROVIDERS__FAL__OPTIONS__SYNC_API_BASE", "8080"),
+                    ("LITEGEN__CORS__ALLOWED_ORIGINS", "https://a.example"),
+                ],
+            ),
+            "misspelt settings",
+        );
+        let named = |what: &str| c.startup_warnings.iter().filter(|w| w.contains(what)).count();
+        for (what, source) in [
+            ("LITEGEN__STORAGE_ACCESS_MODE", "storage_access_mode"),
+            ("LITEGEN__CONFIG_FILE_PATH", "config_file_path"),
+            ("backpresure.max_in_flight", "litegen.yaml"),
+            ("server.prot", "litegen.yaml"),
+            ("providers.fal.api_kye", "litegen.yaml"),
+        ] {
+            assert_eq!(named(what), 1, "{what} ({source}): {:?}", c.startup_warnings);
+        }
+        for fine in ["ALLOW_NO_AUTH", "COOKIE_INSECURE_DEV", "GITHUB", "SYNC_API_BASE", "anything", "ANYTHING", "ALLOWED_ORIGINS"] {
+            assert_eq!(named(fine), 0, "{fine}: {:?}", c.startup_warnings);
+        }
+        assert!(!c.startup_warnings.iter().any(|w| w.contains("s3cret") || w.contains("4111")), "{:?}", c.startup_warnings);
+    }
+
+    /// The example file and litegen's defaults set nothing litegen doesn't have.
+    #[test]
+    fn the_example_file_names_no_setting_litegen_lacks() {
+        let example = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../litegen.example.yaml")).unwrap();
+        let dir = dir_with(&[("litegen.yaml", &example)]);
+        let c = loaded(load(dir.path(), &[]), "litegen.example.yaml");
+        assert!(!c.startup_warnings.iter().any(|w| w.contains("litegen has no")), "{:?}", c.startup_warnings);
+    }
+
     /// Guard: every typed setting still loads from the text of its variable,
     /// so taking values as written breaks no number, switch or choice.
     #[test]
@@ -697,16 +848,20 @@ mod tests {
         assert_eq!(one("LITEGEN__SERVER__REQUEST_BODY_TIMEOUT_SECS", "90").server.request_body_timeout_secs, Some(90));
         assert_eq!(one("LITEGEN__SERVER__SHUTDOWN_GRACE_SECS", "20").server.shutdown_grace_secs, Some(20));
         assert_eq!(one("LITEGEN__COST_MARKUP_PERCENT", "12.5").cost_markup_percent, 12.5);
+        assert_eq!(one("LITEGEN__DEFAULT_ORG_MAX_BUDGET_USD", "0").default_org_max_budget_usd, Some(0.0));
+        assert_eq!(one("LITEGEN__DEFAULT_ORG_BUDGET_DURATION", "1mo").default_org_budget_duration.as_deref(), Some("1mo"));
         for (text, on) in [("true", true), ("1", true), ("yes", true), ("on", true), ("TRUE", true), ("false", false), ("0", false), ("no", false), ("off", false)] {
             assert_eq!(one("LITEGEN__CACHE__ENABLED", text).cache.enabled, on, "cache.enabled={text}");
             assert_eq!(one("LITEGEN__AUTH__ALLOW_PASSWORD", text).auth.allow_password, on, "auth.allow_password={text}");
         }
+        assert_eq!(one("LITEGEN__AUTH__RATE_LIMIT_PER_MINUTE", "0").auth.rate_limit_per_minute, 0);
         assert_eq!(one("LITEGEN__CACHE__DEFAULT_TTL_SECONDS", "60").cache.default_ttl_seconds, 60);
         assert_eq!(one("LITEGEN__CACHE__MAX_ITEMS", "5").cache.max_items, 5);
         assert_eq!(one("LITEGEN__CACHE__MAX_BYTES", "1048576").cache.max_bytes, 1_048_576);
         assert_eq!(one("LITEGEN__CIRCUIT_BREAKER__THRESHOLD", "3").circuit_breaker.threshold, 3);
         assert_eq!(one("LITEGEN__CIRCUIT_BREAKER__OPEN_FOR_SECONDS", "9").circuit_breaker.open_for_seconds, 9);
         assert_eq!(one("LITEGEN__BACKPRESSURE__MAX_IN_FLIGHT", "7").backpressure.max_in_flight, 7);
+        assert_eq!(one("LITEGEN__BACKPRESSURE__MEMORY_MB", "512").backpressure.memory_mb, Some(512));
         assert_eq!(one("LITEGEN__MODE", "hosted").mode, crate::config::Mode::Hosted);
         assert!(one("LITEGEN__DEV__EXPOSE_INVITE_TOKENS", "true").dev.expose_invite_tokens);
         assert!(one("LITEGEN__DEV__EXPOSE_RESET_TOKENS", "true").dev.expose_reset_tokens);
@@ -720,7 +875,7 @@ mod tests {
         assert_eq!(one("LITEGEN__STORAGE_ACCESS__OWNER_SCOPE", "org").storage_access.owner_scope, OwnerScope::Org);
         assert_eq!(one("LITEGEN__STORAGE_ACCESS__SIGNED_URL_TTL_SECONDS", "600").storage_access.signed_url_ttl_seconds, 600);
         assert!(!one("LITEGEN__STORAGE_ACCESS__KEEP_OUTPUTS", "false").storage_access.keep_outputs);
-        assert_eq!(one("LITEGEN__STORAGE_ACCESS__RETENTION_DAYS", "30").storage_access.retention_days, 30);
+        assert_eq!(one("LITEGEN__STORAGE_ACCESS__RETENTION_DAYS", "30").storage_access.retention_days, Some(30));
         assert_eq!(one("LITEGEN__STORAGE_ACCESS__SIGNED_LINKS", "litegen").storage_access.signed_links, SignedLinks::Litegen);
         assert_eq!(one("LITEGEN__IMAGE_STORAGE__RETENTION_DAYS", "9").image_storage.retention_days, Some(9));
         assert_eq!(one("LITEGEN_ASSET_RETENTION_DAYS", "10").image_storage.retention_days, Some(10));
@@ -768,6 +923,24 @@ mod tests {
         assert!(c.image_storage.s3.is_none(), "{:?}", c.image_storage.s3);
         let c = loaded(load(empty.path(), &[("LITEGEN_ASSET_RETENTION_DAYS", ""), ("LITEGEN_ASSET_DIR", " ")]), "LITEGEN_ASSET_* blank");
         assert_eq!((c.image_storage.retention_days, c.image_storage.local_dir), (None, None));
+    }
+
+    /// A blank `LITEGEN__MASTER_KEY`, as a compose file passes an
+    /// unset one, is no value: the file's key stands. Taken as one it would
+    /// leave no key at all, and every request an administrator's.
+    #[test]
+    fn a_blank_master_key_variable_leaves_the_files_key() {
+        let dir = dir_with(&[("litegen.yaml", "master_key: the-files-key\n")]);
+        for blank in ["", "  ", "\n"] {
+            let c = loaded(load(dir.path(), &[("LITEGEN__MASTER_KEY", blank)]), "a blank master key over the file's");
+            assert_eq!(c.master_key.as_deref(), Some("the-files-key"), "LITEGEN__MASTER_KEY={blank:?}");
+            assert!(c.startup_warnings.is_empty(), "{:?}", c.startup_warnings);
+        }
+        let c = loaded(load(dir.path(), &[("LITEGEN__MASTER_KEY", "the-variables-key")]), "a master key over the file's");
+        assert_eq!(c.master_key.as_deref(), Some("the-variables-key"));
+        let blank = dir_with(&[("litegen.yaml", "master_key: \" \"\n")]);
+        let c = loaded(load(blank.path(), &[("LITEGEN__MASTER_KEY", "")]), "blank in both places");
+        assert_eq!(c.master_key, None);
     }
 
     /// Guard: a vendor's variable still beats the file, which the example's
@@ -1140,7 +1313,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_args_takes_only_config_and_help() {
+    fn parse_args_takes_only_config_version_and_help() {
         let parse = |args: &[&str]| parse_args(args.iter().map(OsString::from));
         let config = |args: &[&str]| parse(args).map(|a| a.config);
         assert_eq!(config(&[]), Ok(None));
@@ -1149,6 +1322,7 @@ mod tests {
         assert_eq!(config(&["-c", "a.yaml"]), Ok(Some(PathBuf::from("a.yaml"))), "LiteLLM's short form");
         assert_eq!(parse(&["--help"]).map(|a| a.help), Ok(true));
         assert_eq!(parse(&["-h"]).map(|a| a.help), Ok(true));
+        assert_eq!((parse(&["--version"]).map(|a| a.version), parse(&["-V"]).map(|a| a.version)), (Ok(true), Ok(true)));
         for bad in [&["--config"][..], &["--config="][..], &["-c"][..], &["--config", ""][..], &["--config", "a", "--config", "b"][..], &["-c", "a", "--config=b"][..]] {
             let e = parse(bad).err().unwrap_or_else(|| panic!("{bad:?} must be refused"));
             assert!(e.contains("--config"), "{bad:?}: {e}");
@@ -1228,5 +1402,33 @@ mod tests {
         let c = loaded(load(dir.path(), &[]), "a file that names the default");
         assert_eq!(c.database_url, crate::config::DEFAULT_DATABASE_URL);
         assert!(!c.startup_warnings.iter().any(|w| w.contains("litegen.db")), "{:?}", c.startup_warnings);
+    }
+
+    /// A setting written with one underscore changes nothing, and nothing said
+    /// so: a gateway with `LITEGEN_OWNER_EMAIL` let anybody be its Owner.
+    #[test]
+    fn the_databases_connections_are_counted_in_the_file_or_by_a_variable() {
+        let dir = dir_with(&[("litegen.yaml", "database_max_connections: 25\n")]);
+        let of = |dir: &Path, vars: &[(&str, &str)]| {
+            let c = loaded(load(dir, vars), "a number of connections");
+            (c.postgres_settings().max_connections, c.startup_warnings)
+        };
+        assert_eq!(of(tempfile::tempdir().unwrap().path(), &[]), (10, vec![]));
+        assert_eq!(of(dir.path(), &[]), (25, vec![]));
+        let (most, warnings) = of(dir.path(), &[("LITEGEN_DATABASE_MAX_CONNECTIONS", "40")]);
+        assert_eq!((most, warnings), (40, vec!["database_max_connections is ignored because LITEGEN_DATABASE_MAX_CONNECTIONS is set".to_string()]));
+        let none = refused(load(dir_with(&[("litegen.yaml", "database_max_connections: 0\n")]).path(), &[]), "no connection at all");
+        assert!(none.contains("database_max_connections must be a number of connections, 1 to 1000"), "{none}");
+    }
+
+    #[test]
+    fn a_setting_with_one_underscore_is_said_to_change_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = loaded(load(dir.path(), &[("LITEGEN_OWNER_EMAIL", "me@example.com"), ("LITEGEN_SERVER__PORT", "9000"), ("LITEGEN_REDIS_URL", ""), ("LITEGEN_ASSET_DIR", "a"), ("LITEGEN_SOMETHING", "x")]), "one underscore");
+        let said: Vec<&String> = c.startup_warnings.iter().filter(|w| w.contains("changes nothing")).collect();
+        assert_eq!(said.len(), 2, "{said:?}");
+        for (written, meant) in [("LITEGEN_OWNER_EMAIL", "LITEGEN__OWNER_EMAIL"), ("LITEGEN_SERVER__PORT", "LITEGEN__SERVER__PORT")] {
+            assert!(said.iter().any(|w| w.contains(&format!("{written} changes nothing")) && w.contains(meant) && !w.contains("example.com")), "{written}: {said:?}");
+        }
     }
 }

@@ -27,6 +27,7 @@ use axum::extract::DefaultBodyLimit;
 use axum::routing::{get, post};
 use axum::Router;
 
+use crate::api::middleware::address_limit::AddressLimiter;
 use crate::api::middleware::AppState;
 use crate::db::DatabaseStore;
 use clients::{MetadataFetcher, PublicFetcher};
@@ -39,7 +40,7 @@ pub struct OAuthShared {
     /// The key sets of clients that sign their token requests.
     pub keys: assertion::KeyCache,
     /// What each address has left of its sign-in allowance.
-    pub limiter: limit::AddressLimiter,
+    pub limiter: AddressLimiter,
 }
 
 /// Whether this deployment offers OAuth: switched on, and its database has
@@ -51,7 +52,7 @@ pub fn available(state: &AppState) -> bool {
 /// The discovery documents and the authorization server's endpoints, all
 /// outside MCP's authentication.
 pub fn routes(state: Arc<AppState>) -> Router {
-    let limiter = state.router.shared().map_or_else(limit::AddressLimiter::default, |s| limit::AddressLimiter::with_shared(s.clone()));
+    let limiter = AddressLimiter::new("signin", state.router.shared().cloned());
     let shared = Arc::new(OAuthShared { state: state.clone(), fetcher: Arc::new(PublicFetcher), keys: Default::default(), limiter });
     let limited = axum::middleware::from_fn_with_state(shared.clone(), limit::by_address);
     Router::new()
@@ -101,7 +102,7 @@ where
                 _ = tick.tick() => {
                     // A purge that panics is logged by the guard; the next
                     // tick purges again.
-                    if crate::supervise::guarded("an MCP OAuth purge", purge()).await == Some(false) {
+                    if crate::supervise::Loop::MCP_SIGN_INS.round(purge()).await == Some(false) {
                         return;
                     }
                 }

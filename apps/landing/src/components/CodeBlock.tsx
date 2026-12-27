@@ -1,11 +1,12 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import { Check, Copy } from 'lucide-react';
 import hljs from 'highlight.js/lib/core';
 import typescript from 'highlight.js/lib/languages/typescript';
 import python from 'highlight.js/lib/languages/python';
 import bash from 'highlight.js/lib/languages/bash';
+import { useCopy } from './useCopy';
 import styles from './CodeBlock.module.css';
 
 // Register only the languages our snippets use, to keep the bundle small.
@@ -22,7 +23,7 @@ type Props = {
 };
 
 export function CodeBlock({ code, copyLabel, copiedLabel, lang }: Props) {
-  const [copied, setCopied] = useState(false);
+  const [copied, copy] = useCopy();
 
   // Highlight deterministically so SSR and client hydration produce identical
   // markup. Falls back to plain (escaped) text for unknown/missing languages.
@@ -33,23 +34,14 @@ export function CodeBlock({ code, copyLabel, copiedLabel, lang }: Props) {
     return null;
   }, [code, lang]);
 
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(code);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
-    } catch {
-      // Clipboard unavailable (e.g. insecure context) — fail silently.
-    }
-  }
-
   return (
     <div className={styles.wrap}>
-      <button type="button" className={styles.copy} onClick={copy} aria-label={copyLabel}>
-        {copied ? <Check size={15} /> : <Copy size={15} />}
-        <span>{copied ? copiedLabel : copyLabel}</span>
+      <button type="button" className={styles.copy} onClick={() => copy(code)}>
+        {copied ? <Check size={15} aria-hidden="true" /> : <Copy size={15} aria-hidden="true" />}
+        <span aria-live="polite">{copied ? copiedLabel : copyLabel}</span>
       </button>
-      <pre className={styles.pre}>
+      {/* A line can be longer than the block: the arrow keys scroll what has the focus. */}
+      <pre className={styles.pre} tabIndex={0}>
         {html !== null ? (
           <code className="hljs" dangerouslySetInnerHTML={{ __html: html }} />
         ) : (

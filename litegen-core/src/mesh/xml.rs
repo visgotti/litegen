@@ -9,34 +9,43 @@
 //!   on a literal prefix is the classic 3MF reader bug;
 //! - **entities are never expanded beyond XML's five and character references**
 //!   (quick-xml does no DTD processing), which closes the billion-laughs door;
-//! - **work is bounded**: nesting depth, element count, attributes and
-//!   namespace declarations per element are capped, so a hostile document
-//!   costs an error rather than the process.
+//! - **work is bounded**: nesting depth, element count, attributes per
+//!   element and namespace declarations in scope are capped, and the tree is
+//!   charged to the memory of the read that asked for it, so a hostile
+//!   document costs an error rather than the process.
 //!
 //! Two shapes are offered. [`parse`] builds a small DOM, which is right for
 //! Collada (few elements, big text payloads). [`stream`] calls back per event
 //! without building anything, which is right for a 3MF mesh of a million
 //! `<vertex>` elements that a DOM would spend hundreds of megabytes on.
 
+use super::budget::{Budget, Cost};
 use super::MeshError;
 use quick_xml::escape::resolve_xml_entity;
 use quick_xml::events::attributes::Attribute;
 use quick_xml::events::{BytesRef, BytesStart, Event};
-use quick_xml::name::ResolveResult;
+use quick_xml::name::Prefix;
 use quick_xml::reader::NsReader;
 use quick_xml::XmlVersion;
+use std::mem::size_of;
+use std::rc::Rc;
 
 const MAX_DEPTH: usize = 512;
-/// Elements and attributes a DOM may hold together. Streaming callers are
-/// bounded by the input size.
+/// Elements and attributes a DOM may hold together. Streamed elements, which
+/// nothing holds, are charged to the budget (`Cost::Elements`).
 const MAX_DOM_ELEMENTS: usize = 2_000_000;
 /// Attributes on one element. Collada and 3MF elements carry a handful;
 /// 40k on one tag took 1.5 s through quick-xml's pairwise duplicate check.
 const MAX_ATTRIBUTES: usize = 1024;
-/// Namespace declarations on one element. Collada declares one, a 3MF model
-/// part one per extension it uses (a dozen at most). The reader stores each
-/// before handing the element over, so this bounds that storage up front.
+/// Namespace declarations in scope at once: an element's own and those of
+/// every element open around it. Collada declares one, a 3MF model part one
+/// per extension it uses (a dozen at most). The reader stores an element's
+/// before handing it over, and looks through all that are in scope for each
+/// name it resolves, so this bounds that storage and every lookup.
 const MAX_NAMESPACE_DECLARATIONS: usize = 128;
+/// What a short string takes beside its text and its place in what holds it:
+/// an allocation of its own.
+const ALLOCATED: usize = 16;
 
 fn malformed(detail: impl Into<String>) -> MeshError {
     MeshError::Malformed(format!("xml: {}", detail.into()))
@@ -46,7 +55,7 @@ fn malformed(detail: impl Into<String>) -> MeshError {
 pub struct Attr {
     /// Namespace URI; `None` for an unprefixed attribute (which, per the XML
     /// namespaces spec, is in NO namespace — not the element's default one).
-    pub ns: Option<String>,
+    pub ns: Option<Rc<str>>,
     pub name: String,
     pub value: String,
 }
@@ -54,8 +63,9 @@ pub struct Attr {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Element {
     /// Namespace URI of the element, after resolving its prefix (or the
-    /// default namespace in scope).
-    pub ns: Option<String>,
+    /// default namespace in scope). Every name in a namespace shares the URI
+    /// of its declaration.
+    pub ns: Option<Rc<str>>,
     /// Local name, prefix stripped.
     pub name: String,
     pub attrs: Vec<Attr>,
@@ -67,7 +77,7 @@ pub struct Element {
     /// already resolved through these — they are kept for the attribute
     /// VALUES that name namespaces by prefix (3MF's `requiredextensions`),
     /// which no parser resolves on its own.
-    pub ns_decls: Vec<(String, String)>,
+    pub ns_decls: Vec<(String, Rc<str>)>,
 }
 
 impl Element {
@@ -109,6 +119,26 @@ impl Element {
     pub fn is(&self, ns: &str, name: &str) -> bool {
         self.name == name && self.ns.as_deref() == Some(ns)
     }
+
+    /// What it takes in memory beside its own place in its parent and what
+    /// comes after its start tag: its names and values, each an allocation,
+    /// and the namespaces it declares. One that it only uses is shared.
+    fn held(&self) -> usize {
+        let text = |s: &str| ALLOCATED + s.len();
+        let attrs = self.attrs.iter().map(|a| size_of::<Attr>() + text(&a.name) + text(&a.value));
+        let declared = self.ns_decls.iter().map(|(prefix, uri)| size_of::<(String, Rc<str>)>() + text(prefix) + text(uri));
+        text(&self.name) + attrs.sum::<usize>() + declared.sum::<usize>()
+    }
+}
+
+/// How many more places a list makes for itself as it takes one in, with
+/// `held` in it: four at first, then as many again as it has.
+fn places_added(held: usize) -> usize {
+    match held {
+        0 => 4,
+        n if n >= 4 && n.is_power_of_two() => n,
+        _ => 0,
+    }
 }
 
 /// One parse event, with names already resolved.
@@ -118,10 +148,52 @@ pub enum XmlEvent<'e> {
     Text(&'e str),
 }
 
-fn resolve(r: &ResolveResult) -> Option<String> {
-    match r {
-        ResolveResult::Bound(ns) => Some(String::from_utf8_lossy(ns.as_ref()).into_owned()),
-        _ => None,
+/// The namespaces in scope, the innermost last: each prefix (`""` for the
+/// default namespace) with the URI it is bound to. A URI is kept once for its
+/// declaration, and every name in it shares that: it may be as long as the
+/// file, and qualify every element and attribute there is.
+struct Scope {
+    open: Vec<(String, Rc<str>)>,
+}
+
+impl Scope {
+    /// What is bound before a document declares anything (Namespaces in XML
+    /// 1.0 §3).
+    const RESERVED: [(&'static str, &'static str); 2] =
+        [("xml", "http://www.w3.org/XML/1998/namespace"), ("xmlns", "http://www.w3.org/2000/xmlns/")];
+
+    fn new() -> Scope {
+        Scope { open: Scope::RESERVED.iter().map(|(prefix, uri)| (prefix.to_string(), Rc::from(*uri))).collect() }
+    }
+
+    /// The declarations open here.
+    fn declared(&self) -> usize {
+        self.open.len() - Scope::RESERVED.len()
+    }
+
+    /// End the innermost declarations, until `declared` are left.
+    fn close(&mut self, declared: usize) {
+        self.open.truncate(Scope::RESERVED.len() + declared);
+    }
+
+    /// The URI of an element's name with this prefix, or none.
+    fn of_element(&self, prefix: Option<Prefix>) -> Option<Rc<str>> {
+        match prefix {
+            None => self.bound(""),
+            Some(_) => self.of_attribute(prefix),
+        }
+    }
+
+    /// The URI of an attribute's name: in no namespace without a prefix.
+    fn of_attribute(&self, prefix: Option<Prefix>) -> Option<Rc<str>> {
+        let prefix = std::str::from_utf8(prefix?.into_inner()).ok().filter(|p| !p.is_empty())?;
+        self.bound(prefix)
+    }
+
+    /// `xmlns=""` ends a binding rather than making one.
+    fn bound(&self, prefix: &str) -> Option<Rc<str>> {
+        let (_, uri) = self.open.iter().rev().find(|(p, _)| p == prefix)?;
+        (!uri.is_empty()).then(|| uri.clone())
     }
 }
 
@@ -145,13 +217,12 @@ fn reference(r: &BytesRef) -> Result<String, MeshError> {
         .ok_or_else(|| malformed(format!("text does not unescape: the entity &{name}; is not declared")))
 }
 
-fn head(reader: &NsReader<&[u8]>, e: &BytesStart) -> Result<Element, MeshError> {
-    let (ns, local) = reader.resolver().resolve_element(e.name());
-    let mut el = Element {
-        ns: resolve(&ns),
-        name: String::from_utf8_lossy(local.as_ref()).into_owned(),
-        ..Default::default()
-    };
+/// A start tag as an element, what it declares added to `scope`.
+fn head(scope: &mut Scope, e: &BytesStart) -> Result<Element, MeshError> {
+    let (local, prefix) = e.name().decompose();
+    let mut el = Element { name: String::from_utf8_lossy(local.as_ref()).into_owned(), ..Default::default() };
+    // The attributes with a prefix, which one after them may declare.
+    let mut prefixed: Vec<(usize, Prefix)> = Vec::new();
     // quick-xml's own duplicate check compares every attribute with every
     // earlier one; a set does it in one pass.
     let mut seen: std::collections::HashSet<Vec<u8>> = std::collections::HashSet::new();
@@ -174,16 +245,18 @@ fn head(reader: &NsReader<&[u8]>, e: &BytesStart) -> Result<Element, MeshError> 
             let prefix = String::from_utf8_lossy(key.as_ref().get(6..).unwrap_or(&[])).into_owned();
             let uri = attr_value(&a)
                 .map_err(|err| malformed(format!("namespace declaration on <{}> does not unescape: {err}", el.name)))?;
-            el.ns_decls.push((prefix, uri));
+            el.ns_decls.push((prefix, uri.into()));
             continue;
         }
-        let (ans, alocal) = reader.resolver().resolve_attribute(key);
+        let (alocal, prefix) = key.decompose();
         let value = attr_value(&a).map_err(|err| malformed(format!("attribute on <{}> does not unescape: {err}", el.name)))?;
-        el.attrs.push(Attr {
-            ns: resolve(&ans),
-            name: String::from_utf8_lossy(alocal.as_ref()).into_owned(),
-            value,
-        });
+        prefixed.extend(prefix.map(|p| (el.attrs.len(), p)));
+        el.attrs.push(Attr { ns: None, name: String::from_utf8_lossy(alocal.as_ref()).into_owned(), value });
+    }
+    scope.open.extend(el.ns_decls.iter().cloned());
+    el.ns = scope.of_element(prefix);
+    for (i, prefix) in prefixed {
+        el.attrs[i].ns = scope.of_attribute(Some(prefix));
     }
     Ok(el)
 }
@@ -225,7 +298,7 @@ fn refuse_dtd_markup(b: &[u8]) -> Result<(), MeshError> {
 /// Walk a document, calling `f` for every element start (with its attributes,
 /// but no children), end and text run. `f` may stop the walk early by
 /// returning `Ok(false)`.
-pub fn stream(bytes: &[u8], mut f: impl FnMut(XmlEvent<'_>) -> Result<bool, MeshError>) -> Result<(), MeshError> {
+pub(super) fn stream(bytes: &[u8], budget: &Budget, mut f: impl FnMut(XmlEvent<'_>) -> Result<bool, MeshError>) -> Result<(), MeshError> {
     let text = std::str::from_utf8(bytes).map_err(|e| malformed(format!("document is not UTF-8 ({e})")))?;
     refuse_dtd_markup(text.as_bytes())?;
     let mut reader = NsReader::from_str(text);
@@ -236,10 +309,21 @@ pub fn stream(bytes: &[u8], mut f: impl FnMut(XmlEvent<'_>) -> Result<bool, Mesh
     reader.config_mut().trim_text(false);
     reader.config_mut().check_end_names = true;
     // The reader stores an element's namespace declarations before handing
-    // the element over; past this many it refuses the element instead.
+    // the element over; past this many it refuses the element instead. It is
+    // asked to hold them to the rules (`xml` and `xmlns` are not to be bound
+    // anew); which name is in which is `Scope`'s, whose URIs are shared.
     reader.resolver_mut().set_max_declarations_per_element(MAX_NAMESPACE_DECLARATIONS);
     let mut depth = 0usize;
-    let mut stack: Vec<String> = Vec::new();
+    let mut scope = Scope::new();
+    // The elements open here: each one's name, and how many declarations were
+    // open around it.
+    let mut stack: Vec<(String, usize)> = Vec::new();
+    let within_scope = |scope: &Scope, name: &str| match scope.declared() <= MAX_NAMESPACE_DECLARATIONS {
+        true => Ok(()),
+        false => Err(MeshError::Unsupported(format!(
+            "xml: <{name}> brings the namespaces declared around it past {MAX_NAMESPACE_DECLARATIONS}"
+        ))),
+    };
     let mut seen_root = false;
     // Whether the last event split a text run; whitespace between elements
     // is skipped as before, whitespace inside a split run is text.
@@ -287,23 +371,31 @@ pub fn stream(bytes: &[u8], mut f: impl FnMut(XmlEvent<'_>) -> Result<bool, Mesh
                 if depth > MAX_DEPTH {
                     return Err(malformed(format!("nesting deeper than {MAX_DEPTH}")));
                 }
-                let el = head(&reader, e)?;
+                budget.charge(Cost::Elements, 1, "the XML")?;
+                let around = scope.declared();
+                let el = head(&mut scope, e)?;
                 seen_root = true;
-                stack.push(el.name.clone());
+                within_scope(&scope, &el.name)?;
+                stack.push((el.name.clone(), around));
                 if !f(XmlEvent::Start(&el))? {
                     return Ok(());
                 }
             }
             Event::Empty(ref e) => {
-                let el = head(&reader, e)?;
+                budget.charge(Cost::Elements, 1, "the XML")?;
+                let around = scope.declared();
+                let el = head(&mut scope, e)?;
                 seen_root = true;
+                within_scope(&scope, &el.name)?;
                 if !f(XmlEvent::Start(&el))? || !f(XmlEvent::End(&el.name))? {
                     return Ok(());
                 }
+                scope.close(around);
             }
             Event::End(_) => {
                 depth = depth.saturating_sub(1);
-                let name = stack.pop().unwrap_or_default();
+                let (name, around) = stack.pop().unwrap_or_default();
+                scope.close(around);
                 if !f(XmlEvent::End(&name))? {
                     return Ok(());
                 }
@@ -324,25 +416,30 @@ pub fn stream(bytes: &[u8], mut f: impl FnMut(XmlEvent<'_>) -> Result<bool, Mesh
         return Err(malformed("document has no root element"));
     }
     if !stack.is_empty() {
-        return Err(malformed(format!("document ends inside <{}>", stack.last().map_or("", |s| s.as_str()))));
+        return Err(malformed(format!("document ends inside <{}>", stack.last().map_or("", |(name, _)| name.as_str()))));
     }
     Ok(())
 }
 
 /// Parse a whole document into a DOM and return its root element.
 pub fn parse(bytes: &[u8]) -> Result<Element, MeshError> {
-    parse_capped(bytes, MAX_DOM_ELEMENTS)
+    parse_within(bytes, &Budget::for_input(bytes.len()))
 }
 
-/// [`parse`], holding at most `max_nodes` elements and attributes together:
-/// a DOM node costs a few hundred bytes, so a part that only ever holds a
-/// few (a package's relationships) gets a cap of its own — 2M `<a/>` in an
-/// 8 KB deflated `.rels` read at 461 MB.
-pub fn parse_capped(bytes: &[u8], max_nodes: usize) -> Result<Element, MeshError> {
+/// [`parse`], the tree charged to the memory of `budget`.
+pub(super) fn parse_within(bytes: &[u8], budget: &Budget) -> Result<Element, MeshError> {
+    parse_capped(bytes, MAX_DOM_ELEMENTS, budget)
+}
+
+/// [`parse_within`], holding at most `max_nodes` elements and attributes
+/// together: a DOM node costs a few hundred bytes, so a part that only ever
+/// holds a few (a package's relationships) gets a cap of its own — 2M `<a/>`
+/// in an 8 KB deflated `.rels` read at 461 MB.
+pub(super) fn parse_capped(bytes: &[u8], max_nodes: usize, budget: &Budget) -> Result<Element, MeshError> {
     let mut stack: Vec<Element> = Vec::new();
     let mut root: Option<Element> = None;
     let mut count = 0usize;
-    stream(bytes, |ev| {
+    stream(bytes, budget, |ev| {
         match ev {
             XmlEvent::Start(e) => {
                 count = count.saturating_add(1 + e.attrs.len());
@@ -352,6 +449,9 @@ pub fn parse_capped(bytes: &[u8], max_nodes: usize) -> Result<Element, MeshError
                 if root.is_some() && stack.is_empty() {
                     return Err(malformed("more than one root element"));
                 }
+                // Its places among its parent's children, and what it says.
+                let places = places_added(stack.last().map_or(0, |parent| parent.children.len()));
+                budget.hold(1, places * size_of::<Element>() + e.held(), "the XML")?;
                 stack.push(e.clone());
             }
             XmlEvent::End(_) => {
@@ -367,6 +467,7 @@ pub fn parse_capped(bytes: &[u8], max_nodes: usize) -> Result<Element, MeshError
             }
             XmlEvent::Text(t) => {
                 if let Some(top) = stack.last_mut() {
+                    budget.hold(1, t.len(), "the XML")?;
                     top.text.push_str(t);
                 }
             }
@@ -395,24 +496,6 @@ pub fn escape(s: &str) -> String {
         }
     }
     out
-}
-
-/// Parse a whitespace-separated list of numbers (Collada arrays, 3MF matrices).
-pub fn floats(text: &str) -> Result<Vec<f32>, MeshError> {
-    text.split_ascii_whitespace()
-        .map(|t| {
-            t.parse::<f32>()
-                .ok()
-                .filter(|v| v.is_finite())
-                .ok_or_else(|| malformed(format!("{:?} is not a finite number", &t[..t.len().min(40)])))
-        })
-        .collect()
-}
-
-pub fn ints(text: &str) -> Result<Vec<i64>, MeshError> {
-    text.split_ascii_whitespace()
-        .map(|t| t.parse::<i64>().map_err(|_| malformed(format!("{:?} is not an integer", &t[..t.len().min(40)]))))
-        .collect()
 }
 
 #[cfg(test)]
@@ -465,7 +548,7 @@ mod tests {
         let root = parse(br#"<model xmlns="urn:core" xmlns:m="urn:mat" requiredextensions="m"/>"#).unwrap();
         assert_eq!(
             root.ns_decls,
-            vec![("".to_string(), "urn:core".to_string()), ("m".to_string(), "urn:mat".to_string())]
+            vec![("".to_string(), "urn:core".into()), ("m".to_string(), "urn:mat".into())]
         );
         assert_eq!(root.attrs.len(), 1, "declarations are not attributes: {:?}", root.attrs);
         assert_eq!(root.attr("requiredextensions"), Some("m"));
@@ -537,14 +620,6 @@ mod tests {
         assert_eq!(root.text, "a<b>&\"c'd");
     }
 
-    #[test]
-    fn number_lists_parse_and_refuse_garbage() {
-        assert_eq!(floats(" 1 2.5\n-3e1 ").unwrap(), vec![1.0, 2.5, -30.0]);
-        assert!(floats("1 nan").is_err());
-        assert_eq!(ints("3 -1 0").unwrap(), vec![3, -1, 0]);
-        assert!(ints("1.5").is_err());
-    }
-
     /// 2026-10-12 review, finding 13: quick-xml's duplicate-attribute check
     /// is pairwise, and nothing capped attributes per element or counted them
     /// in the DOM: 40k attributes on one tag took 1.5 s, ~13M in a 128 MB
@@ -561,8 +636,64 @@ mod tests {
         assert_eq!(parse(format!("<r{fine}/>").as_bytes()).unwrap().attrs.len(), MAX_ATTRIBUTES);
         // A small part with a cap of its own.
         let rels = format!("<Relationships>{}</Relationships>", "<a/>".repeat(20_000));
-        assert!(parse_capped(rels.as_bytes(), 10_000).is_err());
+        assert!(parse_capped(rels.as_bytes(), 10_000, &Budget::default()).is_err());
         assert!(parse(rels.as_bytes()).is_ok());
+    }
+
+    /// A name is in the namespace the innermost declaration of its
+    /// prefix gives, wherever on the tag that stands, and shares its address,
+    /// which may be as long as the file, with every other name in it.
+    #[test]
+    fn names_share_the_address_of_the_innermost_declaration() {
+        let root = parse(
+            br#"<r xmlns="urn:a" xmlns:p="urn:p"><b p:k="1" k="2"/><p:c/><d xmlns="urn:d" q:k="3" xmlns:q="urn:q"><e/><p:f/></d><g/>
+                <h xmlns="" xmlns:p="urn:p2"><i p:k="4"/><z:j xml:lang="und"/></h></r>"#,
+        )
+        .unwrap();
+        let mut seen: Vec<(String, Option<Rc<str>>)> = Vec::new();
+        let mut open = vec![&root];
+        while let Some(e) = open.pop() {
+            seen.push((e.name.clone(), e.ns.clone()));
+            seen.extend(e.attrs.iter().map(|a| (format!("{}@{}", e.name, a.name), a.ns.clone())));
+            open.extend(e.children.iter().rev());
+        }
+        let spelled: Vec<String> = seen.iter().map(|(name, ns)| format!("{name} {}", ns.as_deref().unwrap_or("-"))).collect();
+        let xml = "http://www.w3.org/XML/1998/namespace";
+        assert_eq!(
+            spelled,
+            [
+                "r urn:a", "b urn:a", "b@k urn:p", "b@k -", "c urn:p", "d urn:d", "d@k urn:q", "e urn:d", "f urn:p", "g urn:a", "h -", "i -", "i@k urn:p2",
+                "j -", format!("j@lang {xml}").as_str(),
+            ]
+        );
+        let of = |name: &str| seen.iter().find(|(n, _)| n == name).and_then(|(_, ns)| ns.clone()).unwrap();
+        for (a, b) in [("r", "b"), ("r", "g"), ("b@k", "c"), ("c", "f"), ("d", "e")] {
+            assert!(Rc::ptr_eq(&of(a), &of(b)), "{a} and {b}");
+        }
+        assert!(Rc::ptr_eq(&of("r"), &root.ns_decls[0].1), "and the declaration's own");
+    }
+
+    /// What a tree is charged is what it takes: its elements'
+    /// places, in lists that grow by doubling, and every name, value and text.
+    #[test]
+    fn a_tree_is_charged_for_its_places_and_its_text() {
+        let held = |doc: &str| {
+            let budget = Budget::default();
+            parse_within(doc.as_bytes(), &budget).unwrap();
+            budget.spent(Cost::Memory)
+        };
+        let place = size_of::<Element>();
+        let one = held("<r/>");
+        assert_eq!(one, 4 * place + ALLOCATED + 1);
+        let child = ALLOCATED + 1;
+        assert_eq!(held("<r><a/></r>") - one, 4 * place + child, "a list starts with four places");
+        assert_eq!(held("<r><a/><a/><a/><a/></r>") - one, 4 * (place + child));
+        assert_eq!(held("<r><a/><a/><a/><a/><a/></r>") - one, 8 * place + 5 * child, "and doubles");
+        assert_eq!(held("<r>12345</r>") - one, 5);
+        assert_eq!(held(r#"<r ab="123"/>"#) - one, size_of::<Attr>() + 2 * ALLOCATED + 5);
+        assert_eq!(held(r#"<r xmlns:p="123"/>"#) - one, size_of::<(String, Rc<str>)>() + 2 * ALLOCATED + 4);
+        let e = parse_within(b"<r><a/></r>", &Budget::default().capped(Cost::Memory, 8 * place)).unwrap_err();
+        assert_eq!(e, MeshError::Unsupported(format!("the XML: past this converter's limit of {} bytes of memory for one model", 8 * place)));
     }
 
     fn declarations(n: usize) -> String {
@@ -596,6 +727,40 @@ mod tests {
         assert!(parse(nested.as_bytes()).is_err());
     }
 
+    /// A name is looked up among every declaration in scope, so it
+    /// is their sum that is capped, not each element's own. Counted in
+    /// declarations, on documents of a few kilobytes.
+    #[test]
+    fn declarations_are_capped_over_everything_open_at_once() {
+        // Two elements inside each other, each at half the cap: the cap.
+        let half = MAX_NAMESPACE_DECLARATIONS / 2;
+        let nested = |outer: usize, inner: usize| format!("<r{}><s{}><t/></s><s{}/></r>", declarations(outer), declarations(inner), declarations(inner));
+        assert!(parse(nested(half, half).as_bytes()).is_ok(), "siblings are not in each other's scope");
+        let e = parse(nested(half, half + 1).as_bytes()).unwrap_err();
+        assert!(matches!(&e, MeshError::Unsupported(m) if m.contains("namespaces")), "{e:?}");
+        // One more on each of 200 open elements.
+        let deep = (0..200).map(|i| format!("<a xmlns:p{i}=\"u\">")).collect::<String>() + &"</a>".repeat(200);
+        assert!(parse(deep.as_bytes()).is_err());
+    }
+
+    /// A document of many elements is refused at the budget's cap,
+    /// before the element past it is read.
+    #[test]
+    fn streamed_elements_are_charged() {
+        let doc = format!("<r>{}</r>", "<a/>".repeat(50));
+        let count = |cap: usize| {
+            let budget = Budget::default().capped(Cost::Elements, cap);
+            let mut seen = 0;
+            let done = stream(doc.as_bytes(), &budget, |ev| {
+                seen += usize::from(matches!(ev, XmlEvent::Start(_)));
+                Ok(true)
+            });
+            (seen, done.is_ok())
+        };
+        assert_eq!(count(51), (51, true));
+        assert_eq!(count(20), (20, false));
+    }
+
     /// Text around entity and character references is one text: `&lt; &gt;`
     /// reads `< >`, not `<>`. Anything but XML's five entities is refused.
     #[test]
@@ -608,7 +773,7 @@ mod tests {
         assert!(parse(b"<c>&#0;</c>").is_err());
         // In a streamed run, the pieces arrive as one text event.
         let mut texts = Vec::new();
-        stream(b"<c>a &lt; b</c>", |ev| {
+        stream(b"<c>a &lt; b</c>", &Budget::default(), |ev| {
             if let XmlEvent::Text(t) = ev {
                 texts.push(t.to_string());
             }

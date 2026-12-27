@@ -16,6 +16,7 @@
 //! [`KeyVerdict::Unknown`], and says why.
 
 use crate::providers::auth::{AuthSpec, ProviderCredentials};
+use crate::providers::vendor_call::{cause, vendor_words};
 use crate::providers::ProviderError;
 use serde_json::Value;
 use std::time::Duration;
@@ -41,6 +42,9 @@ pub enum KeyVerdict {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeyCheck {
     pub verdict: KeyVerdict,
+    /// The vendor takes the key, and its account can't pay: nothing is made on
+    /// it until somebody tops it up.
+    pub no_credit: bool,
     /// One sentence for the operator, with the vendor's own words where it
     /// gave any. It never holds the key.
     pub message: String,
@@ -50,15 +54,20 @@ pub struct KeyCheck {
 
 impl KeyCheck {
     pub fn accepted(message: impl Into<String>) -> Self {
-        Self { verdict: KeyVerdict::Accepted, message: message.into(), latency_ms: None }
+        Self { verdict: KeyVerdict::Accepted, no_credit: false, message: message.into(), latency_ms: None }
     }
 
     pub fn refused(message: impl Into<String>) -> Self {
-        Self { verdict: KeyVerdict::Refused, message: message.into(), latency_ms: None }
+        Self { verdict: KeyVerdict::Refused, no_credit: false, message: message.into(), latency_ms: None }
     }
 
     pub fn unknown(message: impl Into<String>) -> Self {
-        Self { verdict: KeyVerdict::Unknown, message: message.into(), latency_ms: None }
+        Self { verdict: KeyVerdict::Unknown, no_credit: false, message: message.into(), latency_ms: None }
+    }
+
+    /// Whether a generation can be had on the key, as far as the vendor says.
+    pub fn is_good(&self) -> bool {
+        self.verdict == KeyVerdict::Accepted && !self.no_credit
     }
 }
 
@@ -74,6 +83,8 @@ pub(crate) struct Answer {
     /// Null when the answer isn't JSON.
     pub body: Value,
     text: String,
+    /// What it was asked with, which some vendors echo.
+    secrets: Vec<String>,
 }
 
 impl Answer {
@@ -84,7 +95,8 @@ impl Answer {
 
     /// The vendor took the key, and the account can't pay for anything.
     pub fn no_credit(&self) -> KeyCheck {
-        KeyCheck::accepted(format!("{} accepted the key, but the account has no credit{}", self.vendor, self.said()))
+        let check = KeyCheck::accepted(format!("{} accepted the key, but the account has no credit{}", self.vendor, self.said()));
+        KeyCheck { no_credit: true, ..check }
     }
 
     /// The vendor knows the key, which may not do `what` ("list models"), the
@@ -113,24 +125,11 @@ impl Answer {
 
     /// The vendor's own words about what went wrong, from the error envelopes
     /// vendors use, or the answer itself when it is plain text; cut to a
-    /// line's length.
+    /// line's length, without the key.
     pub fn words(&self) -> Option<String> {
-        let b = &self.body;
-        let words = [
-            &b["error"]["message"],
-            &b["error"],
-            &b["message"],
-            &b["detail"],
-            &b["detail"]["message"],
-            &b["detail"][0]["msg"],
-            &b["errors"][0]["message"],
-            &b["Response"]["Error"]["Message"],
-            &b["base_resp"]["status_msg"],
-            &b["ErrMsg"],
-        ]
-        .into_iter()
-        .find_map(Value::as_str)
-        .or_else(|| (b.is_null() && !self.text.trim_start().starts_with('<')).then_some(self.text.as_str()))?;
+        let plain = || (self.body.is_null() && !self.text.trim_start().starts_with('<')).then_some(self.text.as_str());
+        // The key goes first: one cut in two would no longer be found.
+        let words = without(&self.secrets, vendor_words(&self.body).or_else(plain)?);
         let line = words.split_whitespace().collect::<Vec<_>>().join(" ");
         match line.char_indices().nth(200) {
             // Vendors that answer every call in one envelope say this when all went well.
@@ -172,6 +171,11 @@ impl Answer {
             _ => self.unclear(),
         }
     }
+}
+
+/// `text` with each of `secrets` taken out.
+fn without(secrets: &[String], text: &str) -> String {
+    secrets.iter().fold(text.to_string(), |text, secret| text.replace(secret.as_str(), "[key]"))
 }
 
 /// How a vendor's answer reads where its status isn't enough: `None` leaves
@@ -240,7 +244,8 @@ async fn ask_within(
         Err(e) => return KeyCheck::unknown(format!("{vendor} can't be asked about the key: {e}")),
     };
     let started = std::time::Instant::now();
-    let mut check = match answer(vendor, request.timeout(limit)).await {
+    let secrets: Vec<String> = [creds.api_key, creds.key_secret].into_iter().flatten().filter(|s| s.len() >= 8).collect();
+    let mut check = match answer(vendor, request.timeout(limit), secrets.clone()).await {
         Ok(answer) if answer.not_the_api() => answer.common_reading(),
         Ok(answer) => read(&answer).unwrap_or_else(|| answer.common_reading()),
         // Nothing was sent.
@@ -255,13 +260,11 @@ async fn ask_within(
         Err(e) => KeyCheck::unknown(format!("{vendor} couldn't be reached, so the key wasn't checked: {}", cause(e))),
     };
     check.latency_ms = Some(started.elapsed().as_millis() as u64);
-    for secret in [&creds.api_key, &creds.key_secret].into_iter().flatten().filter(|s| s.len() >= 8) {
-        check.message = check.message.replace(secret.as_str(), "[key]");
-    }
+    check.message = without(&secrets, &check.message);
     check
 }
 
-async fn answer(vendor: &'static str, request: reqwest::RequestBuilder) -> Result<Answer, reqwest::Error> {
+async fn answer(vendor: &'static str, request: reqwest::RequestBuilder, secrets: Vec<String>) -> Result<Answer, reqwest::Error> {
     let mut resp = crate::providers::inject_trace_headers(request).send().await?;
     let (status, headers) = (resp.status(), resp.headers().clone());
     let mut bytes = Vec::new();
@@ -275,18 +278,7 @@ async fn answer(vendor: &'static str, request: reqwest::RequestBuilder) -> Resul
         }
     }
     let text = String::from_utf8_lossy(&bytes).into_owned();
-    Ok(Answer { vendor, status: status.as_u16(), headers, body: serde_json::from_str(&text).unwrap_or(Value::Null), text })
-}
-
-/// What went wrong at the bottom of a failed request ("Connection refused"),
-/// without its URL: an `api_base` can hold a password.
-fn cause(e: reqwest::Error) -> String {
-    let e = e.without_url();
-    let mut at: &dyn std::error::Error = &e;
-    while let Some(deeper) = at.source() {
-        at = deeper;
-    }
-    at.to_string()
+    Ok(Answer { vendor, status: status.as_u16(), headers, body: serde_json::from_str(&text).unwrap_or(Value::Null), text, secrets })
 }
 
 /// What a vendor's own test needs: its adapters asked, one after another,
@@ -387,6 +379,7 @@ pub(crate) mod testing {
                 let said = if says.is_empty() { got.message.ends_with(" accepted the key") } else { got.message.contains(says) };
                 assert!(said, "{family}, answer {n}: {:?} doesn't say {says:?}", got.message);
                 assert!(got.latency_ms.is_some(), "{family}, answer {n}");
+                assert_eq!(got.no_credit, got.message.contains("no credit"), "{family}, answer {n}: {}", got.message);
                 let requests = server.received_requests().await.unwrap();
                 assert_eq!(requests.len(), 1, "{family}: one request, not {requests:?}");
                 let r = &requests[0];
@@ -451,6 +444,24 @@ mod tests {
         assert_eq!((check.verdict, check.message.as_str()), (KeyVerdict::Accepted, "Acme accepted the key"));
         assert!(check.latency_ms.is_some());
         assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    }
+
+    /// A vendor that echoes the key back, however long: the key is
+    /// taken out of the vendor's words before they are cut to a line, so no
+    /// part of one that crosses the cut is left.
+    #[tokio::test]
+    async fn a_key_the_vendor_echoes_is_never_shown_in_part() {
+        let key = format!("sk-proj-{}", "0123456789abcdef".repeat(12));
+        for before in [0, 40, 120, 190] {
+            let said = format!("{} Incorrect API key provided: {key}. Find yours on the keys page.", "x".repeat(before));
+            for body in [ResponseTemplate::new(401).set_body_json(json!({ "error": { "message": said } })), ResponseTemplate::new(401).set_body_string(said.clone())] {
+                let server = answering(body).await;
+                let creds = Ok::<_, ProviderError>(ProviderCredentials { api_key: Some(key.clone()), ..Default::default() });
+                let check = ACME.ask(&reqwest::Client::new(), &server.uri(), &AuthSpec::bearer(), creds).await;
+                assert_eq!(check.verdict, KeyVerdict::Refused, "{}", check.message);
+                assert!(!check.message.contains(&key[..12]), "after {before} characters: {}", check.message);
+            }
+        }
     }
 
     /// What a status says where the vendor's docs say no more than HTTP does.
@@ -585,7 +596,7 @@ mod tests {
     /// The vendors' error envelopes, one line each.
     #[test]
     fn the_vendors_own_words_are_read_from_each_envelope() {
-        let words = |body: Value| Answer { vendor: "Acme", status: 401, headers: Default::default(), body, text: String::new() }.words();
+        let words = |body: Value| Answer { vendor: "Acme", status: 401, headers: Default::default(), body, text: String::new(), secrets: Vec::new() }.words();
         for body in [
             json!({ "error": { "message": "why" } }),
             json!({ "error": "why" }),
@@ -605,7 +616,7 @@ mod tests {
         for fine in ["success", "SUCCEED", "Ok"] {
             assert_eq!(words(json!({ "message": fine })), None, "{fine} is no complaint");
         }
-        let text = |text: &str| Answer { vendor: "Acme", status: 401, headers: Default::default(), body: Value::Null, text: text.into() }.words();
+        let text = |text: &str| Answer { vendor: "Acme", status: 401, headers: Default::default(), body: Value::Null, text: text.into(), secrets: Vec::new() }.words();
         assert_eq!(text("request unauthorized\n").as_deref(), Some("request unauthorized"));
         assert_eq!(text("<html><body>401</body></html>"), None);
         let long = words(json!({ "error": "é".repeat(5000) })).unwrap();

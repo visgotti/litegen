@@ -7,7 +7,6 @@ pub mod segmentation;
 pub mod preserve;
 pub mod materializer;
 pub mod model3d_convert;
-pub mod model3d_stages;
 pub mod model3d_source;
 pub mod image_edit;
 pub mod model3d_deliver;
@@ -19,6 +18,7 @@ pub mod retention;
 pub mod tenant_files;
 pub mod aws_sts;
 pub mod circuit_breaker;
+pub mod key_rests;
 #[cfg(test)] mod materializer_tests;
 // Every adapter honors the operator's provider config: a test across the
 // catalog, the registry and the validator, so the server's (engine boundary D8).
@@ -27,5 +27,5 @@ pub mod circuit_breaker;
 pub use registry::ProviderRegistry;
 pub use router::ProxyRouter;
 pub use cache::GenerationCache;
-pub use storage::{build_image_store, ImageStore, ImageStorage};
+pub use storage::ImageStorage;
 pub use poller::spawn_poller;

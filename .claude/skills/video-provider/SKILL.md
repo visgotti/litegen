@@ -42,22 +42,22 @@ read [Vendors with more than one family](#vendors-with-more-than-one-family).
     key when it brought one). A job no longer in memory (after a restart,
     once this replica's poller has ended it, or when a later submit finds it
     over 3 h old) is answered from the row.
-  - The background poller (`proxy/poller.rs`) uses a fresh instance built
+  - The background poller (`proxy/poller/`) uses a fresh instance built
     with the org's BYO credential. It rebuilds the handle from the DB row,
     which keeps **only `provider_job_id`, `provider` and `model`**, and it
     may run after a restart.
 - **The output is kept.** The poll that sees a video finish keeps it
-  (`rehost_video`, `proxy/router.rs`): your `video_data` when you return
-  bytes, otherwise one download of `video_url`, without credentials, from a
+  (`rehost_video`, `proxy/router/rehost.rs`): your `video_data`, the file you
+  downloaded, when there is one, otherwise one download of `video_url`, without credentials, from a
   public http(s) URL. Only one observer keeps it, the one that takes the
   row's delivery claim (`poll_video_claimed`); the other reports the job
   still processing. The customer gets litegen's copy, never your URL. A
-  video finished with neither bytes nor such a URL fails at once (refunded,
+  video finished with neither a file nor such a URL fails at once (refunded,
   with its webhook); a copy that fails for a passing reason is retried.
   A generation that keeps nothing (`keep_outputs: false`) hands out your
   `video_url` instead, in the app's access mode, so **return a public
   http(s) `video_url`**, even with `video_data`. A vendor whose video comes
-  only as bytes, or behind its key, says so: `hands_out_links` returns
+  only behind its key says so: `hands_out_links` returns
   false, and core refuses a keep-nothing request (400
   `keep_outputs_unsupported`) before the vendor runs.
 - **Inputs.**
@@ -69,10 +69,8 @@ read [Vendors with more than one family](#vendors-with-more-than-one-family).
 - **Vendor flows you'll meet:**
   - REST task APIs: submit, then `GET /tasks/{id}` (Vidu, Runway, Kling,
     PixVerse, MiniMax, Luma, ByteDance).
-  - Long-running operations: submit, then `GET /{operation name}` (Google
-    Veo `:predictLongRunning`).
   - Queues: submit, then status, then result (fal).
-  - Async invoke with output to the customer's S3 (Bedrock Nova Reel).
+  - Async invoke with output to the customer's S3 (Luma Ray 2 on Bedrock).
   - RPC actions with TC3 signing (Tencent Hunyuan `Submit…Job` /
     `Describe…Job`).
 
@@ -183,8 +181,8 @@ specific to video.
   position (start, then end), sort by role rather than trusting the order
   the caller sent.
 - **Duration.**
-  - Send the vendor's type and spelling: Luma `"5s"`, Sora a numeric string,
-    Runway an integer.
+  - Send the vendor's type and spelling: Luma `"5s"`, Kling on fal a numeric
+    string, Runway an integer.
   - If the vendor takes discrete values ("5 or 10", "4, 6 or 8"), list them
     as the param's `values`: the validator refuses the rest. Never snap
     (L13). A length that depends on another field or on the endpoint
@@ -216,16 +214,18 @@ specific to video.
     never a default the vendor picks for itself. It must be valid for the
     specific model (Leonardo's Kling models take only `RESOLUTION_1080`).
   - Never derive a value outside the vendor's enum.
-- **Audio, camera and loop switches** are `extra` passthroughs. Allowlist
-  them only on rows whose endpoint schema has them.
+- **Audio, camera and loop** are params of litegen's own (`audio`, `camera`
+  and `loop` in `VideoExtras`): a row whose endpoint has the switch declares
+  it, and the adapter sends the vendor's field for it. Any other switch goes
+  through `extra`, allowlisted only on rows whose endpoint schema has it.
 - **Vendor callbacks and webhooks.** litegen fires its own webhooks from the
   poller. Don't configure a vendor callback URL as a substitute, and never
   let a caller set one through `extra`: the loader refuses a callback or
   webhook key in `extra_allowlist`, and `providers::extra_fields` never
   sends one (`capabilities::gateway_owned_extra`).
 - **Return as soon as the vendor accepts.** Check that the response carries
-  the job id before you return a handle. A missing id is a non-retryable
-  error with the body attached.
+  the job id before you return a handle (`vendor_call::job_id`). An answer
+  without one is `ProviderError::Lost`, with the body attached.
 
 **The handle: make polling stateless**
 
@@ -249,10 +249,11 @@ specific to video.
 
 **Poll**
 
-- Read the body through `super::read_poll_json(resp, "<p>")`. It turns an
-  HTTP 4xx into a terminal error, a 5xx, 408 or 429 into a retryable one, and
-  a non-JSON body into an error. Without it, a revoked key or a purged job
-  reads as "still processing" forever.
+- Ask through `vendor_call::send(request, "Acme", Call::Free)` and read the
+  answer with `.json()`. It turns an HTTP 4xx into a terminal error, and a
+  5xx, a 408, a 429, an answer that breaks off or a web page into a retryable
+  one: none of those says anything about the job. Without it, a revoked key or
+  a purged job reads as "still processing" forever.
 - **Map every documented state.**
   - Success maps to `Completed`, *only when you have a URL*. If the vendor
     reports success but you can't find one, return `Failed` with the body,
@@ -275,30 +276,39 @@ specific to video.
 - **The output URL** has to be fetchable without vendor credentials, and
   should stay alive long enough to download. When it isn't, download the
   video in the poll (with the key, only from the vendor's API host)
-  and return `video_data`, as Veo's adapter does for its key-gated
-  `video.uri`; then `hands_out_links` is false. Set `content_type`
-  (usually `video/mp4`). Cap that download at 1 GiB, as Veo's and
-  Bedrock's adapters do (`MAX_VIDEO_BYTES`): refuse a declared length
-  over the cap before reading, stop a body that runs past it, and size
-  the buffer from the declared length instead of growing it as chunks
-  arrive (Sora's adapter, payloads review #5). For a public URL,
-  `crate::util::ssrf::download_capped` does all three.
+  and return `video_data`, as Bedrock's adapter does for the clip in its
+  bucket; then `hands_out_links` is false. Set `content_type`
+  (usually `video/mp4`). `vendor_call::ask_for_file(request, "Acme")` and
+  `clip_within(answer, "Acme", MAX_VIDEO_BYTES, &gate.spool_dir())` do the
+  download, to disk and never into memory: it stops at 1 GiB, and an error says
+  whether to ask again. A redirect to another host is not followed: fetch what
+  it names without the key.
 - **An adapter that downloads in its poll asks the delivery gate first.**
   Put the poll's body in `poll_status_gated(handle, gate: &dyn FetchGate)`,
   and have `poll_status` call it with `&crate::providers::AlwaysFetch`. Call
   `gate.ask()` once, after the vendor says the video is ready and before the
   download. On `Fetch::StandAside`, download nothing and return
-  `super::standing_aside()`. Veo, Bedrock and Sora do this, each with
+  `super::standing_aside()`. Bedrock's does this, with the test
   `a_gate_that_says_stand_aside_downloads_nothing`. An adapter that returns
   a link keeps the trait's default, which never asks: the caller claims
   after the poll, before it downloads the link.
 - **Return vendor verdicts as `Ok(Failed)`, never as `Err`.** A terminal
   `Ok` result goes through the poller's normal tail with the vendor's
-  reason. A retryable `Err` leaves the row in flight for the next tick. A
+  reason. Its `error` is a `Failure` (`providers/failure.rs`), which says who
+  has said that nothing was made: `Failure::by_vendor(words)` is the vendor's
+  own word, and `"words".into()` is everything else (a success that names no
+  clip, a lost result, a withheld one or a cancelled job, unless the vendor's
+  pages say that it doesn't bill those). The caller pays for neither, but the
+  second counts against what the gateway's operator lets the organization use,
+  since the vendor may bill it. A retryable `Err` leaves the row in flight for the next tick. A
   non-retryable `Err` makes the poller *reap* the row: failed, refunded and
   webhooked, with the poll error as its only reason. Use it only when the
-  job's state can never be learned: a 401 or 404 on the status call, or a
-  malformed handle.
+  job's state can never be learned: a 404 on the status call, or a malformed
+  handle. (After a 401 the poller waits: it sees that the key is the trouble.)
+- **A cancelled job may be looked at once more.** After a cancel that the
+  adapter answers with `AlreadyFinished` or `Unsupported`, litegen polls once,
+  with a gate that stands aside, to hear whether the job had failed and what the
+  vendor bills of it. So `poll_status_gated` downloads nothing then.
 
 ## The catalog row
 
@@ -343,9 +353,10 @@ specific to video:
     `an_operation_billed_by_its_clip_costs_what_the_vendors_example_says`.
   - When a vendor doesn't say how long the result is, or bills seconds it
     doesn't name, it can't be quoted: don't carry it.
-- **Price** is per second × the default duration at the default
-  resolution. Show the arithmetic, and list the expensive variants (1080p,
-  10 s, audio).
+- **Price**: `base_cost_usd` is per second × the default duration at the
+  default resolution. Show the arithmetic, and give each variant the vendor
+  prices differently (1080p, another length, audio) its rule in
+  `variable_pricing`: litegen charges by them.
 
 ## Tests
 
@@ -396,9 +407,7 @@ has to work for all of them.
     so whoever builds it starts from `image-provider` path B.
 - **Keep the halves consistent.** Use the same `AuthSpec`, the same
   `api_base` default and meaning, the same credential, env var and error
-  parsing. Several legacy video adapters hand-write their auth (luma,
-  runway, fal, openai, replicate) even where the image sibling uses
-  `AuthSpec`. Match the standard, not the sibling, and report any mismatch
+  parsing. Match the standard, not the sibling, and report any mismatch
   you leave in place.
 
 ## Done
@@ -408,8 +417,6 @@ has to work for all of them.
 - [ ] The touch points for your change, checked against
       `provider-standards/references/touchpoints.md` (whichever of sections
       A–E applies).
-- [ ] Any new video param × provider cells added to
-      `docs/superpowers/param-mapping-matrix.md`.
 - [ ] A report in the shape given under Finish in provider-standards. Say
       whether the background poller (not just client polls) drove a job to
       completion, and whether the URL was fetched without credentials.

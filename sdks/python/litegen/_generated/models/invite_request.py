@@ -12,7 +12,7 @@ T = TypeVar("T", bound="InviteRequest")
 class InviteRequest:
     """
     Attributes:
-        email (str):
+        email (str): Whom to invite, by e-mail address.
         role (Role):
     """
 

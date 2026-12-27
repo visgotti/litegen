@@ -20,6 +20,46 @@ SCHEMA = {"id": "mock/x", "provider": "mock"}
 Case = tuple[Callable[[Any], Any], str, str, dict[str, str], Any]
 
 CASES: list[Case] = [
+    # one request's log row
+    (lambda c: c.logs.get("litegen-img/1"), "GET", "/v1/logs/litegen-img%2F1", {}, None),
+    # the log, narrowed
+    (lambda c: c.logs.list(), "GET", "/v1/logs", {"page": "1", "per_page": "50"}, None),
+    (
+        lambda c: c.logs.list(
+            model="fal/flux-dev", provider="fal", status="failed", from_="2026-11-01", to="2026-11-15",
+            metadata={"project": "castle"}, page=2, per_page=10,
+        ),
+        "GET", "/v1/logs",
+        {
+            "model": "fal/flux-dev", "provider": "fal", "status": "failed", "from": "2026-11-01", "to": "2026-11-15",
+            "metadata.project": "castle", "page": "2", "per_page": "10",
+        },
+        None,
+    ),
+    (lambda c: c.logs.export_csv(), "GET", "/v1/logs", {"format": "csv"}, None),
+    (
+        lambda c: c.logs.export_csv(
+            model="fal/flux-dev", provider="fal", status="failed", from_="2026-11-01", to="2026-11-15", metadata={"project": "castle"}
+        ),
+        "GET", "/v1/logs",
+        {
+            "format": "csv", "model": "fal/flux-dev", "provider": "fal", "status": "failed", "from": "2026-11-01",
+            "to": "2026-11-15", "metadata.project": "castle",
+        },
+        None,
+    ),
+    (lambda c: c.logs.export_csv(page=2), "GET", "/v1/logs", {"format": "csv", "page": "2"}, None),
+    # the account of the person signed in
+    (lambda c: c.account.get(), "GET", "/v1/account", {}, None),
+    (
+        lambda c: c.account.patch(current_password="old-pw", new_password="new-pw"),
+        "PATCH", "/v1/account", {}, {"current_password": "old-pw", "new_password": "new-pw"},
+    ),
+    (lambda c: c.account.connect("google"), "POST", "/v1/account/connections/google", {}, None),
+    (lambda c: c.account.disconnect("google"), "DELETE", "/v1/account/connections/google", {}, None),
+    (lambda c: c.account.accept_invitation("t/1"), "POST", "/v1/account/invitations/t%2F1/accept", {}, None),
+    (lambda c: c.account.list_sessions(), "GET", "/v1/account/sessions", {}, None),
+    (lambda c: c.account.revoke_session("s/1"), "DELETE", "/v1/account/sessions/s%2F1", {}, None),
     # keys
     (lambda c: c.keys.get("k1"), "GET", "/v1/keys/k1", {}, None),
     (lambda c: c.keys.block("k1"), "POST", "/v1/keys/k1/block", {}, None),
@@ -45,6 +85,10 @@ CASES: list[Case] = [
         "GET", "/v1/keys/k1/webhook-deliveries", {"page": "3", "per_page": "5"}, None,
     ),
     (
+        lambda c: c.keys.get_webhook_delivery("k/1", "wh/1"),
+        "GET", "/v1/keys/k%2F1/webhook-deliveries/wh%2F1", {}, None,
+    ),
+    (
         lambda c: c.keys.redeliver_webhook_delivery("k/1", "whd-1"),
         "POST", "/v1/keys/k%2F1/webhook-deliveries/whd-1/redeliver", {}, None,
     ),
@@ -61,6 +105,35 @@ CASES: list[Case] = [
         },
         None,
     ),
+    (lambda c: c.audit.get("e/1"), "GET", "/v1/audit/e%2F1", {}, None),
+    (lambda c: c.audit.get("e1", org_id="o2"), "GET", "/v1/audit/e1", {"org_id": "o2"}, None),
+    (lambda c: c.audit.export_csv(), "GET", "/v1/audit", {"format": "csv"}, None),
+    (
+        lambda c: c.audit.export_csv(org_id="o2", actor_key_id="k1", action="key.create", from_="2026-11-01", to="2026-11-15", page=2),
+        "GET", "/v1/audit",
+        {
+            "format": "csv", "org_id": "o2", "actor_key_id": "k1", "action": "key.create", "from": "2026-11-01", "to": "2026-11-15",
+            "page": "2",
+        },
+        None,
+    ),
+    # a key with everything the server takes for one, and a new secret for it
+    (lambda c: c.keys.create("ci"), "POST", "/v1/keys", {}, {"name": "ci"}),
+    (
+        lambda c: c.keys.create(
+            "ci", scopes="read", token_quota=5.0, rpm_limit=10,
+            webhook_url="https://hooks.example/litegen", expires_at="2027-01-01T00:00:00Z",
+        ),
+        "POST", "/v1/keys", {},
+        {
+            "name": "ci", "scopes": "read", "token_quota": 5.0, "rpm_limit": 10,
+            "webhook_url": "https://hooks.example/litegen", "expires_at": "2027-01-01T00:00:00Z",
+        },
+    ),
+    (lambda c: c.keys.rotate("k/1"), "POST", "/v1/keys/k%2F1/rotate", {}, None),
+    # every id is one path segment, whatever it holds
+    (lambda c: c.keys.revoke("k/1"), "DELETE", "/v1/keys/k%2F1", {}, None),
+    (lambda c: c.videos.get_status("v/1?x"), "GET", "/v1/videos/v%2F1%3Fx", {}, None),
     # limits
     (lambda c: c.limits.list(), "GET", "/v1/limits", {}, None),
     (lambda c: c.limits.list(entity_type="app", org_id="o2"), "GET", "/v1/limits", {"entity_type": "app", "org_id": "o2"}, None),
@@ -97,6 +170,12 @@ CASES: list[Case] = [
     ),
     (lambda c: c.end_users.get("c 1"), "GET", "/v1/end-users/c%201", {}, None),
     (lambda c: c.end_users.update("c1", blocked=True), "PATCH", "/v1/end-users/c1", {}, {"blocked": True}),
+    # A merge patch, as the key's: None goes as null, which clears the field.
+    (lambda c: c.end_users.update("c1", alias=None, metadata=None), "PATCH", "/v1/end-users/c1", {}, {"alias": None, "metadata": None}),
+    (
+        lambda c: c.end_users.update("c1", alias="Jane", metadata={"plan": "pro"}, org_id="o2"),
+        "PATCH", "/v1/end-users/c1", {"org_id": "o2"}, {"alias": "Jane", "metadata": {"plan": "pro"}},
+    ),
     (lambda c: c.end_users.delete("c1", org_id="o2"), "DELETE", "/v1/end-users/c1", {"org_id": "o2"}, None),
     (lambda c: c.end_users.block("c1"), "POST", "/v1/end-users/c1/block", {}, None),
     (lambda c: c.end_users.unblock("c1"), "POST", "/v1/end-users/c1/unblock", {}, None),
@@ -106,6 +185,8 @@ CASES: list[Case] = [
     (lambda c: c.end_users.reset_limits("c1"), "POST", "/v1/end-users/c1/limits/reset", {}, None),
     # spend
     (lambda c: c.spend.report(), "GET", "/v1/spend/report", {"group_by": "day"}, None),
+    (lambda c: c.spend.report(group_by="hour"), "GET", "/v1/spend/report", {"group_by": "hour"}, None),
+    (lambda c: c.stats.get(days=7, metadata={"project": "castle"}), "GET", "/v1/stats", {"days": "7", "metadata.project": "castle"}, None),
     (
         lambda c: c.spend.report(group_by="tag", from_="2026-10-01", to="2026-10-31", end_user="c1", key_id=None),
         "GET", "/v1/spend/report", {"group_by": "tag", "from": "2026-10-01", "to": "2026-10-31", "end_user": "c1"}, None,
@@ -150,6 +231,12 @@ CASES: list[Case] = [
     ),
     (lambda c: c.admin.routes.reset(), "DELETE", "/v1/admin/routes", {}, None),
     (lambda c: c.admin.settings.get(), "GET", "/v1/admin/settings", {}, None),
+    # what the operator lets an organization use
+    (lambda c: c.admin.org_limits.list_page(page=2, per_page=10), "GET", "/v1/admin/orgs/limits", {"page": "2", "per_page": "10"}, None),
+    (lambda c: c.admin.org_limits.get("o/1"), "GET", "/v1/admin/orgs/o%2F1/limits", {}, None),
+    (lambda c: c.admin.org_limits.set("o1", {"max_budget_usd": 0}), "PUT", "/v1/admin/orgs/o1/limits", {}, {"max_budget_usd": 0}),
+    (lambda c: c.admin.org_limits.delete("o1"), "DELETE", "/v1/admin/orgs/o1/limits", {}, None),
+    (lambda c: c.admin.org_limits.reset("o1"), "POST", "/v1/admin/orgs/o1/limits/reset", {}, None),
     (
         lambda c: c.admin.settings.update(cost_markup_percent=10.0),
         "PUT", "/v1/admin/settings", {}, {"cost_markup_percent": 10.0},
@@ -210,6 +297,105 @@ async def test_async_management_calls(call: Callable[[Any], Any], method: str, p
         async with AsyncLiteGenClient(api_key="k", base_url=BASE) as client:
             await call(client)
         _check(route, method, path, query, body)
+
+
+def _paged(mock: respx.MockRouter, pages: list[list[Any]]) -> respx.Route:
+    """A gateway holding these pages, two rows each."""
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        page = int(request.url.params.get("page", 1))
+        data = pages[page - 1] if page <= len(pages) else []
+        return httpx.Response(200, json={"data": data, "total": 9, "page": page, "per_page": 2, "total_pages": len(pages)})
+
+    return mock.route().mock(side_effect=answer)
+
+
+def _queries(route: respx.Route) -> list[dict[str, str]]:
+    return [dict(call.request.url.params) for call in route.calls]
+
+
+USERS = [[{"id": "c"}, {"id": "b"}], [{"id": "b"}, {"id": "a"}], [{"id": "z"}]]
+LIMIT_ROWS = [
+    [{"entity_type": "key", "entity_id": "1"}, {"entity_type": "app", "entity_id": "1"}],
+    [{"entity_type": "app", "entity_id": "1"}, {"entity_type": "key", "entity_id": "2"}],
+]
+
+
+def test_a_paged_list_is_read_whole_and_a_row_that_moved_down_a_page_comes_once() -> None:
+    with respx.mock(base_url=BASE) as mock, LiteGenClient(api_key="k", base_url=BASE) as client:
+        route = _paged(mock, USERS)
+        assert client.end_users.list(org_id="o1") == [{"id": "c"}, {"id": "b"}, {"id": "a"}, {"id": "z"}]
+        assert _queries(route) == [{"org_id": "o1"}, {"org_id": "o1", "page": "2"}, {"org_id": "o1", "page": "3"}]
+    with respx.mock(base_url=BASE) as mock, LiteGenClient(api_key="k", base_url=BASE) as client:
+        route = _paged(mock, LIMIT_ROWS)
+        assert client.limits.list(entity_type="key") == [LIMIT_ROWS[0][0], LIMIT_ROWS[0][1], LIMIT_ROWS[1][1]]
+        assert _queries(route) == [{"entity_type": "key"}, {"entity_type": "key", "page": "2"}]
+
+
+async def test_a_paged_list_is_read_whole_async() -> None:
+    with respx.mock(base_url=BASE) as mock:
+        _paged(mock, USERS)
+        async with AsyncLiteGenClient(api_key="k", base_url=BASE) as client:
+            assert [row["id"] for row in await client.end_users.list()] == ["c", "b", "a", "z"]
+
+
+def test_one_page_comes_with_the_totals_beside_it() -> None:
+    with respx.mock(base_url=BASE) as mock, LiteGenClient(api_key="k", base_url=BASE) as client:
+        route = _paged(mock, USERS)
+        page = client.end_users.list_page(page=3, per_page=2)
+        assert (page["data"], page["total"], page["total_pages"]) == ([{"id": "z"}], 9, 3)
+        client.limits.list_page(entity_type="app", per_page=10)
+        assert _queries(route) == [{"page": "3", "per_page": "2"}, {"entity_type": "app", "page": "1", "per_page": "10"}]
+
+
+def _ten_thousand_at_a_time(mock: respx.MockRouter, pages: list[list[dict[str, Any]]]) -> respx.Route:
+    """A list without a page size, as a server with ten thousand rows and more answers it."""
+    total = sum(len(rows) for rows in pages) - 1  # one comes twice
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        page = int(request.url.params.get("page", 1))
+        data = pages[page - 1] if page <= len(pages) else []
+        return httpx.Response(200, json=data, headers={"X-Litegen-Truncated": f"{len(data)} of {10_000 + total}"})
+
+    return mock.route().mock(side_effect=answer)
+
+
+WHOLE_LISTS: list[tuple[str, Any]] = [
+    ("/v1/keys", lambda c: c.keys.list()),
+    ("/v1/account/sessions", lambda c: c.account.list_sessions()),
+    ("/v1/orgs/o1/invitations", lambda c: c.orgs.invitations.list("o1")),
+    ("/v1/oauth/grants", lambda c: c.oauth.list_grants()),
+]
+
+
+@pytest.mark.parametrize(("path", "ask"), WHOLE_LISTS, ids=[path for path, _ in WHOLE_LISTS])
+def test_a_list_without_pages_is_read_to_its_end(path: str, ask: Any) -> None:
+    with respx.mock(base_url=BASE) as mock, LiteGenClient(api_key="k", base_url=BASE) as client:
+        route = _ten_thousand_at_a_time(mock, [[{"id": "c"}, {"id": "b"}], [{"id": "b"}, {"id": "a"}]])
+        assert ask(client) == [{"id": "c"}, {"id": "b"}, {"id": "a"}]
+        assert [call.request.url.path for call in route.calls] == [path, path]
+        assert _queries(route) == [{}, {"page": "2"}]
+    # A gateway that has them all in one answer says nothing of others.
+    with respx.mock(base_url=BASE) as mock, LiteGenClient(api_key="k", base_url=BASE) as client:
+        route = mock.route().mock(return_value=httpx.Response(200, json=[{"id": "c"}]))
+        assert ask(client) == [{"id": "c"}]
+        assert len(route.calls) == 1
+
+
+async def test_a_list_without_pages_is_read_to_its_end_async() -> None:
+    for _, ask in WHOLE_LISTS:
+        with respx.mock(base_url=BASE) as mock:
+            _ten_thousand_at_a_time(mock, [[{"id": "c"}, {"id": "b"}], [{"id": "b"}, {"id": "a"}]])
+            async with AsyncLiteGenClient(api_key="k", base_url=BASE) as client:
+                assert await ask(client) == [{"id": "c"}, {"id": "b"}, {"id": "a"}]
+
+
+def test_an_export_is_the_files_own_bytes() -> None:
+    with respx.mock(base_url=BASE) as mock, LiteGenClient(api_key="k", base_url=BASE) as client:
+        for path, body in (("/v1/logs", b"id,model\nr1,fal/flux-dev\n"), ("/v1/audit", b"id,action\na1,key.create\n")):
+            mock.get(path).mock(return_value=httpx.Response(200, content=body, headers={"content-type": "text/csv; charset=utf-8"}))
+        assert client.logs.export_csv(provider="fal") == b"id,model\nr1,fal/flux-dev\n"
+        assert client.audit.export_csv(action="key.create") == b"id,action\na1,key.create\n"
 
 
 def test_list_methods_unwrap_data() -> None:

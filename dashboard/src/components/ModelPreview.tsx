@@ -13,6 +13,7 @@
 // `testId` prefixes every `data-testid` inside so several inspectors can share
 // a page (multiple expanded Generations rows).
 import { lazy, Suspense } from 'react';
+import { fileOf } from '../file-route';
 import type { ModelPreviewProps } from './ModelPreviewBody';
 import { meshOf, validAssets } from './model3d-assets';
 import ViewerBoundary from './ViewerBoundary';
@@ -21,9 +22,9 @@ const ModelPreviewBody = lazy(() => import('./ModelPreviewBody'));
 
 export default function ModelPreview(props: ModelPreviewProps) {
   const testId = props.testId ?? 'model-preview';
-  const meshUrl = meshOf(validAssets(props.assets))?.url;
+  const mesh = meshOf(validAssets(props.assets)) ?? undefined;
   return (
-    <ViewerBoundary key={meshUrl} meshUrl={meshUrl} testId={`${testId}-viewer`}>
+    <ViewerBoundary key={mesh && fileOf(mesh.url)} mesh={mesh} testId={`${testId}-viewer`}>
       <Suspense
         fallback={
           <section className="mp" data-testid={testId} data-state="loading" aria-label="3D model inspector">

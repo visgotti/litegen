@@ -3,14 +3,12 @@ import GenerationOutput from './GenerationOutput';
 import { IMAGE_URL, MISSING_VIDEO_URL, demoClip, generation } from '../story-fixtures';
 
 /**
- * The Logs → trace panel's rendering of an async (video / 3D) request, driven
- * by the generation row the panel polls. Presentational: every state here is
- * a prop combination; `TracePanel` owns the fetching.
+ * One generation's result, or where it stands, as the trace panel and the
+ * Generations page show it. The caller reads the row.
  */
 const meta = {
   title: 'Observability/GenerationOutput',
   component: GenerationOutput,
-  args: { loading: false },
   decorators: [Story => <div style={{ maxWidth: 820 }}><Story /></div>],
 } satisfies Meta<typeof GenerationOutput>;
 export default meta;
@@ -34,14 +32,6 @@ export const Processing66: Story = {
   args: { generation: generation({ status: 'processing', progress: 66, result_url: null, metadata: null, completed_at: null }) },
 };
 
-/** One poll failed transiently: the last known state stays, with a note. */
-export const Reconnecting: Story = {
-  args: {
-    generation: generation({ status: 'processing', progress: 66, result_url: null, metadata: null, completed_at: null }),
-    reconnecting: true,
-  },
-};
-
 /** A completed 3D generation: the full inspector over the row's assets. */
 export const Completed3D: Story = {
   args: { generation: generation() },
@@ -50,7 +40,7 @@ export const Completed3D: Story = {
 /** A completed video generation, playing a real WebM clip (recorded in the
  *  browser by a loader, since the fixture script cannot encode video). */
 export const CompletedVideo: Story = {
-  args: { generation: null },
+  args: { generation: video() },
   loaders: [async () => ({ clip: await demoClip() })],
   render: (args, { loaded }) => (loaded.clip
     ? <GenerationOutput {...args} generation={video({ result_url: loaded.clip as string })} />
@@ -88,22 +78,12 @@ export const Cancelled: Story = {
   },
 };
 
-/** The first fetch of the generation row is in flight. */
-export const Resolving: Story = {
-  args: { generation: null, loading: true },
-};
-
-/** The row does not exist yet and the caller is still retrying. */
-export const WaitingForRecord: Story = {
-  args: { generation: null, loading: false },
-};
-
-/** The caller gave up (a non-transient error, or its retry budget ran out). */
-export const LoadError: Story = {
-  args: { generation: null, error: 'HTTP 403: this generation belongs to another organization.' },
-};
-
 /** A status added server-side after this build must say so, not render nothing. */
 export const UnknownStatus: Story = {
   args: { generation: generation({ status: 'archived' as never }) },
+};
+
+/** Its files were deleted: said, and none of them asked for. */
+export const FilesDeleted: Story = {
+  args: { generation: { ...generation(), files_deleted_at: '2026-12-01T10:00:00Z', files_deleted_reason: 'retention' } },
 };

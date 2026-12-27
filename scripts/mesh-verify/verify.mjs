@@ -79,9 +79,9 @@ import {
   usdcatVerdict,
   usdcheckerResults,
   usdcheckerVariantVerdict,
-  usdVariantCase,
   variantOver,
 } from './usd-variants.mjs';
+import { selectCases } from './selection.mjs';
 
 const run = promisify(execFile);
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -483,10 +483,8 @@ const ASSIMP_FBX_ORTHO =
 const LIGHT_FOOTPRINT_LIMIT = 0.02;
 const LIGHT_HUE_LIMIT = 0.02;
 // Asset limits: a measured property of one third-party asset, named by the
-// SHA-256 of its file, that keeps a judge from judging it there; each cites
-// its evidence (item 5's Task 6b, `.superpowers/sdd/2026-11-04-mesh-lights-
-// cameras/t6b/evidence.log` and `experiments/`, and the follow-up round): local
-// files in that item's git-ignored ledger, never committed.
+// SHA-256 of its file, that keeps a judge from judging it there; each says
+// what was measured.
 const ASSET_LIMITS = {
   // Khronos glTF-Sample-Assets 8f492390, DirectionalLight.glb.
   '82e50feb151203f431a3b43985e9f4b2a54131b61a7a8677954922630d90f3de': {
@@ -973,6 +971,14 @@ function camlightJudged(entry, plan, info) {
 }
 
 const manifest = JSON.parse(await fs.readFile(path.join(matrixDir, 'manifest.json'), 'utf8'));
+// Before the last report is removed or a browser starts.
+let selected;
+try {
+  selected = selectCases(manifest, { fixtures: onlyFixtures, formats: onlyFormats });
+} catch (e) {
+  console.error(`verify: ${e.message}`);
+  process.exit(2);
+}
 const MIME = {
   '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.json': 'application/json',
   '.png': 'image/png', '.jpg': 'image/jpeg', '.bin': 'application/octet-stream',
@@ -2284,13 +2290,7 @@ const UNLIT_LEVELS = {
 };
 // The expected clip pictures already drawn (fixture|expected#clip:<name>).
 const clipExpectedDrawn = new Set();
-for (const raw of manifest.cases) {
-  // `dae-keep` reads as Collada for every judge below (caseId).
-  // `usdz-all`, `usdz-crate` and `usdz-crate-first` (mesh_matrix
-  // --usd-variants, item 6) read as USDZ, with the variant named in `variant` (usd-variants.mjs).
-  const c = raw.to === DAE_KEEP ? { ...raw, to: 'dae', variant: DAE_KEEP } : (usdVariantCase(raw) ?? raw);
-  if (onlyFixtures && !onlyFixtures.includes(c.fixture)) continue;
-  if (onlyFormats && !(onlyFormats.includes(c.to) && (c.from === 'scene' || c.from === 'single' || onlyFormats.includes(c.from)))) continue;
+for (const { raw, c } of selected) {
   const fx = manifest.fixtures[c.fixture];
   const entry = { ...c, to: raw.to, verdict: 'pass', reasons: [], results: {}, validation: [] };
   report.cases.push(entry);

@@ -10,8 +10,10 @@ T = TypeVar("T", bound="CreateProviderCredentialRequest")
 class CreateProviderCredentialRequest:
     """
     Attributes:
-        credentials (Any): The provider's secret fields, e.g. `{"api_key":"sk-..."}`.
-        provider (str):
+        credentials (Any): The provider's secret fields, as its entry in `GET /v1/providers` names them: a list under
+            its `pool_field`, e.g. `{"api_keys":[{"key":"sk-…"}]}`. One API key alone may be `{"api_key":"sk-…"}`. At most
+            64 KiB as JSON.
+        provider (str): A provider's name as `GET /v1/providers` has it, in lower case.
     """
 
     credentials: Any

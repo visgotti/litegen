@@ -8,7 +8,7 @@ T = TypeVar("T", bound="ImageSegmentationRequestMetadataType0")
 
 @_attrs_define
 class ImageSegmentationRequestMetadataType0:
-    """Your own labels for the call, as on a generation (L17)."""
+    """Your own labels for the call, as on a generation."""
 
     additional_properties: Dict[str, str] = _attrs_field(init=False, factory=dict)
 

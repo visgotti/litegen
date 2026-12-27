@@ -11,9 +11,9 @@ class EffectiveRetries:
     """Retries in force (`GET /v1/admin/settings`).
 
     Attributes:
-        backoff_ms (int):
-        max_backoff_ms (int):
-        max_retries (int):
+        backoff_ms (int): The longest first wait before a retry.
+        max_backoff_ms (int): The longest any wait may be.
+        max_retries (int): Tries after the first for a retryable vendor error.
     """
 
     backoff_ms: int

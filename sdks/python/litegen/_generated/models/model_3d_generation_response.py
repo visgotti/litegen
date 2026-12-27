@@ -38,7 +38,8 @@ class Model3DGenerationResponse:
                 vendor's message, with its machine-readable type in parentheses when it
                 sent one.
             metadata (Union['Model3DGenerationResponseMetadataType0', None, Unset]): The request's `metadata`, as sent.
-            usage (Union['UsageInfo', None, Unset]):
+            usage (Union['UsageInfo', None, Unset]): The cost charged: quoted at submit, and 0 once a failed or cancelled
+                generation has been refunded.
     """
 
     created: int

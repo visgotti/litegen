@@ -23,14 +23,17 @@ class AppStorageInfo:
     """Public view of per-app BYO storage config — NEVER includes the secret.
 
     Attributes:
-        configured (bool):
-        access_key_id_hint (Union[None, Unset, str]):
-        backend (Union[None, Unset, str]):
+        configured (bool): Whether the app keeps its files in a bucket of its own. False: in litegen's
+            store.
+        access_key_id_hint (Union[None, Unset, str]): The access key ID's last 4 characters, e.g. `…a1b2`.
+        backend (Union[None, Unset, str]): `s3`: any store that speaks S3.
         bucket_name (Union[None, Unset, str]):
         credential_mode (Union[None, Unset, str]): How litegen reaches the bucket: `access_key` (a key pair) or
             `assume_role` (a cross-account IAM role).
-        custom_public_url (Union[None, Unset, str]):
-        endpoint_url (Union[None, Unset, str]):
+        custom_public_url (Union[None, Unset, str]): An address that serves the bucket to the public: the files' links
+            begin with
+            it.
+        endpoint_url (Union[None, Unset, str]): The store's S3 address, when it isn't AWS's own.
         external_id (Union[None, Unset, str]): The external ID the role's trust policy must require. litegen assigns
             it, one per app; it is shown before a role is saved.
         fallback_to_litegen_store (Union[None, Unset, bool]): Whether litegen's own store keeps the app's files while
@@ -39,9 +42,9 @@ class AppStorageInfo:
         litegen_principal_arn (Union[None, Unset, str]): litegen's own AWS principal, which the role must trust; absent
             when
             litegen has no AWS identity.
-        path_prefix (Union[None, Unset, str]):
+        path_prefix (Union[None, Unset, str]): The folder of the bucket that the files are kept in.
         region (Union[None, Unset, str]):
-        role_arn (Union[None, Unset, str]):
+        role_arn (Union[None, Unset, str]): The role litegen takes on, with `assume_role`.
         updated_at (Union[None, Unset, datetime.datetime]):
     """
 

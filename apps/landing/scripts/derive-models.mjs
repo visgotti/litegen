@@ -86,13 +86,13 @@ export const RANGE_BOUNDS = ['gt', 'gte', 'lt', 'lte'];
 const COUNTING = ['perItem', 'addPerItem'];
 
 /** Facts `PriceFacts::new` sets for every request, sent or not (the source's, for every operation). */
-const ALWAYS_PRESENT_FACTS = ['duration_seconds', 'megapixels', 'source_seconds', 'source_seconds_started', 'source_megapixels'];
+const ALWAYS_PRESENT_FACTS = ['duration_seconds', 'megapixels', 'prompt_tokens_over_1000', 'source_seconds', 'source_seconds_started', 'source_megapixels'];
 
 /** Whether a param gives a price fact when the request leaves it out (pricing.rs `param_default`). */
 function hasDefaultFact(spec) {
   if (!spec || spec.default === undefined || spec.default === null) return false;
   if (spec.kind === 'string_array') return Array.isArray(spec.default) && spec.default.length > 0;
-  return ['bool', 'int', 'float', 'string'].includes(spec.kind);
+  return ['bool', 'int', 'float', 'string', 'aspect_ratio'].includes(spec.kind);
 }
 
 /**
@@ -124,9 +124,9 @@ function priceConditionOf(fact, want, m) {
     return { fact, is: 'sent' };
   }
   if (['string', 'number', 'boolean'].includes(typeof want)) {
-    // The page says a rule reads a param "as sent, else its default"; pricing.rs
-    // keeps no default for some kinds (aspect_ratio), so a rule naming that
-    // default would only apply when the request sends it.
+    // The page says a rule reads a param "as sent, else its default"; for a kind
+    // pricing.rs keeps no default of, a rule naming the default would only apply
+    // when the request sends it.
     const spec = m.params?.[fact];
     if (spec && spec.default === want && !hasDefaultFact(spec)) {
       throw new Error(`${m.id}: a price rule's ${fact} = ${want} names the param's default, which pricing.rs does not apply to a request that leaves ${fact} out, so the page cannot word it`);

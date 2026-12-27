@@ -13,7 +13,7 @@ this file.
 
 - [Billing](#billing)
 - [Adapters](#adapters)
-- [Surfaces that lag the catalog](#surfaces-that-lag-the-catalog)
+- [Lints and unused adapters](#lints-and-unused-adapters)
 
 ## Billing
 
@@ -30,22 +30,38 @@ this file.
   and dream-machine below 1080p and at 9 s, ray-flash-2 and photon (Luma's API page
   lists only Ray3.2 and Uni-1.1; Ray 2's 5 s 1080p and 4k prices, from its
   upscale changelog, are rules since 2026-11-09), PixVerse v3.5 and v4.5 (off PixVerse's price page),
-  PixelLab (a range by size, billed at its top), Vidu Q2 Pro at 540p for 1 s, and TokenHub's
+  PixelLab (a range by size, billed at its top), and TokenHub's
   rows (TokenHub bills the tokens each answer reports, `tokenhub_usage`;
   litegen bills its price table's per-output figure, so input-image tokens
-  beyond it go unbilled), and the resold rows fal bills by the token (Nano
-  Banana 3, 2.1 and Lite, GPT Image, MAI-Image, MiniMax H3 Image: an image in
-  is charged at fal's own figure for one, but a prompt longer than its
-  examples', and the reasoning text of GPT Image 2.5 and 2.6, go unbilled).
+  beyond it go unbilled, and its table gives no rate for text), and the resold
+  rows fal bills by the token (Nano Banana 3, 2.1 and Lite, GPT Image,
+  MAI-Image, MiniMax H3 Image: an image in is charged at fal's own figure for
+  one, but the reasoning text of GPT Image 2.5 and 2.6 goes unbilled).
+  An image sent to one of OpenAI's own rows is charged $0.012, fal's figure for a
+  large one: OpenAI publishes its rate and no token count. One sent to Gemini 2.5
+  Flash Image is charged as four tiles, whatever its size.
   *When a
   vendor publishes the price:* add the rule and a case to
   `varying_rows_price_the_variant_asked_for`.
+- **A prompt's tokens are an estimate, and a model's thinking goes unbilled,
+  where the vendor bills text by the token.** Those rows (OpenAI's and Google's
+  image models, MiniMax H3 Image, and on fal GPT Image, Nano Banana 3, 2.1 and
+  Lite, MAI-Image, MiniMax H3 Image and Gemini Omni Flash 1.2) charge what a
+  prompt has past its first 1,000 tokens, counted as its UTF-8 bytes over 4
+  (`prompt_tokens_over_1000` in `capabilities/pricing.rs`). The first 1,000 are
+  part of the base price: $0.005 at OpenAI's $5 per million is the most a prompt
+  can go uncharged. A tokenizer makes more of code and digits than one token to
+  four bytes, so a long prompt of those is charged too little. Nothing in a
+  request tells how many tokens a model will think, or a prompt enhancer write
+  (MiniMax). *When a vendor counts a prompt before it bills it:* charge that
+  count.
 - **A failed job is free to its caller even when the vendor charged for it.**
   xAI bills a request its moderation stops ("we will still charge for the
   generation of the request", <https://docs.grok.com/developers/pricing.md>,
   2026-12-23), and litegen refunds every failed job, so the operator pays for
-  those. Charging for them would be a core change: a failure has no price of
-  its own.
+  those. They count against what the operator lets the organization use on the
+  gateway's keys. Charging the caller would be a core change: a failure has no
+  price of its own.
 - **Wan 3.0 Prime keeps its price when Alibaba runs it as Wan 3.0.** "When
   resources are tight, individual wan3.0-video-prime tasks may be downgraded to
   wan3.0-video for inference", billed at that price (28.6% less at 1080P,
@@ -67,40 +83,16 @@ this file.
   way. Current state:
   `grep -n 'extras.resolution' litegen-core/src/providers/video/luma.rs`.
 
-## Surfaces that lag the catalog
+## Lints and unused adapters
 
 `cargo clippy --all-targets --all-features -- -D warnings` passes (since
-2026-11-03; `src/mesh/`'s style lints are allowed at `pub mod mesh;`). Keep it
+2026-11-03; `src/mesh/`'s style lints are allowed in its own manifest,
+`packages/3d-converter/mesh/Cargo.toml`). Keep it
 so: a new finding is fixed, not allowed.
 
-- Bedrock video (Luma Ray 2) writes its MP4 to the customer's S3 bucket,
-  named by `s3_output_uri`: the operator's provider options, or a
-  top-level `s3_output_uri` in a BYO credential stored through the API. The
-  dashboard's credential form has no field for it yet (its fields go into each
-  `credential_sets` entry, and `CredentialEntry` has no such field), so a
-  dashboard-only BYO Bedrock credential can't run Ray 2: the request is
-  refused before any call, naming the field. Adding it is an OpenAPI change
-  (`CredentialEntry`) plus a `provider_catalog()` field.
-- An Alibaba key's workspace has no field on the dashboard either, and HappyWan
-  runs only on its workspace's own host. A BYO credential takes `workspace_id`
-  (and `region`) through the API, and the gateway's key takes
-  `DASHSCOPE_WORKSPACE` (also from an imported file), or `credentials_extra`
-  through the admin API. Until one is named, a HappyWan request is refused
-  before any call, saying what to set.
-- The landing diagram (`infra-flow/nodes.ts`) shows 16 of the 23 providers with models:
-  Tripo, Meshy, PixelLab, TokenHub, Bedrock, xAI and Alibaba have no node, because a node needs a hand-placed
-  position and a logo, both the user's call, and its shader streams only
-  image and video tiles. They are on the Providers list.
-- Providers registered with no models in a family: OpenAI and Google video,
-  and since 2026-12-23 Hunyuan's images (the old platform closed 2026-09-30;
-  TokenHub carries the successor).
-  `proxy/registry.rs` still builds them, so an operator's runtime model can
-  use them. (Bedrock video serves Luma Ray 2 since 2026-11-10, its image
-  adapter Stability's models since 2026-11-04.) Google's video adapter has
-  no current model: every Veo model on the
-  Gemini API is shut down (the 3.1 previews on 2026-10-22, Veo 3.0 and 2.0 on
-  2026-06-30, per ai.google.dev/gemini-api/docs/deprecations, read
-  2026-11-03), so a runtime Veo row fails at Google. The successor, now
-  `gemini-omni-1.2-flash`, needs the Interactions API, which the adapter does
-  not speak, and Google shows it only as a call that blocks until the clip is
-  done (read 2026-12-23).
+An adapter goes with its last model (`every_adapter_has_a_model_in_the_catalog`
+in `proxy/registry.rs`), as OpenAI's video (Sora), Google's (Veo on the Gemini
+API) and Hunyuan's images did. Google's own video would need a new one: Veo's
+successor there, `gemini-omni-1.2-flash`, speaks the Interactions API, which
+Google shows only as a call that blocks until the clip is done (read
+2026-12-23).

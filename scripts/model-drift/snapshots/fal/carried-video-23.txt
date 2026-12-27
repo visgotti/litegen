@@ -1,50 +1,16 @@
-## alibaba/happy-wan/edit-video — active video-to-video (spec written for fal-ai/happy-wan/edit-video)
+## blackforestlabs/flux-3/edit-video — active video-to-video (spec written for fal-ai/flux-3/edit-video)
 {
-  "POST /fal-ai/happy-wan/edit-video (application/json)": {
+  "POST /fal-ai/flux-3/edit-video (application/json)": {
     "properties": {
-      "audio": {
-        "default": true,
-        "type": "boolean"
-      },
-      "enable_safety_checker": {
-        "default": true,
-        "type": "boolean"
-      },
       "prompt": {
-        "maxLength": 25000,
-        "minLength": 1,
-        "pattern": "\\S",
+        "maxLength": 4096,
         "type": "string"
       },
-      "reference_audio_urls": {
-        "items": {
-          "type": "string"
-        },
-        "maxItems": 10,
-        "type": "array"
-      },
-      "reference_image_urls": {
-        "items": {
-          "type": "string"
-        },
-        "maxItems": 50,
-        "type": "array"
-      },
-      "reference_video_urls": {
-        "items": {
-          "type": "string"
-        },
-        "maxItems": 9,
-        "type": "array"
-      },
-      "resolution": {
-        "default": "1080p",
-        "enum": [
-          "480p",
-          "720p",
-          "1080p"
-        ],
-        "type": "string"
+      "safety_tolerance": {
+        "default": 2,
+        "maximum": 4,
+        "minimum": 0,
+        "type": "integer"
       },
       "video_url": {
         "type": "string"
@@ -358,53 +324,89 @@
   }
 }
 
-## google/gemini-omni-flash/v1.1/edit — active video-to-video (spec written for fal-ai/gemini-omni-1.1-flash/edit)
+## fal-ai/wan/v2.7/edit-video — active video-to-video (spec written for fal-ai/wan-27-video-edit)
 {
-  "POST /fal-ai/gemini-omni-1.1-flash/edit (application/json)": {
+  "POST /fal-ai/wan-27-video-edit (application/json)": {
     "properties": {
-      "prompt": {
-        "maxLength": 20000,
-        "type": "string"
+      "aspect_ratio": {
+        "anyOf": [
+          {
+            "enum": [
+              "16:9",
+              "9:16",
+              "1:1",
+              "4:3",
+              "3:4"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
       },
-      "resolution": {
-        "default": "720p",
+      "audio_setting": {
+        "default": "auto",
         "enum": [
-          "360p",
-          "720p",
-          "1080p",
-          "4k"
+          "auto",
+          "origin"
         ],
         "type": "string"
       },
-      "video_url": {
-        "type": "string"
-      }
-    },
-    "required": [
-      "prompt",
-      "video_url"
-    ],
-    "type": "object"
-  }
-}
-
-## google/gemini-omni-flash/v1.2/edit — active video-to-video (spec written for fal-ai/gemini-omni-1.2-flash/edit)
-{
-  "POST /fal-ai/gemini-omni-1.2-flash/edit (application/json)": {
-    "properties": {
+      "duration": {
+        "default": 0,
+        "enum": [
+          0,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10
+        ],
+        "type": "integer"
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
       "prompt": {
-        "maxLength": 20000,
+        "minLength": 1,
         "type": "string"
       },
+      "reference_image_url": {
+        "anyOf": [
+          {
+            "type": "string",
+            "ui": {
+              "field": "image"
+            }
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
       "resolution": {
-        "default": "720p",
+        "default": "1080p",
         "enum": [
-          "360p",
           "720p",
-          "1080p",
-          "4k"
+          "1080p"
         ],
         "type": "string"
+      },
+      "seed": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
       },
       "video_url": {
         "type": "string"
@@ -798,6 +800,91 @@
       "prompt",
       "video_url"
     ],
+    "type": "object"
+  }
+}
+
+## tbc/mischief/mischief-2/image-to-video — active image-to-video (spec written for TBC/mischief/mischief-2/image-to-video)
+{
+  "POST /TBC/mischief/mischief-2/image-to-video (application/json)": {
+    "additionalProperties": false,
+    "properties": {
+      "aspect_ratio": {
+        "default": "16:9",
+        "enum": [
+          "16:9",
+          "9:16"
+        ],
+        "type": "string"
+      },
+      "audio": {
+        "default": true,
+        "type": "boolean"
+      },
+      "duration": {
+        "default": 5,
+        "enum": [
+          5,
+          10,
+          15
+        ],
+        "type": "integer"
+      },
+      "end_image_url": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "image_transform": {
+        "default": "center_crop",
+        "enum": [
+          "center_crop",
+          "resize"
+        ],
+        "type": "string"
+      },
+      "image_url": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "prompt": {
+        "default": "Keep the opening frame exactly as given: the same woman, the same setting, the same lighting and color grade. Photographic, live-action, natural and understated, like a real person filmed on a cinema camera.\n\nSingle continuous shot, no cuts, 5 seconds.\n\n0–1s: She holds the white bottle up beside her face, steady, looking straight into the camera with a calm, neutral expression. A natural blink.\n\n1–3.5s: She speaks directly to the camera, relaxed and sincere, with a slight knowing smile and small, natural mouth movements.\nWoman (warm, calm, low-key, confident voice, conversational, not salesy): \"Trust me, it works!\"\n\n3.5–5s: She finishes the line with a small, assured nod and a subtle smile, then holds still, eyes on the camera, with the bottle in the same position.\n\nCamera: locked off at eye level, static, medium close-up framing exactly as in the source image. No camera movement.\n\nAudio: her line, clear and close-miked, over quiet ambient room tone that suits the setting. No music.\n\nStyle lock: photorealistic, the same face, hair, sweater and bottle as the first frame. The bottle stays blank white, with no label or text. The color grade, exposure and softness match the source image. Subtle, realistic performance.\n\nAvoid: camera movement, exaggerated expressions, big smiles, hand gestures, moving the bottle, changing her face, adding text or logos to the bottle, oversaturated colors, CGI look, cartoon.",
+        "maxLength": 2000,
+        "minLength": 1,
+        "type": "string"
+      },
+      "prompt_processing": {
+        "default": "enhanced",
+        "enum": [
+          "original",
+          "enhanced"
+        ],
+        "type": "string"
+      },
+      "seed": {
+        "anyOf": [
+          {
+            "maximum": 2147483647,
+            "minimum": 0,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
     "type": "object"
   }
 }

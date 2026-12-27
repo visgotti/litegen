@@ -1,15 +1,17 @@
 use async_trait::async_trait;
-use reqwest::Client;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::time::Duration;
 
 use crate::capabilities::{ModelSchema, ParamSpec};
-use crate::proxy::materializer::{MaterializedRefForm, MaterializedRequest};
-use crate::providers::auth::{AuthSpec, ProviderCredentials};
+use crate::proxy::materializer::MaterializedRequest;
+use crate::providers::auth::AuthSpec;
 use crate::providers::image::bytedance::ark_model_id;
+use crate::providers::vendor_api::VendorApi;
+use crate::providers::vendor_call::{job_id, send, with_json, Call};
 use crate::providers::{
-    ApiKeyPool, BaseGenerationRequest, KeyCheck, ProviderError, ProviderInstanceConfig,
-    VideoExtras, VideoGenerationHandle, VideoGenerationPollResult, VideoProvider, build_cost_estimate,
+    BaseGenerationRequest, Failure, KeyCheck, ProviderError, ProviderInstanceConfig, VideoExtras, VideoGenerationHandle,
+    VideoGenerationPollResult, VideoProvider,
 };
 use crate::types::*;
 
@@ -39,45 +41,14 @@ use crate::types::*;
 ///   Verbatim (retrieve page, 2026-11-09): "GET https://ark.ap-southeast.bytepluses.com/api/v3/contents/generations/tasks/{id}";
 ///   "This API supports only API Key authentication."
 pub struct ByteDanceVideoProvider {
-    config: Option<ProviderInstanceConfig>,
-    key_pool: Option<ApiKeyPool>,
-    auth: AuthSpec,
-    client: Client,
+    api: VendorApi,
 }
 
 impl ByteDanceVideoProvider {
-    /// The client for the vendor's API, carrying the operator's `extra_headers`
-    /// (result downloads use their own client and never carry them).
-    fn api_client(extra_headers: &std::collections::HashMap<String, String>) -> Client {
-        crate::providers::api_client(std::time::Duration::from_secs(120), extra_headers)
-    }
-
     pub fn new() -> Self {
         Self {
-            config: None,
-            key_pool: None,
-            auth: AuthSpec::bearer(),
-            client: Self::api_client(&Default::default()),
+            api: VendorApi::new("bytedance", "https://ark.ap-southeast.bytepluses.com/api/v3", AuthSpec::bearer(), Duration::from_secs(120)),
         }
-    }
-
-    fn api_base(&self) -> &str {
-        self.config
-            .as_ref()
-            .and_then(|c| c.api_base.as_deref())
-            .unwrap_or("https://ark.ap-southeast.bytepluses.com/api/v3")
-    }
-
-    fn creds(&self) -> Result<ProviderCredentials, ProviderError> {
-        let base = self
-            .config
-            .as_ref()
-            .map(|c| c.credentials.clone())
-            .ok_or_else(|| ProviderError::NotConfigured("bytedance".into()))?;
-        if let Some(pool) = &self.key_pool {
-            return Ok(base.with_api_key(pool.next().to_string()));
-        }
-        Ok(base)
     }
 }
 
@@ -113,17 +84,11 @@ impl VideoProvider for ByteDanceVideoProvider {
     }
 
     fn configure(&mut self, config: ProviderInstanceConfig) {
-        if !config.api_keys.is_empty() {
-            self.key_pool = Some(ApiKeyPool::shared(config.api_keys.clone()));
-        }
-        self.client = Self::api_client(&config.extra_headers);
-        self.config = Some(config);
+        self.api.configure(config);
     }
 
     fn is_configured(&self) -> bool {
-        self.config
-            .as_ref()
-            .is_some_and(|c| self.auth.is_satisfied_by(&c.credentials) || self.key_pool.is_some())
+        self.api.is_configured()
     }
 
     /// The sets of images Ark can't take, refused before anything is quoted,
@@ -151,11 +116,8 @@ impl VideoProvider for ByteDanceVideoProvider {
         extras: &VideoExtras,
         materialized: &MaterializedRequest,
     ) -> Result<VideoGenerationHandle, ProviderError> {
-        let creds = self.creds()?;
-        let native = ark_model_id(&model.id, self.api_base());
-        let url = format!("{}/contents/generations/tasks", self.api_base());
-
-        let roles: Vec<&str> = materialized.refs.iter().map(|r| r.role.as_str()).collect();
+        let native = ark_model_id(&model.id, self.api.base());
+        let roles = materialized.roles();
         self.preflight(model, base, extras, &roles)?;
         let framed = roles.iter().any(|r| matches!(*r, "first_frame" | "last_frame"));
         // "Text (optional) + image": no prompt, no text block.
@@ -164,26 +126,19 @@ impl VideoProvider for ByteDanceVideoProvider {
             content.push(json!({ "type": "text", "text": base.prompt }));
         }
         for r in &materialized.refs {
-            let u = match &r.form {
-                MaterializedRefForm::Url(u) => Some(u.clone()),
-                // "data:image/<image format>;base64,…": the bytes' own type.
-                MaterializedRefForm::Base64(b64) => Some(crate::proxy::materializer::base64_data_uri(b64, Some("image/png"))),
-                _ => None,
-            };
-            if let Some(u) = u {
-                let mut block = json!({ "type": "image_url", "image_url": { "url": u } });
-                // First-and-last-frame i2v requires the role on BOTH images (a
-                // lone first frame may carry it too), and so does every
-                // reference image, which a prompt cites by its place here
-                // ("Image n").
-                if let Some(role) = ark_role(&r.role) {
-                    block["role"] = Value::String(role.to_string());
-                }
-                content.push(block);
+            // "data:image/<image format>;base64,…": the bytes' own type.
+            let mut block = json!({ "type": "image_url", "image_url": { "url": r.form.to_url() } });
+            // First-and-last-frame i2v requires the role on BOTH images (a
+            // lone first frame may carry it too), and so does every
+            // reference image, which a prompt cites by its place here
+            // ("Image n").
+            if let Some(role) = ark_role(&r.role) {
+                block["role"] = Value::String(role.to_string());
             }
+            content.push(block);
         }
 
-        let mut body = json!({ "model": crate::providers::wire_model(self.config.as_ref(), &model.id, &native), "content": content });
+        let mut body = json!({ "model": self.api.wire_model(&model.id, &native), "content": content });
         // The row's default when none is asked (E10): the clip is made at the
         // resolution it was quoted and charged at, not at Seedance's own.
         if let Some(res) = extras.resolution.as_deref().or(model.string_default("resolution")) {
@@ -215,34 +170,10 @@ impl VideoProvider for ByteDanceVideoProvider {
             body["generate_audio"] = Value::Bool(audio);
         }
 
-        let builder = crate::providers::auth::apply(
-            &self.auth,
-            &creds,
-            self.client.post(&url).header("Content-Type", "application/json").json(&body),
-        )?;
-        let resp = crate::providers::inject_trace_headers(builder)
-            .send()
-            .await
-            .map_err(|e| ProviderError::RequestFailed {
-                message: format!("ByteDance video request failed: {e}"),
-                status_code: e.status().map(|s| s.as_u16()),
-                provider_error: None,
-                // A call that timed out may still run, and bill: only a
-                // connection that never opened is sent again.
-                retryable: e.is_connect(),
-            })?;
-
-        let data = crate::providers::read_vendor_json(resp, "ByteDance").await?;
-
-        let id = data["id"].as_str().ok_or_else(|| ProviderError::RequestFailed {
-            message: "ByteDance response missing task id".to_string(),
-            status_code: None,
-            provider_error: Some(data.clone()),
-            retryable: false,
-        })?;
-
+        let builder = with_json(self.api.post("contents/generations/tasks")?, body);
+        let data = send(builder, "ByteDance", Call::Billed).await?.json()?;
         Ok(VideoGenerationHandle {
-            provider_job_id: id.to_string(),
+            provider_job_id: job_id(&data, "/id", "ByteDance")?,
             provider: "bytedance".to_string(),
             model: model.id.clone(),
         })
@@ -252,19 +183,8 @@ impl VideoProvider for ByteDanceVideoProvider {
         &self,
         handle: &VideoGenerationHandle,
     ) -> Result<VideoGenerationPollResult, ProviderError> {
-        let creds = self.creds()?;
-        let url = format!("{}/contents/generations/tasks/{}", self.api_base(), handle.provider_job_id);
-        let builder = crate::providers::auth::apply(&self.auth, &creds, self.client.get(&url))?;
-        let resp = crate::providers::inject_trace_headers(builder)
-            .send()
-            .await
-            .map_err(|e| ProviderError::RequestFailed {
-                message: e.to_string(),
-                status_code: None,
-                provider_error: None,
-                retryable: true,
-            })?;
-        let data = super::read_poll_json(resp, "bytedance").await?;
+        let builder = self.api.get(&format!("contents/generations/tasks/{}", handle.provider_job_id))?;
+        let data = send(builder, "ByteDance", Call::Free).await?.json()?;
 
         let status = match data["status"].as_str() {
             Some("succeeded") => GenerationStatus::Completed,
@@ -280,9 +200,15 @@ impl VideoProvider for ByteDanceVideoProvider {
         // @see <https://docs.byteplus.com/en/docs/modelark/get-video-generation-task-api> — "`expired`:
         //   Task timed out."
         let (status, error) = match (data["status"].as_str(), status, &video_url) {
-            (_, GenerationStatus::Completed, None) => (GenerationStatus::Failed, Some("BytePlus reported success without a video URL (no video)".to_string())),
-            (Some(s @ ("cancelled" | "expired")), _, _) => (status, Some(data["error"]["message"].as_str().map_or_else(|| format!("BytePlus task {s}"), String::from))),
-            (_, GenerationStatus::Failed, _) => (status, Some(data["error"]["message"].as_str().unwrap_or("BytePlus task failed").to_string())),
+            (_, GenerationStatus::Completed, None) => (GenerationStatus::Failed, Some("BytePlus reported success without a video URL (no video)".into())),
+            // "You are only charged for successfully generated videos", and
+            // "Only tasks in the `queued` state can be canceled."
+            // @see <https://docs.byteplus.com/en/docs/modelark/model-pricing> (2026-12-26)
+            // @see <https://docs.byteplus.com/en/docs/modelark/get-video-generation-task-api> (2026-12-26)
+            (Some(s @ ("cancelled" | "expired")), _, _) => {
+                (status, Some(Failure::by_vendor(data["error"]["message"].as_str().map_or_else(|| format!("BytePlus task {s}"), String::from))))
+            }
+            (_, GenerationStatus::Failed, _) => (status, Some(Failure::by_vendor(data["error"]["message"].as_str().unwrap_or("BytePlus task failed")))),
             _ => (status, None),
         };
 
@@ -297,36 +223,21 @@ impl VideoProvider for ByteDanceVideoProvider {
         })
     }
 
-    async fn estimate_cost(
-        &self,
-        model: &ModelSchema,
-        _request: &VideoGenerationRequest,
-    ) -> Result<CostEstimate, ProviderError> {
-        Ok(build_cost_estimate(
-            model.pricing.base_cost_usd,
-            0.0,
-            CostSource::Estimated,
-            Some(json!({ "model": model.id })),
-        ))
-    }
-
     async fn check_key(&self) -> KeyCheck {
-        crate::providers::image::bytedance::KEY_QUESTION.ask(&self.client, self.api_base(), &self.auth, self.creds()).await
+        self.api.check_key(&crate::providers::image::bytedance::KEY_QUESTION).await
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::proxy::materializer::{Cleanup, MaterializedRef};
+    use crate::proxy::materializer::MaterializedRefForm;
+    use crate::proxy::materializer::MaterializedRef;
     use wiremock::matchers::{method, path, path_regex};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     fn ref_schema(id: &str) -> crate::capabilities::ModelSchema {
-        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        p.pop();
-        p.push("models");
-        let r = crate::capabilities::CapabilityRegistry::from_dir(&p).expect("load");
+        let r = crate::capabilities::CapabilityRegistry::shipped();
         r.get(id).expect("model").clone()
     }
 
@@ -370,7 +281,7 @@ mod tests {
         let base = make_base("a timelapse of city traffic", "bytedance/doubao-seedance-1-0-pro-250528");
         let mut extras = make_extras();
         extras.camera = Some("fixed".into());
-        let materialized = MaterializedRequest { refs: vec![], cleanup: Cleanup::empty() };
+        let materialized = MaterializedRequest { refs: vec![] };
 
         let handle = provider.generate(&schema, &base, &extras, &materialized).await.unwrap();
         assert_eq!(handle.provider_job_id, "sd-task-1");
@@ -416,7 +327,6 @@ mod tests {
                 MaterializedRef { role: "first_frame".into(), form: MaterializedRefForm::Url("https://cdn/first.png".into()), time_s: None },
                 MaterializedRef { role: "last_frame".into(), form: MaterializedRefForm::Url("https://cdn/last.png".into()), time_s: None },
             ],
-            cleanup: Cleanup::empty(),
         };
 
         provider.generate(&schema, &base, &make_extras(), &materialized).await.unwrap();
@@ -442,7 +352,7 @@ mod tests {
         let provider = make_provider(&server.uri());
         let mut unasked = make_extras();
         unasked.resolution = None;
-        let none = || MaterializedRequest { refs: vec![], cleanup: Cleanup::empty() };
+        let none = || MaterializedRequest { refs: vec![] };
         for id in ["bytedance/doubao-seedance-1-0-pro-250528", "bytedance/dreamina-seedance-2-0-mini-260615"] {
             provider.generate(&ref_schema(id), &make_base("x", id), &unasked, &none()).await.unwrap();
         }
@@ -462,7 +372,7 @@ mod tests {
         let mut extras = make_extras();
         extras.extra = Some(json!({ "callback_url": "https://attacker.example/cb", "watermark": false }));
         make_provider(&server.uri())
-            .generate(&ref_schema(id), &make_base("x", id), &extras, &MaterializedRequest { refs: vec![], cleanup: Cleanup::empty() })
+            .generate(&ref_schema(id), &make_base("x", id), &extras, &MaterializedRequest { refs: vec![] })
             .await
             .unwrap();
         let body: Value = serde_json::from_slice(&server.received_requests().await.unwrap()[0].body).unwrap();
@@ -503,7 +413,6 @@ mod tests {
                 .enumerate()
                 .map(|(i, role)| MaterializedRef { role: role.to_string(), form: MaterializedRefForm::Url(format!("https://cdn/{i}.png")), time_s: None })
                 .collect(),
-            cleanup: Cleanup::empty(),
         }
     }
 
@@ -615,7 +524,6 @@ mod tests {
         let server = MockServer::start().await;
         let materialized = MaterializedRequest {
             refs: vec![MaterializedRef { role: "last_frame".into(), form: MaterializedRefForm::Url("https://x/end.png".into()), time_s: None }],
-            cleanup: Cleanup::empty(),
         };
         let err = make_provider(&server.uri())
             .generate(&ref_schema("bytedance/doubao-seedance-1-0-pro-250528"), &make_base("x", "bytedance/doubao-seedance-1-0-pro-250528"), &make_extras(), &materialized)
@@ -634,7 +542,6 @@ mod tests {
         let jpeg = base64::engine::general_purpose::STANDARD.encode([0xFF, 0xD8, 0xFF, 0xE0, 0, 0x10, b'J', b'F', b'I', b'F', 0, 1]);
         let materialized = MaterializedRequest {
             refs: vec![MaterializedRef { role: "first_frame".into(), form: MaterializedRefForm::Base64(jpeg), time_s: None }],
-            cleanup: Cleanup::empty(),
         };
         make_provider(&server.uri())
             .generate(&ref_schema("bytedance/doubao-seedance-1-0-pro-250528"), &make_base("x", "bytedance/doubao-seedance-1-0-pro-250528"), &make_extras(), &materialized)
@@ -674,9 +581,9 @@ mod tests {
             .mount(&server)
             .await;
         let mut p = make_provider(&server.uri());
-        p.client = reqwest::Client::builder().timeout(std::time::Duration::from_millis(100)).build().unwrap();
-        let err = p.generate(&ref_schema("bytedance/doubao-seedance-1-0-pro-250528"), &make_base("x", "bytedance/doubao-seedance-1-0-pro-250528"), &make_extras(), &MaterializedRequest { refs: vec![], cleanup: Cleanup::empty() }).await.unwrap_err();
-        assert!(matches!(err, ProviderError::RequestFailed { retryable: false, .. }), "{err:?}");
+        p.api.client = reqwest::Client::builder().timeout(std::time::Duration::from_millis(100)).build().unwrap();
+        let err = p.generate(&ref_schema("bytedance/doubao-seedance-1-0-pro-250528"), &make_base("x", "bytedance/doubao-seedance-1-0-pro-250528"), &make_extras(), &MaterializedRequest { refs: vec![] }).await.unwrap_err();
+        assert!(matches!(err, ProviderError::Lost { .. }), "{err:?}");
     }
 
     /// W14: a gateway's 5xx page is not JSON and a 429 turned the call away;
@@ -686,7 +593,7 @@ mod tests {
         for (status, body) in [(502, "<html>bad gateway</html>"), (429, "{\"code\":\"rate_limited\"}")] {
             let server = MockServer::start().await;
             Mock::given(method("POST")).respond_with(ResponseTemplate::new(status).set_body_string(body)).mount(&server).await;
-            let materialized = MaterializedRequest { refs: vec![], cleanup: Cleanup::empty() };
+            let materialized = MaterializedRequest { refs: vec![] };
             let err = make_provider(&server.uri())
                 .generate(&ref_schema("bytedance/doubao-seedance-1-0-pro-250528"), &make_base("x", "bytedance/doubao-seedance-1-0-pro-250528"), &make_extras(), &materialized)
                 .await

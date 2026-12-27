@@ -170,17 +170,21 @@
 //! in the "Rulings" section of
 //! `docs/superpowers/plans/2026-11-04-mesh-lights-cameras.md`.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use super::budget::{Budget, Cost};
+use super::corners::Corners;
 use super::math::{self, Mat4};
+use super::names::clip;
 use super::scene::{
     from_blender_energy, AlphaMode, AnimPath, Animation, Camera, Channel, Image, ImageFormat, Interpolation, Light, LightKind, Material,
     MorphTarget, Node, Primitive, Projection, Sampler, Scene, SceneMesh, Skin, SkinWeights, Texture, TextureRef,
-    Topology, Transform, UvTransform, Wrap, MAX_SCENE_INDICES, MAX_SCENE_VERTICES,
+    Topology, Transform, UvTransform, Wrap,
 };
-use super::normalize::{channel_means, pack_metallic_roughness, MrSource};
-use super::usd_stage::{short, split_property, Attr, Stage, Value};
+use super::normalize::{channel_means_within, pack_metallic_roughness, MrSource};
+use super::usd_stage::{short, split_property, Attr, Stage, Value, MAX_WARNING_CHARS};
 use super::{LightUnits, MeshError};
 
 /// Prims the compositions of a stage's other `Animation` variants may add up
@@ -188,10 +192,16 @@ use super::{LightUnits, MeshError};
 /// again, so the budget is a multiple of one stage's ceiling, charged per
 /// variant. A real character's clips cost a few thousand prims each.
 const MAX_VARIANT_PRIMS: usize = 2 * super::usd_stage::MAX_PRIMS;
+/// Ops one prim's transform stack may list. Exporters write a handful (Maya's
+/// pivot stacks run to about a dozen), and each key of an animated one
+/// composes them all; the cap is the one of Collada's reader.
+const MAX_XFORM_OPS: usize = 128;
 /// Connection hops followed through NodeGraph and Material interfaces.
 const MAX_CONNECTION_HOPS: usize = 16;
 /// Texture-coordinate sets read per mesh.
 const MAX_UV_SETS: usize = 8;
+/// The primvars a mesh's own sets are called, in set order.
+const UV_SET_NAMES: [&str; MAX_UV_SETS] = ["st", "st1", "st2", "st3", "st4", "st5", "st6", "st7"];
 /// Joint influences per point read (rounded up to a multiple of four).
 const MAX_INFLUENCES: usize = 32;
 /// Blend shapes per mesh.
@@ -230,7 +240,9 @@ pub type FetchBytes<'a> = dyn FnMut(&str) -> Option<Vec<u8>> + 'a;
 /// Read a composed stage into a scene. `fetch` supplies textures by package
 /// path. `light_units` is how the strength of a light that has no litegen
 /// `customData` is read (module docs, "Lights and cameras").
-pub fn read_stage(stage: &Stage, fetch: &mut FetchBytes<'_>, light_units: LightUnits) -> Result<(Scene, Vec<String>), MeshError> {
+/// Read within what is left of `budget`, which composing the stage was
+/// charged to.
+pub fn read_stage(stage: &Stage<'_>, fetch: &mut FetchBytes<'_>, light_units: LightUnits, budget: &Budget) -> Result<(Scene, Vec<String>), MeshError> {
     let tcps = stage
         .meta("timeCodesPerSecond")
         .or_else(|| stage.meta("framesPerSecond"))
@@ -240,6 +252,7 @@ pub fn read_stage(stage: &Stage, fetch: &mut FetchBytes<'_>, light_units: LightU
     let mut r = Reader {
         st: stage,
         fetch,
+        budget,
         scene: Scene::default(),
         warnings: stage.warnings.clone(),
         tcps,
@@ -248,6 +261,9 @@ pub fn read_stage(stage: &Stage, fetch: &mut FetchBytes<'_>, light_units: LightU
         node_of: HashMap::new(),
         read_materials: HashMap::new(),
         materials: HashMap::new(),
+        packed_maps: HashMap::new(),
+        means: HashMap::new(),
+        unbound: HashMap::new(),
         images: HashMap::new(),
         textures: HashMap::new(),
         skeletons: Vec::new(),
@@ -257,18 +273,14 @@ pub fn read_stage(stage: &Stage, fetch: &mut FetchBytes<'_>, light_units: LightU
         morphs: Vec::new(),
         channels: Vec::new(),
         anim_names: Vec::new(),
-        total_vertices: 0,
-        total_indices: 0,
-        morph_values: 0,
-        skin_entries: 0,
-        anim_keys: 0,
         prune_textures: false,
     };
     r.walk()?;
     r.bind_skeletons()?;
-    r.finish_animation()?;
+    r.finish_animation();
     r.read_other_clips()?;
-    r.up_axis_and_units()?;
+    r.up_axis_and_units();
+    budget.settle()?;
     let Reader { mut scene, warnings, prune_textures, .. } = r;
     if prune_textures {
         // The separate maps a packed one replaced, and the textures of a
@@ -290,14 +302,14 @@ enum Interp {
 
 /// A primvar's data with its interpolation and optional indices, checked
 /// against the mesh topology.
-struct Primvar {
-    values: Vec<f32>,
+struct Primvar<'s> {
+    values: Cow<'s, [f32]>,
     width: usize,
     interp: Interp,
-    indices: Option<Vec<usize>>,
+    indices: Option<&'s [i64]>,
 }
 
-impl Primvar {
+impl Primvar<'_> {
     /// The value index for face `f`, point `p`, face-vertex `fv`.
     fn index(&self, f: usize, p: usize, fv: usize) -> usize {
         let e = match self.interp {
@@ -307,7 +319,7 @@ impl Primvar {
             Interp::FaceVarying => fv,
         };
         match &self.indices {
-            Some(ix) => ix[e],
+            Some(ix) => ix[e] as usize,
             None => e,
         }
     }
@@ -323,33 +335,33 @@ impl Primvar {
 }
 
 /// Raw skinning data of a mesh, attached once skeletons are known.
-struct SkinnedMesh {
+struct SkinnedMesh<'s> {
     node: usize,
     mesh: usize,
     prim: usize,
     /// Per primitive: the USD point each IR vertex came from.
     point_maps: Vec<Vec<u32>>,
-    joint_indices: Vec<i64>,
-    joint_weights: Vec<f32>,
+    joint_indices: &'s [i64],
+    joint_weights: Cow<'s, [f32]>,
     element_size: usize,
     constant: bool,
     point_count: usize,
 }
 
 /// A mesh with blend shapes, waiting for its skeleton's weights.
-struct MorphMesh {
+struct MorphMesh<'s> {
     node: usize,
     mesh: usize,
     prim: usize,
     /// `skel:blendShapes` names, in target order.
-    names: Vec<String>,
+    names: &'s [String],
 }
 
-struct SkeletonInfo {
+struct SkeletonInfo<'s> {
     prim: usize,
     /// IR node per joint, in the skeleton's joint order.
     joint_nodes: Vec<usize>,
-    joint_paths: Vec<String>,
+    joint_paths: &'s [String],
     bind: Vec<Mat4>,
     /// The bound SkelAnimation, if any.
     anim: Option<usize>,
@@ -357,9 +369,17 @@ struct SkeletonInfo {
     rooted: bool,
 }
 
+/// One side of a packed metallic-roughness map: the image it reads, the
+/// channel, and the scale and bias; or no image, and the constant as the scale.
+type MapKey = (Option<usize>, usize, u32, u32);
+
 struct Reader<'s, 'f> {
-    st: &'s Stage,
+    st: &'s Stage<'s>,
     fetch: &'f mut FetchBytes<'f>,
+    /// The read's budget. What the stage's prims share is charged each time
+    /// one more of them reads it (`Cost::Visits`), and what the scene is given
+    /// a copy of as the scene's own.
+    budget: &'s Budget,
     scene: Scene,
     warnings: Vec<String>,
     tcps: f64,
@@ -373,54 +393,58 @@ struct Reader<'s, 'f> {
     light_units: LightUnits,
     node_of: HashMap<usize, usize>,
     /// (material prim, doubleSided) → the material as read, its texture
-    /// bindings numbered in its own read order, and what it reads.
-    read_materials: HashMap<(usize, bool), (Material, MaterialReads)>,
+    /// bindings numbered in its own read order, and what it reads. Lent to
+    /// each mesh it is bound to.
+    read_materials: HashMap<(usize, bool), Rc<ReadMaterial<'s>>>,
     /// (material prim, doubleSided, the mesh set each of its reads lands on)
     /// → IR material: one per layout of the meshes bound to it
     /// ([`Reader::bind_material`]).
     materials: HashMap<(usize, bool, Vec<Option<u32>>), usize>,
+    /// Metallic and roughness maps packed into one, by where each is read
+    /// from ([`Reader::packed`]).
+    packed_maps: HashMap<[MapKey; 2], Option<Rc<Vec<u8>>>>,
+    /// By image, the mean of each channel ([`channel_means_within`]).
+    means: HashMap<usize, Option<[f32; 4]>>,
+    /// (doubleSided, coloured) → the material of a gprim that binds none.
+    unbound: HashMap<(bool, bool), usize>,
     images: HashMap<String, Option<usize>>,
     /// (image, wrapS, wrapT) → texture. `Wrap` is not `Hash`; its code is.
     textures: HashMap<(usize, u8, u8), usize>,
-    skeletons: Vec<SkeletonInfo>,
+    skeletons: Vec<SkeletonInfo<'s>>,
     /// Skeleton prim → its first place in `skeletons`: a mesh's skeleton is
     /// found through it, not by scanning the list for each mesh and clip.
     skeleton_of: HashMap<usize, usize>,
     /// The walked stage's SkelAnimations as [`JointAnim`]s, each read once
     /// for every skeleton bound to it.
-    joint_anims: HashMap<usize, Rc<JointAnim>>,
-    skinned: Vec<SkinnedMesh>,
-    morphs: Vec<MorphMesh>,
+    joint_anims: HashMap<usize, Rc<JointAnim<'s>>>,
+    skinned: Vec<SkinnedMesh<'s>>,
+    morphs: Vec<MorphMesh<'s>>,
     channels: Vec<Channel>,
     /// The names of the SkelAnimations the walk binds, up to two distinct
     /// ones: a single name names the clip ([`Reader::finish_animation`]).
-    anim_names: Vec<String>,
-    total_vertices: usize,
-    total_indices: usize,
-    /// Morph-target floats built so far (`scene::MAX_MORPH_VALUES`).
-    morph_values: usize,
-    /// Joint entries across the skins built so far (`scene::MAX_SKIN_ENTRIES`).
-    skin_entries: usize,
-    /// Animation keys built so far: densified ones, and every joint and
-    /// blend-shape channel, charged before it is copied ([`Reader::charge_keys`]).
-    anim_keys: usize,
+    anim_names: Vec<&'s str>,
     /// Textures may have been left unused: a metallic-roughness map was packed
     /// from separate ones, or a binding was dropped with a set past
     /// `MAX_UV_SETS`.
     prune_textures: bool,
 }
 
-/// What a material reads from the mesh beyond positions and normals.
-#[derive(Debug, Clone, Default)]
-struct MaterialReads {
+/// A material as its prim says it, and what it reads from a mesh.
+type ReadMaterial<'s> = (Material, MaterialReads<'s>);
+
+/// What a material reads from the mesh beyond positions and normals. The names
+/// are the layer's own text: one may be as long as the file, and a hundred
+/// thousand prims may share it.
+#[derive(Debug, Default)]
+struct MaterialReads<'s> {
     /// Texture-coordinate primvar names, in the order its textures first
     /// reference them: the numbering of the material's own bindings, until a
     /// mesh's sets renumber them by name ([`Reader::uv_set_names`]).
-    uv_names: Vec<String>,
+    uv_names: Vec<&'s str>,
     /// A float3 primvar feeding the diffuse colour (vertex colours).
-    color: Option<String>,
+    color: Option<&'s str>,
     /// A float primvar feeding opacity.
-    opacity: Option<String>,
+    opacity: Option<&'s str>,
 }
 
 /// The segments of linear curves with these vertex `counts`: a curve of `c`
@@ -455,18 +479,11 @@ fn unbound_material(from_primvar: bool) -> Material {
 
 /// Distinct warnings a read keeps; past this the rest are not listed.
 const MAX_WARNINGS: usize = 500;
-/// Characters a warning keeps, then "…" (Ruling A45): far past any this
-/// reader writes, whose quoted paths `short` bounds, so only a name the file
-/// spells at length (a shader output, a primvar) is cut.
-const MAX_WARNING_CHARS: usize = 1000;
 
 /// `msg`, clipped to [`MAX_WARNING_CHARS`] as it is pushed, unless the read
 /// has its [`MAX_WARNINGS`] or already said the same.
 fn warn_push(w: &mut Vec<String>, msg: String) {
-    let msg = match msg.char_indices().nth(MAX_WARNING_CHARS) {
-        Some((at, _)) => format!("{}…", &msg[..at]),
-        None => msg,
-    };
+    let msg = clip(&msg, MAX_WARNING_CHARS).into_owned();
     if w.len() < MAX_WARNINGS && !w.contains(&msg) {
         w.push(msg);
     }
@@ -482,26 +499,68 @@ impl<'s, 'f> Reader<'s, 'f> {
     }
 
     fn type_of(&self, p: usize) -> &'s str {
-        &self.st.prims[p].type_name
+        self.st.prims[p].type_name()
     }
 
-    fn token(&self, p: usize, name: &str) -> Option<String> {
-        self.st.attr(p, name).and_then(|a| a.rest().and_then(Value::as_str).map(str::to_string))
+    fn token(&self, p: usize, name: &str) -> Option<&'s str> {
+        self.st.attr(p, name)?.rest()?.as_str()
+    }
+
+    /// Whether an array of `n` values may be read once more, for one more
+    /// prim that shares it.
+    fn visit(&self, n: usize) -> bool {
+        self.budget.spend(Cost::Visits, n, "usd: the arrays the prims share")
+    }
+
+    /// Attribute `name` of prim `p` at rest, as floats.
+    fn floats(&self, p: usize, name: &str) -> Option<Cow<'s, [f32]>> {
+        self.st.attr(p, name)?.rest()?.floats().filter(|v| self.visit(v.len()))
+    }
+
+    /// Attribute `name` of prim `p` at rest, as integers; none are none.
+    fn ints(&self, p: usize, name: &str) -> &'s [i64] {
+        let st = self.st;
+        st.attr(p, name).and_then(|a| a.rest()?.ints()).filter(|v| self.visit(v.len())).unwrap_or_default()
+    }
+
+    /// Attribute `name` of prim `p` at rest, as strings; none are none.
+    fn strs(&self, p: usize, name: &str) -> &'s [String] {
+        let st = self.st;
+        st.attr(p, name).and_then(|a| a.rest()?.strs()).filter(|v| self.look_up(v)).unwrap_or_default()
+    }
+
+    /// Whether these names may be looked up once more: each is read whole for
+    /// it, eight letters at a time, and it may be as long as the file.
+    fn look_up(&self, names: &[String]) -> bool {
+        self.visit(names.len() + names.iter().map(String::len).sum::<usize>() / 8)
     }
 
     /// A shader input's string value, through any connection to a material
     /// or node-graph interface input (`inputs:varname.connect =
     /// </Mat.inputs:frame:stPrimvarName>`, as Blender and Reality Composer
     /// write it): what [`Reader::resolve`] does for every other input.
-    fn input_token(&self, p: usize, name: &str) -> Option<String> {
+    fn input_token(&self, p: usize, name: &str) -> Option<&'s str> {
         match self.resolve(p, name) {
-            Resolved::Value(v, _) => v.as_str().map(str::to_string),
+            Resolved::Value(v, _) => v.as_str(),
             _ => None,
         }
     }
 
+    /// The name prim `p` goes by, for something of the scene to have as its
+    /// own.
     fn display_name(&self, p: usize) -> String {
-        self.st.custom_string(p, NAME_KEY).unwrap_or_else(|| self.st.prims[p].name.clone())
+        self.own(name_in(self.st, p))
+    }
+
+    /// `name`, which is the file's, for something of the scene to have as its
+    /// own: a hundred thousand instances of one prim share its names, any of
+    /// which may be as long as the file.
+    fn own(&self, name: &str) -> String {
+        if self.budget.spend(Cost::Memory, name.len(), "usd: the names of the prims") {
+            name.to_string()
+        } else {
+            String::new()
+        }
     }
 
     fn seconds(&self, code: f64) -> f32 {
@@ -534,7 +593,7 @@ impl<'s, 'f> Reader<'s, 'f> {
                 continue;
             }
             let own = !matches!(
-                prim.type_name.as_str(),
+                prim.type_name(),
                 "" | "Scope" | "Material" | "Shader" | "NodeGraph" | "GeomSubset" | "BlendShape" | "SkelAnimation"
                     | "RectLight" | "DiskLight" | "CylinderLight" | "DomeLight" | "DomeLight_1" | "GeometryLight"
                     | "PortalLight" | "PluginLight" | "RenderSettings" | "RenderProduct" | "RenderVar" | "RenderPass"
@@ -557,7 +616,7 @@ impl<'s, 'f> Reader<'s, 'f> {
             if !prim.is_drawable() {
                 continue;
             }
-            let ty = prim.type_name.as_str();
+            let ty = prim.type_name();
             if matches!(ty, "" | "Scope") && !content[p] {
                 continue;
             }
@@ -642,7 +701,7 @@ impl<'s, 'f> Reader<'s, 'f> {
             Ok(node) => return Ok(Some(node)),
             Err(e) => e,
         };
-        // `anim_keys` is not given back (Ruling R22). A stack that is not TRS
+        // Its keys are not given back (Ruling R22). A stack that is not TRS
         // can fail at its last densified key, after every key is computed. A
         // failed prim makes no node, so with the charge returned, every
         // failing light would pay a whole budget again, which is the
@@ -667,16 +726,16 @@ impl<'s, 'f> Reader<'s, 'f> {
     /// An untransformed, unanimated group with no geometry of its own.
     fn is_plain_group(&self, p: usize) -> bool {
         matches!(self.type_of(p), "" | "Xform" | "Scope" | "SkelRoot" | "Skeleton")
-            && self.st.attr(p, "xformOpOrder").and_then(|a| a.rest().and_then(Value::strs).map(|v| v.is_empty())).unwrap_or(true)
+            && self.st.attr(p, "xformOpOrder").and_then(|a| a.rest()?.strs()).is_none_or(<[String]>::is_empty)
             && (self.type_of(p) == "Skeleton" || self.hidden(p).is_none())
     }
 
     /// Why a prim (and its subtree) is not drawn, if it is not.
     fn hidden(&self, p: usize) -> Option<&'static str> {
-        if self.token(p, "visibility").as_deref() == Some("invisible") {
+        if self.token(p, "visibility") == Some("invisible") {
             return Some("invisible");
         }
-        match self.token(p, "purpose").as_deref() {
+        match self.token(p, "purpose") {
             Some("guide") => Some("guide geometry"),
             Some("proxy") => Some("proxy geometry (the render representation is read instead)"),
             _ => None,
@@ -704,12 +763,14 @@ impl<'s, 'f> Reader<'s, 'f> {
     /// The prim's local transform, recording channels for animated ops.
     fn xform(&mut self, p: usize, node: usize) -> Result<Transform, MeshError> {
         let st = self.st;
-        let Some(order) = st.attr(p, "xformOpOrder") else { return Ok(Transform::default()) };
-        let Some(names) = order.rest().and_then(Value::strs).map(|v| v.to_vec()) else {
-            return Ok(Transform::default());
-        };
-        let mut ops: Vec<(String, bool, Attr)> = Vec::new();
-        for raw in &names {
+        let Some(names) = st.attr(p, "xformOpOrder").and_then(|a| a.rest()?.strs()) else { return Ok(Transform::default()) };
+        if names.len() > MAX_XFORM_OPS {
+            return Err(unsupported(format!("{} lists {} transform ops, over the {MAX_XFORM_OPS} limit", short(self.path(p)), names.len())));
+        }
+        let mut ops: Vec<XformOp> = Vec::new();
+        // An op and its inverse (a pivot) are one attribute, read once.
+        let mut read: HashMap<&str, Rc<Attr>> = HashMap::new();
+        for raw in names {
             if raw == "!resetXformStack!" {
                 self.warn(format!(
                     "{} resets the transform stack; its transform is read relative to its parent instead",
@@ -718,11 +779,22 @@ impl<'s, 'f> Reader<'s, 'f> {
                 continue;
             }
             let (name, invert) = match raw.strip_prefix("!invert!") {
-                Some(n) => (n.to_string(), true),
-                None => (raw.clone(), false),
+                Some(n) => (n, true),
+                None => (raw.as_str(), false),
             };
-            let Some(a) = st.attr(p, &name) else {
-                return Err(malformed(format!("{} lists {name:?} in xformOpOrder but has no such attribute", short(self.path(p)))));
+            let a = match read.get(name) {
+                Some(a) => Rc::clone(a),
+                None => {
+                    let Some(a) = st.attr(p, name).map(Rc::new) else {
+                        return Err(malformed(format!(
+                            "{} lists {:?} in xformOpOrder but has no such attribute",
+                            short(self.path(p)),
+                            short(name)
+                        )));
+                    };
+                    read.insert(name, Rc::clone(&a));
+                    a
+                }
             };
             ops.push((name, invert, a));
         }
@@ -743,7 +815,7 @@ impl<'s, 'f> Reader<'s, 'f> {
         Ok(rest_t)
     }
 
-    fn animate_ops(&mut self, p: usize, node: usize, ops: &[(String, bool, Attr)]) -> Result<(), MeshError> {
+    fn animate_ops(&mut self, p: usize, node: usize, ops: &[XformOp]) -> Result<(), MeshError> {
         // The common TRS stack maps op for op onto channels, keeping each op's
         // own keys: USD interpolates translate and scale linearly and orient by
         // slerp, exactly as the scene does.
@@ -757,6 +829,7 @@ impl<'s, 'f> Reader<'s, 'f> {
                     "orient" => (AnimPath::Rotation, 4),
                     _ => (AnimPath::Scale, 3),
                 };
+                self.charge_keys(a.samples.len())?;
                 let mut times = Vec::with_capacity(a.samples.len());
                 let mut values = Vec::with_capacity(a.samples.len() * width);
                 for (t, v) in &a.samples {
@@ -766,21 +839,24 @@ impl<'s, 'f> Reader<'s, 'f> {
                     times.push(self.seconds(*t));
                     values.extend(tuple.iter().map(|x| *x as f32));
                 }
-                self.push_channel(Channel { node, path, interpolation: Interpolation::Linear, times, values });
+                self.push_channel(Channel { node, path, interpolation: Interpolation::Linear, times, values })?;
             }
             return Ok(());
         }
         // Anything else is sampled as a whole at every op key, densified where
         // USD's per-op interpolation (Euler angles, matrices) differs from
         // decomposed TRS.
-        let mut times: Vec<f64> = ops.iter().flat_map(|(_, _, a)| a.samples.iter().map(|(t, _)| *t)).collect();
-        times.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-        times.dedup();
-        let budget = super::scene::MAX_ANIMATION_KEYS.saturating_sub(self.anim_keys) / 3;
-        let dense = densify(&times, self.tcps, budget)?;
-        self.anim_keys = self.anim_keys.saturating_add(dense.len().saturating_mul(3));
-        let mut t_out = Vec::with_capacity(dense.len());
-        let (mut tr, mut ro, mut sc) = (Vec::new(), Vec::new(), Vec::new());
+        let dense = densify(&key_times(ops), self.tcps, self.budget.left(Cost::Keys) / 3)?;
+        self.charge_keys(dense.len().saturating_mul(3))?;
+        // Of each time there are three more, and ten numbers, twice while they
+        // are built.
+        const KEYED: &str = "usd: the animation keyed anew";
+        self.budget.room(dense.len().saturating_mul(80), KEYED)?;
+        self.budget.keep(dense.len().saturating_mul(28), KEYED)?;
+        self.budget.charge(Cost::Evaluations, dense.len().saturating_mul(ops.len()), "usd: the animation of the prims")?;
+        let n = dense.len();
+        let mut t_out = Vec::with_capacity(n);
+        let (mut tr, mut ro, mut sc) = (Vec::with_capacity(3 * n), Vec::with_capacity(4 * n), Vec::with_capacity(3 * n));
         let mut prev_q: Option<[f64; 4]> = None;
         for t in dense {
             let m = compose_ops(ops, Some(t)).map_err(|e| malformed(format!("{}: {e}", short(self.path(p)))))?;
@@ -800,12 +876,12 @@ impl<'s, 'f> Reader<'s, 'f> {
             sc.extend(s.iter().map(|v| *v as f32));
         }
         for (path, values) in [(AnimPath::Translation, tr), (AnimPath::Rotation, ro), (AnimPath::Scale, sc)] {
-            self.push_channel(Channel { node, path, interpolation: Interpolation::Linear, times: t_out.clone(), values });
+            self.push_channel(Channel { node, path, interpolation: Interpolation::Linear, times: t_out.clone(), values })?;
         }
         Ok(())
     }
 
-    fn push_channel(&mut self, mut ch: Channel) {
+    fn push_channel(&mut self, mut ch: Channel) -> Result<(), MeshError> {
         // Equal times after the f32 rounding of seconds collapse to one key.
         let stride = if ch.times.is_empty() { 0 } else { ch.values.len() / ch.times.len() };
         let mut keep_t = Vec::with_capacity(ch.times.len());
@@ -820,17 +896,18 @@ impl<'s, 'f> Reader<'s, 'f> {
         ch.times = keep_t;
         ch.values = keep_v;
         if !ch.times.is_empty() {
+            self.budget.hold(1, Channel::RECORD, "usd: the animation")?;
             self.channels.push(ch);
         }
+        Ok(())
     }
 
     // ── lights and cameras ──────────────────────────────────────────────────
 
     /// The prim's `customData.litegen` entry (`LITEGEN_KEY`), from its
-    /// strongest opinion that authors one, as `Stage::custom_string` takes a
-    /// name.
+    /// strongest opinion that authors one, as [`name_in`] takes a name.
     fn litegen_data(&self, p: usize) -> Option<&'s Value> {
-        litegen_dict(self.st, p)
+        self.st.custom(p, LITEGEN_KEY)
     }
 
     /// Whether prim `p` applies the API schema `api`: its `apiSchemas` list
@@ -841,8 +918,7 @@ impl<'s, 'f> Reader<'s, 'f> {
         let st = self.st;
         let mut applied = false;
         for s in st.prims[p].sources.iter().rev() {
-            let op = st.layers.get(s.layer).and_then(|l| l.specs.get(&s.path)).and_then(|spec| spec.api_schemas.as_ref());
-            let Some(op) = op else { continue };
+            let Some(op) = &s.spec.api_schemas else { continue };
             let has = |items: &[String]| items.iter().any(|x| x == api);
             applied = match &op.explicit {
                 Some(items) => has(items),
@@ -856,12 +932,12 @@ impl<'s, 'f> Reader<'s, 'f> {
     /// sample when it is animated, which `notes` records (the scene
     /// animates no light or camera property), or `None` when it is
     /// unauthored or blocked, for the schema's fallback.
-    fn lc_value(&self, p: usize, name: &str, notes: &mut Vec<String>) -> Option<Value> {
+    fn lc_value(&self, p: usize, name: &str, notes: &mut Vec<String>) -> Option<&'s Value> {
         let a = self.st.attr(p, name)?;
         if a.animated() {
             notes.push(format!("animates its {name}, which the scene does not carry; its first sample is used"));
         }
-        a.rest().cloned()
+        a.rest()
     }
 
     /// [`Reader::lc_value`] as one number, or why it is not one, worded to
@@ -948,7 +1024,7 @@ impl<'s, 'f> Reader<'s, 'f> {
             (false, Some(_)) => LightKind::Spot { inner_cone: 0.0, outer_cone: 0.0 },
         };
         if let Some(data) = self.litegen_data(p) {
-            match exact_light(data, kind, self.mpu) {
+            match exact_light(data, kind, self.mpu, |n| self.own(n)) {
                 Ok((light, more)) => {
                     notes.extend(more);
                     return Ok((light, notes));
@@ -1024,9 +1100,8 @@ impl<'s, 'f> Reader<'s, 'f> {
         // (L675-L702), and the non-physical diffuse and specular multipliers
         // (L240-L257). An IES profile is ShapingAPI's `inputs:shaping:ies:file`
         // (L799).
-        let ies = self.lc_value(p, "inputs:shaping:ies:file", &mut notes).and_then(|v| v.as_str().map(str::to_string));
-        if let Some(file) = ies.filter(|f| !f.is_empty()) {
-            notes.push(format!("has an IES profile, {}, which the scene does not carry; it was read without it", short(&file)));
+        if let Some(file) = self.lc_value(p, "inputs:shaping:ies:file", &mut notes).and_then(Value::as_str).filter(|f| !f.is_empty()) {
+            notes.push(format!("has an IES profile, {}, which the scene does not carry; it was read without it", short(file)));
         }
         if let Some(focus) = self.lc_number(p, "inputs:shaping:focus", &mut notes)?.filter(|f| *f > 0.0) {
             notes.push(format!("has a shaping focus of {}, which the scene does not carry; it was read without it", focus as f32));
@@ -1077,7 +1152,7 @@ impl<'s, 'f> Reader<'s, 'f> {
             },
         };
         if let Some(data) = self.litegen_data(p) {
-            match exact_camera(data, perspective, self.mpu) {
+            match exact_camera(data, perspective, self.mpu, |n| self.own(n)) {
                 Ok(camera) => return Ok((camera, notes)),
                 Err(why) => notes.push(format!("has litegen customData that does not read ({why}), so its UsdGeomCamera attributes were read")),
             }
@@ -1113,27 +1188,26 @@ impl<'s, 'f> Reader<'s, 'f> {
 
     // ── meshes ──────────────────────────────────────────────────────────────
 
-    fn primvar(&mut self, p: usize, attr_name: &str, width: usize, default_interp: Interp, counts: (usize, usize, usize)) -> Option<Primvar> {
-        let st = self.st;
+    fn primvar(&mut self, p: usize, attr_name: &str, width: usize, default_interp: Interp, counts: (usize, usize, usize)) -> Option<Primvar<'s>> {
         let (src, a) = self.primvar_attr(p, attr_name)?;
+        let shown = short(attr_name);
         if a.animated() {
-            self.warn(format!("{attr_name} on {} is animated; its first sample is used", short(self.path(p))));
+            self.warn(format!("{shown} on {} is animated; its first sample is used", short(self.path(p))));
         }
-        let v = a.rest()?;
-        let values: Vec<f32> = v.floats()?.into_owned();
+        let values = a.rest()?.floats().filter(|v| self.visit(v.len()))?;
         let w = if width == 0 { 1 } else { width };
         if !values.len().is_multiple_of(w) {
-            self.warn(format!("{attr_name} on {} does not hold whole {w}-tuples; ignored", short(self.path(p))));
+            self.warn(format!("{shown} on {} does not hold whole {w}-tuples; ignored", short(self.path(p))));
             return None;
         }
-        let interp = match a.interpolation.as_deref() {
+        let interp = match a.interpolation {
             None => default_interp,
             Some("constant") => Interp::Constant,
             Some("uniform") => Interp::Uniform,
             Some("vertex") | Some("varying") => Interp::Vertex,
             Some("faceVarying") => Interp::FaceVarying,
             Some(other) => {
-                self.warn(format!("{attr_name} on {} has interpolation {other:?}; ignored", short(self.path(p))));
+                self.warn(format!("{shown} on {} has interpolation {:?}; ignored", short(self.path(p)), short(other)));
                 return None;
             }
         };
@@ -1145,19 +1219,14 @@ impl<'s, 'f> Reader<'s, 'f> {
             Interp::FaceVarying => n_fv,
         };
         let n_values = values.len() / w;
-        let indices = match st.attr(src, &format!("{attr_name}:indices")).and_then(|a| a.rest().cloned()) {
-            Some(Value::Ints(ix)) if !ix.is_empty() => {
-                if ix.len() != expected || ix.iter().any(|i| *i < 0 || *i as usize >= n_values) {
-                    self.warn(format!("{attr_name}:indices on {} does not match the mesh; the primvar is ignored", short(self.path(p))));
-                    return None;
-                }
-                Some(ix.iter().map(|i| *i as usize).collect())
-            }
-            _ => None,
-        };
+        let indices = Some(self.ints(src, &format!("{attr_name}:indices"))).filter(|ix| !ix.is_empty());
+        if indices.is_some_and(|ix| ix.len() != expected || ix.iter().any(|i| *i < 0 || *i as usize >= n_values)) {
+            self.warn(format!("{shown}:indices on {} does not match the mesh; the primvar is ignored", short(self.path(p))));
+            return None;
+        }
         if indices.is_none() && n_values < expected {
             self.warn(format!(
-                "{attr_name} on {} has {n_values} values where its interpolation needs {expected}; ignored",
+                "{shown} on {} has {n_values} values where its interpolation needs {expected}; ignored",
                 short(self.path(p))
             ));
             return None;
@@ -1183,14 +1252,13 @@ impl<'s, 'f> Reader<'s, 'f> {
         if points_attr.animated() {
             self.warn(format!("mesh {} animates its points (vertex animation), which is not carried; the first sample is used", short(&path)));
         }
-        let points: Vec<f32> = match points_attr.rest().and_then(Value::floats) {
-            Some(v) if v.len() % 3 == 0 => v.into_owned(),
+        let points = match self.floats(p, "points") {
+            Some(v) if v.len() % 3 == 0 => v,
             _ => return Err(malformed(format!("mesh {} points are not 3-vectors", short(&path)))),
         };
         let n_points = points.len() / 3;
-        let ints = |name: &str| -> Vec<i64> { st.attr(p, name).and_then(|a| a.rest().and_then(Value::ints).map(|v| v.to_vec())).unwrap_or_default() };
-        let counts = ints("faceVertexCounts");
-        let fv_indices = ints("faceVertexIndices");
+        let counts = self.ints(p, "faceVertexCounts");
+        let fv_indices = self.ints(p, "faceVertexIndices");
         if counts.iter().any(|c| *c < 0) {
             return Err(malformed(format!("mesh {} has a negative face size", short(&path))));
         }
@@ -1206,22 +1274,22 @@ impl<'s, 'f> Reader<'s, 'f> {
             return Err(malformed(format!("mesh {} indexes point {bad} of {n_points}", short(&path))));
         }
         let n_faces = counts.len();
-        let left = self.token(p, "orientation").as_deref() == Some("leftHanded");
+        let left = self.token(p, "orientation") == Some("leftHanded");
         if let Some(s) = self.token(p, "subdivisionScheme") {
             if s != "none" && st.attr(p, "subdivisionScheme").is_some_and(|a| a.default.is_some()) {
-                self.warn(format!("mesh {} asks for {s} subdivision; its control cage is carried unrefined", short(&path)));
+                self.warn(format!("mesh {} asks for {} subdivision; its control cage is carried unrefined", short(&path), short(s)));
             }
         }
         let mut hole = vec![false; counts.len()];
-        for h in ints("holeIndices") {
-            if let Some(slot) = usize::try_from(h).ok().and_then(|h| hole.get_mut(h)) {
+        for h in self.ints(p, "holeIndices") {
+            if let Some(slot) = usize::try_from(*h).ok().and_then(|h| hole.get_mut(h)) {
                 *slot = true;
             }
         }
         // Face starts, for face-varying data.
         let mut face_start = Vec::with_capacity(n_faces);
         let mut acc = 0usize;
-        for c in &counts {
+        for c in counts {
             face_start.push(acc);
             acc += *c as usize;
         }
@@ -1234,18 +1302,16 @@ impl<'s, 'f> Reader<'s, 'f> {
             if self.type_of(c) != "GeomSubset" || !st.prims[c].is_drawable() {
                 continue;
             }
-            if self.token(c, "familyName").as_deref() != Some("materialBind") {
+            if self.token(c, "familyName") != Some("materialBind") {
                 continue;
             }
-            if self.token(c, "elementType").as_deref().is_some_and(|e| e != "face") {
+            if self.token(c, "elementType").is_some_and(|e| e != "face") {
                 continue;
             }
-            let faces: Vec<usize> = st
-                .attr(c, "indices")
-                .and_then(|a| a.rest().and_then(Value::ints).map(|v| v.to_vec()))
-                .unwrap_or_default()
-                .into_iter()
-                .filter_map(|i| usize::try_from(i).ok().filter(|i| *i < n_faces))
+            let faces: Vec<usize> = self
+                .ints(c, "indices")
+                .iter()
+                .filter_map(|i| usize::try_from(*i).ok().filter(|i| *i < n_faces))
                 .filter(|f| !std::mem::replace(&mut covered[*f], true))
                 .collect();
             if faces.is_empty() {
@@ -1279,9 +1345,7 @@ impl<'s, 'f> Reader<'s, 'f> {
                     continue;
                 }
                 tri_count = tri_count.saturating_add(n - 2);
-                if this.total_indices.saturating_add(tri_count.saturating_mul(3)) > MAX_SCENE_INDICES {
-                    return Err(unsupported(format!("the stage has more than {MAX_SCENE_INDICES} triangle indices")));
-                }
+                this.budget.fits(Cost::Indices, tri_count.saturating_mul(3), format_args!("usd: mesh {}", short(&path)))?;
                 let s = face_start[f];
                 let corner = |k: usize| -> (usize, usize, usize) {
                     let k = if left { (n - k) % n } else { k };
@@ -1335,8 +1399,8 @@ impl<'s, 'f> Reader<'s, 'f> {
         if points_attr.animated() {
             self.warn(format!("points prim {} animates its points, which is not carried; the first sample is used", short(&path)));
         }
-        let points: Vec<f32> = match points_attr.rest().and_then(Value::floats) {
-            Some(v) if v.len() % 3 == 0 => v.into_owned(),
+        let points = match self.floats(p, "points") {
+            Some(v) if v.len() % 3 == 0 => v,
             _ => return Err(malformed(format!("points prim {} points are not 3-vectors", short(&path)))),
         };
         let n_points = points.len() / 3;
@@ -1344,10 +1408,8 @@ impl<'s, 'f> Reader<'s, 'f> {
         let normals = self.normals_of(p, topo);
         let groups = vec![(self.binding_of(p, true), ())];
         self.read_geometry(p, node, Topology::Points, &points, topo, normals, groups, |this, ()| {
-            // Charged before the corners are made.
-            if this.total_indices.saturating_add(n_points) > MAX_SCENE_INDICES {
-                return Err(unsupported(format!("the stage has more than {MAX_SCENE_INDICES} point indices")));
-            }
+            // Asked before the corners are made.
+            this.budget.fits(Cost::Indices, n_points, format_args!("usd: points prim {}", short(&path)))?;
             Ok(((0..n_points).map(|i| (i, i, i)).collect(), true))
         })
     }
@@ -1368,10 +1430,10 @@ impl<'s, 'f> Reader<'s, 'f> {
     fn read_curves(&mut self, p: usize, node: usize) -> Result<(), MeshError> {
         let st = self.st;
         let path = self.path(p).to_string();
-        match self.token(p, "type").as_deref() {
+        match self.token(p, "type") {
             Some("linear") => {}
             Some(other) => {
-                self.warn(format!("BasisCurves {} is {other}, not linear; only linear curves are carried, so it was left out", short(&path)));
+                self.warn(format!("BasisCurves {} is {}, not linear; only linear curves are carried, so it was left out", short(&path), short(other)));
                 return Ok(());
             }
             None => {
@@ -1382,7 +1444,7 @@ impl<'s, 'f> Reader<'s, 'f> {
                 return Ok(());
             }
         }
-        let periodic = self.token(p, "wrap").as_deref() == Some("periodic");
+        let periodic = self.token(p, "wrap") == Some("periodic");
         let Some(points_attr) = st.attr(p, "points") else {
             self.warn(format!("BasisCurves {} has no points", short(&path)));
             return Ok(());
@@ -1390,12 +1452,12 @@ impl<'s, 'f> Reader<'s, 'f> {
         if points_attr.animated() {
             self.warn(format!("BasisCurves {} animates its points, which is not carried; the first sample is used", short(&path)));
         }
-        let points: Vec<f32> = match points_attr.rest().and_then(Value::floats) {
-            Some(v) if v.len() % 3 == 0 => v.into_owned(),
+        let points = match self.floats(p, "points") {
+            Some(v) if v.len() % 3 == 0 => v,
             _ => return Err(malformed(format!("BasisCurves {} points are not 3-vectors", short(&path)))),
         };
         let n_points = points.len() / 3;
-        let counts: Vec<i64> = st.attr(p, "curveVertexCounts").and_then(|a| a.rest().and_then(Value::ints).map(|v| v.to_vec())).unwrap_or_default();
+        let counts = self.ints(p, "curveVertexCounts");
         if counts.iter().any(|c| *c < 0) {
             return Err(malformed(format!("BasisCurves {} has a negative curve vertex count", short(&path))));
         }
@@ -1410,11 +1472,9 @@ impl<'s, 'f> Reader<'s, 'f> {
         let groups = vec![(self.binding_of(p, true), ())];
         let mut warned_short = false;
         self.read_geometry(p, node, Topology::Lines, &points, topo, None, groups, |this, ()| {
-            // Charged from the counts, before any segment is made.
-            let segments = segment_count(&counts, periodic);
-            if this.total_indices.saturating_add(segments.saturating_mul(2)) > MAX_SCENE_INDICES {
-                return Err(unsupported(format!("the stage has more than {MAX_SCENE_INDICES} line indices")));
-            }
+            // Asked with the counts, before any segment is made.
+            let segments = segment_count(counts, periodic);
+            this.budget.fits(Cost::Indices, segments.saturating_mul(2), format_args!("usd: BasisCurves {}", short(&path)))?;
             let mut corners: Vec<(usize, usize, usize)> = Vec::with_capacity(segments * 2);
             let mut start = 0usize;
             for (curve, &c) in counts.iter().enumerate() {
@@ -1441,7 +1501,7 @@ impl<'s, 'f> Reader<'s, 'f> {
     /// A Mesh's or Points prim's normals: `primvars:normals` wins over
     /// `normals`. A curve's are not read (a linear BasisCurves' orient a
     /// ribbon; they are not shading normals).
-    fn normals_of(&mut self, p: usize, topo: (usize, usize, usize)) -> Option<Primvar> {
+    fn normals_of(&mut self, p: usize, topo: (usize, usize, usize)) -> Option<Primvar<'s>> {
         if self.primvar_attr(p, "primvars:normals").is_some() {
             self.primvar(p, "primvars:normals", 3, Interp::Constant, topo)
         } else {
@@ -1465,53 +1525,63 @@ impl<'s, 'f> Reader<'s, 'f> {
         topology: Topology,
         points: &[f32],
         topo: (usize, usize, usize),
-        normals: Option<Primvar>,
+        normals: Option<Primvar<'s>>,
         groups: Vec<(Option<usize>, G)>,
         mut corners_of: impl FnMut(&mut Self, G) -> Result<(Vec<(usize, usize, usize)>, bool), MeshError>,
     ) -> Result<(), MeshError> {
         let st = self.st;
         let path = self.path(p).to_string();
         let n_points = points.len() / 3;
-        let double_sided = st.attr(p, "doubleSided").and_then(|a| a.rest().and_then(Value::as_bool)).unwrap_or(false);
+        let double_sided = st.attr(p, "doubleSided").and_then(|a| a.rest()?.as_bool()).unwrap_or(false);
         let has_skin = self.skel_binding(p, "primvars:skel:jointIndices").is_some()
             && self.skel_binding(p, "primvars:skel:jointWeights").is_some();
 
         let mut mesh = SceneMesh { name: Some(self.display_name(p)), ..Default::default() };
         let mut point_maps: Vec<Vec<u32>> = Vec::new();
+        // Its primvars by name and width, read once however many groups it
+        // has: a mesh may have one for every face.
+        let mut primvars: HashMap<(&'s str, usize), Option<Rc<Primvar<'s>>>> = HashMap::new();
+        let mut primvar = |this: &mut Self, name: &'s str, width: usize| -> Option<Rc<Primvar<'s>>> {
+            if !this.visit(name.len()) {
+                return None;
+            }
+            let read = primvars.entry((name, width));
+            read.or_insert_with(|| this.primvar(p, &format!("primvars:{name}"), width, Interp::Constant, topo).map(Rc::new)).clone()
+        };
         for (binding, group) in groups {
             // The bound material as read; its IR material waits for the
             // mesh's sets, which renumber its bindings.
-            let (mut material, read, reads) = match binding {
-                Some(m) => {
-                    let (mat, reads) = self.material(m, double_sided)?;
-                    (None, Some((m, mat)), reads)
-                }
+            let bound = match binding {
+                Some(m) => Some((m, self.material(m, double_sided)?)),
+                None => None,
+            };
+            let mut unbound = MaterialReads::default();
+            let (mut material, reads) = match &bound {
+                Some((_, read)) => (None, &read.1),
                 None => {
                     // An unbound gprim draws with its displayColor, or Hydra's
                     // fallback grey when it has none.
                     let has_color = self.primvar_attr(p, "primvars:displayColor").is_some();
-                    let mi = self.fallback_material(double_sided, has_color);
-                    let reads = if has_color {
-                        MaterialReads { color: Some("displayColor".into()), opacity: Some("displayOpacity".into()), ..Default::default() }
-                    } else {
-                        MaterialReads::default()
-                    };
-                    (Some(mi), None, reads)
+                    if has_color {
+                        (unbound.color, unbound.opacity) = (Some("displayColor"), Some("displayOpacity"));
+                    }
+                    (Some(self.fallback_material(double_sided, has_color)), &unbound)
                 }
             };
             // Texture coordinates, numbered by name.
             let mut uv_names = self.uv_set_names(p, &reads.uv_names);
             for n in reads.uv_names.iter().filter(|n| !uv_names.contains(n)) {
                 self.warn(format!(
-                    "mesh {} needs more than {MAX_UV_SETS} texture-coordinate sets; {n:?}, which its material reads, is dropped with the textures on it",
-                    short(&path)
+                    "mesh {} needs more than {MAX_UV_SETS} texture-coordinate sets; {:?}, which its material reads, is dropped with the textures on it",
+                    short(&path),
+                    short(n)
                 ));
             }
-            let mut uv_pvs: Vec<Option<Primvar>> = Vec::new();
+            let mut uv_pvs: Vec<Option<Rc<Primvar<'s>>>> = Vec::new();
             for n in &uv_names {
-                let pv = self.primvar(p, &format!("primvars:{n}"), 2, Interp::Constant, topo);
+                let pv = primvar(self, n, 2);
                 if pv.is_none() && reads.uv_names.contains(n) {
-                    self.warn(format!("mesh {} has no texture coordinates {n:?} for its material; (0, 0) is used", short(&path)));
+                    self.warn(format!("mesh {} has no texture coordinates {:?} for its material; (0, 0) is used", short(&path), short(n)));
                 }
                 uv_pvs.push(pv);
             }
@@ -1521,24 +1591,16 @@ impl<'s, 'f> Reader<'s, 'f> {
                 uv_pvs.pop();
                 uv_names.pop();
             }
-            if let Some((m, mat)) = read {
-                material = Some(self.bind_material(m, double_sided, mat, &reads, &uv_names));
+            if let Some((m, read)) = &bound {
+                material = Some(self.bind_material(*m, double_sided, read, &uv_names)?);
             }
             // A displayColor the bound material never reads is not drawn by
             // USD either: the material is.
-            let color = match &reads.color {
-                Some(n) => self.primvar(p, &format!("primvars:{n}"), 3, Interp::Constant, topo),
-                None => None,
-            };
-            let opacity = match &reads.opacity {
-                Some(n) => self.primvar(p, &format!("primvars:{n}"), 1, Interp::Constant, topo),
-                None => None,
-            };
+            let color = reads.color.and_then(|n| primvar(self, n, 3));
+            let opacity = reads.opacity.and_then(|n| primvar(self, n, 1));
 
             let per_point = normals.as_ref().is_none_or(Primvar::per_point)
-                && uv_pvs.iter().flatten().all(Primvar::per_point)
-                && color.as_ref().is_none_or(Primvar::per_point)
-                && opacity.as_ref().is_none_or(Primvar::per_point);
+                && uv_pvs.iter().flatten().chain(&color).chain(&opacity).all(|pv| pv.per_point());
 
             // The topology's corners: what a Mesh, Points or BasisCurves prim
             // says (the caller's closure), charged before it allocates.
@@ -1546,6 +1608,8 @@ impl<'s, 'f> Reader<'s, 'f> {
             if corners.is_empty() {
                 continue;
             }
+            let at = format_args!("usd: {}", short(&path));
+            self.budget.charge(Cost::Indices, corners.len(), at)?;
 
             // IR vertices: the points themselves when every attribute is per
             // point (exact round trip of our own files), else one per distinct
@@ -1553,9 +1617,7 @@ impl<'s, 'f> Reader<'s, 'f> {
             let mut prim = Primitive { material, topology, ..Default::default() };
             let mut point_of: Vec<u32> = Vec::new();
             if per_point && single_group {
-                if self.total_vertices.saturating_add(n_points) > MAX_SCENE_VERTICES {
-                    return Err(unsupported(format!("the stage has more than {MAX_SCENE_VERTICES} vertices")));
-                }
+                self.budget.charge(Cost::Vertices, n_points, at)?;
                 point_of = (0..n_points as u32).collect();
                 prim.indices = corners.iter().map(|c| c.1 as u32).collect();
                 prim.positions = points.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
@@ -1575,7 +1637,7 @@ impl<'s, 'f> Reader<'s, 'f> {
                     prim.colors = Some(
                         (0..n_points)
                             .map(|i| {
-                                let c = color.as_ref().map(|c| c.get(c.index(0, i, 0)).to_vec()).unwrap_or_else(|| vec![1.0; 3]);
+                                let c = color.as_ref().map_or(&[1.0; 3][..], |c| c.get(c.index(0, i, 0)));
                                 let a = opacity.as_ref().map(|o| o.get(o.index(0, i, 0))[0]).unwrap_or(1.0);
                                 [c[0], c[1], c[2], a]
                             })
@@ -1583,27 +1645,25 @@ impl<'s, 'f> Reader<'s, 'f> {
                     );
                 }
             } else {
-                let mut seen: HashMap<Vec<u32>, u32> = HashMap::new();
+                // By point, and by the entry of each primvar it takes there.
+                let mut seen: Corners<[u32; 4 + MAX_UV_SETS]> = Corners::default();
                 let mut normals_out = Vec::new();
                 let mut uvs_out: Vec<Vec<[f32; 2]>> = vec![Vec::new(); uv_pvs.len()];
                 let mut colors_out = Vec::new();
                 for &(f, pt, fv) in &corners {
-                    let mut key: Vec<u32> = Vec::with_capacity(5);
-                    key.push(pt as u32);
                     let ni = normals.as_ref().map(|n| n.index(f, pt, fv));
-                    key.push(ni.map_or(u32::MAX, |i| i as u32));
-                    let uvi: Vec<Option<usize>> = uv_pvs.iter().map(|u| u.as_ref().map(|u| u.index(f, pt, fv))).collect();
-                    key.extend(uvi.iter().map(|i| i.map_or(u32::MAX, |i| i as u32)));
                     let ci = color.as_ref().map(|c| c.index(f, pt, fv));
                     let oi = opacity.as_ref().map(|o| o.index(f, pt, fv));
-                    key.push(ci.map_or(u32::MAX, |i| i as u32));
-                    key.push(oi.map_or(u32::MAX, |i| i as u32));
-                    let next = point_of.len() as u32;
-                    let v = *seen.entry(key).or_insert(next);
-                    if v == next {
-                        if self.total_vertices.saturating_add(point_of.len() + 1) > MAX_SCENE_VERTICES {
-                            return Err(unsupported(format!("the stage has more than {MAX_SCENE_VERTICES} vertices")));
-                        }
+                    let mut uvi = [None; MAX_UV_SETS];
+                    for (i, u) in uvi.iter_mut().zip(&uv_pvs) {
+                        *i = u.as_ref().map(|u| u.index(f, pt, fv));
+                    }
+                    let mut key = [u32::MAX; 4 + MAX_UV_SETS];
+                    for (k, i) in key.iter_mut().zip([Some(pt), ni, ci, oi].into_iter().chain(uvi)) {
+                        *k = i.map_or(u32::MAX, |i| i as u32);
+                    }
+                    let (v, new) = seen.vertex(key, self.budget, at)?;
+                    if new {
                         point_of.push(pt as u32);
                         prim.positions.push([points[pt * 3], points[pt * 3 + 1], points[pt * 3 + 2]]);
                         if let (Some(n), Some(i)) = (&normals, ni) {
@@ -1621,8 +1681,8 @@ impl<'s, 'f> Reader<'s, 'f> {
                         }
                         if color.is_some() || opacity.is_some() {
                             let c = match (&color, ci) {
-                                (Some(c), Some(i)) => c.get(i).to_vec(),
-                                _ => vec![1.0; 3],
+                                (Some(c), Some(i)) => c.get(i),
+                                _ => &[1.0; 3][..],
                             };
                             let a = match (&opacity, oi) {
                                 (Some(o), Some(i)) => o.get(i)[0],
@@ -1641,8 +1701,6 @@ impl<'s, 'f> Reader<'s, 'f> {
                     prim.colors = Some(colors_out);
                 }
             }
-            self.total_vertices += prim.positions.len();
-            self.total_indices += prim.indices.len();
             point_maps.push(point_of);
             mesh.primitives.push(prim);
         }
@@ -1650,7 +1708,7 @@ impl<'s, 'f> Reader<'s, 'f> {
             return Ok(());
         }
         // Blend shapes, as morph targets over the IR vertices.
-        let shape_names: Vec<String> = st.attr(p, "skel:blendShapes").and_then(|a| a.rest().and_then(Value::strs).map(|v| v.to_vec())).unwrap_or_default();
+        let shape_names = self.strs(p, "skel:blendShapes");
         let shape_prims = st.rel(p, "skel:blendShapeTargets");
         if !shape_names.is_empty() || !shape_prims.is_empty() {
             if shape_names.len() != shape_prims.len() {
@@ -1664,27 +1722,22 @@ impl<'s, 'f> Reader<'s, 'f> {
                 return Err(unsupported(format!("mesh {} has {} blend shapes", short(&path), shape_names.len())));
             } else {
                 let mut target_names = Vec::new();
+                let shapes = format_args!("usd: the blend shapes of mesh {}", short(&path));
+                let drawn: usize = mesh.primitives.iter().map(|p| p.positions.len()).sum();
                 for (k, tp) in shape_prims.iter().enumerate() {
                     let Some(bp) = st.find(tp) else {
                         self.warn(format!("blend shape {} of mesh {} does not exist; it reads as zero", short(tp), short(&path)));
+                        self.budget.charge(Cost::MorphValues, drawn.saturating_mul(3), shapes)?;
                         for prim in mesh.primitives.iter_mut() {
                             prim.targets.push(MorphTarget { positions: vec![[0.0; 3]; prim.positions.len()], normals: None });
                         }
-                        target_names.push(shape_names[k].clone());
+                        target_names.push(self.own(&shape_names[k]));
                         continue;
                     };
                     target_names.push(self.display_name(bp));
                     // A shape is a points-length array per primitive however
                     // sparse its offsets: charged before it is built.
-                    let need = (n_points + mesh.primitives.iter().map(|p| p.positions.len()).sum::<usize>()).saturating_mul(6);
-                    self.morph_values = self.morph_values.saturating_add(need);
-                    if self.morph_values > super::scene::MAX_MORPH_VALUES {
-                        return Err(unsupported(format!(
-                            "mesh {}'s blend shapes expand past {} values",
-                            short(&path),
-                            super::scene::MAX_MORPH_VALUES
-                        )));
-                    }
+                    self.budget.charge(Cost::MorphValues, (n_points + drawn).saturating_mul(6), shapes)?;
                     let (offsets, normal_offsets) = self.blend_shape(bp, n_points)?;
                     for (pi, prim) in mesh.primitives.iter_mut().enumerate() {
                         let map = &point_maps[pi];
@@ -1715,10 +1768,13 @@ impl<'s, 'f> Reader<'s, 'f> {
         if has_skin {
             let ja = self.skel_binding(p, "primvars:skel:jointIndices");
             let wa = self.skel_binding(p, "primvars:skel:jointWeights");
-            let ji: Vec<i64> = ja.as_ref().and_then(|a| a.rest().and_then(Value::ints).map(|v| v.to_vec())).unwrap_or_default();
-            let jw: Vec<f32> = wa.as_ref().and_then(|a| a.rest().and_then(Value::floats).map(|v| v.into_owned())).unwrap_or_default();
+            let ji: &'s [i64] = ja.as_ref().and_then(|a| a.rest()?.ints()).unwrap_or_default();
+            let jw: Cow<'s, [f32]> = wa.as_ref().and_then(|a| a.rest()?.floats()).unwrap_or_default();
+            if let Cow::Owned(converted) = &jw {
+                self.budget.hold(converted.len(), std::mem::size_of::<f32>(), "usd: the joint weights")?;
+            }
             let element_size = ja.as_ref().and_then(|a| a.element_size).unwrap_or(1).max(1) as usize;
-            let constant = ja.as_ref().and_then(|a| a.interpolation.as_deref()) == Some("constant");
+            let constant = ja.as_ref().and_then(|a| a.interpolation) == Some("constant");
             if element_size > MAX_INFLUENCES {
                 return Err(unsupported(format!("mesh {} has {element_size} joint influences per point", short(&path))));
             }
@@ -1756,32 +1812,31 @@ impl<'s, 'f> Reader<'s, 'f> {
     /// takes its place after the mesh's own sets (it reads as (0, 0)), so every
     /// binding has a set. Our own files write `st`, `st1`, … in set order, so
     /// they read back as written.
-    fn uv_set_names(&self, p: usize, material_reads: &[String]) -> Vec<String> {
+    fn uv_set_names(&self, p: usize, material_reads: &[&'s str]) -> Vec<&'s str> {
         let st = self.st;
         let has = |name: &str| st.attr(p, &format!("primvars:{name}")).is_some();
-        let mut out: Vec<String> = Vec::new();
-        if has("st") {
-            out.push("st".to_string());
+        let mut out: Vec<&'s str> = Vec::new();
+        if has(UV_SET_NAMES[0]) {
+            out.push(UV_SET_NAMES[0]);
         } else {
             // The first texture-coordinate primvar, by role.
             for n in st.prop_names(p) {
                 let Some(name) = n.strip_prefix("primvars:") else { continue };
-                if !name.contains(':') && st.attr(p, &n).is_some_and(|a| a.type_name.starts_with("texCoord2")) {
-                    out.push(name.to_string());
+                if !name.contains(':') && st.attr(p, n).is_some_and(|a| a.type_name.starts_with("texCoord2")) {
+                    out.push(name);
                     break;
                 }
             }
         }
         // `st` is set 0, so `st1` … `st7` complete the eight.
-        for k in 1..MAX_UV_SETS {
-            let name = format!("st{k}");
-            if has(&name) && !out.contains(&name) {
+        for name in &UV_SET_NAMES[1..] {
+            if has(name) && !out.contains(name) {
                 out.push(name);
             }
         }
         for name in material_reads {
             if !out.contains(name) {
-                out.push(name.clone());
+                out.push(name);
             }
         }
         out.truncate(MAX_UV_SETS);
@@ -1791,10 +1846,9 @@ impl<'s, 'f> Reader<'s, 'f> {
     fn blend_shape(&mut self, bp: usize, n_points: usize) -> Result<ShapeOffsets, MeshError> {
         let st = self.st;
         let path = self.path(bp).to_string();
-        let floats = |name: &str| st.attr(bp, name).and_then(|a| a.rest().and_then(Value::floats).map(|v| v.into_owned()));
-        let offsets = floats("offsets").unwrap_or_default();
-        let normal_offsets = floats("normalOffsets");
-        let indices: Option<Vec<i64>> = st.attr(bp, "pointIndices").and_then(|a| a.rest().and_then(Value::ints).map(|v| v.to_vec()));
+        let offsets = self.floats(bp, "offsets").unwrap_or_default();
+        let normal_offsets = self.floats(bp, "normalOffsets");
+        let indices = st.attr(bp, "pointIndices").and_then(|a| a.rest()?.ints()).filter(|v| self.visit(v.len()));
         if st.prop_names(bp).iter().any(|n| n.starts_with("inbetweens:")) {
             self.warn(format!("blend shape {} has inbetween shapes, which are not carried", short(&path)));
         }
@@ -1804,7 +1858,7 @@ impl<'s, 'f> Reader<'s, 'f> {
             }
             let n = flat.len() / 3;
             let mut out = vec![[0.0f32; 3]; n_points];
-            match &indices {
+            match indices {
                 Some(ix) => {
                     if ix.len() != n {
                         return Err(malformed(format!("blend shape {} has {} point indices for {n} {what}", short(&path), ix.len())));
@@ -1845,7 +1899,7 @@ impl<'s, 'f> Reader<'s, 'f> {
                 let targets = st.rel(c, rel);
                 if let Some(t) = targets.first() {
                     match st.find(t) {
-                        Some(m) if st.prims[m].type_name == "Material" => return Some(m),
+                        Some(m) if st.prims[m].type_name() == "Material" => return Some(m),
                         _ => {
                             self.warn(format!("{} binds {}, which is not a material; ignored", short(self.path(c)), short(t)));
                         }
@@ -1864,38 +1918,46 @@ impl<'s, 'f> Reader<'s, 'f> {
     }
 
     fn fallback_material(&mut self, double_sided: bool, from_primvar: bool) -> usize {
-        let m = Material { double_sided, ..unbound_material(from_primvar) };
-        if let Some(i) = self.scene.materials.iter().position(|x| *x == m) {
-            return i;
+        if let Some(i) = self.unbound.get(&(double_sided, from_primvar)) {
+            return *i;
         }
-        self.scene.materials.push(m);
-        self.scene.materials.len() - 1
+        let m = Material { double_sided, ..unbound_material(from_primvar) };
+        let i = self.scene.materials.iter().position(|x| *x == m).unwrap_or_else(|| {
+            self.scene.materials.push(m);
+            self.scene.materials.len() - 1
+        });
+        self.unbound.insert((double_sided, from_primvar), i);
+        i
     }
 
     /// Material prim `m` as read, once per (prim, doubleSided): its texture
     /// bindings numbered in its own read order (`MaterialReads::uv_names`).
-    fn material(&mut self, m: usize, double_sided: bool) -> Result<(Material, MaterialReads), MeshError> {
+    fn material(&mut self, m: usize, double_sided: bool) -> Result<Rc<ReadMaterial<'s>>, MeshError> {
         if let Some(read) = self.read_materials.get(&(m, double_sided)) {
-            return Ok(read.clone());
+            return Ok(Rc::clone(read));
         }
-        let (mut mat, reads) = self.read_material(m)?;
-        mat.double_sided = double_sided;
-        self.read_materials.insert((m, double_sided), (mat.clone(), reads.clone()));
-        Ok((mat, reads))
+        let mut read = self.read_material(m)?;
+        read.0.double_sided = double_sided;
+        let read = Rc::new(read);
+        self.read_materials.insert((m, double_sided), Rc::clone(&read));
+        Ok(read)
     }
 
-    /// The IR material of `mat`, read from material prim `m`, on a mesh whose
+    /// The IR material of `read`, read from material prim `m`, on a mesh whose
     /// sets are `uv_names`: each binding renumbered from the material's read
     /// order to its primvar's place among the mesh's sets, and dropped when
     /// that primvar has none (past `MAX_UV_SETS`). Meshes that put the reads
     /// at the same places share one, pushed at first use, which every mesh of
     /// one of our own files does; another layout gets its own copy.
-    fn bind_material(&mut self, m: usize, double_sided: bool, mut mat: Material, reads: &MaterialReads, uv_names: &[String]) -> usize {
+    fn bind_material(&mut self, m: usize, double_sided: bool, (mat, reads): &ReadMaterial, uv_names: &[&str]) -> Result<usize, MeshError> {
         let layout: Vec<Option<u32>> = reads.uv_names.iter().map(|n| uv_names.iter().position(|u| u == n).map(|i| i as u32)).collect();
         let key = (m, double_sided, layout);
         if let Some(i) = self.materials.get(&key) {
-            return *i;
+            return Ok(*i);
         }
+        let name = mat.name.as_ref().map_or(0, String::len);
+        self.budget.hold(1, std::mem::size_of::<Material>() + name, "usd: the materials")?;
+        let mut mat = mat.clone();
         let layout = &key.2;
         for (_, slot) in mat.texture_slots_mut() {
             let Some(r) = slot.as_mut() else { continue };
@@ -1910,12 +1972,12 @@ impl<'s, 'f> Reader<'s, 'f> {
         let i = self.scene.materials.len();
         self.scene.materials.push(mat);
         self.materials.insert(key, i);
-        i
+        Ok(i)
     }
 
     /// Follow a shader input (or interface attribute) to its source: a value,
     /// or an output of a shader.
-    fn resolve(&self, prim: usize, attr: &str) -> Resolved {
+    fn resolve(&self, prim: usize, attr: &str) -> Resolved<'s> {
         let st = self.st;
         let mut cur = (prim, attr.to_string());
         for _ in 0..MAX_CONNECTION_HOPS {
@@ -1923,7 +1985,7 @@ impl<'s, 'f> Reader<'s, 'f> {
             if let Some(target) = a.connections.first() {
                 let Some((tp, prop)) = split_property(target) else { return Resolved::None };
                 let Some(tprim) = st.find(tp) else { return Resolved::None };
-                let ty = st.prims[tprim].type_name.as_str();
+                let ty = st.prims[tprim].type_name();
                 if ty == "Shader" && prop.starts_with("outputs:") {
                     return Resolved::Output(tprim, prop["outputs:".len()..].to_string());
                 }
@@ -1933,7 +1995,7 @@ impl<'s, 'f> Reader<'s, 'f> {
                 continue;
             }
             return match a.rest() {
-                Some(v) => Resolved::Value(v.clone(), a.layer),
+                Some(v) => Resolved::Value(v, a.layer),
                 None => Resolved::None,
             };
         }
@@ -1952,7 +2014,7 @@ impl<'s, 'f> Reader<'s, 'f> {
         if out.is_none() {
             // An unconnected material: a lone preview surface child is what it
             // means.
-            out = st.prims[m].children.iter().copied().find(|&c| self.token(c, "info:id").as_deref() == Some("UsdPreviewSurface"));
+            out = st.prims[m].children.iter().copied().find(|&c| self.token(c, "info:id") == Some("UsdPreviewSurface"));
         }
         out
     }
@@ -1962,7 +2024,7 @@ impl<'s, 'f> Reader<'s, 'f> {
     /// (a value that is not a boolean, or false, is no marker). A marker of
     /// another type is named, since it was meant as one.
     fn marked_unlit(&mut self, m: usize, mpath: &str) -> bool {
-        let Some(d) = litegen_dict(self.st, m).and_then(Value::dict) else { return false };
+        let Some(d) = self.litegen_data(m).and_then(Value::dict) else { return false };
         let marks: Vec<&Value> = d.iter().filter(|(k, _)| k == UNLIT_KEY).map(|(_, v)| v).collect();
         if marks.iter().any(|v| matches!(v, Value::Bool(true))) {
             return true;
@@ -1973,7 +2035,7 @@ impl<'s, 'f> Reader<'s, 'f> {
         false
     }
 
-    fn read_material(&mut self, m: usize) -> Result<(Material, MaterialReads), MeshError> {
+    fn read_material(&mut self, m: usize) -> Result<ReadMaterial<'s>, MeshError> {
         let mpath = self.path(m).to_string();
         let mut mat = Material { name: Some(self.display_name(m)), metallic: 0.0, roughness: 0.5, ..Default::default() };
         // UsdPreviewSurface's own defaults differ from glTF's: diffuse 0.18
@@ -1989,11 +2051,11 @@ impl<'s, 'f> Reader<'s, 'f> {
             self.warn(format!(
                 "material {} uses shader {:?}, not UsdPreviewSurface; a default surface is used",
                 short(&mpath),
-                short(&id)
+                short(id)
             ));
             return Ok((mat, reads));
         }
-        let mut uv_names: Vec<String> = Vec::new();
+        let mut uv_names: Vec<&'s str> = Vec::new();
         // A material litegen marked unlit (`customData.litegen.unlit`, written
         // beside the emission recipe, `usd_write.rs`, "Unlit") has its base
         // colour where the recipe puts it, in the emission, and no emissive
@@ -2010,7 +2072,7 @@ impl<'s, 'f> Reader<'s, 'f> {
                     mat.base_color[..3].copy_from_slice(&[t[0] as f32, t[1] as f32, t[2] as f32]);
                 }
             }
-            Resolved::Output(t, out) => match self.token(t, "info:id").as_deref() {
+            Resolved::Output(t, out) => match self.token(t, "info:id") {
                 Some("UsdUVTexture") => {
                     if out != "rgb" {
                         self.warn(format!("material {} takes its colour from texture channel {out:?}; read as rgb", short(&mpath)));
@@ -2027,7 +2089,7 @@ impl<'s, 'f> Reader<'s, 'f> {
                     reads.color = self.input_token(t, "inputs:varname");
                     mat.base_color[..3].copy_from_slice(&[1.0, 1.0, 1.0]);
                 }
-                other => self.warn(format!("material {} colour comes from {:?}, which is not read", short(&mpath), other.unwrap_or(""))),
+                other => self.warn(format!("material {} colour comes from {:?}, which is not read", short(&mpath), short(other.unwrap_or("")))),
             },
             Resolved::None => {}
         }
@@ -2039,7 +2101,7 @@ impl<'s, 'f> Reader<'s, 'f> {
             }
             Resolved::Output(t, out) => {
                 opacity_connected = true;
-                match self.token(t, "info:id").as_deref() {
+                match self.token(t, "info:id") {
                     Some("UsdUVTexture") => {
                         let same = mat.base_color_texture.is_some()
                             && self.texture_file(t) == self.texture_file_of_base(s, base_input);
@@ -2109,7 +2171,7 @@ impl<'s, 'f> Reader<'s, 'f> {
         }
         // Normal map.
         if let Resolved::Output(t, out) = self.resolve(s, "inputs:normal") {
-            if self.token(t, "info:id").as_deref() == Some("UsdUVTexture") && out == "rgb" {
+            if self.token(t, "info:id") == Some("UsdUVTexture") && out == "rgb" {
                 let scale = self.float4(t, "inputs:scale", [1.0; 4]);
                 let bias = self.float4(t, "inputs:bias", [0.0; 4]);
                 // (2s, 2s, 2, 1) with bias (-s, -s, -1, 0) is glTF's normal
@@ -2133,7 +2195,7 @@ impl<'s, 'f> Reader<'s, 'f> {
         }
         // Occlusion (R).
         if let Resolved::Output(t, out) = self.resolve(s, "inputs:occlusion") {
-            if self.token(t, "info:id").as_deref() == Some("UsdUVTexture") {
+            if self.token(t, "info:id") == Some("UsdUVTexture") {
                 if out != "r" {
                     self.warn(format!("material {} reads occlusion from channel {out:?}; glTF reads R, so it is not carried", short(&mpath)));
                 } else if let Some(tex) = self.texture(t, &mut uv_names, false)? {
@@ -2156,7 +2218,7 @@ impl<'s, 'f> Reader<'s, 'f> {
                 }
             }
             Resolved::Output(t, _) => {
-                if self.token(t, "info:id").as_deref() == Some("UsdUVTexture") {
+                if self.token(t, "info:id") == Some("UsdUVTexture") {
                     let scale = self.float4(t, "inputs:scale", [1.0; 4]);
                     mat.emissive = [scale[0], scale[1], scale[2]];
                     if let Some(tex) = self.texture(t, &mut uv_names, true)? {
@@ -2233,14 +2295,14 @@ impl<'s, 'f> Reader<'s, 'f> {
     /// factor only scales its map), or outside 0 to 1, a non-finite number
     /// included. All of that is checked before the map is read, so a value
     /// left out leaves no texture behind.
-    fn coat_input(&mut self, s: usize, input: &str, channel: usize, mpath: &str, uv_names: &mut Vec<String>) -> Result<Option<(f32, Option<TextureRef>)>, MeshError> {
+    fn coat_input(&mut self, s: usize, input: &str, channel: usize, mpath: &str, uv_names: &mut Vec<&'s str>) -> Result<Option<(f32, Option<TextureRef>)>, MeshError> {
         let name = ["r", "g", "b", "a"][channel];
         let (value, map) = match self.resolve(s, &format!("inputs:{input}")) {
             Resolved::Value(v, _) => match v.as_f64() {
                 Some(x) => (x, None),
                 None => return Ok(None),
             },
-            Resolved::Output(t, out) if self.token(t, "info:id").as_deref() == Some("UsdUVTexture") => {
+            Resolved::Output(t, out) if self.token(t, "info:id") == Some("UsdUVTexture") => {
                 if out != name {
                     self.warn(format!(
                         "material {} reads {input} from channel {out:?}; glTF reads it from {}, so it is not carried",
@@ -2286,7 +2348,7 @@ impl<'s, 'f> Reader<'s, 'f> {
 
     fn texture_file(&self, t: usize) -> Option<String> {
         match self.resolve(t, "inputs:file") {
-            Resolved::Value(Value::Asset(a), layer) => self.st.resolve_asset(layer, &a),
+            Resolved::Value(Value::Asset(a), layer) => self.st.resolve_asset(layer, a),
             _ => None,
         }
     }
@@ -2300,7 +2362,7 @@ impl<'s, 'f> Reader<'s, 'f> {
 
     /// One separately mapped metallic or roughness input; `constant` is what
     /// it reads as with no usable map.
-    fn mr_side(&mut self, r: &Resolved, constant: f32, uv_names: &mut Vec<String>) -> Result<MrSide, MeshError> {
+    fn mr_side(&mut self, r: &Resolved<'_>, constant: f32, uv_names: &mut Vec<&'s str>) -> Result<MrSide, MeshError> {
         let Resolved::Output(t, ch) = r else { return Ok(MrSide::Constant(constant)) };
         let channel = match ch.as_str() {
             "g" => 1,
@@ -2337,20 +2399,16 @@ impl<'s, 'f> Reader<'s, 'f> {
             return;
         };
         let same_mapping = maps.iter().all(|t| t.r.uv_set == first.uv_set && t.r.transform == first.transform);
-        let scene = &self.scene;
-        let source = |s: &MrSide| match s {
-            MrSide::Constant(c) => MrSource::Constant(*c),
-            MrSide::Map { tex, channel, scale, bias } => {
-                let img = &scene.images[scene.textures[tex.r.texture].image];
-                MrSource::Map { data: &img.data, format: img.format, channel: *channel, scale: *scale, bias: *bias }
-            }
-        };
-        let packed = if same_mapping { pack_metallic_roughness(&source(&metal), &source(&rough)) } else { None };
-        if let Some(png) = packed {
+        let packed = if same_mapping { self.packed(&metal, &rough) } else { None };
+        // A copy for each material: charged, as a hundred thousand of them may
+        // split the same two files.
+        let held = |png: &Vec<u8>| self.budget.charge(Cost::Expanded, png.len(), "usd: the packed maps of the materials").is_ok();
+        if let Some(png) = packed.filter(|png| held(png)) {
+            let png = png.to_vec();
             let sampler = self.scene.textures[first.texture].sampler.clone();
-            let name = Some(format!("{}_metallicRoughness", mat.name.as_deref().unwrap_or("material")));
-            self.scene.images.push(Image { name: name.clone(), format: ImageFormat::Png, data: png });
-            self.scene.textures.push(Texture { name, image: self.scene.images.len() - 1, sampler });
+            let name = format!("{}_metallicRoughness", mat.name.as_deref().unwrap_or("material"));
+            self.scene.images.push(Image { name: Some(self.own(&name)), format: ImageFormat::Png, data: png });
+            self.scene.textures.push(Texture { name: Some(self.own(&name)), image: self.scene.images.len() - 1, sampler });
             mat.metallic_roughness_texture = Some(TextureRef { texture: self.scene.textures.len() - 1, ..first });
             (mat.metallic, mat.roughness) = (1.0, 1.0);
             self.prune_textures = true;
@@ -2363,7 +2421,9 @@ impl<'s, 'f> Reader<'s, 'f> {
                     let img = &self.scene.images[self.scene.textures[tex.r.texture].image];
                     // A NaN stays NaN, which validation refuses; a map that
                     // does not decode reads as USD's default.
-                    match channel_means(&img.data, img.format) {
+                    let image = self.scene.textures[tex.r.texture].image;
+                    let budget = self.budget;
+                    match *self.means.entry(image).or_insert_with(|| channel_means_within(&img.data, img.format, budget)) {
                         Some(means) => (means[*channel] * scale + bias).clamp(0.0, 1.0),
                         None if what == "metallic" => 0.0,
                         None => 0.5,
@@ -2378,6 +2438,26 @@ impl<'s, 'f> Reader<'s, 'f> {
         ));
     }
 
+    /// `metal` and `rough` packed into one map, made once for every material
+    /// that splits the same two maps the same way.
+    fn packed(&mut self, metal: &MrSide, rough: &MrSide) -> Option<Rc<Vec<u8>>> {
+        let scene = &self.scene;
+        let image_of = |tex: &TexRead| scene.textures[tex.r.texture].image;
+        let key = [metal, rough].map(|s| match s {
+            MrSide::Constant(c) => (None, 0, c.to_bits(), 0),
+            MrSide::Map { tex, channel, scale, bias } => (Some(image_of(tex)), *channel, scale.to_bits(), bias.to_bits()),
+        });
+        let source = |s: &MrSide| match s {
+            MrSide::Constant(c) => MrSource::Constant(*c),
+            MrSide::Map { tex, channel, scale, bias } => {
+                let img = &scene.images[image_of(tex)];
+                MrSource::Map { data: &img.data, format: img.format, channel: *channel, scale: *scale, bias: *bias }
+            }
+        };
+        let budget = self.budget;
+        self.packed_maps.entry(key).or_insert_with(|| pack_metallic_roughness(&source(metal), &source(rough), budget).map(Rc::new)).clone()
+    }
+
     /// A UsdUVTexture as a texture reference: its image, wrap modes, uv set
     /// and transform, plus its scale (the glTF factor). The uv set is its
     /// primvar's place in `uv_names`, the material's own read order, which
@@ -2388,13 +2468,13 @@ impl<'s, 'f> Reader<'s, 'f> {
     /// `sourceColorSpace`), the UsdPrimvarReader that names its uv set
     /// (`#primvar-reader`, `inputs:varname`), and UsdTransform2d (`#transform2d`:
     /// scale, then rotate counter-clockwise in degrees, then translate).
-    fn texture(&mut self, t: usize, uv_names: &mut Vec<String>, color: bool) -> Result<Option<TexRead>, MeshError> {
+    fn texture(&mut self, t: usize, uv_names: &mut Vec<&'s str>, color: bool) -> Result<Option<TexRead>, MeshError> {
         let tpath = self.path(t).to_string();
         let Some(file) = self.texture_file(t) else {
             self.warn(format!("texture {} names no file inside the package; dropped", short(&tpath)));
             return Ok(None);
         };
-        let space = self.input_token(t, "inputs:sourceColorSpace").unwrap_or_else(|| "auto".into());
+        let space = self.input_token(t, "inputs:sourceColorSpace").unwrap_or("auto");
         if color && space == "raw" {
             self.warn(format!("colour texture {} is marked raw (linear); glTF reads colour textures as sRGB", short(&tpath)));
         }
@@ -2404,14 +2484,15 @@ impl<'s, 'f> Reader<'s, 'f> {
         let image = match self.images.get(&file) {
             Some(i) => *i,
             None => {
+                self.budget.hold(1, file.len(), "usd: the paths of the textures")?;
                 let i = self.load_image(&file, &tpath);
-                self.images.insert(file.clone(), i);
+                self.images.insert(file, i);
                 i
             }
         };
         let Some(image) = image else { return Ok(None) };
-        let wrap = |w: Option<String>, this: &mut Self| -> Wrap {
-            match w.as_deref() {
+        let wrap = |w: Option<&str>, this: &mut Self| -> Wrap {
+            match w {
                 Some("repeat") => Wrap::Repeat,
                 Some("mirror") => Wrap::MirroredRepeat,
                 Some("clamp") => Wrap::ClampToEdge,
@@ -2419,7 +2500,7 @@ impl<'s, 'f> Reader<'s, 'f> {
                 // [0, 1] in Hydra; clamping is the closest glTF has.
                 Some("black") | Some("useMetadata") | None => Wrap::ClampToEdge,
                 Some(other) => {
-                    this.warn(format!("texture {} has wrap mode {other:?}; clamped", short(&tpath)));
+                    this.warn(format!("texture {} has wrap mode {:?}; clamped", short(&tpath), short(other)));
                     Wrap::ClampToEdge
                 }
             }
@@ -2453,7 +2534,7 @@ impl<'s, 'f> Reader<'s, 'f> {
         let mut transform = None;
         let mut varname = None;
         if let Resolved::Output(r, _) = self.resolve(t, "inputs:st") {
-            match self.token(r, "info:id").as_deref() {
+            match self.token(r, "info:id") {
                 Some("UsdTransform2d") => {
                     let rot = match self.resolve(r, "inputs:rotation") {
                         Resolved::Value(v, _) => v.as_f64().unwrap_or(0.0),
@@ -2482,7 +2563,7 @@ impl<'s, 'f> Reader<'s, 'f> {
                 _ => {}
             }
         }
-        let varname = varname.unwrap_or_else(|| "st".to_string());
+        let varname = varname.unwrap_or("st");
         let uv_set = match uv_names.iter().position(|n| *n == varname) {
             Some(i) => i,
             None => {
@@ -2519,19 +2600,19 @@ impl<'s, 'f> Reader<'s, 'f> {
     fn read_skeleton(&mut self, p: usize, attach: Option<usize>) -> Result<(), MeshError> {
         let st = self.st;
         let path = self.path(p).to_string();
-        let joints: Vec<String> = st.attr(p, "joints").and_then(|a| a.rest().and_then(Value::strs).map(|v| v.to_vec())).unwrap_or_default();
+        let joints = self.strs(p, "joints");
         if joints.len() > super::scene::MAX_JOINTS {
             return Err(unsupported(format!("skeleton {} has {} joints", short(&path), joints.len())));
         }
-        let names: Vec<String> = st.attr(p, "jointNames").and_then(|a| a.rest().and_then(Value::strs).map(|v| v.to_vec())).unwrap_or_default();
-        let mats = |name: &str| -> Option<Vec<Mat4>> {
-            let v = st.attr(p, name)?.rest()?.doubles()?.into_owned();
-            if v.len() != joints.len() * 16 {
+        let names = self.strs(p, "jointNames");
+        let mats = |this: &Self, name: &str| -> Option<Vec<Mat4>> {
+            let v = st.attr(p, name)?.rest()?.doubles()?;
+            if v.len() != joints.len() * 16 || !this.visit(v.len()) {
                 return None;
             }
             Some(v.chunks_exact(16).map(|c| { let mut m = [0.0; 16]; m.copy_from_slice(c); m }).collect())
         };
-        let bind = match mats("bindTransforms") {
+        let bind = match mats(self, "bindTransforms") {
             Some(b) => b,
             None => {
                 if !joints.is_empty() {
@@ -2543,9 +2624,11 @@ impl<'s, 'f> Reader<'s, 'f> {
         if bind.iter().flatten().any(|v| !v.is_finite()) {
             return Err(malformed(format!("skeleton {} has a non-finite bind transform", short(&path))));
         }
-        // Parents from the joint paths.
-        let parent_of = joint_parents(&joints);
-        let rest = match mats("restTransforms") {
+        // Parents from the joint paths, which a sort compares some twenty
+        // times each.
+        self.budget.charge(Cost::Visits, 20 * joints.iter().map(String::len).sum::<usize>(), "usd: the joint paths")?;
+        let parent_of = joint_parents(joints);
+        let rest = match mats(self, "restTransforms") {
             Some(r) => r,
             None => {
                 if !joints.is_empty() {
@@ -2564,11 +2647,12 @@ impl<'s, 'f> Reader<'s, 'f> {
             if self.scene.nodes.len() >= super::scene::MAX_NODES {
                 return Err(unsupported("too many nodes"));
             }
-            let name = names.get(j).cloned().unwrap_or_else(|| jp.rsplit('/').next().unwrap_or(jp).to_string());
+            let name = names.get(j).map_or_else(|| jp.rsplit('/').next().unwrap_or(jp), String::as_str);
+            self.budget.hold(1, name.len(), "usd: the names of the joints")?;
             if !rest[j].iter().all(|v| v.is_finite()) {
                 return Err(malformed(format!("skeleton {} has a non-finite rest transform", short(&path))));
             }
-            self.scene.nodes.push(Node { name: Some(name), transform: Transform::from_matrix(rest[j]), ..Default::default() });
+            self.scene.nodes.push(Node { name: Some(name.to_string()), transform: Transform::from_matrix(rest[j]), ..Default::default() });
             joint_nodes.push(self.scene.nodes.len() - 1);
         }
         for (j, &n) in joint_nodes.iter().enumerate() {
@@ -2584,7 +2668,7 @@ impl<'s, 'f> Reader<'s, 'f> {
         let mut rooted = false;
         let mut cur = st.prims[p].parent;
         while let Some(c) = cur {
-            if st.prims[c].type_name == "SkelRoot" {
+            if st.prims[c].type_name() == "SkelRoot" {
                 rooted = true;
                 break;
             }
@@ -2598,7 +2682,7 @@ impl<'s, 'f> Reader<'s, 'f> {
         let mut cur = Some(p);
         while let Some(c) = cur {
             if let Some(t) = st.rel(c, "skel:animationSource").first() {
-                anim = st.find(t).filter(|a| st.prims[*a].type_name == "SkelAnimation");
+                anim = st.find(t).filter(|a| st.prims[*a].type_name() == "SkelAnimation");
                 if anim.is_none() {
                     self.warn(format!("skeleton {} names animation {}, which is not a SkelAnimation", short(&path), short(t)));
                 }
@@ -2610,18 +2694,19 @@ impl<'s, 'f> Reader<'s, 'f> {
             let ja = match self.joint_anims.get(&a) {
                 Some(ja) => Rc::clone(ja),
                 None => {
-                    let ja = Rc::new(self.joint_anim(st, a));
+                    let ja = Rc::new(self.joint_anim(st, a)?);
                     self.joint_anims.insert(a, Rc::clone(&ja));
+                    // Only whether they share one name is read, so the list
+                    // stops at two: a check an animation, not a scan of every
+                    // name so far.
+                    let name = name_in(st, a);
+                    if self.anim_names.len() < 2 && self.visit(name.len()) && !self.anim_names.contains(&name) {
+                        self.anim_names.push(name);
+                    }
                     ja
                 }
             };
-            self.animate_joints(&ja, &joints, &joint_nodes, true)?;
-            let name = self.display_name(a);
-            // Only whether they share one name is read, so the list stops at
-            // two: a check per skeleton, not a scan of every name so far.
-            if self.anim_names.len() < 2 && !self.anim_names.contains(&name) {
-                self.anim_names.push(name);
-            }
+            self.animate_joints(&ja, joints, &joint_nodes, true)?;
         }
         self.skeleton_of.entry(p).or_insert(self.skeletons.len());
         self.skeletons.push(SkeletonInfo { prim: p, joint_nodes, joint_paths: joints, bind, anim, rooted });
@@ -2631,15 +2716,16 @@ impl<'s, 'f> Reader<'s, 'f> {
     /// Animation `a` of `st` as a [`JointAnim`]: read from the stage once for
     /// each animation and composition ([`Reader::read_skeleton`] keeps the
     /// walked stage's, [`Reader::read_clip`] its composition's).
-    fn joint_anim(&self, st: &Stage, a: usize) -> JointAnim {
-        let names: Vec<String> = st.attr(a, "joints").and_then(|x| x.rest().and_then(Value::strs).map(|v| v.to_vec())).unwrap_or_default();
+    fn joint_anim<'v>(&self, st: &'v Stage<'_>, a: usize) -> Result<JointAnim<'v>, MeshError> {
+        let names = st.attr(a, "joints").and_then(|x| x.rest()?.strs()).unwrap_or_default();
         let listed = names.len();
+        self.budget.hold(listed, 2 * std::mem::size_of::<(&str, usize)>(), "usd: the joints of an animation")?;
         let mut place = HashMap::with_capacity(listed);
-        for (k, n) in names.into_iter().enumerate() {
-            place.insert(n, k);
+        for (k, n) in names.iter().enumerate() {
+            place.insert(n.as_str(), k);
         }
         // Read only for an animation that lists no joints ([`Reader::animate_joints`]).
-        let (weighs, ours) = if listed == 0 { (st.attr(a, "blendShapeWeights").is_some(), litegen_dict(st, a).is_some()) } else { (false, false) };
+        let (weighs, ours) = if listed == 0 { (st.attr(a, "blendShapeWeights").is_some(), st.custom(a, LITEGEN_KEY).is_some()) } else { (false, false) };
         // UsdSkel poses joints from an animation only when its translations,
         // rotations and scales all resolve, with their schema types
         // (usd/usdSkel/animQueryImpl.cpp#L118-L171, OpenUSD v26.11.1);
@@ -2653,15 +2739,16 @@ impl<'s, 'f> Reader<'s, 'f> {
                 missing.push(name);
                 continue;
             };
-            let shaped = |v: &Value| -> Option<Vec<f32>> {
-                let f = v.floats()?.into_owned();
-                (f.len() == listed * width).then_some(f)
-            };
+            let shaped = |v: &'v Value| v.floats().filter(|f| f.len() == listed * width);
             let (mut times, mut samples, mut misshaped) = (Vec::new(), Vec::new(), false);
             if at.animated() {
+                self.budget.hold(at.samples.len(), std::mem::size_of::<(f32, Cow<[f32]>)>(), "usd: the samples of an animation")?;
                 for (t, v) in &at.samples {
                     match shaped(v) {
                         Some(f) => {
+                            if let Cow::Owned(converted) = &f {
+                                self.budget.hold(converted.len(), std::mem::size_of::<f32>(), "usd: the samples of an animation")?;
+                            }
                             times.push(self.seconds(*t));
                             samples.push(f);
                         }
@@ -2672,7 +2759,7 @@ impl<'s, 'f> Reader<'s, 'f> {
             let rest = at.timeless().map(|v| shaped(v).ok_or(()));
             attrs.push(JointAttr { name, path, width, rest, animated: at.animated(), times, samples, misshaped });
         }
-        JointAnim { path: st.prims[a].path.clone(), listed, place, weighs, ours, missing, attrs }
+        Ok(JointAnim { path: &st.prims[a].path, listed, place, weighs, ours, missing, attrs })
     }
 
     /// Joint animation `ja` as channels on a skeleton's joints (`joints`, its
@@ -2681,8 +2768,8 @@ impl<'s, 'f> Reader<'s, 'f> {
     /// values, which every clip shares. A skeleton costs its own joints: the
     /// ones both list are found through the skeleton's names and taken in
     /// the animation's order, as a scan of its list met them.
-    fn animate_joints(&mut self, ja: &JointAnim, joints: &[String], joint_nodes: &[usize], selected: bool) -> Result<(), MeshError> {
-        let apath = short(&ja.path);
+    fn animate_joints(&mut self, ja: &JointAnim<'_>, joints: &[String], joint_nodes: &[usize], selected: bool) -> Result<(), MeshError> {
+        let apath = short(ja.path);
         if ja.listed == 0 {
             // It poses no joint, and USD shows the skeleton at rest. A clip
             // of blend shapes alone, or litegen's own clip that leaves this
@@ -2737,6 +2824,9 @@ impl<'s, 'f> Reader<'s, 'f> {
             if at.misshaped {
                 self.warn(format!("a sample of {} on {apath} does not hold one value per joint; skipped", at.name));
             }
+            // Whether a joint moves at all is asked of every sample.
+            let asked = both.len().saturating_mul(at.samples.len()).saturating_mul(width);
+            self.budget.charge(Cost::Visits, asked, "usd: the animation of the skeletons")?;
             for &(k, j) in &both {
                 let node = joint_nodes[j];
                 // A joint that holds still at its rest value is not animated.
@@ -2764,7 +2854,7 @@ impl<'s, 'f> Reader<'s, 'f> {
                         }
                     }
                 }
-                self.push_channel(Channel { node, path: at.path, interpolation: Interpolation::Linear, times: at.times.clone(), values });
+                self.push_channel(Channel { node, path: at.path, interpolation: Interpolation::Linear, times: at.times.clone(), values })?;
             }
         }
         Ok(())
@@ -2779,17 +2869,17 @@ impl<'s, 'f> Reader<'s, 'f> {
     /// influences pass down only constant, as the imaging path flattens them
     /// (usdImaging/usdSkelImaging/jointInfluencesData.cpp#L28-L41). A blocked
     /// value counts as none.
-    fn skel_binding(&self, p: usize, name: &str) -> Option<Attr> {
+    fn skel_binding(&self, p: usize, name: &str) -> Option<Attr<'s>> {
         let st = self.st;
         let mut cur = Some(p);
         while let Some(c) = cur {
             if let Some(a) = st.attr(c, name).filter(|a| a.rest().is_some()) {
                 let influences = name.starts_with("primvars:skel:joint");
-                if c == p || !influences || a.interpolation.as_deref() == Some("constant") {
+                if c == p || !influences || a.interpolation == Some("constant") {
                     return Some(a);
                 }
             }
-            if st.prims[c].type_name == "SkelRoot" {
+            if st.prims[c].type_name() == "SkelRoot" {
                 return None;
             }
             cur = st.prims[c].parent;
@@ -2803,7 +2893,7 @@ impl<'s, 'f> Reader<'s, 'f> {
     /// flattens them alike, imaging/hd/flattenedPrimvarsDataSourceProvider.cpp
     /// #L168-L190). A blocked value counts as none, so an ancestor's shows
     /// through; an ancestor's non-constant primvar is not inherited.
-    fn primvar_attr(&self, p: usize, name: &str) -> Option<(usize, Attr)> {
+    fn primvar_attr(&self, p: usize, name: &str) -> Option<(usize, Attr<'s>)> {
         let st = self.st;
         if let Some(a) = st.attr(p, name).filter(|a| a.rest().is_some()) {
             return Some((p, a));
@@ -2813,7 +2903,7 @@ impl<'s, 'f> Reader<'s, 'f> {
         }
         let mut cur = st.prims[p].parent;
         while let Some(c) = cur {
-            let inherited = st.attr(c, name).filter(|a| a.rest().is_some() && a.interpolation.as_deref().unwrap_or("constant") == "constant");
+            let inherited = st.attr(c, name).filter(|a| a.rest().is_some() && a.interpolation.unwrap_or("constant") == "constant");
             if let Some(a) = inherited {
                 return Some((c, a));
             }
@@ -2846,7 +2936,7 @@ impl<'s, 'f> Reader<'s, 'f> {
         let mut skins: HashMap<(usize, [u64; 16]), usize> = HashMap::new();
         // Each skeleton's joints by path, for the skel:joints of every mesh
         // bound to it: built for its first such mesh, not for each.
-        let mut by_path: HashMap<usize, HashMap<String, usize>> = HashMap::new();
+        let mut by_path: HashMap<usize, HashMap<&str, usize>> = HashMap::new();
         let skinned = std::mem::take(&mut self.skinned);
         for sm in skinned {
             let path = self.path(sm.prim).to_string();
@@ -2859,11 +2949,15 @@ impl<'s, 'f> Reader<'s, 'f> {
             }
             let n_joints = self.skeletons[k].joint_paths.len();
             // skel:joints remaps the mesh's indices onto the skeleton's order.
-            let local: Option<Vec<String>> = self.skel_binding(sm.prim, "skel:joints").and_then(|a| a.rest().and_then(Value::strs).map(|v| v.to_vec()));
-            let remap: Vec<usize> = match &local {
+            let local = self.skel_binding(sm.prim, "skel:joints").and_then(|a| a.rest()?.strs());
+            // `None` when they are its order as they stand.
+            let remap: Option<Vec<usize>> = match local {
                 Some(l) => {
+                    self.budget.charge(Cost::Evaluations, l.len(), "usd: the joints the meshes list")?;
+                    self.look_up(l);
+                    self.budget.settle()?;
                     // A path listed twice resolves to its last place, as it did.
-                    let table = by_path.entry(k).or_insert_with(|| self.skeletons[k].joint_paths.iter().enumerate().map(|(i, s)| (s.clone(), i)).collect());
+                    let table = by_path.entry(k).or_insert_with(|| self.skeletons[k].joint_paths.iter().enumerate().map(|(i, s)| (s.as_str(), i)).collect());
                     let mut out = Vec::with_capacity(l.len());
                     for j in l {
                         match table.get(j.as_str()).copied() {
@@ -2878,14 +2972,14 @@ impl<'s, 'f> Reader<'s, 'f> {
                     if out.is_empty() {
                         continue;
                     }
-                    out
+                    Some(out)
                 }
-                None => (0..n_joints).collect(),
+                None => None,
             };
-            let g: Mat4 = match self.skel_binding(sm.prim, "primvars:skel:geomBindTransform").and_then(|a| a.rest().and_then(Value::as_tuple).map(|t| t.to_vec())) {
+            let g: Mat4 = match self.skel_binding(sm.prim, "primvars:skel:geomBindTransform").and_then(|a| a.rest()?.as_tuple()) {
                 Some(t) if t.len() == 16 && t.iter().all(|v| v.is_finite()) => {
                     let mut m = [0.0; 16];
-                    m.copy_from_slice(&t);
+                    m.copy_from_slice(t);
                     m
                 }
                 _ => math::IDENTITY,
@@ -2894,15 +2988,11 @@ impl<'s, 'f> Reader<'s, 'f> {
             let skin = match skins.get(&key) {
                 Some(s) => *s,
                 None => {
-                    self.skin_entries = self.skin_entries.saturating_add(self.skeletons[k].joint_nodes.len());
-                    if self.skin_entries > super::scene::MAX_SKIN_ENTRIES {
-                        return Err(unsupported(format!(
-                            "the meshes bound to skeleton {} need more than {} skin joint entries (one skin per distinct geomBindTransform)",
-                            short(self.path(self.skeletons[k].prim)),
-                            super::scene::MAX_SKIN_ENTRIES
-                        )));
-                    }
                     let info = &self.skeletons[k];
+                    // One skin for each distinct geomBindTransform, and each
+                    // lists every joint of the skeleton.
+                    let what = format_args!("usd: the skins of skeleton {}", short(self.path(info.prim)));
+                    self.budget.charge(Cost::SkinEntries, info.joint_nodes.len(), what)?;
                     let mut ibms = Vec::with_capacity(info.bind.len());
                     for b in &info.bind {
                         let inv = math::invert(b).ok_or_else(|| malformed(format!("skeleton {} has a singular bind transform", short(self.path(info.prim)))))?;
@@ -2926,6 +3016,8 @@ impl<'s, 'f> Reader<'s, 'f> {
             };
             let es = sm.element_size;
             let influences = es.div_ceil(4) * 4;
+            let slots = sm.point_maps.iter().map(Vec::len).sum::<usize>().saturating_mul(influences);
+            self.budget.hold(slots, std::mem::size_of::<u16>() + std::mem::size_of::<f32>(), "usd: the skin weights")?;
             let mesh = &mut self.scene.meshes[sm.mesh];
             let mut bad = false;
             for (pi, prim) in mesh.primitives.iter_mut().enumerate() {
@@ -2942,7 +3034,7 @@ impl<'s, 'f> Reader<'s, 'f> {
                         if k2 < es {
                             let ji = sm.joint_indices[base + k2];
                             let w = sm.joint_weights[base + k2];
-                            let mapped = usize::try_from(ji).ok().and_then(|i| remap.get(i).copied());
+                            let mapped = usize::try_from(ji).ok().and_then(|i| remap.as_ref().map_or(Some(i), |r| r.get(i).copied()));
                             match mapped {
                                 Some(m) if m < n_joints => {
                                     joints.push(m as u16);
@@ -2980,7 +3072,10 @@ impl<'s, 'f> Reader<'s, 'f> {
                 continue;
             }
             let Some(a) = self.skeletons[k].anim else { continue };
-            if let Some(sw) = weights.entry(a).or_insert_with(|| shape_weights(st, a)) {
+            if let std::collections::hash_map::Entry::Vacant(e) = weights.entry(a) {
+                e.insert(self.shape_weights(st, a)?);
+            }
+            if let Some(sw) = &weights[&a] {
                 self.read_weights(sw, mm, true)?;
             }
         }
@@ -2988,10 +3083,37 @@ impl<'s, 'f> Reader<'s, 'f> {
         Ok(())
     }
 
+    /// Animation `a`'s [`ShapeWeights`] in `st`, or `None` when it has no
+    /// `blendShapeWeights`.
+    fn shape_weights<'v>(&self, st: &'v Stage<'_>, a: usize) -> Result<Option<ShapeWeights<'v>>, MeshError> {
+        let names = st.attr(a, "blendShapes").and_then(|x| x.rest()?.strs()).unwrap_or_default();
+        let Some(w) = st.attr(a, "blendShapeWeights") else { return Ok(None) };
+        let count = names.len();
+        self.budget.hold(count, 2 * std::mem::size_of::<(&str, usize)>(), "usd: the blend shapes of an animation")?;
+        let mut place = HashMap::with_capacity(count);
+        for (i, n) in names.iter().enumerate() {
+            place.entry(n.as_str()).or_insert(i);
+        }
+        let fit = |v: &'v Value| v.floats().filter(|f| f.len() == count);
+        let mut samples = Vec::new();
+        if w.animated() {
+            self.budget.hold(w.samples.len(), std::mem::size_of::<(f64, Cow<[f32]>)>(), "usd: the samples of an animation")?;
+            for (t, f) in w.samples.iter().filter_map(|(t, v)| Some((*t, fit(v)?))) {
+                if let Cow::Owned(converted) = &f {
+                    self.budget.hold(converted.len(), std::mem::size_of::<f32>(), "usd: the samples of an animation")?;
+                }
+                samples.push((t, f));
+            }
+        }
+        Ok(Some(ShapeWeights { place, rest: w.timeless().and_then(fit), animated: w.animated(), samples }))
+    }
+
     /// Mesh `mm`'s blend-shape weights from animation `a` of `st`: the rest
     /// weights when it is the `selected` composition (they are the mesh's,
     /// whatever the clip), and a channel when it animates them.
-    fn read_weights(&mut self, sw: &ShapeWeights, mm: &MorphMesh, selected: bool) -> Result<(), MeshError> {
+    fn read_weights(&mut self, sw: &ShapeWeights<'_>, mm: &MorphMesh<'_>, selected: bool) -> Result<(), MeshError> {
+        self.look_up(mm.names);
+        self.budget.settle()?;
         let map: Vec<Option<usize>> = mm.names.iter().map(|n| sw.place.get(n.as_str()).copied()).collect();
         let pick = |f: &[f32]| -> Vec<f32> { map.iter().map(|m| m.map_or(0.0, |i| f[i])).collect() };
         if selected {
@@ -3003,28 +3125,24 @@ impl<'s, 'f> Reader<'s, 'f> {
         }
         if sw.animated {
             self.charge_keys(sw.samples.len())?;
+            let values = sw.samples.len().saturating_mul(map.len());
+            self.budget.charge(Cost::MorphValues, values, "usd: the weights of the blend shapes")?;
             let mut times = Vec::new();
             let mut values = Vec::new();
             for (t, f) in &sw.samples {
                 times.push(self.seconds(*t));
                 values.extend(pick(f));
             }
-            self.push_channel(Channel { node: mm.node, path: AnimPath::Weights, interpolation: Interpolation::Linear, times, values });
+            self.push_channel(Channel { node: mm.node, path: AnimPath::Weights, interpolation: Interpolation::Linear, times, values })?;
         }
         Ok(())
     }
 
-    /// Charges the `n` keys a joint or blend-shape channel is about to hold
-    /// to `anim_keys`, before its values are copied. Every skeleton or mesh
-    /// an animation drives gets its own copy, so a crafted file with many
-    /// sharing one long animation would build gigabytes before the finished
-    /// clips are held to `MAX_ANIMATION_KEYS`; this refuses it as it goes.
-    fn charge_keys(&mut self, n: usize) -> Result<(), MeshError> {
-        self.anim_keys = self.anim_keys.saturating_add(n);
-        if self.anim_keys > super::scene::MAX_ANIMATION_KEYS {
-            return Err(unsupported("the joint and blend-shape channels need more keys than this converter will hold"));
-        }
-        Ok(())
+    /// Charges the `n` keys a channel is about to hold, before its values are
+    /// copied: every prim, skeleton or mesh that shares an animation gets a
+    /// copy of its own.
+    fn charge_keys(&self, n: usize) -> Result<(), MeshError> {
+        self.budget.charge(Cost::Keys, n, "usd: the animation")
     }
 
     // ── clips ───────────────────────────────────────────────────────────────
@@ -3046,7 +3164,7 @@ impl<'s, 'f> Reader<'s, 'f> {
         if let (Some(end), Some(first)) = (clip_end(st, &bound), self.scene.animations.first_mut()) {
             hold_until(&mut first.channels, end);
         }
-        let mut keys: usize = self.scene.animations.iter().flat_map(|a| &a.channels).map(|c| c.times.len()).fold(0, usize::saturating_add);
+        let budget = self.budget;
         let mut composed = 0usize;
         for variant in av.variants.iter().filter(|v| **v != av.selected) {
             // Estimated by the stage as it stands, then corrected by the
@@ -3060,23 +3178,27 @@ impl<'s, 'f> Reader<'s, 'f> {
                 ));
                 break;
             }
-            let vs = match st.recompose_selecting(&av.prim, super::usd_stage::ANIMATION_SET, variant) {
-                Ok(vs) => vs,
-                Err(e) => {
-                    self.warn(format!("variant {variant:?} of {} could not be composed ({e}); it is not read as a clip", short(&av.prim)));
-                    continue;
+            // The composition goes when its clip is read. The clip stays: its
+            // name, and the records of its channels.
+            let clip = budget.scratch(|| {
+                let vs = match st.recompose_selecting(&av.prim, super::usd_stage::ANIMATION_SET, variant) {
+                    Ok(vs) => vs,
+                    Err(e) => {
+                        self.warn(format!("variant {variant:?} of {} could not be composed ({e}); it is not read as a clip", short(&av.prim)));
+                        return Ok(None);
+                    }
+                };
+                composed = composed.saturating_add(vs.prims.len().saturating_sub(st.prims.len()));
+                for w in &vs.warnings {
+                    self.warn(w.clone());
                 }
-            };
-            composed = composed.saturating_add(vs.prims.len().saturating_sub(st.prims.len()));
-            for w in &vs.warnings {
-                self.warn(w.clone());
+                self.read_clip(&vs, variant)
+            })?;
+            if let Some(clip) = clip {
+                let name = clip.name.as_ref().map_or(0, String::len);
+                budget.hold(1, name + clip.channels.len() * Channel::RECORD, "usd: the clips")?;
+                self.scene.animations.push(clip);
             }
-            let Some(clip) = self.read_clip(&vs, variant)? else { continue };
-            keys = clip.channels.iter().map(|c| c.times.len()).fold(keys, usize::saturating_add);
-            if keys > super::scene::MAX_ANIMATION_KEYS {
-                return Err(unsupported("the animations have more keys than this converter will hold"));
-            }
-            self.scene.animations.push(clip);
         }
         Ok(())
     }
@@ -3088,7 +3210,7 @@ impl<'s, 'f> Reader<'s, 'f> {
     /// for its SkelAnimation (the one name they share, restored from
     /// `customData` as everywhere), else for the variant. `None` when it
     /// animates nothing.
-    fn read_clip(&mut self, vs: &Stage, variant: &str) -> Result<Option<Animation>, MeshError> {
+    fn read_clip(&mut self, vs: &Stage<'_>, variant: &str) -> Result<Option<Animation>, MeshError> {
         let outer = std::mem::take(&mut self.channels);
         let mut anims: Vec<usize> = Vec::new();
         let mut read: HashMap<usize, JointAnim> = HashMap::new();
@@ -3096,12 +3218,12 @@ impl<'s, 'f> Reader<'s, 'f> {
             let Some(sp) = vs.find(self.path(self.skeletons[k].prim)) else { continue };
             let Some(a) = bound_animation(vs, sp) else { continue };
             anims.push(a);
-            read.entry(a).or_insert_with(|| self.joint_anim(vs, a));
+            if let std::collections::hash_map::Entry::Vacant(e) = read.entry(a) {
+                e.insert(self.joint_anim(vs, a)?);
+            }
             // Lent, not copied, for each skeleton of each clip.
-            let joints = std::mem::take(&mut self.skeletons[k].joint_paths);
             let nodes = std::mem::take(&mut self.skeletons[k].joint_nodes);
-            let done = self.animate_joints(&read[&a], &joints, &nodes, false);
-            self.skeletons[k].joint_paths = joints;
+            let done = self.animate_joints(&read[&a], self.skeletons[k].joint_paths, &nodes, false);
             self.skeletons[k].joint_nodes = nodes;
             done?;
         }
@@ -3114,7 +3236,10 @@ impl<'s, 'f> Reader<'s, 'f> {
             }
             let Some(sp) = vs.find(self.path(self.skeletons[k].prim)) else { continue };
             let Some(a) = bound_animation(vs, sp) else { continue };
-            if let Some(sw) = weights.entry(a).or_insert_with(|| shape_weights(vs, a)) {
+            if let std::collections::hash_map::Entry::Vacant(e) = weights.entry(a) {
+                e.insert(self.shape_weights(vs, a)?);
+            }
+            if let Some(sw) = &weights[&a] {
                 self.read_weights(sw, mm, false)?;
             }
         }
@@ -3127,24 +3252,25 @@ impl<'s, 'f> Reader<'s, 'f> {
         if let Some(lo) = super::pose::start_at_zero(&mut channels) {
             self.warn(format!("the clip {variant:?} starts at {lo}s; it was shifted to start at 0"));
         }
+        // Each animation once, however many skeletons play it.
+        anims.sort_unstable();
+        anims.dedup();
         if let Some(end) = clip_end(vs, &anims) {
             hold_until(&mut channels, end);
         }
-        let mut names: Vec<String> = anims.iter().map(|&a| vs.custom_string(a, NAME_KEY).unwrap_or_else(|| vs.prims[a].name.clone())).collect();
-        names.sort();
-        names.dedup();
-        let name = if names.len() == 1 { names.remove(0) } else { variant.to_string() };
-        Ok(Some(Animation { name: Some(name), channels }))
+        let mut names = anims.iter().map(|&a| name_in(vs, a)).filter(|n| self.visit(n.len()));
+        let name = names.next().filter(|first| names.all(|n| n == *first)).unwrap_or(variant);
+        Ok(Some(Animation { name: Some(self.own(name)), channels }))
     }
 
-    fn finish_animation(&mut self) -> Result<(), MeshError> {
+    fn finish_animation(&mut self) {
         let mut channels = std::mem::take(&mut self.channels);
         // Channels on nodes that ended up without the data they animate.
         channels.retain(|c| {
             c.path != AnimPath::Weights || self.scene.nodes[c.node].mesh.is_some_and(|m| self.scene.meshes[m].target_count() > 0)
         });
         if channels.is_empty() {
-            return Ok(());
+            return;
         }
         if let Some(lo) = super::pose::start_at_zero(&mut channels) {
             self.warn(format!("the animation starts at {lo}s; it was shifted to start at 0"));
@@ -3155,19 +3281,11 @@ impl<'s, 'f> Reader<'s, 'f> {
             .and_then(Value::dict)
             .and_then(|d| d.iter().find(|(k, _)| k == "animationName"))
             .and_then(|(_, v)| v.as_str().map(str::to_string))
-            .or_else(|| (self.anim_names.len() == 1).then(|| self.anim_names[0].clone()));
-        let mut total = 0usize;
-        for c in &channels {
-            total = total.saturating_add(c.times.len());
-        }
-        if total > super::scene::MAX_ANIMATION_KEYS {
-            return Err(unsupported("the animation has more keys than this converter will hold"));
-        }
+            .or_else(|| (self.anim_names.len() == 1).then(|| self.own(self.anim_names[0])));
         self.scene.animations.push(Animation { name, channels });
-        Ok(())
     }
 
-    fn up_axis_and_units(&mut self) -> Result<(), MeshError> {
+    fn up_axis_and_units(&mut self) {
         let st = self.st;
         let up = st.meta("upAxis").and_then(Value::as_str).unwrap_or("Y").to_string();
         let (mpu, why) = meters_per_unit(st);
@@ -3183,12 +3301,13 @@ impl<'s, 'f> Reader<'s, 'f> {
             }
         };
         if rot == math::QUAT_IDENTITY && mpu == 1.0 {
-            return Ok(());
+            return;
         }
         let c = math::compose([0.0; 3], rot, [mpu; 3]);
-        let roots = self.scene.roots.clone();
-        for r in &roots {
-            let n = &mut self.scene.nodes[*r];
+        let mut is_root = vec![false; self.scene.nodes.len()];
+        for &r in &self.scene.roots {
+            is_root[r] = true;
+            let n = &mut self.scene.nodes[r];
             n.transform = match n.transform.trs() {
                 Some((t, q, s)) => Transform::Trs {
                     translation: math::transform_point_f64(&c, t),
@@ -3200,7 +3319,7 @@ impl<'s, 'f> Reader<'s, 'f> {
         }
         for a in self.scene.animations.iter_mut() {
             for ch in a.channels.iter_mut() {
-                if !roots.contains(&ch.node) {
+                if !is_root[ch.node] {
                     continue;
                 }
                 match ch.path {
@@ -3225,13 +3344,12 @@ impl<'s, 'f> Reader<'s, 'f> {
                 }
             }
         }
-        Ok(())
     }
 }
 
 /// The stage's metres per unit, and the warning when it is not declared
 /// (USD's fallback, centimetres) or is not a positive number (metres).
-fn meters_per_unit(st: &Stage) -> (f64, Option<&'static str>) {
+fn meters_per_unit(st: &Stage<'_>) -> (f64, Option<&'static str>) {
     match st.meta("metersPerUnit").and_then(Value::as_f64) {
         Some(m) if m.is_finite() && m > 0.0 => (m, None),
         Some(_) => (1.0, Some("metersPerUnit is not a positive number; metres are assumed")),
@@ -3255,6 +3373,12 @@ fn distant_size_factor(angle: f64) -> f64 {
     } else {
         (2.0 - s2) * std::f64::consts::PI
     }
+}
+
+/// The name prim `p` of `st` goes by: the original, where the prim's had to
+/// be another (`NAME_KEY`), else the prim's.
+fn name_in<'v>(st: &'v Stage<'_>, p: usize) -> &'v str {
+    st.custom(p, NAME_KEY).and_then(Value::as_str).unwrap_or(&st.prims[p].name)
 }
 
 /// Each name of `names` with its first place in the list: the table a lookup
@@ -3313,12 +3437,12 @@ fn joint_parents(joints: &[String]) -> Vec<Option<usize>> {
 /// animation's whole list and samples. Skeletons that share one animation
 /// (inherited from a SkelRoot, say) had it copied and scanned for each,
 /// which a hostile file made take minutes.
-struct JointAnim {
-    path: String,
+struct JointAnim<'v> {
+    path: &'v str,
     /// How many joints it lists.
     listed: usize,
     /// Each name it lists, at its later place when it lists one twice.
-    place: HashMap<String, usize>,
+    place: HashMap<&'v str, usize>,
     /// Whether it weighs blend shapes, and whether it is a clip of litegen's
     /// own (`customData.litegen`): read only when it lists no joints.
     weighs: bool,
@@ -3327,21 +3451,21 @@ struct JointAnim {
     /// which leave the skeleton at rest.
     missing: Vec<&'static str>,
     /// Its translations, rotations and scales, when none is missing.
-    attrs: Vec<JointAttr>,
+    attrs: Vec<JointAttr<'v>>,
 }
 
 /// One of a [`JointAnim`]'s transform attributes, whose values hold an
 /// element of `width` for each listed joint.
-struct JointAttr {
+struct JointAttr<'v> {
     name: &'static str,
     path: AnimPath,
     width: usize,
     /// Its timeless value; `Err` when it does not hold one per joint.
-    rest: Option<Result<Vec<f32>, ()>>,
+    rest: Option<Result<Cow<'v, [f32]>, ()>>,
     animated: bool,
     /// The samples that hold one per joint, with their times in seconds.
     times: Vec<f32>,
-    samples: Vec<Vec<f32>>,
+    samples: Vec<Cow<'v, [f32]>>,
     /// Whether a sample did not, and was skipped.
     misshaped: bool,
 }
@@ -3351,36 +3475,21 @@ struct JointAttr {
 /// and samples that hold one weight per name. Read once for each animation
 /// and composition, not once for each mesh: a hostile file's meshes times
 /// its names took minutes.
-struct ShapeWeights {
-    place: HashMap<String, usize>,
-    rest: Option<Vec<f32>>,
+struct ShapeWeights<'v> {
+    place: HashMap<&'v str, usize>,
+    rest: Option<Cow<'v, [f32]>>,
     animated: bool,
     /// The samples that hold one weight per name: time code, weights.
-    samples: Vec<(f64, Vec<f32>)>,
-}
-
-/// Animation `a`'s [`ShapeWeights`] in `st`, or `None` when it has no
-/// `blendShapeWeights`.
-fn shape_weights(st: &Stage, a: usize) -> Option<ShapeWeights> {
-    let names: Vec<String> = st.attr(a, "blendShapes").and_then(|x| x.rest().and_then(Value::strs).map(|v| v.to_vec())).unwrap_or_default();
-    let w = st.attr(a, "blendShapeWeights")?;
-    let count = names.len();
-    let mut place = HashMap::with_capacity(count);
-    for (i, n) in names.into_iter().enumerate() {
-        place.entry(n).or_insert(i);
-    }
-    let fit = |v: &Value| v.floats().filter(|f| f.len() == count).map(|f| f.into_owned());
-    let samples = if w.animated() { w.samples.iter().filter_map(|(t, v)| Some((*t, fit(v)?))).collect() } else { Vec::new() };
-    Some(ShapeWeights { place, rest: w.timeless().and_then(fit), animated: w.animated(), samples })
+    samples: Vec<(f64, Cow<'v, [f32]>)>,
 }
 
 /// The SkelAnimation skeleton prim `p` of `st` plays: `skel:animationSource`
 /// on it, or on the nearest ancestor that has one.
-fn bound_animation(st: &Stage, p: usize) -> Option<usize> {
+fn bound_animation(st: &Stage<'_>, p: usize) -> Option<usize> {
     let mut cur = Some(p);
     while let Some(c) = cur {
         if let Some(t) = st.rel(c, "skel:animationSource").first() {
-            return st.find(t).filter(|a| st.prims[*a].type_name == "SkelAnimation");
+            return st.find(t).filter(|a| st.prims[*a].type_name() == "SkelAnimation");
         }
         cur = st.prims[c].parent;
     }
@@ -3391,10 +3500,10 @@ fn bound_animation(st: &Stage, p: usize) -> Option<usize> {
 /// latest `customData.litegen.clipEnd` they author (`usd_write` records each
 /// clip's end there, since a SkelAnimation holds only the keys of its joints).
 /// A value that is not a positive finite number is no end.
-fn clip_end(st: &Stage, anims: &[usize]) -> Option<f32> {
+fn clip_end(st: &Stage<'_>, anims: &[usize]) -> Option<f32> {
     anims
         .iter()
-        .filter_map(|&a| litegen_dict(st, a))
+        .filter_map(|&a| st.custom(a, LITEGEN_KEY))
         .filter_map(Value::dict)
         .filter_map(|d| entry_number(d, "clipEnd").ok().flatten())
         .map(|e| e as f32)
@@ -3420,20 +3529,6 @@ fn hold_until(channels: &mut [Channel], end: f32) {
     }
 }
 
-/// Prim `p` of `st`'s `customData.litegen` entry (`LITEGEN_KEY`), from its
-/// strongest opinion that authors one, as `Stage::custom_string` takes a name.
-fn litegen_dict(st: &Stage, p: usize) -> Option<&Value> {
-    for s in &st.prims[p].sources {
-        let Some(data) = st.layers.get(s.layer).and_then(|l| l.specs.get(&s.path)).and_then(|spec| spec.custom_data.as_ref()) else {
-            continue;
-        };
-        if let Some((_, v)) = data.iter().find(|(k, _)| k == LITEGEN_KEY) {
-            return Some(v);
-        }
-    }
-    None
-}
-
 /// The entry `key` of a litegen dictionary as a number: `Ok(None)` when it
 /// has none, or why it is not one.
 fn entry_number(d: &[(String, Value)], key: &str) -> Result<Option<f64>, String> {
@@ -3446,20 +3541,21 @@ fn entry_number(d: &[(String, Value)], key: &str) -> Result<Option<f64>, String>
 /// A litegen dictionary's `type` and `name`, the type checked against the
 /// one the prim gives (`wanted`), so a tool that changed the prim without
 /// it is noticed.
-fn entry_kind(d: &[(String, Value)], wanted: &str) -> Result<Option<String>, String> {
+fn entry_kind<'v>(d: &'v [(String, Value)], wanted: &str) -> Result<Option<&'v str>, String> {
     let text = |key: &str| d.iter().find(|(k, _)| k == key).and_then(|(_, v)| v.as_str());
     let ty = text("type").ok_or("it has no type")?;
     if ty != wanted {
         return Err(format!("its type {:?} is not the prim's, {wanted}", short(ty)));
     }
-    Ok(text("name").map(str::to_string))
+    Ok(text("name"))
 }
 
 /// The light a litegen dictionary holds: the scene's own name, colour,
 /// intensity, range and cones, as the writer wrote them (`usd_write`), the
 /// range in scene units. `kind` comes from the prim, whose type the
-/// dictionary must name, with any cones.
-fn exact_light(data: &Value, kind: LightKind, mpu: f64) -> Result<(Light, Vec<String>), String> {
+/// dictionary must name, with any cones. `own` gives the scene a name of the
+/// file's ([`Reader::own`]).
+fn exact_light(data: &Value, kind: LightKind, mpu: f64, own: impl Fn(&str) -> String) -> Result<(Light, Vec<String>), String> {
     let d = data.dict().ok_or("it is not a dictionary")?;
     let need = |key: &str| entry_number(d, key)?.ok_or_else(|| format!("it has no {key}"));
     let wanted = match kind {
@@ -3482,15 +3578,16 @@ fn exact_light(data: &Value, kind: LightKind, mpu: f64) -> Result<(Light, Vec<St
         }
         (_, r) => r.map(|r| (r * mpu) as f32),
     };
-    let light = Light { name, kind, color: [color[0] as f32, color[1] as f32, color[2] as f32], intensity: intensity as f32, range };
+    let light = Light { name: name.map(own), kind, color: [color[0] as f32, color[1] as f32, color[2] as f32], intensity: intensity as f32, range };
     Ok((light, notes))
 }
 
 /// The camera a litegen dictionary holds: the scene's own name and
 /// projection, as the writer wrote them, an unset aspect ratio or far plane
 /// left out, lengths in scene units. `perspective` comes from the prim's
-/// `projection`, which the dictionary's type must name.
-fn exact_camera(data: &Value, perspective: bool, mpu: f64) -> Result<Camera, String> {
+/// `projection`, which the dictionary's type must name; `own` is
+/// [`exact_light`]'s.
+fn exact_camera(data: &Value, perspective: bool, mpu: f64, own: impl Fn(&str) -> String) -> Result<Camera, String> {
     let d = data.dict().ok_or("it is not a dictionary")?;
     let need = |key: &str| entry_number(d, key)?.ok_or_else(|| format!("it has no {key}"));
     let length = |key: &str| need(key).map(|v| (v * mpu) as f32);
@@ -3505,7 +3602,7 @@ fn exact_camera(data: &Value, perspective: bool, mpu: f64) -> Result<Camera, Str
     } else {
         Projection::Orthographic { xmag: length("xmag")?, ymag: length("ymag")?, znear: length("znear")?, zfar: length("zfar")? }
     };
-    Ok(Camera { name, projection })
+    Ok(Camera { name: name.map(own), projection })
 }
 
 /// A separately mapped metallic or roughness input.
@@ -3521,15 +3618,31 @@ struct TexRead {
     scale: [f32; 4],
 }
 
-enum Resolved {
-    Value(Value, usize),
+enum Resolved<'s> {
+    Value(&'s Value, usize),
     Output(usize, String),
     None,
 }
 
+/// One entry of an `xformOpOrder`: its attribute's name, whether it is
+/// inverted, and the attribute.
+type XformOp<'s> = (&'s str, bool, Rc<Attr<'s>>);
+
+/// The times any of `ops` has a key at, in order, each once. An attribute's
+/// are gathered once, however many of the ops it is: a pivot is one with its
+/// inverse, and a file may list one [`MAX_XFORM_OPS`] times.
+fn key_times(ops: &[XformOp]) -> Vec<f64> {
+    let mut met = std::collections::HashSet::new();
+    let each = ops.iter().filter(|(name, _, _)| met.insert(*name));
+    let mut times: Vec<f64> = each.flat_map(|(_, _, a)| a.samples.iter().map(|(t, _)| *t)).collect();
+    times.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    times.dedup();
+    times
+}
+
 /// Whether an op stack is translate, orient, scale (each optional, in that
 /// order, none inverted): glTF's own TRS.
-fn trs_shaped(ops: &[(String, bool, Attr)]) -> bool {
+fn trs_shaped(ops: &[XformOp]) -> bool {
     let kinds: Vec<&str> = ops.iter().map(|(n, _, _)| op_kind(n)).collect();
     ops.iter().all(|(_, inv, _)| !inv)
         && matches!(
@@ -3540,7 +3653,7 @@ fn trs_shaped(ops: &[(String, bool, Attr)]) -> bool {
 }
 
 /// The rest TRS of a TRS-shaped op stack, read from the op values.
-fn trs_of(ops: &[(String, bool, Attr)]) -> Option<Transform> {
+fn trs_of(ops: &[XformOp]) -> Option<Transform> {
     if !trs_shaped(ops) {
         return None;
     }
@@ -3576,53 +3689,49 @@ fn op_kind(name: &str) -> &str {
     name.strip_prefix("xformOp:").map_or(name, |r| r.split(':').next().unwrap_or(r))
 }
 
-fn op_value(a: &Attr, time: Option<f64>, quat: bool) -> Option<Value> {
+fn op_value<'s>(a: &Attr<'s>, time: Option<f64>, quat: bool) -> Option<Cow<'s, Value>> {
     match time {
-        None => a.timeless().cloned(),
-        Some(t) => {
-            if a.samples.is_empty() {
-                return a.rest().cloned();
-            }
-            Some(sample_value(&a.samples, t, quat))
-        }
+        None => a.timeless().map(Cow::Borrowed),
+        Some(t) if !a.samples.is_empty() => Some(sample_value(&a.samples, t, quat)),
+        Some(_) => a.rest().map(Cow::Borrowed),
     }
 }
 
 /// USD's linear interpolation of one attribute's samples at `t` (held outside
 /// the sampled range): component-wise for vectors and matrices, slerp for
 /// quaternions — exactly what `UsdAttribute::Get` returns.
-fn sample_value(samples: &[(f64, Value)], t: f64, quat: bool) -> Value {
+fn sample_value<'s>(samples: &[(f64, &'s Value)], t: f64, quat: bool) -> Cow<'s, Value> {
     let n = samples.len();
     if t <= samples[0].0 || n == 1 {
-        return samples[0].1.clone();
+        return Cow::Borrowed(samples[0].1);
     }
     if t >= samples[n - 1].0 {
-        return samples[n - 1].1.clone();
+        return Cow::Borrowed(samples[n - 1].1);
     }
     let k = samples.partition_point(|(st, _)| *st <= t) - 1;
-    let (t0, a) = &samples[k];
-    let (t1, b) = &samples[k + 1];
+    let (t0, a) = samples[k];
+    let (t1, b) = samples[k + 1];
     let u = (t - t0) / (t1 - t0);
     match (a, b) {
         (Value::Tuple(x), Value::Tuple(y)) if x.len() == y.len() => {
             if quat && x.len() == 4 {
                 let q = math::slerp([x[0], x[1], x[2], x[3]], [y[0], y[1], y[2], y[3]], u);
-                return Value::Tuple(q.to_vec());
+                return Cow::Owned(Value::Tuple(q.to_vec()));
             }
-            Value::Tuple(x.iter().zip(y).map(|(p, q)| p + (q - p) * u).collect())
+            Cow::Owned(Value::Tuple(x.iter().zip(y).map(|(p, q)| p + (q - p) * u).collect()))
         }
-        (Value::Float(x), Value::Float(y)) => Value::Float(x + (y - x) * u),
-        _ => a.clone(),
+        (Value::Float(x), Value::Float(y)) => Cow::Owned(Value::Float(x + (y - x) * u)),
+        _ => Cow::Borrowed(a),
     }
 }
 
 /// The local matrix of an op stack at `time` (or at rest).
-fn compose_ops(ops: &[(String, bool, Attr)], time: Option<f64>) -> Result<Mat4, String> {
+fn compose_ops(ops: &[XformOp], time: Option<f64>) -> Result<Mat4, String> {
     let mut m = math::IDENTITY;
     for (name, invert, a) in ops {
         let kind = op_kind(name);
         let v = op_value(a, time, kind == "orient");
-        let op = match (kind, &v) {
+        let op = match (kind, v.as_deref()) {
             (_, None) => math::IDENTITY,
             ("translate", Some(v)) => {
                 let t = v.as_tuple().filter(|t| t.len() == 3).ok_or(format!("{name} is not a 3-vector"))?;
@@ -3830,22 +3939,16 @@ mod tests {
 
     #[test]
     fn op_stacks_compose_outermost_first() {
-        let attr = |v: Value| Attr { default: Some(v), ..Default::default() };
-        let ops = vec![
-            ("xformOp:translate".to_string(), false, attr(Value::Tuple(vec![1.0, 0.0, 0.0]))),
-            ("xformOp:rotateXYZ".to_string(), false, attr(Value::Tuple(vec![0.0, 0.0, 90.0]))),
-            ("xformOp:scale".to_string(), false, attr(Value::Tuple(vec![2.0, 2.0, 2.0]))),
-        ];
+        let (moved, turned, scaled) = (Value::Tuple(vec![1.0, 0.0, 0.0]), Value::Tuple(vec![0.0, 0.0, 90.0]), Value::Tuple(vec![2.0, 2.0, 2.0]));
+        let (pivot, half_turn) = (Value::Tuple(vec![0.0, 5.0, 0.0]), Value::Float(180.0));
+        let op = |name: &'static str, inverted: bool, v| -> XformOp { (name, inverted, Rc::new(Attr { default: Some(v), ..Default::default() })) };
+        let ops = [op("xformOp:translate", false, &moved), op("xformOp:rotateXYZ", false, &turned), op("xformOp:scale", false, &scaled)];
         let m = compose_ops(&ops, None).unwrap();
         // (1,0,0) scaled to (2,0,0), rotated 90° about Z to (0,2,0), moved to (1,2,0).
         let p = math::transform_point(&m, [1.0, 0.0, 0.0]);
         assert!((p[0] - 1.0).abs() < 1e-6 && (p[1] - 2.0).abs() < 1e-6, "{p:?}");
         // !invert! undoes a pivot.
-        let ops = vec![
-            ("xformOp:translate:pivot".to_string(), false, attr(Value::Tuple(vec![0.0, 5.0, 0.0]))),
-            ("xformOp:rotateX".to_string(), false, attr(Value::Float(180.0))),
-            ("xformOp:translate:pivot".to_string(), true, attr(Value::Tuple(vec![0.0, 5.0, 0.0]))),
-        ];
+        let ops = [op("xformOp:translate:pivot", false, &pivot), op("xformOp:rotateX", false, &half_turn), op("xformOp:translate:pivot", true, &pivot)];
         let m = compose_ops(&ops, None).unwrap();
         let p = math::transform_point(&m, [0.0, 5.0, 0.0]);
         assert!((p[1] - 5.0).abs() < 1e-6, "the pivot stays put: {p:?}");
@@ -3861,6 +3964,24 @@ mod tests {
         assert!(densify(&times, 1e-9, super::super::scene::MAX_ANIMATION_KEYS).is_err());
         let fine = densify(&[0.0, 30.0], 30.0, super::super::scene::MAX_ANIMATION_KEYS).unwrap();
         assert_eq!(fine.len(), 1 + RESAMPLE_FPS as usize, "one second, densified at RESAMPLE_FPS: {fine:?}");
+    }
+
+    /// An attribute's keys are gathered once however often the
+    /// transform lists it, so the list is never longer than the file made it.
+    #[test]
+    fn an_op_listed_often_gives_its_keys_once() {
+        let turn = Value::Float(90.0);
+        let turned = Rc::new(Attr { samples: (0..1_000).map(|t| (f64::from(t), &turn)).collect(), ..Default::default() });
+        let moved = Rc::new(Attr { samples: (500..1_500).map(|t| (f64::from(t), &turn)).collect(), ..Default::default() });
+        let listed = |times: usize| -> Vec<XformOp> {
+            let pivot = [("xformOp:rotateX", false, Rc::clone(&turned)), ("xformOp:rotateX", true, Rc::clone(&turned))];
+            pivot.into_iter().cycle().take(times).chain([("xformOp:rotateY", false, Rc::clone(&moved))]).collect()
+        };
+        for times in [1, MAX_XFORM_OPS - 1] {
+            let keys = key_times(&listed(times));
+            assert_eq!(keys, (0..1_500).map(f64::from).collect::<Vec<_>>());
+            assert!(keys.capacity() <= 4 * 1_000, "listed {times} times, {} were gathered", keys.capacity());
+        }
     }
 
     // ── uv sets, numbered by name ───────────────────────────────────────────

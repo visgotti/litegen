@@ -22,6 +22,8 @@
 //!   draco-core reads on. draco-core itself checks a point count only in a
 //!   point cloud's header, and a sequential mesh's faces only after decoding
 //!   their index symbols;
+//! - the metadata that may stand before those counts, which draco-core builds
+//!   whole before it reads on, is held to 4,096 elements and entries;
 //! - the same counts are held to the faces-per-point limit, the face count
 //!   over the point count, before draco-core reads on (Ruling B39).
 //!   draco-core itself refuses only counts no manifold mesh can have (more
@@ -33,9 +35,7 @@
 //! - and the decoded point and face counts are checked again here: an
 //!   EdgeBreaker mesh's attribute seams may split its vertices into more
 //!   points (at most three a face, which draco-core checks before sizing
-//!   anything), and a stream with metadata has no counts at a place the
-//!   header gives, so it is held by the bytes limit until these checks,
-//!   its faces per point among them (accepted, Ruling B37a).
+//!   anything).
 //!
 //! What the decoder spends, measured in release (peak resident set,
 //! `/usr/bin/time -l`, mesh-gaps item 2 Task 4 fix round 1, Ruling B38): it
@@ -76,7 +76,7 @@
 //! POSITION, NORMAL, TEXCOORD_0 and TANGENT (48 bytes a point), 750,000
 //! without TANGENT, and 2,000,000 with POSITION alone. A stream whose
 //! header declares more points or faces than the limits, or more faces a
-//! point (one without metadata, above), is refused from it in microseconds,
+//! point, is refused from it in microseconds,
 //! before anything decodes.
 //!
 //! @see <https://github.com/KhronosGroup/glTF/blob/main/extensions/2.0/Khronos/KHR_draco_mesh_compression/README.md>
@@ -99,40 +99,129 @@ const POINT_CLOUD: u8 = 0;
 const SEQUENTIAL: u8 = 0;
 const EDGEBREAKER: u8 = 1;
 
-/// The header flag saying metadata follows it, at a length of its own, so
-/// that nothing after it sits at a place the header alone gives.
+/// The header flag saying metadata follows it.
 const METADATA: u16 = 0x8000;
 
-/// A mesh's declared face and point counts, where its header gives them
-/// before any data, as LEB128 varints (bitstream 2.2), unless metadata comes
-/// between: a sequential mesh's num_faces then num_points right after the 11
-/// header bytes; an EdgeBreaker mesh's num_encoded_vertices then num_faces
-/// after its traversal byte. `None` where they can't be read so: metadata, or
-/// a stream cut short, which the decoder then refuses itself.
+/// The most elements and entries a stream's metadata may hold, all of them
+/// together. The decoder builds a tree of them before it reads a count, where
+/// one of a few bytes takes up to 800: so many take 3 MB. A real
+/// stream has an element for each attribute, with a name in it.
+const MAX_METADATA: u64 = 4_096;
+
+/// What the attributes of one point may take, as the stream declares them. A
+/// rigged figure with every texture set has some 300 bytes.
+const MAX_BYTES_PER_POINT: u64 = 1_024;
+
+/// A stream no longer than this has no room for more attributes than the
+/// decoder is through with at once: each takes 7 bytes of it.
+const FEW_ATTRIBUTES: usize = 8 * 1024;
+
+/// A mesh's declared face and point counts, which its stream gives before any
+/// data, as LEB128 varints (bitstream 2.2): a sequential mesh's num_faces then
+/// num_points; an EdgeBreaker mesh's num_encoded_vertices then num_faces, after
+/// its traversal byte. They stand behind the 11 header bytes, and behind the
+/// metadata where there is any. `None` for a stream cut short before them, and
+/// for one encoded in neither way.
 fn declared_counts(stream: &[u8]) -> Option<(u64, u64)> {
     let method = *stream.get(8)?;
-    if u16::from_le_bytes([*stream.get(9)?, *stream.get(10)?]) & METADATA != 0 {
-        return None;
-    }
-    let mut at = match method {
-        SEQUENTIAL => 11,
-        EDGEBREAKER => 12,
+    let (mut rest, _) = past_metadata(stream)?;
+    match method {
+        SEQUENTIAL => {}
+        EDGEBREAKER => rest.skip(1)?,
         _ => return None,
+    }
+    let (first, second) = (rest.varint()?, rest.varint()?);
+    Some(if method == SEQUENTIAL { (first, second) } else { (second, first) })
+}
+
+/// How many corner tables an EdgeBreaker stream has the decoder build beside
+/// its mesh's own: one for each attribute with seams of its own, as the byte
+/// behind its two counts says. A sequential one has none.
+fn declared_tables(stream: &[u8]) -> u64 {
+    let read = || {
+        let (mut rest, _) = past_metadata(stream)?;
+        rest.skip(1)?;
+        rest.varint()?;
+        rest.varint()?;
+        rest.byte()
     };
-    let mut varint = || -> Option<u64> {
+    if stream.get(8) == Some(&EDGEBREAKER) { read().map_or(0, u64::from) } else { 0 }
+}
+
+/// What a stream has behind its 11 header bytes and its metadata, and how many
+/// elements and entries that holds. `None` for one cut short before its end.
+fn past_metadata(stream: &[u8]) -> Option<(Rest<'_>, u64)> {
+    let flags = u16::from_le_bytes([*stream.get(9)?, *stream.get(10)?]);
+    let mut rest = Rest(&stream[11..]);
+    let held = if flags & METADATA != 0 { rest.skip_metadata()? } else { 0 };
+    Some((rest, held))
+}
+
+/// What is left to read of a stream's front. Every step is `None` past its end.
+struct Rest<'a>(&'a [u8]);
+
+impl Rest<'_> {
+    fn byte(&mut self) -> Option<u8> {
+        let (byte, rest) = self.0.split_first()?;
+        self.0 = rest;
+        Some(*byte)
+    }
+
+    fn skip(&mut self, bytes: u64) -> Option<()> {
+        self.0 = self.0.get(usize::try_from(bytes).ok()?..)?;
+        Some(())
+    }
+
+    fn varint(&mut self) -> Option<u64> {
         let mut value = 0u64;
         for shift in (0..64).step_by(7) {
-            let byte = *stream.get(at)?;
-            at += 1;
+            let byte = self.byte()?;
             value |= u64::from(byte & 0x7f) << shift;
             if byte & 0x80 == 0 {
                 return Some(value);
             }
         }
         None
-    };
-    let (first, second) = (varint()?, varint()?);
-    Some(if method == SEQUENTIAL { (first, second) } else { (second, first) })
+    }
+
+    /// Past the metadata: of so many attributes, each with its id, and then of
+    /// the mesh. How many elements and entries it holds. Every count is of
+    /// things of a byte at least, so none takes longer than the stream is.
+    fn skip_metadata(&mut self) -> Option<u64> {
+        let mut held = 0;
+        for _ in 0..self.varint()? {
+            self.varint()?;
+            held += self.skip_element()?;
+        }
+        Some(held + self.skip_element()?)
+    }
+
+    /// Past one element of it: its entries, each a name and a value, and then
+    /// the elements in it, each a name and an element. Those stand one after
+    /// another, however deep, so counting the ones to come is enough.
+    fn skip_element(&mut self) -> Option<u64> {
+        let (mut held, mut to_come) = (1, 0u64);
+        loop {
+            for _ in 0..self.varint()? {
+                self.skip_name()?;
+                let value = self.varint()?;
+                self.skip(value)?;
+                held += 1;
+            }
+            to_come = to_come.checked_add(self.varint()?)?;
+            if to_come == 0 {
+                return Some(held);
+            }
+            to_come -= 1;
+            held += 1;
+            self.skip_name()?;
+        }
+    }
+
+    fn skip_name(&mut self) -> Option<()> {
+        let length = self.byte()?;
+        self.skip(length.into())
+    }
 }
 
 /// `faces` over `points` as a refusal says them: "12 faces over 8 points (1.5
@@ -168,19 +257,29 @@ fn unsupported(detail: impl Into<String>) -> MeshError {
 /// its `legacy_bitstream_decode` feature, as its error messages name them.
 const LEGACY_PREDICTION_SCHEMES: [&str; 2] = ["MultiParallelogram", "TexCoordsDeprecated"];
 
+/// What a refusal for [`Limits::max_bytes`] says, and no other does.
+const OF_DECODED: &str = "bytes of decoded attributes";
+
+/// Whether `e` refuses a stream for the bytes that it decodes to: with a higher
+/// limit it may decode.
+pub fn is_for_bytes(e: &MeshError) -> bool {
+    matches!(e, MeshError::Unsupported(why) if why.contains(OF_DECODED))
+}
+
 /// draco-core's refusal as the mesh library's: its limits and what it
 /// declines to decode are Unsupported (the file may be fine), and anything
 /// else is the stream's fault.
 fn refusal(e: &DracoError, limits: Limits) -> MeshError {
     match e.kind() {
-        ErrorKind::LimitExceeded => unsupported(format!(
-            "the Draco stream is past this reader's limits ({} points, {} faces, and {} bytes of decoded attributes, the \
-             ceiling set to bound the Draco decoder's memory on the shapes measured): {}",
-            limits.max_points,
-            limits.max_faces,
+        ErrorKind::LimitExceeded if e.message().contains("decoded attribute bytes") => unsupported(format!(
+            "the Draco stream is past this reader's limit of {} {OF_DECODED}, the ceiling set to bound the Draco decoder's \
+             memory on the shapes measured, at {MAX_BYTES_PER_POINT} a point: {}",
             limits.max_bytes,
             e.message()
         )),
+        ErrorKind::LimitExceeded => {
+            unsupported(format!("the Draco stream is past this reader's limits ({} points, {} faces): {}", limits.max_points, limits.max_faces, e.message()))
+        }
         ErrorKind::UnsupportedVersion | ErrorKind::UnknownVersion | ErrorKind::BitstreamVersionUnsupported | ErrorKind::UnsupportedFeature => {
             unsupported(format!("the Draco stream uses what this reader doesn't decode: {}", e.message()))
         }
@@ -233,10 +332,9 @@ pub const MAX_DECODED_BYTES: usize = 24_000_000;
 /// - **What real meshes declare:** a closed triangle mesh has about two
 ///   faces a vertex (Euler: F = 2V − 4 + 4g for genus g), an open one or a
 ///   strip fewer, a triangle soup a third, and a double-sided mesh that
-///   shares its vertices about four. Every stream in this module's
-///   testdata whose header states its counts (423 of the reference corpus's
-///   445, and the Khronos samples' and ours as they ship) declares at most
-///   1.96 (RiggedSimple, 188 faces over 96 vertices), and
+///   shares its vertices about four. Every stream in this module's testdata
+///   (the reference corpus's 445, and the Khronos samples' and ours as they
+///   ship) declares at most 1.96 (RiggedSimple, 188 faces over 96 vertices), and
 ///   `every_real_stream_declares_a_face_a_point_fewer_than_the_default`
 ///   holds that. A file past 5 (a high-genus lattice, duplicated faces) is
 ///   refused by name, and the caller can raise the limit.
@@ -267,6 +365,32 @@ pub struct Limits {
     pub max_faces_per_point: usize,
 }
 
+/// What a decode takes for each point and for each face of a mesh, for every
+/// attribute of it, in bytes: as measured on EdgeBreaker streams, the dearest
+/// (this module's doc).
+const BYTES_A_POINT: usize = 18;
+const BYTES_A_FACE: usize = 22;
+
+impl Limits {
+    /// The most memory a decode within these limits may take, in bytes, by
+    /// what was measured. The bytes limit charges an attribute at least a byte
+    /// a point, so it bounds points × attributes, and the faces-per-point
+    /// limit then bounds faces × attributes.
+    pub fn most_memory(self) -> usize {
+        let a_byte = BYTES_A_FACE.saturating_mul(self.max_faces_per_point).saturating_add(BYTES_A_POINT);
+        self.max_bytes.saturating_mul(a_byte)
+    }
+
+    /// These limits, with as many decoded bytes as `stream`, by the faces and
+    /// points it declares, may decode to in so much `memory`.
+    pub fn fitting(self, stream: &[u8], memory: usize) -> Limits {
+        let declared = declared_counts(stream).filter(|_| stream.starts_with(MAGIC));
+        let faces_a_point = declared.map_or(self.max_faces_per_point as u64, |(faces, points)| faces.div_ceil(points.max(1)));
+        let a_byte = BYTES_A_FACE.saturating_mul(usize::try_from(faces_a_point).unwrap_or(usize::MAX)).saturating_add(BYTES_A_POINT);
+        Limits { max_bytes: self.max_bytes.min(memory / a_byte), ..self }
+    }
+}
+
 /// How a decoded attribute's components are stored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ValueKind {
@@ -288,6 +412,56 @@ impl ValueKind {
             ValueKind::I32 | ValueKind::U32 | ValueKind::F32 => 4,
         }
     }
+}
+
+/// How many bytes the attributes of `stream`, which declares so many faces and
+/// points, may decode to. The decoder looks through all of them for each, and
+/// charges them by the point: a stream of few points, or none, could bring a
+/// million and take it hours. So one with room for many is held to what its
+/// points may have.
+fn bytes_for(stream: &[u8], faces: u64, points: u64, limits: Limits) -> Result<usize, MeshError> {
+    if stream.len() <= FEW_ATTRIBUTES {
+        return Ok(limits.max_bytes);
+    }
+    // On no points an attribute is charged nothing, so none of them stops the
+    // decoder: that isn't asked.
+    let pointless = || unsupported(format!("the Draco stream has {} bytes, and no points in them", stream.len()));
+    if points == 0 {
+        return Err(pointless());
+    }
+    // A sequential stream has the points it declares. The vertices an
+    // EdgeBreaker one declares are only the most that its faces may come to.
+    let points = if stream[8] == EDGEBREAKER { points_of(stream, limits)? } else { points };
+    if points == 0 {
+        return Err(pointless());
+    }
+    if past_faces_per_point(faces, points, limits.max_faces_per_point) {
+        return Err(unsupported(format!(
+            "the Draco stream comes to {}, past this reader's limit of {}",
+            faces_over(faces, points),
+            faces_a_point(limits.max_faces_per_point)
+        )));
+    }
+    Ok(limits.max_bytes.min(usize::try_from(points.saturating_mul(MAX_BYTES_PER_POINT)).unwrap_or(usize::MAX)))
+}
+
+/// The points that an EdgeBreaker stream's faces come to. The decoder knows
+/// them by the first attribute, and goes no further here.
+fn points_of(stream: &[u8], limits: Limits) -> Result<u64, MeshError> {
+    let mut mesh = Mesh::new();
+    let stopped = MeshDecoder::new().decode(&mut DecoderBuffer::new(stream).with_limits(ceilings(limits).with_max_decoded_bytes(0)), &mut mesh);
+    match (mesh.num_points(), stopped) {
+        (0, Err(e)) => Err(refusal(&e, limits)),
+        (points, _) => Ok(points as u64),
+    }
+}
+
+/// `limits` as draco-core takes them.
+fn ceilings(limits: Limits) -> DecodeLimits {
+    DecodeLimits::default()
+        .with_max_points(limits.max_points as u64)
+        .with_max_faces(limits.max_faces as u64)
+        .with_max_decoded_bytes(limits.max_bytes as u64)
 }
 
 /// One attribute of a decoded primitive: every point's components, in point
@@ -316,6 +490,86 @@ pub struct DecodedPrimitive {
     pub indices: Vec<u32>,
     /// In the order the caller named them.
     pub attributes: Vec<(String, DecodedAttribute)>,
+    /// Bytes the decode built: the faces and EVERY attribute of the stream,
+    /// since draco-core decodes those the caller did not name as well.
+    pub built: usize,
+}
+
+/// Whether the first bytes of `stream` are those of one that this reader decodes
+/// within `limits`: what they say, before any of it is decoded. The faces and
+/// the points that it declares, for a stream that says so.
+pub fn admit(stream: &[u8], limits: Limits) -> Result<Option<(u64, u64)>, MeshError> {
+    // The header says what the stream is, so what this build doesn't decode
+    // is refused by name before draco-core reads on.
+    if stream.len() <= 7 || !stream.starts_with(MAGIC) {
+        return Ok(None);
+    }
+    let (major, minor) = (stream[5], stream[6]);
+    if (major, minor) < VERSION {
+        return Err(unsupported(format!(
+            "the Draco stream is bitstream {major}.{minor}, older than 2.2, the one KHR_draco_mesh_compression specifies and this reader decodes"
+        )));
+    }
+    if stream[7] == POINT_CLOUD {
+        return Err(unsupported(
+            "the Draco stream is a point cloud; KHR_draco_mesh_compression compresses triangle meshes, and this reader decodes nothing else",
+        ));
+    }
+    // draco-core checks a point count only in a point cloud's header,
+    // and its bytes limit charges an attribute at its declared width, so
+    // a narrow attribute admits many times the point limit; and it checks
+    // a sequential mesh's faces only after decoding their index symbols.
+    // The stream states both counts first, and is held to the limits
+    // before anything is sized from them (fix round 1, Ruling B37), so
+    // one that ends before them is refused here, never decoded unchecked.
+    // An EdgeBreaker stream's count is its connectivity's
+    // vertices, which attribute seams may split into more points (Box's
+    // 8 into 24), at most three a face: those are checked after the
+    // decode, below. The same counts are held to the faces-per-point
+    // limit (Ruling B39): the decode's memory grows with faces as well
+    // as points, and the bytes limit bounds only points × attributes.
+    let ends = || malformed("the Draco stream ends before it says how many faces and points it has");
+    let (_, held) = past_metadata(stream).ok_or_else(ends)?;
+    if held > MAX_METADATA {
+        return Err(unsupported(format!(
+            "the Draco stream's metadata holds {held} elements and entries, past this reader's limit of {MAX_METADATA}"
+        )));
+    }
+    let declared = declared_counts(stream);
+    if declared.is_none() && matches!(stream[8], SEQUENTIAL | EDGEBREAKER) {
+        return Err(ends());
+    }
+    if let Some((faces, points)) = declared {
+        if points > limits.max_points as u64 {
+            return Err(unsupported(format!(
+                "the Draco stream declares {points} points, past this reader's limit of {}",
+                limits.max_points
+            )));
+        }
+        if faces > limits.max_faces as u64 {
+            return Err(unsupported(format!(
+                "the Draco stream declares {faces} faces, past this reader's limit of {}",
+                limits.max_faces
+            )));
+        }
+        if past_faces_per_point(faces, points, limits.max_faces_per_point) {
+            return Err(unsupported(format!(
+                "the Draco stream declares {}, past this reader's limit of {}",
+                faces_over(faces, points),
+                faces_a_point(limits.max_faces_per_point)
+            )));
+        }
+        // Each is as large as the mesh, and is there before an attribute is
+        // charged for. It belongs to one, of a byte a point at the least.
+        let tables = declared_tables(stream);
+        if tables.saturating_mul(points) > limits.max_bytes as u64 {
+            return Err(unsupported(format!(
+                "the Draco stream declares {tables} attributes with seams of their own on {points} points, past this reader's limit of {} {OF_DECODED}",
+                limits.max_bytes
+            )));
+        }
+    }
+    Ok(declared)
 }
 
 /// Decode one Draco stream, `stream`, into its triangles and the attributes
@@ -325,74 +579,21 @@ pub struct DecodedPrimitive {
 /// An attribute is found by its unique id alone, whatever its place in the
 /// stream, and an id the stream lacks, or two names on one id, is refused
 /// rather than guessed at.
-pub fn decode_primitive(stream: &[u8], attributes: &[(String, u32)], limits: Limits) -> Result<DecodedPrimitive, MeshError> {
-    // The counts the header states, where it states them before any data.
-    let mut declared = None;
-    // The header says what the stream is, so what this build doesn't decode
-    // is refused by name before draco-core reads on.
-    if stream.len() > 7 && stream.starts_with(MAGIC) {
-        let (major, minor) = (stream[5], stream[6]);
-        if (major, minor) < VERSION {
-            return Err(unsupported(format!(
-                "the Draco stream is bitstream {major}.{minor}, older than 2.2, the one KHR_draco_mesh_compression specifies and this reader decodes"
-            )));
-        }
-        if stream[7] == POINT_CLOUD {
-            return Err(unsupported(
-                "the Draco stream is a point cloud; KHR_draco_mesh_compression compresses triangle meshes, and this reader decodes nothing else",
-            ));
-        }
-        // draco-core checks a point count only in a point cloud's header,
-        // and its bytes limit charges an attribute at its declared width, so
-        // a narrow attribute admits many times the point limit; and it checks
-        // a sequential mesh's faces only after decoding their index symbols.
-        // The header states both counts first, and is held to the limits
-        // before anything is sized from them (fix round 1, Rulings B37 and
-        // B37a). An EdgeBreaker stream's count is its connectivity's
-        // vertices, which attribute seams may split into more points (Box's
-        // 8 into 24), at most three a face: those are checked after the
-        // decode, below. The same counts are held to the faces-per-point
-        // limit (Ruling B39): the decode's memory grows with faces as well
-        // as points, and the bytes limit bounds only points × attributes.
-        declared = declared_counts(stream);
-        if let Some((faces, points)) = declared {
-            if points > limits.max_points as u64 {
-                return Err(unsupported(format!(
-                    "the Draco stream declares {points} points, past this reader's limit of {}",
-                    limits.max_points
-                )));
-            }
-            if faces > limits.max_faces as u64 {
-                return Err(unsupported(format!(
-                    "the Draco stream declares {faces} faces, past this reader's limit of {}",
-                    limits.max_faces
-                )));
-            }
-            if past_faces_per_point(faces, points, limits.max_faces_per_point) {
-                return Err(unsupported(format!(
-                    "the Draco stream declares {}, past this reader's limit of {}",
-                    faces_over(faces, points),
-                    faces_a_point(limits.max_faces_per_point)
-                )));
-            }
-        }
+pub fn decode_primitive(stream: &[u8], attributes: &[(String, u32)], mut limits: Limits) -> Result<DecodedPrimitive, MeshError> {
+    if let Some((faces, points)) = admit(stream, limits)? {
+        limits.max_bytes = bytes_for(stream, faces, points, limits)?;
     }
     for (i, (name, id)) in attributes.iter().enumerate() {
         if let Some((first, _)) = attributes[..i].iter().find(|(_, other)| other == id) {
             return Err(malformed(format!("{first} and {name} are both Draco attribute {id}")));
         }
     }
-    let ceiling = DecodeLimits::default()
-        .with_max_points(limits.max_points as u64)
-        .with_max_faces(limits.max_faces as u64)
-        .with_max_decoded_bytes(limits.max_bytes as u64);
     let mut mesh = Mesh::new();
     #[cfg(test)]
     tests::DECODER_CALLS.with(|n| n.set(n.get() + 1));
-    MeshDecoder::new().decode(&mut DecoderBuffer::new(stream).with_limits(ceiling), &mut mesh).map_err(|e| refusal(&e, limits))?;
+    MeshDecoder::new().decode(&mut DecoderBuffer::new(stream).with_limits(ceilings(limits)), &mut mesh).map_err(|e| refusal(&e, limits))?;
     // Again on what decoded: an EdgeBreaker mesh's points, which its seams
-    // may have split past its declared vertices, and any stream with
-    // metadata, whose header gave no counts above.
+    // may have split past its declared vertices.
     let points = mesh.num_points();
     if points > limits.max_points {
         return Err(unsupported(format!(
@@ -404,15 +605,6 @@ pub fn decode_primitive(stream: &[u8], attributes: &[(String, u32)], limits: Lim
     if faces > limits.max_faces {
         return Err(unsupported(format!("the Draco stream decodes {faces} faces, past this reader's limit of {}", limits.max_faces)));
     }
-    // A stream whose header gave no counts (one with metadata) is held to
-    // the faces-per-point limit on what it decoded, as to the other two.
-    if declared.is_none() && past_faces_per_point(faces as u64, points as u64, limits.max_faces_per_point) {
-        return Err(unsupported(format!(
-            "the Draco stream decodes {}, past this reader's limit of {}",
-            faces_over(faces as u64, points as u64),
-            faces_a_point(limits.max_faces_per_point)
-        )));
-    }
     let mut indices = Vec::with_capacity(faces * 3);
     for f in 0..faces {
         for corner in mesh.face(FaceIndex(f as u32)) {
@@ -423,6 +615,9 @@ pub fn decode_primitive(stream: &[u8], attributes: &[(String, u32)], limits: Lim
         }
     }
     let found: Vec<&PointAttribute> = (0..mesh.num_attributes()).map(|i| mesh.attribute(i)).collect();
+    let built = found.iter().fold(faces.saturating_mul(12), |sum, a| {
+        sum.saturating_add(points.saturating_mul(usize::try_from(a.byte_stride()).unwrap_or(0).max(1)))
+    });
     let mut decoded = Vec::with_capacity(attributes.len());
     for (name, id) in attributes {
         let Some(attribute) = found.iter().find(|a| a.unique_id() == *id) else {
@@ -431,7 +626,7 @@ pub fn decode_primitive(stream: &[u8], attributes: &[(String, u32)], limits: Lim
         };
         decoded.push((name.clone(), values(attribute, points, name, limits.max_bytes)?));
     }
-    Ok(DecodedPrimitive { indices, attributes: decoded })
+    Ok(DecodedPrimitive { indices, attributes: decoded, built })
 }
 
 /// One point after another, each its value through the attribute's
@@ -460,7 +655,7 @@ fn values(a: &PointAttribute, points: usize, name: &str, max_bytes: usize) -> Re
         return Err(malformed(format!("{name}'s Draco attribute has {components} components at a {stride}-byte stride")));
     }
     if points.checked_mul(width).is_none_or(|n| n > max_bytes) {
-        return Err(unsupported(format!("{name}'s Draco attribute decodes {points} values of {width} bytes, past this reader's limit of {max_bytes} bytes")));
+        return Err(unsupported(format!("{name}'s Draco attribute decodes {points} values of {width} bytes, past this reader's limit of {max_bytes} {OF_DECODED}")));
     }
     // Values sit `stride` apart from the buffer's start, as draco-core's own
     // `read_f32s` reads them.
@@ -681,6 +876,21 @@ mod tests {
         assert!(decode_primitive(morph, &names, Limits { max_faces: 24, ..limits }).is_ok(), "at the limit it decodes");
     }
 
+    /// What a caller is told a decode may take is what the shapes measured
+    /// took, and grows with what its limits let through.
+    #[test]
+    fn what_a_decode_may_take_follows_its_limits() {
+        let most = |mb: usize, faces: usize| Limits { max_points: 4_000_000, max_faces: 4_000_000, max_bytes: mb * 1_000_000, max_faces_per_point: faces }.most_memory() as f64 / 1e6;
+        // The worst square grids: two faces a point, 1,494 MB measured at 24 MB and 2,974 at 48.
+        for (mb, measured) in [(24, 1_494.0), (48, 2_974.0)] {
+            let said = most(mb, 2);
+            assert!((said / measured - 1.0).abs() < 0.01, "{said} MB said of {measured} measured, at {mb} MB");
+        }
+        let defaults = super::super::DracoOptions::default();
+        assert_eq!(defaults.most_memory(), 3_072_000_000, "extrapolated, at five faces a point");
+        assert_eq!((most(24, 3), most(6, 5)), (2_016.0, 768.0));
+    }
+
     /// The header's counts are held to the faces-per-point limit before
     /// anything decodes (Ruling B39), at the default of 5. Real streams with
     /// only their declared counts edited: Box (EdgeBreaker) declaring 41 faces
@@ -765,8 +975,8 @@ mod tests {
     }
 
     /// [`MAX_FACES_PER_POINT`]'s reason, held: every stream of the reference
-    /// corpus whose header gives its counts (423 of 445: our fixtures and
-    /// the Khronos samples, at every setting; the rest carry metadata)
+    /// corpus (our fixtures and the Khronos samples, at every setting, those
+    /// with metadata among them)
     /// declares at most two faces a point, the most a closed mesh of genus 0
     /// or 1 has, so the default leaves at least a whole face a point above
     /// the worst real stream here: RiggedSimple's 188 faces over 96
@@ -775,7 +985,7 @@ mod tests {
     fn every_real_stream_declares_a_face_a_point_fewer_than_the_default() {
         let declared: Vec<(&str, u64, u64)> =
             REFERENCE_STREAMS.iter().filter_map(|(file, stream)| declared_counts(stream).map(|(faces, points)| (*file, faces, points))).collect();
-        assert_eq!(declared.len(), 423, "the reference streams whose header gives their counts");
+        assert_eq!((declared.len(), REFERENCE_STREAMS.len()), (445, 445), "every stream's counts are found");
         let (file, faces, points) = declared.iter().copied().max_by(|a, b| (a.1 * b.2).cmp(&(b.1 * a.2))).unwrap();
         let worst = faces as f64 / points as f64;
         assert_eq!((faces, points), (188, 96), "the worst real stream, {file}");
@@ -783,25 +993,174 @@ mod tests {
         assert!(MAX_FACES_PER_POINT as f64 >= worst + 1.0, "the default, {MAX_FACES_PER_POINT}, leaves a face a point above {worst:.3} ({file})");
     }
 
-    /// A stream with metadata gives no counts at a place its header fixes,
-    /// so no pre-check reads them (Ruling B37a): it is decoded, and its
-    /// decoded counts are held to the faces-per-point limit then, as they
-    /// are to the point and face limits. The reference corpus's cube with
-    /// metadata (EdgeBreaker, 12 faces over 8 points as decoded) decodes
-    /// under 2 faces a point and is refused under 1, after the decoder ran.
+    /// Metadata before the counts keeps nothing from the pre-check: the
+    /// reference corpus's cube with metadata (EdgeBreaker, 12 faces over 8
+    /// points) decodes under 2 faces a point, and is refused under 1 before
+    /// the decoder is asked.
     #[test]
-    fn a_stream_with_metadata_is_held_to_the_faces_per_point_limit_after_decoding() {
+    fn a_stream_with_metadata_is_refused_before_decoding_too() {
         let (_, stream) = REFERENCE_STREAMS.iter().find(|(file, _)| *file == "fixture-cube.meta-qp11.drc").expect("the cube with metadata");
-        assert_eq!(declared_counts(stream), None, "its header carries metadata");
+        assert_ne!(u16::from_le_bytes([stream[9], stream[10]]) & METADATA, 0, "its header says there is metadata");
+        assert_eq!(declared_counts(stream), Some((12, 8)));
         let limits = Limits { max_points: 8, max_faces: 12, max_bytes: 1 << 20, max_faces_per_point: 2 };
         let (result, decoded) = decode_counted(stream, &[], limits);
         assert!(result.is_ok() && decoded, "2 faces a point holds the cube: {result:?}");
-        let (result, decoded) = decode_counted(stream, &[], Limits { max_faces_per_point: 1, ..limits });
-        match result {
-            Err(MeshError::Unsupported(m)) => assert!(m.contains("decodes 12 faces over 8 points (1.5 a point)") && m.contains("limit of 1 face a point"), "{m}"),
-            other => panic!("{other:?}"),
+        for (tight, says) in [
+            (Limits { max_faces_per_point: 1, ..limits }, "declares 12 faces over 8 points (1.5 a point)"),
+            (Limits { max_points: 7, ..limits }, "declares 8 points"),
+            (Limits { max_faces: 11, ..limits }, "declares 12 faces"),
+        ] {
+            let (result, decoded) = decode_counted(stream, &[], tight);
+            match result {
+                Err(MeshError::Unsupported(m)) => assert!(m.contains(says), "{m}"),
+                other => panic!("{other:?}"),
+            }
+            assert!(!decoded, "refused before the decoder");
         }
-        assert!(decoded, "a stream with metadata is held after its decode");
+    }
+
+    /// Metadata of every shape is stepped over, as the decoder reads it: an
+    /// attribute's and the mesh's own, entries of any length, and elements in
+    /// elements. Box with such metadata put before its counts decodes to what
+    /// it does without, and cut anywhere before them it is refused unread.
+    #[test]
+    fn metadata_is_stepped_over_whatever_it_holds() {
+        let plain = box_stream();
+        let mut metadata = vec![2, 1]; // two attributes have some, the first of id 1:
+        metadata.extend([1, 4]); // one entry, `name`,
+        metadata.extend(b"name\x08POSITION");
+        metadata.extend([1, 1, b'a']); // and one element, `a`:
+        metadata.extend([0, 2, 1, b'b']); // no entries, and two elements, `b`:
+        metadata.extend([1, 1, b'k', 0xc8, 0x01]); // one entry, `k`, of 200 bytes,
+        metadata.extend([7u8; 200]);
+        metadata.extend([0, 1, b'c', 0, 0]); // and `c`, empty.
+        metadata.extend([0, 0, 0]); // The second of id 0: empty.
+        metadata.extend([0, 0]); // The mesh's own: empty.
+        let mut stream = plain[..11].to_vec();
+        stream[10] |= 0x80;
+        stream.extend(&metadata);
+        stream.extend(&plain[11..]);
+
+        assert_eq!(declared_counts(&stream), declared_counts(&plain));
+        let whole = decode_primitive(&stream, &box_names(), BOX_NEEDS).unwrap_or_else(|e| panic!("Box with metadata: {e}"));
+        assert_eq!(whole, decode_primitive(&plain, &box_names(), BOX_NEEDS).unwrap());
+        // The traversal byte and two counts of a byte each.
+        let counts_end = 11 + metadata.len() + 3;
+        for cut in 11..counts_end {
+            let (result, decoded) = decode_counted(&stream[..cut], &box_names(), BOX_NEEDS);
+            assert!(matches!(result, Err(MeshError::Malformed(_))) && !decoded, "cut to {cut} bytes: {result:?}, decoded: {decoded}");
+        }
+    }
+
+    /// The decoder builds a tree of all the metadata before it reads a count,
+    /// and an entry of a few bytes takes hundreds in it: a file of a few
+    /// megabytes came to gigabytes. So how much there may be is counted first,
+    /// whether attributes have it, or the mesh has entries or elements.
+    #[test]
+    fn metadata_past_what_a_mesh_has_is_refused_before_decoding() {
+        const MOST: usize = MAX_METADATA as usize;
+        let plain = box_stream();
+        let varint = |n: usize| [n as u8 & 0x7f | 0x80, (n >> 7) as u8 & 0x7f | 0x80, (n >> 14) as u8];
+        // The mesh's own element is one of them.
+        for (what, held) in [("as many as there may be", MOST - 1), ("one more", MOST)] {
+            let nothing = [0u8, 0];
+            let attributes = [&varint(held)[..], &(0..held).flat_map(|id| [&varint(id)[..], &nothing].concat()).collect::<Vec<u8>>(), &nothing].concat();
+            let entries = [&[0][..], &varint(held), &b"\x01k\x01v".repeat(held), &[0]].concat();
+            let named = |i: usize| [&[4][..], format!("{i:04x}").as_bytes(), &nothing].concat();
+            let elements = [&[0, 0][..], &varint(held), &(0..held).flat_map(named).collect::<Vec<u8>>()].concat();
+            for (of, metadata) in [("attributes", attributes), ("entries", entries), ("elements", elements)] {
+                let mut stream = plain[..11].to_vec();
+                stream[10] |= 0x80;
+                stream.extend(&metadata);
+                stream.extend(&plain[11..]);
+                let (result, decoded) = decode_counted(&stream, &box_names(), BOX_NEEDS);
+                if held < MOST {
+                    assert!(result.is_ok() && decoded, "{of}, {what}: {result:?}");
+                    continue;
+                }
+                assert!(matches!(&result, Err(MeshError::Unsupported(m)) if m.contains("4097")), "{of}, {what}: {:?}", result.map(|_| ()));
+                assert!(!decoded, "{of}: refused before the decoder");
+            }
+        }
+    }
+
+    /// A stream of so many attributes of a byte a point, stored raw, behind
+    /// `connectivity`, which ends where a stream says who decodes them.
+    fn attributes_behind(connectivity: &[u8], decoder: &[u8], attributes: u32, values: usize) -> Vec<u8> {
+        let varint = |out: &mut Vec<u8>, mut n: u32| {
+            while n > 127 {
+                out.push(n as u8 | 128);
+                n >>= 7;
+            }
+            out.push(n as u8);
+        };
+        let mut stream = [connectivity, &[1], decoder].concat();
+        varint(&mut stream, attributes);
+        for id in 0..attributes {
+            stream.extend([4, 2, 1, 0]);
+            varint(&mut stream, id);
+        }
+        stream.extend(std::iter::repeat_n(0, attributes as usize));
+        stream.extend((0..attributes).flat_map(|id| std::iter::repeat_n(id as u8, values)));
+        stream
+    }
+
+    /// The decoder looks through all of a stream's attributes for each of
+    /// them, and nothing but the bytes limit counts them: a million take
+    /// hours. So a point has a KiB at the most, three times what a rigged
+    /// figure with every texture set takes, whatever the stream says of its
+    /// points.
+    #[test]
+    fn more_attributes_than_a_mesh_has_are_refused() {
+        // One triangle, sequential, its three points as bytes.
+        let triangle = [&MAGIC[..], &[2, 2, 1, SEQUENTIAL, 0, 0], &[1, 3], &[1, 0, 1, 2]].concat();
+        // No face and no point: no attribute takes a byte of it.
+        let nothing = [&MAGIC[..], &[2, 2, 1, SEQUENTIAL, 0, 0], &[0, 0], &[1]].concat();
+        // Box, whose 8 vertices come to 24 points. It may declare as many as
+        // 36, three a face.
+        let mut boxed = box_stream()[..31].to_vec();
+        boxed[12] = 36;
+        let limits = Limits { max_points: 100, max_faces: 12, max_bytes: 1 << 20, max_faces_per_point: MAX_FACES_PER_POINT };
+        let decode = |stream: &[u8], last: u32| decode_primitive(stream, &[("_LAST".to_string(), last)], limits);
+        for (what, connectivity, decoder, points, values) in [("a triangle", &triangle, &[][..], 3, 3), ("a box", &boxed, &[0xff, 0, 0][..], 24, 8)] {
+            let fits = decode(&attributes_behind(connectivity, decoder, 1024, values), 1023).unwrap_or_else(|e| panic!("{what}, a KiB a point: {e:?}"));
+            assert_eq!(fits.attributes[0].1.bytes, vec![255; points], "{what}");
+            for attributes in [1025, 1400] {
+                match decode(&attributes_behind(connectivity, decoder, attributes, values), 1023) {
+                    Err(MeshError::Unsupported(m)) => assert!(m.contains("1024 a point"), "{what}: {m}"),
+                    other => panic!("{what}, {attributes} attributes: {:?}", other.map(|mesh| mesh.built)),
+                }
+            }
+        }
+        // An empty primitive beside others is dropped, and needs few.
+        assert!(decode(&attributes_behind(&nothing, &[], 5, 0), 4).is_ok_and(|mesh| mesh.indices.is_empty()));
+        // The same as EdgeBreaker has it: no vertices, faces, tables, symbols or splits.
+        let no_edges = [&MAGIC[..], &[2, 2, 1, EDGEBREAKER, 0, 0], &[0; 7]].concat();
+        for (what, stream) in [("sequential", attributes_behind(&nothing, &[], 1400, 0)), ("EdgeBreaker", attributes_behind(&no_edges, &[0xff, 0, 0], 1400, 0))] {
+            let before = DECODER_CALLS.with(|n| n.get());
+            match decode(&stream, 1023) {
+                Err(MeshError::Unsupported(m)) => assert!(m.contains("no points"), "{what}: {m}"),
+                other => panic!("{what}, no points, 1400 attributes: {:?}", other.map(|mesh| mesh.built)),
+            }
+            assert_eq!(DECODER_CALLS.with(|n| n.get()), before, "{what}: refused before the decoder, which goes through all of them");
+        }
+    }
+
+    /// An EdgeBreaker stream says in one byte how many corner tables the
+    /// decoder is to build, one for each attribute with seams of its own. Each
+    /// is as large as the mesh, and nothing compared the number with anything:
+    /// a file of 100 KB came to gigabytes. Each belongs to an attribute, of a
+    /// byte a point at the least, so they are held to what those may take.
+    #[test]
+    fn more_corner_tables_than_the_attributes_may_have_are_refused_before_decoding() {
+        let mut stream = box_stream();
+        assert_eq!((stream[12], stream[14]), (8, 1), "8 vertices, and one table: its normals have seams");
+        let (whole, decoded) = decode_counted(&stream, &box_names(), BOX_NEEDS);
+        assert!(whole.is_ok() && decoded);
+        stream[14] = 73;
+        let (refused, decoded) = decode_counted(&stream, &box_names(), BOX_NEEDS);
+        assert!(matches!(&refused, Err(MeshError::Unsupported(m)) if m.contains("73") && m.contains("576")), "{:?}", refused.map(|_| ()));
+        assert!(!decoded, "refused before the decoder");
     }
 
     /// Bytes that aren't a whole Draco stream are Malformed: no magic, the

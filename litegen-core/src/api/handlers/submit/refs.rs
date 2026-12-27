@@ -1,9 +1,15 @@
 use super::*;
+use crate::api::middleware::backpressure::Place;
+use crate::proxy::materializer::{MaterializeContext, MaterializeError, MaterializedRequest};
+use crate::proxy::model3d_source::SourceError;
+use crate::proxy::router::{LeftAlone, NotReady};
+use crate::util::room::Room;
 
 /// What a generation request that names a stored generation as an input
 /// hands the operator's `file_access` hooks (SEC-FILEHOOK): the hooks the
 /// router installed, if any, and the request's method and URI. Its headers
 /// come from the handler's own `HeaderMap`.
+#[derive(Default)]
 pub struct ChainRequest {
     hooks: Option<Arc<crate::hooks::HookSet>>,
     method: axum::http::Method,
@@ -78,13 +84,13 @@ impl<'a> FileGate<'a> {
 /// Why a request can't use a stored generation it names as an input.
 pub(in crate::api::handlers) enum ChainRefusal {
     /// litegen's own refusal, answered in the input's error shape.
-    Source(crate::proxy::model3d_source::SourceError),
+    Source(SourceError),
     /// The operator's `file_access` hook's answer, sent as it is.
     Hook(axum::response::Response),
 }
 
-impl From<crate::proxy::model3d_source::SourceError> for ChainRefusal {
-    fn from(e: crate::proxy::model3d_source::SourceError) -> Self {
+impl From<SourceError> for ChainRefusal {
+    fn from(e: SourceError) -> Self {
         ChainRefusal::Source(e)
     }
 }
@@ -112,41 +118,187 @@ pub(in crate::api::handlers) fn build_refs_meta(refs: &[crate::types::ReferenceI
     Some(serde_json::json!(summaries))
 }
 
+/// How long the files a request names may take to come before the log says
+/// whose request it is.
+const SLOW: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// What a request holds while it only waits, beside what it has said: its task,
+/// and a connection at either end.
+const WAITING: u64 = 160 * 1024;
+
+/// What `fetching` a request's files comes to. It runs nothing until they are
+/// there, so another request has its `place`, and what it holds counts in its
+/// `room`. Then it goes on, once there is a place for it again. `full` is the
+/// answer when there is no room, or no place in time.
+async fn while_it_waits<T, E>(
+    (place, room): (&Place, &Room),
+    key_ctx: Option<&KeyContext>,
+    fetching: impl std::future::Future<Output = Result<T, E>>,
+    full: impl Fn() -> E,
+) -> Result<T, E> {
+    let mut fetching = std::pin::pin!(fetching);
+    if let std::task::Poll::Ready(done) = futures::poll!(fetching.as_mut()) {
+        return done;
+    }
+    room.copy(WAITING).map_err(|_| full())?;
+    let began = std::time::Instant::now();
+    let fetched = place.free_while(fetching).await;
+    let took = began.elapsed();
+    if took > SLOW {
+        let (org, key) = (key_ctx.and_then(|c| c.org_id.as_deref()), key_ctx.and_then(|c| c.key_id).map(|id| id.to_string()));
+        tracing::warn!(org, key, seconds = took.as_secs(), "the files that a request names were slow to come");
+    }
+    let fetched = fetched?;
+    if place.again().await { Ok(fetched) } else { Err(full()) }
+}
+
+/// [`while_it_waits`], for what a request needs before anything is sent.
+pub(in crate::api::handlers) async fn fetched<T>(
+    held: (&Place, &Room),
+    key_ctx: Option<&KeyContext>,
+    fetching: impl std::future::Future<Output = Result<T, axum::response::Response>>,
+) -> Result<T, axum::response::Response> {
+    while_it_waits(held, key_ctx, fetching, || crate::api::middleware::validator::at_capacity().into_response()).await
+}
+
+/// `refs`, a request's references, read and in the form `schema`'s vendor
+/// takes. `Err` is the caller's answer.
+pub(in crate::api::handlers) async fn ready_references(
+    state: &Arc<AppState>,
+    key_ctx: Option<&KeyContext>,
+    schema: &crate::capabilities::ModelSchema,
+    refs: &[crate::types::ReferenceImage],
+    ctx: &MaterializeContext,
+    gate: &FileGate<'_>,
+) -> Result<MaterializedRequest, axum::response::Response> {
+    let refused = |e: SourceError| source_refusal(&e, "reference_images", &schema.id).into_response();
+    let ready = in_one_time(async {
+        let refs = resolve_generation_refs(state, key_ctx, refs, gate, &ctx.room).await.map_err(|why| match why {
+            ChainRefusal::Source(e) => refused(e),
+            ChainRefusal::Hook(answer) => answer,
+        })?;
+        state.materializer.materialize(schema, refs, ctx).await.map_err(|e| match e {
+            MaterializeError::Source(e) => refused(e),
+            e => validation_rejection_response(&e.to_string(), 400, &schema.id),
+        })
+    });
+    ready.await.unwrap_or_else(|late| Err(refused(late)))
+}
+
+/// What `reading` the images a request names comes to, within one time for all
+/// of them together: whoever sent it may run the servers that have them.
+async fn in_one_time<T>(reading: impl std::future::Future<Output = T>) -> Result<T, SourceError> {
+    in_its_time(MAX_KEPT_IMAGE_BYTES, "what the request names", async { Ok(reading.await) }).await
+}
+
+/// Makes a request ready for a deployment that runs a row of its own
+/// ([`MakeReady`](crate::proxy::router::MakeReady)): what it sent is read once
+/// more, in the form that row's vendor takes. What was read before isn't kept
+/// for it: few requests come to a second row. What it reads are copies of what
+/// the request holds already, and take its room as such.
+pub(in crate::api::handlers) struct ForAnotherRow<'a> {
+    pub(in crate::api::handlers) state: &'a Arc<AppState>,
+    pub(in crate::api::handlers) key_ctx: Option<&'a KeyContext>,
+    pub(in crate::api::handlers) gate: &'a FileGate<'a>,
+    /// The references as the caller sent them, and the form's parts.
+    pub(in crate::api::handlers) sent: &'a [crate::types::ReferenceImage],
+    pub(in crate::api::handlers) ctx: &'a MaterializeContext,
+    pub(in crate::api::handlers) place: &'a Place,
+}
+
+impl ForAnotherRow<'_> {
+    /// [`while_it_waits`], for a deployment whose turn has come.
+    pub(in crate::api::handlers) async fn fetched<T>(&self, fetching: impl std::future::Future<Output = Result<T, NotReady>>) -> Result<T, NotReady> {
+        let fetched = while_it_waits((self.place, &self.ctx.room), self.key_ctx, fetching, || not_ready(&SourceError::Busy)).await;
+        // Without it the next deployment is asked, which takes a place as well.
+        self.place.taken().await;
+        fetched
+    }
+
+    /// `read`, the references as `schema`'s row reads them, with their content:
+    /// `which` says which of the caller's each is.
+    pub(in crate::api::handlers) async fn references(
+        &self,
+        schema: &crate::capabilities::ModelSchema,
+        read: &[crate::types::ReferenceImage],
+        which: &[usize],
+    ) -> Result<MaterializedRequest, NotReady> {
+        let refs: Vec<crate::types::ReferenceImage> = read
+            .iter()
+            .zip(which)
+            .filter_map(|(r, at)| Some(crate::types::ReferenceImage { value: self.sent.get(*at)?.value.clone(), ..r.clone() }))
+            .collect();
+        let ctx = MaterializeContext { room: self.ctx.room.for_copies(), ..self.ctx.clone() };
+        let ready = in_one_time(async {
+            let refs = resolve_generation_refs(self.state, self.key_ctx, &refs, self.gate, &ctx.room).await.map_err(|why| match why {
+                ChainRefusal::Source(e) => not_ready(&e),
+                // A hook that failed, or says so itself, refused nothing.
+                ChainRefusal::Hook(answer) if answer.status().is_server_error() => NotReady::Now(LeftAlone::HookFailed, "a hook that has to allow a file it names failed".to_string()),
+                ChainRefusal::Hook(_) => NotReady::Ever("a hook refused a file it names".to_string()),
+            })?;
+            self.state.materializer.materialize(schema, refs, &ctx).await.map_err(|e| match e {
+                MaterializeError::Source(e) => not_ready(&e),
+                e => NotReady::Ever(e.to_string()),
+            })
+        });
+        ready.await.unwrap_or_else(|late| Err(not_ready(&late)))
+    }
+}
+
+/// Whether what a source is refused for passes with time.
+pub(in crate::api::handlers) fn not_ready(e: &SourceError) -> NotReady {
+    match e {
+        SourceError::Busy => NotReady::Now(LeftAlone::NoRoom, e.message()),
+        SourceError::Unavailable(_) => NotReady::Now(LeftAlone::Unreadable, e.message()),
+        e => NotReady::Ever(e.message()),
+    }
+}
+
+/// `r` with the image it names, read back from storage into `room`, in it:
+/// every vendor form (`url`, `base64`, `multipart`) takes an inline one.
+fn inlined(r: &crate::types::ReferenceImage, content_type: &str, image: bytes::Bytes, room: &Room) -> Result<crate::types::ReferenceImage, SourceError> {
+    let value = room.base64(&format!("data:{content_type};base64,"), image)?;
+    Ok(crate::types::ReferenceImage { kind: crate::types::RefImageKind::Base64, value, ..r.clone() })
+}
+
+/// The largest upload a reference may name: what an image by URL may be.
+const MAX_IMAGE_BYTES: u64 = crate::proxy::materializer::MAX_REF_IMAGE_BYTES as u64;
+
+/// The largest image of a generation one may. Its vendor made it, so it may be
+/// larger than one litegen is sent: a 4K picture is over 20 MiB. It lies in its
+/// app's own bucket, perhaps, where a tenant can put anything in its place.
+const MAX_KEPT_IMAGE_BYTES: u64 = 64 * 1024 * 1024;
+
 /// Read every `reference_images` entry that names a stored image generation
 /// or an upload back into bytes (3D doc §2 rule 2): a generation after the
 /// same access check `GET /v1/generations/{id}` makes, an upload from the
 /// caller's own app. The entry becomes an inline `base64` reference, so every
-/// vendor form (`url`, `base64`, `multipart`) takes it.
-pub(in crate::api::handlers) async fn resolve_generation_refs(
+/// vendor form (`url`, `base64`, `multipart`) takes it. One that several
+/// entries name is read, and takes `room`, for each.
+async fn resolve_generation_refs(
     state: &Arc<AppState>,
     key_ctx: Option<&crate::api::middleware::KeyContext>,
     refs: &[crate::types::ReferenceImage],
     gate: &FileGate<'_>,
+    room: &Room,
 ) -> Result<Vec<crate::types::ReferenceImage>, ChainRefusal> {
-    use crate::proxy::model3d_source::SourceError;
-    use base64::Engine;
     let mut out = Vec::with_capacity(refs.len());
     for r in refs {
         if r.kind == crate::types::RefImageKind::Upload {
-            let bytes = crate::api::handlers::uploads::read(state, key_ctx, &r.value).await?;
+            let bytes = crate::api::handlers::uploads::read(state, key_ctx, &r.value, MAX_IMAGE_BYTES, room).await?;
             let Some(content_type) = crate::util::content::image_content_type(&bytes) else {
                 return Err(SourceError::FormatUnsupported(format!("upload {} is not a PNG, JPEG, WebP or GIF image", r.value)).into());
             };
-            out.push(crate::types::ReferenceImage {
-                kind: crate::types::RefImageKind::Base64,
-                value: format!("data:{content_type};base64,{}", base64::engine::general_purpose::STANDARD.encode(&bytes)),
-                role: r.role.clone(),
-                time_s: r.time_s,
-            });
+            out.push(inlined(r, content_type, bytes, room)?);
             continue;
         }
         if r.kind != crate::types::RefImageKind::Generation {
+            // An image in the request itself is held twice from here on.
+            room.copy(r.value.len() as u64).map_err(SourceError::from)?;
             out.push(r.clone());
             continue;
         }
-        let gen = chainable_generation(state, key_ctx, &r.value)
-            .await
-            .ok_or_else(|| SourceError::NotFound(format!("generation {} is not one you can read", r.value)))?;
+        let gen = chainable_generation(state, key_ctx, &r.value).await?;
         if gen.media_type != "image" {
             return Err(SourceError::NotFound(format!("generation {} is not an image", gen.id)).into());
         }
@@ -158,33 +310,14 @@ pub(in crate::api::handlers) async fn resolve_generation_refs(
             .find(|a| a.kind == "image")
             .ok_or_else(|| SourceError::NotFound(format!("generation {} has no stored image", gen.id)))?;
         gate.allows(key_ctx, &gen, &asset).await.map_err(ChainRefusal::Hook)?;
-        let mut stores = vec![state.router.model3d_store.clone()];
-        if let Some(app) = gen.app_id.as_deref() {
-            if let Some((store, _)) = resolve_app_model3d_store(&state.db, state.secrets_key, &state.router.config.aws, tenant_bucket_of(state), app).await {
-                stores.insert(0, store);
-            }
-        }
-        let mut bytes = None;
-        for store in &stores {
-            if let Some(key) = store.key_of(&asset.url) {
-                bytes = store.get(&key).await.ok().flatten();
-                break;
-            }
-        }
-        let (bytes, content_type) = bytes
-            .ok_or_else(|| SourceError::NotFound(format!("generation {}'s image is no longer stored", gen.id)))?;
-        out.push(crate::types::ReferenceImage {
-            kind: crate::types::RefImageKind::Base64,
-            value: format!("data:{content_type};base64,{}", base64::engine::general_purpose::STANDARD.encode(&bytes)),
-            role: r.role.clone(),
-            time_s: r.time_s,
-        });
+        let (bytes, kept_as) = read_asset(state, &gen, &asset, "image", MAX_KEPT_IMAGE_BYTES, room).await?;
+        let content_type = match crate::util::content::image_content_type(&bytes) {
+            Some(known) => known,
+            // A drawing is text, which any first bytes may be.
+            None if kept_as.starts_with("image/svg+xml") => "image/svg+xml",
+            None => return Err(SourceError::FormatUnsupported(format!("what is kept as generation {}'s image isn't one", gen.id)).into()),
+        };
+        out.push(inlined(r, content_type, bytes, room)?);
     }
     Ok(out)
-}
-
-/// The refusal for a reference image that names a generation litegen could not use.
-pub(in crate::api::handlers) fn reference_error_response(e: &crate::proxy::model3d_source::SourceError, model: &str) -> axum::response::Response {
-    let status = StatusCode::from_u16(e.status()).unwrap_or(StatusCode::UNPROCESSABLE_ENTITY);
-    (status, Json(crate::api::middleware::validator::err_body(e.code(), &e.message(), Some("reference_images"), model))).into_response()
 }

@@ -12,11 +12,14 @@ T = TypeVar("T", bound="PatchAccountRequest")
 class PatchAccountRequest:
     """
     Attributes:
-        current_password (Union[None, Unset, str]):
+        current_password (Union[None, Unset, str]): The password you have now, which either change needs.
+        email (Union[None, Unset, str]): The address you sign in with from now on. litegen sends no e-mail, so
+            nothing checks that you can read it.
         new_password (Union[None, Unset, str]):
     """
 
     current_password: Union[None, Unset, str] = UNSET
+    email: Union[None, Unset, str] = UNSET
     new_password: Union[None, Unset, str] = UNSET
     additional_properties: Dict[str, Any] = _attrs_field(init=False, factory=dict)
 
@@ -26,6 +29,12 @@ class PatchAccountRequest:
             current_password = UNSET
         else:
             current_password = self.current_password
+
+        email: Union[None, Unset, str]
+        if isinstance(self.email, Unset):
+            email = UNSET
+        else:
+            email = self.email
 
         new_password: Union[None, Unset, str]
         if isinstance(self.new_password, Unset):
@@ -38,6 +47,8 @@ class PatchAccountRequest:
         field_dict.update({})
         if current_password is not UNSET:
             field_dict["current_password"] = current_password
+        if email is not UNSET:
+            field_dict["email"] = email
         if new_password is not UNSET:
             field_dict["new_password"] = new_password
 
@@ -56,6 +67,15 @@ class PatchAccountRequest:
 
         current_password = _parse_current_password(d.pop("current_password", UNSET))
 
+        def _parse_email(data: object) -> Union[None, Unset, str]:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            return cast(Union[None, Unset, str], data)
+
+        email = _parse_email(d.pop("email", UNSET))
+
         def _parse_new_password(data: object) -> Union[None, Unset, str]:
             if data is None:
                 return data
@@ -67,6 +87,7 @@ class PatchAccountRequest:
 
         patch_account_request = cls(
             current_password=current_password,
+            email=email,
             new_password=new_password,
         )
 

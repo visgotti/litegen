@@ -12,8 +12,10 @@
 //!
 //! A request refused before any vendor was called (validation, auth, quota,
 //! an unconfigured provider) does not spend its key, so a corrected request
-//! may reuse it. Handlers say a vendor was called by putting
-//! [`VendorAttempted`] in the response's extensions.
+//! may reuse it. Nor does a failure that may pass and of which the vendor made
+//! nothing (a 429, a 5xx): the retry is what the key is for. Handlers say that
+//! an answer is to be kept by putting [`VendorAttempted`] in the response's
+//! extensions.
 //!
 //! Keys belong to their owner: the org, app and API key (or session user) the
 //! request authenticated as. Another owner's key of the same spelling is a
@@ -27,19 +29,24 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::extract::{Request, State};
-use axum::http::{HeaderValue, StatusCode};
+use axum::http::{header, HeaderName, HeaderValue, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use axum::Json;
 use sha2::{Digest, Sha256};
 
+use super::body::{read_json, Multipart, UnreadableBody};
 use super::{AppState, KeyContext};
+use crate::api::errors::{error_with, retry_later, SHOULD_RETRY};
 use crate::db::{IdempotencyBegin, StoredResponse};
 
-/// Marks a response produced after a vendor was called, so the outcome is
-/// what an `Idempotency-Key` records and replays.
+/// Marks a response that a vendor had a part in, and that is the last word on
+/// its request (`ProxyError::is_the_last_word`): what an `Idempotency-Key`
+/// records and replays.
 #[derive(Debug, Clone, Copy)]
 pub struct VendorAttempted;
+
+/// The header of an answer that is sent again.
+pub(crate) const REPLAYED: HeaderName = HeaderName::from_static("idempotent-replayed");
 
 /// Longest key accepted, as Stripe and the IETF draft suggest.
 const MAX_KEY_LEN: usize = 255;
@@ -54,19 +61,9 @@ const MAX_BODY: usize = super::body::MAX_GENERATION_BODY;
 const MAX_STORED_RESPONSE: usize = 64 * 1024 * 1024;
 
 fn refusal(status: StatusCode, code: &str, message: &str) -> Response {
-    let mut resp = (
-        status,
-        Json(serde_json::json!({
-            "error": {
-                "message": message,
-                "type": "invalid_request_error",
-                "code": code,
-                "param": "Idempotency-Key",
-            }
-        })),
-    )
-        .into_response();
-    if status == StatusCode::CONFLICT && code == "idempotency_request_in_progress" {
+    let still_running = code == "idempotency_request_in_progress";
+    let mut resp = error_with(status, code, message, serde_json::json!({ "param": "Idempotency-Key", "retryable": still_running }));
+    if still_running {
         resp.headers_mut().insert("retry-after", HeaderValue::from_static("1"));
     }
     resp
@@ -87,52 +84,54 @@ pub(crate) fn scope_of(ctx: Option<&KeyContext>) -> String {
     )
 }
 
-/// The request's identity: method, path and body. A multipart body's boundary
-/// is chosen per send, so it is taken out first; a JSON body is canonicalised,
-/// so key order and whitespace do not make one request two.
-pub(crate) fn request_hash(method: &str, path: &str, content_type: Option<&str>, body: &[u8]) -> String {
+/// The request's identity: method, path and body. A form's boundary is chosen
+/// per send, so it is taken out first; a JSON body is canonicalised, so key
+/// order and whitespace do not make one request two. `Err` is why its route
+/// would not read it.
+///
+/// A key is good for 24 hours, whichever version answered it first, so what a
+/// body hashes to must stay as it is.
+pub(crate) fn request_hash(method: &str, path: &str, content_type: Option<&str>, body: &[u8]) -> Result<String, UnreadableBody> {
     // Up to 25 MiB parsed, re-serialised and hashed: off the async workers (P15).
     crate::util::blocking::cpu_heavy(body.len(), || hash_request(method, path, content_type, body))
 }
 
-fn hash_request(method: &str, path: &str, content_type: Option<&str>, body: &[u8]) -> String {
+fn hash_request(method: &str, path: &str, content_type: Option<&str>, body: &[u8]) -> Result<String, UnreadableBody> {
     let mut h = Sha256::new();
     h.update(method.as_bytes());
     h.update(b" ");
     h.update(path.as_bytes());
     h.update(b"\n");
-    let boundary = content_type
-        .filter(|ct| ct.starts_with("multipart/"))
-        .and_then(|ct| ct.split(';').find_map(|p| p.trim().strip_prefix("boundary=")))
-        .map(|b| b.trim_matches('"').to_string());
-    match boundary {
-        Some(b) if !b.is_empty() => {
-            // Byte for byte: a file part needn't be UTF-8, and a lossy read
-            // would make two different uploads one request.
-            let needle = b.as_bytes();
-            let mut rest = body;
-            while let Some(i) = rest.windows(needle.len()).position(|w| w == needle) {
-                h.update(&rest[..i]);
+    match content_type.filter(|ct| Multipart::is(ct)) {
+        // Byte for byte: a file part needn't be UTF-8, and a lossy read would
+        // make two different uploads one request.
+        Some(ct) => {
+            let boundary = Multipart::boundary(ct)?;
+            let mut hashed = 0;
+            for at in memchr::memmem::find_iter(body, &boundary) {
+                h.update(&body[hashed..at]);
                 h.update(b"litegen-boundary");
-                rest = &rest[i + needle.len()..];
+                hashed = at + boundary.len();
             }
-            h.update(rest);
+            h.update(&body[hashed..]);
         }
-        _ => match serde_json::from_slice::<serde_json::Value>(body) {
-            Ok(v) => h.update(v.to_string().as_bytes()),
-            Err(_) => h.update(body),
-        },
+        None => h.update(read_json(body)?.to_string().as_bytes()),
     }
-    hex::encode(h.finalize())
+    Ok(hex::encode(h.finalize()))
 }
 
-/// Headers worth replaying: the body's type and litegen's own.
+/// Headers worth replaying: those that belong to the answer (its body's type,
+/// where the job it started is, the preference it honoured, whether and when to
+/// retry) and litegen's own.
 fn replayable_header(name: &str) -> bool {
-    name == "content-type" || name == "retry-after" || name.starts_with("x-litegen-")
+    matches!(name, "content-type" | "location" | "preference-applied" | "retry-after") || name == SHOULD_RETRY.as_str() || name.starts_with("x-litegen-")
 }
 
-fn rebuild(stored: &StoredResponse) -> Response {
-    let mut resp = Response::new(Body::from(stored.body.clone()));
+/// The answer `stored` is.
+fn rebuild(stored: StoredResponse) -> Response {
+    let len = stored.body.len();
+    let mut resp = Response::new(Body::from(stored.body));
+    resp.headers_mut().insert(header::CONTENT_LENGTH, HeaderValue::from(len));
     *resp.status_mut() = StatusCode::from_u16(stored.status).unwrap_or(StatusCode::OK);
     for (k, v) in &stored.headers {
         if let (Ok(k), Ok(v)) = (axum::http::HeaderName::try_from(k.as_str()), HeaderValue::from_str(v)) {
@@ -166,7 +165,12 @@ pub async fn idempotency_middleware(State(state): State<Arc<AppState>>, req: Req
         Err(e) => return e.into_response(),
     };
     let content_type = parts.headers.get("content-type").and_then(|v| v.to_str().ok()).map(str::to_string);
-    let hash = request_hash(parts.method.as_str(), parts.uri.path(), content_type.as_deref(), &body.bytes);
+    // What its route would refuse unread is refused here, as it would refuse
+    // it: a request that can't run has nothing to look up or record.
+    let hash = match request_hash(parts.method.as_str(), parts.uri.path(), content_type.as_deref(), &body.bytes) {
+        Ok(hash) => hash,
+        Err(why) => return why.into_response(),
+    };
 
     // The record this request makes is held with a lease, renewed while the
     // request runs (migration 030): if its process dies, the key is free for
@@ -178,19 +182,11 @@ pub async fn idempotency_middleware(State(state): State<Arc<AppState>>, req: Req
             // and running it unguarded is exactly the double bill the key is
             // there to stop.
             tracing::error!(error = %e, "idempotency record unavailable");
-            return (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(serde_json::json!({ "error": {
-                    "message": "the Idempotency-Key record could not be read; retry shortly",
-                    "type": "service_unavailable",
-                    "code": "idempotency_unavailable",
-                }})),
-            )
-                .into_response();
+            return retry_later(StatusCode::SERVICE_UNAVAILABLE, "idempotency_unavailable", "the Idempotency-Key record could not be read; retry shortly", 1);
         }
         Ok(IdempotencyBegin::Replay(stored)) => {
-            let mut resp = rebuild(&stored);
-            resp.headers_mut().insert("idempotent-replayed", HeaderValue::from_static("true"));
+            let mut resp = rebuild(stored);
+            resp.headers_mut().insert(REPLAYED, HeaderValue::from_static("true"));
             return resp;
         }
         Ok(IdempotencyBegin::Conflict) => {
@@ -215,14 +211,20 @@ pub async fn idempotency_middleware(State(state): State<Arc<AppState>>, req: Req
     // instead of waiting out a stale "in progress" record and running (and
     // billing) again. The key's lease is renewed until it is recorded, and
     // left to lapse if the request is cut.
-    let held = crate::management::reservations::Live::idempotency(&scope, &key, &held_by);
+    let held = Held { _renewed: crate::management::reservations::Live::idempotency(&scope, &key, &held_by), scope, key, by: held_by };
     run_to_completion(async move {
         let resp = next.run(body.into_request(parts)).await;
-        let resp = settle(&*state.db, &scope, &key, &held_by, resp).await;
-        drop(held);
-        resp
+        settle(&state.db, held, resp).await
     })
     .await
+}
+
+/// A key this request holds, its lease renewed for as long as this lives.
+struct Held {
+    scope: String,
+    key: String,
+    by: String,
+    _renewed: crate::management::reservations::Live,
 }
 
 /// Run a billed request to its end in a task of its own. A client that hangs
@@ -243,31 +245,21 @@ async fn run_to_completion(fut: impl std::future::Future<Output = Response> + Se
         Ok(Some(resp)) => resp,
         // Its connection was closed when the grace ended; this answers a
         // caller still waiting in-process, if any.
-        Ok(None) => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            [("retry-after", "1")],
-            Json(serde_json::json!({ "error": {
-                "message": "litegen stopped before this request finished; retry it",
-                "type": "service_unavailable",
-                "code": "service_unavailable",
-            }})),
-        )
-            .into_response(),
+        Ok(None) => retry_later(StatusCode::SERVICE_UNAVAILABLE, "service_unavailable", "litegen stopped before this request finished; retry it", 1),
         Err(e) => {
             // The panic's text stays in the log; the caller gets the JSON
             // `internal_error` every other 500 has (handlers review #9).
-            tracing::error!(error = %e, "a billed request's task failed");
-            super::internal_error_response("internal server error")
+            crate::api::errors::internal(format!("a billed request's task failed: {e}"))
         }
     }
 }
 
 /// Record `resp` under its key — or free the key when no vendor was called —
-/// and hand it back. Only while the key is still `held_by` this request: once
+/// and hand it back. Only while the key is still `held` by this request: once
 /// its lease lapsed, a retry may hold it, and keeps its own record.
-async fn settle(db: &dyn crate::db::DatabaseStore, scope: &str, key: &str, held_by: &str, resp: Response) -> Response {
+async fn settle(db: &Arc<dyn crate::db::DatabaseStore>, held: Held, resp: Response) -> Response {
     if resp.extensions().get::<VendorAttempted>().is_none() {
-        if let Err(e) = db.idempotency_release_held(scope, key, held_by).await {
+        if let Err(e) = db.idempotency_release_held(&held.scope, &held.key, &held.by).await {
             tracing::warn!(error = %e, "failed to release an unspent idempotency key");
         }
         return resp;
@@ -279,7 +271,7 @@ async fn settle(db: &dyn crate::db::DatabaseStore, scope: &str, key: &str, held_
         Err(e) => {
             tracing::error!(error = %e, "response too large to record for its Idempotency-Key");
             // The JSON `internal_error` every other 500 has (FU-IDEM).
-            return super::internal_error_response("response too large to record");
+            return crate::api::errors::error(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", "response too large to record");
         }
     };
     let stored = StoredResponse {
@@ -292,36 +284,94 @@ async fn settle(db: &dyn crate::db::DatabaseStore, scope: &str, key: &str, held_
             .collect(),
         body: rbytes.to_vec(),
     };
-    if let Err(e) = db.idempotency_complete_held(scope, key, held_by, &stored).await {
-        // The vendor was called and this response is the only record of it;
-        // answer it anyway. A retry with the key finds the run in progress
-        // until its lease lapses, about two minutes on.
-        tracing::error!(error = %e, "failed to record a response under its Idempotency-Key");
+    if let Err(e) = db.idempotency_complete_held(&held.scope, &held.key, &held.by, &stored).await {
+        // The vendor was called and this response is the only record of it:
+        // the caller has it now, and the record follows.
+        tracing::warn!(error = %e, "failed to record a response under its Idempotency-Key; trying again while the key stays held");
+        record_when_it_can(db.clone(), held, stored);
     }
     Response::from_parts(rparts, Body::from(rbytes))
+}
+
+/// Try again to record `response` under the key `held`, on a tracked task, by
+/// a settlement's schedule: after each of [`SETTLE_RETRY_DELAYS`], then every
+/// last delay, until it lands or the process stops. The key stays held
+/// meanwhile, so a client that retries is told the request is still running,
+/// and then gets this answer: were the key let go, its retry would run, and be
+/// billed, again.
+///
+/// [`SETTLE_RETRY_DELAYS`]: crate::management::reservations::SETTLE_RETRY_DELAYS
+fn record_when_it_can(db: Arc<dyn crate::db::DatabaseStore>, held: Held, response: StoredResponse) {
+    use crate::management::reservations::SETTLE_RETRY_DELAYS as DELAYS;
+    crate::shutdown::spawn_tracked(async move {
+        for delay in DELAYS.iter().chain(std::iter::repeat(&DELAYS[DELAYS.len() - 1])) {
+            tokio::time::sleep(*delay).await;
+            match db.idempotency_complete_held(&held.scope, &held.key, &held.by, &response).await {
+                Ok(()) => return,
+                Err(e) => tracing::warn!(error = %e, "a response still can't be recorded under its Idempotency-Key"),
+            }
+        }
+    });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// The hash of a body its route reads.
+    fn hash(path: &str, content_type: &str, body: &[u8]) -> String {
+        request_hash("POST", path, Some(content_type), body).expect("a body its route reads")
+    }
+
     #[test]
     fn a_json_body_hashes_the_same_whatever_its_layout() {
-        let a = request_hash("POST", "/v1/models3d/generations", Some("application/json"), br#"{"model":"m","prompt":"p"}"#);
-        let b = request_hash("POST", "/v1/models3d/generations", Some("application/json"), b"{ \"prompt\": \"p\",\n \"model\": \"m\" }");
+        let a = hash("/v1/models3d/generations", "application/json", br#"{"model":"m","prompt":"p"}"#);
+        let b = hash("/v1/models3d/generations", "application/json", b"{ \"prompt\": \"p\",\n \"model\": \"m\" }");
         assert_eq!(a, b);
-        let c = request_hash("POST", "/v1/models3d/generations", Some("application/json"), br#"{"model":"m","prompt":"q"}"#);
+        let c = hash("/v1/models3d/generations", "application/json", br#"{"model":"m","prompt":"q"}"#);
         assert_ne!(a, c);
-        let other_path = request_hash("POST", "/v1/videos/generations", Some("application/json"), br#"{"model":"m","prompt":"p"}"#);
+        let other_path = hash("/v1/videos/generations", "application/json", br#"{"model":"m","prompt":"p"}"#);
         assert_ne!(a, other_path);
+    }
+
+    /// A form as a client writes it with `boundary`, twice in a file's bytes too.
+    fn form(boundary: &str) -> Vec<u8> {
+        let mut body = format!("--{boundary}\r\nContent-Disposition: form-data; name=\"request\"\r\n\r\n{{}}\r\n--{boundary}\r\n").into_bytes();
+        body.extend_from_slice(b"Content-Disposition: form-data; name=\"image\"\r\n\r\n\x89\xff\xfe");
+        body.extend_from_slice(format!("{boundary}{boundary}\r\n--{boundary}--\r\n").as_bytes());
+        body
     }
 
     #[test]
     fn a_multipart_body_hashes_the_same_whatever_its_boundary() {
-        let body = |b: &str| format!("--{b}\r\nContent-Disposition: form-data; name=\"request\"\r\n\r\n{{}}\r\n--{b}--\r\n");
-        let a = request_hash("POST", "/x", Some("multipart/form-data; boundary=aaa111"), body("aaa111").as_bytes());
-        let b = request_hash("POST", "/x", Some("multipart/form-data; boundary=zzz999"), body("zzz999").as_bytes());
-        assert_eq!(a, b);
+        let a = hash("/x", "multipart/form-data; boundary=aaa111", &form("aaa111"));
+        for (given, boundary) in [("zzz999", "zzz999"), ("\"a b\"", "a b"), ("===17===", "===17==="), ("aaaa", "aaaa")] {
+            assert_eq!(hash("/x", &format!("multipart/form-data; boundary={given}"), &form(boundary)), a, "{given}");
+        }
+    }
+
+    /// A key answered by the version before an upgrade is found
+    /// after it, so these are the lines whose SHA-256 a request has been known
+    /// by since keys were first taken.
+    #[test]
+    fn a_requests_hash_is_the_one_earlier_versions_recorded() {
+        let of = |lines: &[u8]| hex::encode(Sha256::digest(lines));
+        let json = br#"{ "prompt": "caf\u00e9", "n": 1, "model": "m", "strength": 0.350, "seed": 12345678901234567890, "extra": { "b": [1e-7, null], "a": true } }"#;
+        let canonical = "POST /v1/images/generations\n{\"extra\":{\"a\":true,\"b\":[1e-7,null]},\"model\":\"m\",\"n\":1,\"prompt\":\"caf\u{e9}\",\"seed\":12345678901234567890,\"strength\":0.35}";
+        assert_eq!(hash("/v1/images/generations", "application/json", json), of(canonical.as_bytes()));
+        let line = [b"POST /v1/images/generations\n".as_slice(), &form("litegen-boundary")].concat();
+        assert_eq!(hash("/v1/images/generations", "multipart/form-data; boundary=----WebKitFormBoundaryAaB03x", &form("----WebKitFormBoundaryAaB03x")), of(&line));
+    }
+
+    /// What no route reads has no hash, and nothing is built of it
+    /// to find out.
+    #[test]
+    fn a_body_its_route_would_not_read_has_no_hash() {
+        let refusal = |content_type: &str, body: &[u8]| request_hash("POST", "/x", Some(content_type), body).map_err(|why| why.code());
+        assert_eq!(refusal("application/json", format!("[{}0]", "0,".repeat(60_000)).as_bytes()), Err("too_many_values"));
+        assert_eq!(refusal("application/json", br#"{"prompt":"a\u0000"}"#), Err("nul_character"));
+        assert_eq!(refusal("application/json", b"{"), Err("malformed_request"));
+        assert_eq!(refusal("multipart/form-data; boundary=", b"--"), Err("malformed_multipart"));
     }
 
     #[test]
@@ -333,10 +383,8 @@ mod tests {
             b.extend_from_slice(b"\r\n--bnd--\r\n");
             b
         };
-        let ct = Some("multipart/form-data; boundary=bnd");
-        let a = request_hash("POST", "/x", ct, &body(&[0x89, 0xff, 0xfe]));
-        let b = request_hash("POST", "/x", ct, &body(&[0x89, 0xfd, 0xfc]));
-        assert_ne!(a, b);
+        let ct = "multipart/form-data; boundary=bnd";
+        assert_ne!(hash("/x", ct, &body(&[0x89, 0xff, 0xfe])), hash("/x", ct, &body(&[0x89, 0xfd, 0xfc])));
     }
 
     /// E12: the task a billed request runs in keeps the request's span, so its
@@ -398,9 +446,11 @@ mod tests {
         ));
         let mut resp = Response::new(body);
         resp.extensions_mut().insert(VendorAttempted);
-        let db = crate::db::sqlite::SqliteDatabase::connect("sqlite::memory:").await.unwrap();
+        let db: Arc<dyn crate::db::DatabaseStore> = Arc::new(crate::db::sqlite::SqliteDatabase::connect("sqlite::memory:").await.unwrap());
+        let (scope, key, by) = ("org:-|app:-|master", "too-large", "idem-test");
+        let held = Held { scope: scope.into(), key: key.into(), by: by.into(), _renewed: crate::management::reservations::Live::idempotency(scope, key, by) };
 
-        let resp = settle(&db, "org:-|app:-|master", "too-large", "idem-test", resp).await;
+        let resp = settle(&db, held, resp).await;
         assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
         let content_type = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
         let bytes = axum::body::to_bytes(resp.into_body(), 1 << 16).await.unwrap();
@@ -445,6 +495,7 @@ mod tests {
             org_id: Some(org.to_string()),
             app_id: Some("app".to_string()),
             oauth_grant_id: None,
+            owner_user_id: None,
         };
         let k = uuid::Uuid::new_v4();
         assert_ne!(scope_of(Some(&ctx("org-a", Some(k)))), scope_of(Some(&ctx("org-b", Some(k)))));

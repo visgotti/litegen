@@ -38,9 +38,11 @@ class ProviderConfigView:
             Alibaba's `workspace_id`.
         enabled (bool):
         extra_header_names (List[str]): Header names only; values can carry secrets.
-        has_secret (bool):
+        has_secret (bool): Whether it has a key, or whatever else signs its requests.
         modalities (List[str]): Media this adapter can serve: image, video, model3d.
-        model_mapping (ProviderConfigViewModelMapping):
+        model_mapping (ProviderConfigViewModelMapping): The vendor's own name for a model, by the model's id, where it
+            isn't the
+            part of the id after `<provider>/`.
         name (str):
         source (str): Where the effective config comes from: `env`, `runtime` or `none`.
         api_base (Union[None, Unset, str]): The api_base in force, with `[redacted]` for its user info

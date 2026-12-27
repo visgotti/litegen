@@ -16,18 +16,18 @@ T = TypeVar("T", bound="RefInputSpec")
 class RefInputSpec:
     """
     Attributes:
-        max_total (int):
+        max_total (int): How many reference images a request may carry, of all roles together.
         provider_format (Any):
-        roles (RefInputSpecRoles):
+        roles (RefInputSpecRoles): The roles it takes, and how many images of each.
         data_uri (Union[Unset, bool]): Whether the vendor takes a `data:` URI where it takes a URL (default
             yes). When it does not, litegen publishes an uploaded reference at an
-            unguessable URL of its own for the vendor to fetch (L4).
-        default_role (Union[None, Unset, str]):
+            unguessable URL of its own for the vendor to fetch.
+        default_role (Union[None, Unset, str]): The role of an image that names none.
         view_order (Union[Unset, List[ImageView]]): For a multiview-to-3D vendor that takes its views as ONE ordered
-            list
-            (3D doc §3E): the views in that list's order. A view needs every view
-            before it, since the vendor reads them by position. Empty when the
-            vendor takes each view by name and any may be omitted.
+            list:
+            the views in that list's order. A view needs every view before it, since
+            the vendor reads them by position. Empty when the vendor takes each view
+            by name and any may be omitted.
     """
 
     max_total: int

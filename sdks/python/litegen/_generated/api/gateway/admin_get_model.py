@@ -30,6 +30,10 @@ def _parse_response(
         response_200 = AdminModelView.from_dict(response.json())
 
         return response_200
+    if response.status_code == 401:
+        response_401 = ErrorResponse.from_dict(response.json())
+
+        return response_401
     if response.status_code == 404:
         response_404 = ErrorResponse.from_dict(response.json())
 
@@ -56,7 +60,8 @@ def sync_detailed(
     *,
     client: Union[AuthenticatedClient, Client],
 ) -> Response[Union[AdminModelView, ErrorResponse]]:
-    """GET /v1/admin/models/{id}
+    """GET /v1/admin/models/{id} — One model with its whole schema, and how the
+    gateway has it: from the catalog or added here, and whether it is disabled.
 
     Args:
         id (str):
@@ -85,7 +90,8 @@ def sync(
     *,
     client: Union[AuthenticatedClient, Client],
 ) -> Optional[Union[AdminModelView, ErrorResponse]]:
-    """GET /v1/admin/models/{id}
+    """GET /v1/admin/models/{id} — One model with its whole schema, and how the
+    gateway has it: from the catalog or added here, and whether it is disabled.
 
     Args:
         id (str):
@@ -109,7 +115,8 @@ async def asyncio_detailed(
     *,
     client: Union[AuthenticatedClient, Client],
 ) -> Response[Union[AdminModelView, ErrorResponse]]:
-    """GET /v1/admin/models/{id}
+    """GET /v1/admin/models/{id} — One model with its whole schema, and how the
+    gateway has it: from the catalog or added here, and whether it is disabled.
 
     Args:
         id (str):
@@ -136,7 +143,8 @@ async def asyncio(
     *,
     client: Union[AuthenticatedClient, Client],
 ) -> Optional[Union[AdminModelView, ErrorResponse]]:
-    """GET /v1/admin/models/{id}
+    """GET /v1/admin/models/{id} — One model with its whole schema, and how the
+    gateway has it: from the catalog or added here, and whether it is disabled.
 
     Args:
         id (str):

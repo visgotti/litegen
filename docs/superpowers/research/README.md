@@ -43,12 +43,14 @@ Some things were left out on purpose:
 - **Third-party material:** downloaded pages, third-party sources, sample models and licence texts. The notes cite these by URL and version.
 - **Generated output:** renders, probe files, and `.usdc`, `.usdz` and `.3mf` builds. The scripts and the tools named in each note regenerate them.
 
-Each script states its usage in its header. All of them use only the standard
+Each script states its usage in its header. The Python ones use only the standard
 library.
 
 - **Python:** `python3 -I <script> …`.
 - **`node/*.mjs`:** these import three.js from `dashboard/node_modules/three`, so run
   `npm install` in `dashboard/` first.
+- **`fbx/scripts/ufbx_eval.c`:** what ufbx makes of a file's animation. It needs `ufbx.c` and
+  `ufbx.h` of v0.23.1 beside it, which aren't kept here, and a C compiler.
 - **`usd3mfdae/web/test.html` with `scripts/probe.sh`:**
   1. Link `usd3mfdae/web/three` to `dashboard/node_modules/three`.
   2. Serve `usd3mfdae/web/` on `127.0.0.1:8765`.

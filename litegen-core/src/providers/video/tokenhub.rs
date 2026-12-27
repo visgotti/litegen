@@ -1,17 +1,23 @@
 use async_trait::async_trait;
-use reqwest::Client;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::time::Duration;
 
 use crate::capabilities::ModelSchema;
-use crate::proxy::materializer::{MaterializedRefForm, MaterializedRequest};
-use crate::providers::auth::{AuthSpec, ProviderCredentials};
+use crate::proxy::materializer::MaterializedRequest;
+use crate::providers::auth::AuthSpec;
 use crate::providers::image::tokenhub::{vendor_reason, TOKENHUB_API_BASE};
+use crate::providers::vendor_api::VendorApi;
+use crate::providers::vendor_call::{job_id, send, with_json, Call};
 use crate::providers::{
-    ApiKeyPool, BaseGenerationRequest, KeyCheck, ProviderError, ProviderInstanceConfig,
-    VideoExtras, VideoGenerationHandle, VideoGenerationPollResult, VideoProvider, build_cost_estimate,
+    BaseGenerationRequest, Failure, KeyCheck, Made, ProviderError, ProviderInstanceConfig, VideoExtras, VideoGenerationHandle,
+    VideoGenerationPollResult, VideoProvider,
 };
 use crate::types::*;
+
+use super::kling::{kling_refusal, kling_task_result};
+use super::minimax::minimax_refusal;
+use super::pixverse::{pixverse_refusal, pixverse_result};
 
 /// How a TokenHub video API is spoken: its request and answer shapes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -144,21 +150,11 @@ const OWNED: &[&str] = &[
     "parts", "aspectRatio", "generateAudio",
 ];
 
-/// The frame of a materialized ref, as the data URI (or URL) TokenHub takes.
-fn image_of(form: &MaterializedRefForm) -> Option<String> {
-    match form {
-        // "Base64：格式要求：data:image/<图片格式>;base64,<Base64 编码>": the bytes' own type.
-        MaterializedRefForm::Base64(b64) => Some(crate::proxy::materializer::base64_data_uri(b64, Some("image/png"))),
-        MaterializedRefForm::Url(u) => Some(u.clone()),
-        MaterializedRefForm::MultipartField { .. } => None,
-    }
-}
-
 /// Hy 生视频's body: prompt, negative_prompt, image (data URI), duration,
 /// resolution, and aspect_ratio on text-to-video only.
 fn hy_video_body(native: &str, base: &BaseGenerationRequest, extras: &VideoExtras, materialized: &MaterializedRequest) -> Result<Value, ProviderError> {
     // "携带 image（Base64）或 image_url（图片 URL）即为图生视频".
-    let image = materialized.refs.iter().find(|r| r.role == "first_frame").and_then(|r| image_of(&r.form));
+    let image = materialized.refs.iter().find(|r| r.role == "first_frame").map(|r| r.form.to_url());
     let prompt = base.prompt.trim();
     let mut body = json!({ "model": native });
     if !prompt.is_empty() {
@@ -192,8 +188,8 @@ fn wand_body(native: &str, base: &BaseGenerationRequest, extras: &VideoExtras, m
     let mut content = vec![json!({ "type": "text", "text": prompt })];
     for role in ["first_frame", "last_frame", "reference"] {
         for r in materialized.refs.iter().filter(|r| r.role == role) {
-            if let (Some(url), Some(wrole)) = (image_of(&r.form), wand_role(role)) {
-                content.push(json!({ "type": "image_url", "image_url": { "url": url }, "role": wrole }));
+            if let Some(wrole) = wand_role(role) {
+                content.push(json!({ "type": "image_url", "image_url": { "url": r.form.to_url() }, "role": wrole }));
             }
         }
     }
@@ -212,7 +208,7 @@ fn wand_body(native: &str, base: &BaseGenerationRequest, extras: &VideoExtras, m
 /// MiniMax v2.3's flat body: prompt, an integer duration ("768P：6 或 10；1080P：仅
 /// 6"), resolution, first_frame_image / last_frame_image as data URIs.
 fn minimax_flat_body(native: &str, base: &BaseGenerationRequest, extras: &VideoExtras, materialized: &MaterializedRequest) -> Result<Value, ProviderError> {
-    let frame = |role: &str| materialized.refs.iter().find(|r| r.role == role).and_then(|r| image_of(&r.form));
+    let frame = |role: &str| materialized.refs.iter().find(|r| r.role == role).map(|r| r.form.to_url());
     let (first, last) = (frame("first_frame"), frame("last_frame"));
     let prompt = base.prompt.trim();
     let resolution = extras.resolution.as_deref().unwrap_or("768P");
@@ -242,9 +238,7 @@ fn minimax_content_body(model: &ModelSchema, native: &str, base: &BaseGeneration
     let mut content = vec![json!({ "type": "text", "text": base.prompt })];
     for (role, wire) in [("first_frame", "first_frame"), ("last_frame", "last_frame"), ("reference", "reference_image")] {
         for r in materialized.refs.iter().filter(|r| r.role == role) {
-            if let Some(url) = image_of(&r.form) {
-                content.push(json!({ "type": "image_url", "image_url": { "url": url }, "role": wire }));
-            }
+            content.push(json!({ "type": "image_url", "image_url": { "url": r.form.to_url() }, "role": wire }));
         }
     }
     let mut body = json!({
@@ -280,38 +274,6 @@ fn vidu_kind(text_to_video: bool, has: impl Fn(&str) -> bool) -> Option<&'static
     }
 }
 
-/// PixVerse's poll answer: "Resp.status | integer | 视频状态：1 成功 / 5 生成中 / 6 已删除 /
-/// 7 审核失败 / 8 生成失败", "Resp.url"; a non-zero ErrCode is an error.
-fn pixverse_poll_result(data: &Value) -> Result<VideoGenerationPollResult, ProviderError> {
-    if let Some(code) = data["ErrCode"].as_i64().filter(|c| *c != 0) {
-        return Err(ProviderError::RequestFailed {
-            message: format!("TokenHub PixVerse poll answered ErrCode {code}: {}", data["ErrMsg"].as_str().unwrap_or("")),
-            status_code: None,
-            provider_error: Some(data.clone()),
-            retryable: false,
-        });
-    }
-    let url = data["Resp"]["url"].as_str().filter(|u| !u.is_empty()).map(String::from);
-    let (status, error) = match data["Resp"]["status"].as_i64() {
-        Some(1) if url.is_some() => (GenerationStatus::Completed, None),
-        Some(1) => (GenerationStatus::Failed, Some("TokenHub reported success without a video URL".to_string())),
-        Some(5) => (GenerationStatus::Processing, None),
-        Some(6) => (GenerationStatus::Failed, Some("PixVerse deleted the result (status 6)".to_string())),
-        Some(7) => (GenerationStatus::Failed, Some("PixVerse content moderation failed (status 7)".to_string())),
-        Some(8) => (GenerationStatus::Failed, Some("PixVerse generation failed (status 8)".to_string())),
-        other => return Ok(super::unknown_state("tokenhub", other.map(|n| n.to_string()).as_deref())),
-    };
-    Ok(VideoGenerationPollResult {
-        status,
-        progress: if status.is_terminal() { 100 } else { 50 },
-        video_url: url.filter(|_| status == GenerationStatus::Completed),
-        video_data: None,
-        content_type: Some("video/mp4".into()),
-        error,
-        metadata: HashMap::new(),
-    })
-}
-
 /// MAGI's body: `parts` = the one text ("必须包含且仅包含一条非空文本"), then the
 /// reference images by their links ("参考素材使用公网 HTTPS URL 传入"), with
 /// `duration` and `aspectRatio` always (both "必选": the row's 16:9 when no
@@ -319,7 +281,7 @@ fn pixverse_poll_result(data: &Value) -> Result<VideoGenerationPollResult, Provi
 /// @see <https://cloud.tencent.com/document/product/1823/142075> (2026-12-23)
 fn magi_body(model: &ModelSchema, native: &str, base: &BaseGenerationRequest, extras: &VideoExtras, materialized: &MaterializedRequest) -> Value {
     let mut parts = vec![json!({ "type": "text", "text": base.prompt })];
-    parts.extend(materialized.refs.iter().filter_map(|r| image_of(&r.form)).map(|url| json!({ "type": "reference_image", "image": { "url": url } })));
+    parts.extend(materialized.refs.iter().map(|r| json!({ "type": "reference_image", "image": { "url": r.form.to_url() } })));
     let mut body = json!({
         "model": native,
         "parts": parts,
@@ -348,35 +310,12 @@ fn magi_body(model: &ModelSchema, native: &str, base: &BaseGenerationRequest, ex
 ///   Verbatim: "提交失败返回统一错误信封： task_id … （未能创建时为空字符串） status … 固定 failed。"
 ///   Verbatim: "401 1000 Authentication failed … 429 1302 Too frequent API calls … 500 5000 Internal server error … 503 5001 … 504 5002"
 pub struct TokenHubVideoProvider {
-    config: Option<ProviderInstanceConfig>,
-    key_pool: Option<ApiKeyPool>,
-    auth: AuthSpec,
-    client: Client,
+    api: VendorApi,
 }
 
 impl TokenHubVideoProvider {
-    fn api_client(extra_headers: &HashMap<String, String>) -> Client {
-        crate::providers::api_client(std::time::Duration::from_secs(60), extra_headers)
-    }
-
     pub fn new() -> Self {
-        Self { config: None, key_pool: None, auth: AuthSpec::bearer(), client: Self::api_client(&Default::default()) }
-    }
-
-    fn api_base(&self) -> &str {
-        self.config.as_ref().and_then(|c| c.api_base.as_deref()).unwrap_or(TOKENHUB_API_BASE)
-    }
-
-    fn creds(&self) -> Result<ProviderCredentials, ProviderError> {
-        let base = self
-            .config
-            .as_ref()
-            .map(|c| c.credentials.clone())
-            .ok_or_else(|| ProviderError::NotConfigured("tokenhub".into()))?;
-        if let Some(pool) = &self.key_pool {
-            return Ok(base.with_api_key(pool.next().to_string()));
-        }
-        Ok(base)
+        Self { api: VendorApi::new("tokenhub", TOKENHUB_API_BASE, AuthSpec::bearer(), Duration::from_secs(60)) }
     }
 }
 
@@ -397,8 +336,7 @@ impl TokenHubVideoProvider {
         // TokenHub's tables were checked by `preflight`.
         let (first, tail) = super::kling::kling_frames(materialized, true);
         // A prompt names them as Kling's does: "参考图片…按传入顺序自动编号为 image_1 … 可在 prompt 中以 @image_1 … 形式引用".
-        let references: Vec<String> = materialized.refs.iter().filter(|r| r.role == "reference").filter_map(|r| image_of(&r.form)).collect();
-        let creds = self.creds()?;
+        let references: Vec<String> = materialized.refs.iter().filter(|r| r.role == "reference").map(|r| r.form.to_url()).collect();
         let image = first.is_some();
         let omni_only = matches!(route.native, "kling-video-v3-omni" | "kling-video-o1");
         // A first frame sets the clip's shape, but beside references the v4
@@ -415,29 +353,10 @@ impl TokenHubVideoProvider {
         } else {
             ("text-to-video", json!({ "model": native, "prompt": base.prompt, "settings": settings }))
         };
-        let url = format!("{}{}/{kind}", self.api_base(), route.submit);
-        let builder = crate::providers::auth::apply(
-            &self.auth,
-            &creds,
-            self.client.post(&url).header("Content-Type", "application/json").json(&body),
-        )?;
-        let resp = crate::providers::inject_trace_headers(builder).send().await.map_err(|e| ProviderError::RequestFailed {
-            message: format!("TokenHub request failed: {e}"),
-            status_code: e.status().map(|s| s.as_u16()),
-            provider_error: None,
-            retryable: e.is_connect(),
-        })?;
-        let data = super::kling::read_kling(resp, "via TokenHub submit").await?;
+        let request = with_json(self.api.post(&format!("{}/{kind}", route.submit))?, body);
+        let data = send(request, "TokenHub", Call::Billed).await?.json_unless(kling_refusal)?;
         // "data.id | string | 系统生成的任务 ID，用于后续任务查询。"
-        let Some(task_id) = data["data"]["id"].as_str().filter(|t| !t.is_empty()) else {
-            return Err(ProviderError::RequestFailed {
-                message: format!("TokenHub {native} answer names no data.id"),
-                status_code: None,
-                provider_error: Some(data),
-                retryable: false,
-            });
-        };
-        Ok(VideoGenerationHandle { provider_job_id: task_id.to_string(), provider: "tokenhub".into(), model: model.id.clone() })
+        Ok(VideoGenerationHandle { provider_job_id: job_id(&data, "/data/id", "TokenHub")?, provider: "tokenhub".into(), model: model.id.clone() })
     }
 }
 
@@ -454,11 +373,10 @@ impl TokenHubVideoProvider {
         materialized: &MaterializedRequest,
     ) -> Result<VideoGenerationHandle, ProviderError> {
         // What PixVerse can't make was refused by `preflight`.
-        let of = |role: &str| materialized.refs.iter().filter(|r| r.role == role).filter_map(|r| image_of(&r.form)).collect::<Vec<_>>();
+        let of = |role: &str| materialized.refs.iter().filter(|r| r.role == role).map(|r| r.form.to_url()).collect::<Vec<_>>();
         let (first, last, references) = (of("first_frame"), of("last_frame"), of("reference"));
         let quality = extras.resolution.as_deref().unwrap_or("540p");
         let duration = extras.duration_seconds.round() as i64;
-        let creds = self.creds()?;
         let mut body = json!({ "model": native, "prompt": base.prompt, "duration": duration, "quality": quality });
         let kind = match (first.first(), last.first(), references.is_empty()) {
             (_, _, false) => {
@@ -496,38 +414,10 @@ impl TokenHubVideoProvider {
                 obj.entry(k.clone()).or_insert_with(|| v.clone());
             }
         }
-        let url = format!("{}{}/{kind}", self.api_base(), route.submit);
-        let builder = crate::providers::auth::apply(&self.auth, &creds, self.client.post(&url).header("Content-Type", "application/json").json(&body))?;
-        let resp = crate::providers::inject_trace_headers(builder).send().await.map_err(|e| ProviderError::RequestFailed {
-            message: format!("TokenHub request failed: {e}"),
-            status_code: e.status().map(|s| s.as_u16()),
-            provider_error: None,
-            retryable: e.is_connect(),
-        })?;
-        let data = crate::providers::read_vendor_json(resp, "TokenHub").await?;
-        // "ErrCode | integer | 错误码；0 表示成功。"
-        if let Some(code) = data["ErrCode"].as_i64().filter(|c| *c != 0) {
-            return Err(ProviderError::RequestFailed {
-                message: format!("TokenHub {native} was not accepted: ErrCode {code}: {}", data["ErrMsg"].as_str().unwrap_or("")),
-                status_code: None,
-                provider_error: Some(data),
-                retryable: false,
-            });
-        }
+        let request = with_json(self.api.post(&format!("{}/{kind}", route.submit))?, body);
+        let data = send(request, "TokenHub", Call::Billed).await?.json_unless(pixverse_refusal)?;
         // "Resp.video_id | string | 任务 ID" (a number in practice: both are read).
-        let id = match &data["Resp"]["video_id"] {
-            Value::String(v) if !v.is_empty() => v.clone(),
-            Value::Number(n) => n.to_string(),
-            _ => {
-                return Err(ProviderError::RequestFailed {
-                    message: format!("TokenHub {native} answer names no Resp.video_id"),
-                    status_code: None,
-                    provider_error: Some(data),
-                    retryable: false,
-                })
-            }
-        };
-        Ok(VideoGenerationHandle { provider_job_id: id, provider: "tokenhub".into(), model: model.id.clone() })
+        Ok(VideoGenerationHandle { provider_job_id: job_id(&data, "/Resp/video_id", "TokenHub")?, provider: "tokenhub".into(), model: model.id.clone() })
     }
 }
 
@@ -545,7 +435,7 @@ impl TokenHubVideoProvider {
         materialized: &MaterializedRequest,
     ) -> Result<VideoGenerationHandle, ProviderError> {
         // What a Vidu endpoint can't take was refused by `preflight`.
-        let of = |role: &str| materialized.refs.iter().filter(|r| r.role == role).filter_map(|r| image_of(&r.form)).collect::<Vec<_>>();
+        let of = |role: &str| materialized.refs.iter().filter(|r| r.role == role).map(|r| r.form.to_url()).collect::<Vec<_>>();
         let (first, last, references) = (of("first_frame"), of("last_frame"), of("reference"));
         let has = |role: &str| match role {
             "first_frame" => !first.is_empty(),
@@ -590,21 +480,9 @@ impl TokenHubVideoProvider {
         if let Some(audio) = extras.audio {
             body["audio"] = json!(audio);
         }
-        let creds = self.creds()?;
-        let url = format!("{}{}/{kind}", self.api_base(), route.submit);
-        let builder = crate::providers::auth::apply(&self.auth, &creds, self.client.post(&url).header("Content-Type", "application/json").json(&body))?;
-        let resp = crate::providers::inject_trace_headers(builder).send().await.map_err(|e| ProviderError::RequestFailed {
-            message: format!("TokenHub request failed: {e}"),
-            status_code: e.status().map(|s| s.as_u16()),
-            provider_error: None,
-            retryable: e.is_connect(),
-        })?;
-        let data = crate::providers::read_vendor_json(resp, "TokenHub").await?;
-        let Some(task_id) = data["task_id"].as_str().filter(|t| !t.is_empty()).map(str::to_string) else {
-            let why = vendor_reason(&data).unwrap_or_else(|| "the answer names no task_id".into());
-            return Err(ProviderError::RequestFailed { message: format!("TokenHub {native} was not accepted: {why}"), status_code: None, provider_error: Some(data), retryable: false });
-        };
-        Ok(VideoGenerationHandle { provider_job_id: task_id, provider: "tokenhub".into(), model: model.id.clone() })
+        let request = with_json(self.api.post(&format!("{}/{kind}", route.submit))?, body);
+        let data = send(request, "TokenHub", Call::Billed).await?.json()?;
+        Ok(VideoGenerationHandle { provider_job_id: job_id(&data, "/task_id", "TokenHub")?, provider: "tokenhub".into(), model: model.id.clone() })
     }
 }
 
@@ -621,17 +499,11 @@ impl VideoProvider for TokenHubVideoProvider {
     }
 
     fn configure(&mut self, config: ProviderInstanceConfig) {
-        if !config.api_keys.is_empty() {
-            self.key_pool = Some(ApiKeyPool::shared(config.api_keys.clone()));
-        }
-        self.client = Self::api_client(&config.extra_headers);
-        self.config = Some(config);
+        self.api.configure(config);
     }
 
     fn is_configured(&self) -> bool {
-        self.config
-            .as_ref()
-            .is_some_and(|c| self.auth.is_satisfied_by(&c.credentials) || self.key_pool.is_some())
+        self.api.is_configured()
     }
 
     /// What TokenHub refuses, before anything is quoted, reserved or sent:
@@ -672,7 +544,7 @@ impl VideoProvider for TokenHubVideoProvider {
                     return invalid("tokenhub: text-to-video needs a prompt; attach a first_frame to animate an image".into());
                 }
                 if extras.resolution.as_deref().unwrap_or("768P") == "1080P" && extras.duration_seconds.round() as i64 != 6 {
-                    let native = crate::providers::wire_model(self.config.as_ref(), &model.id, route.native);
+                    let native = self.api.wire_model(&model.id, route.native);
                     return invalid(format!("tokenhub: {native} makes 1080P only at 6 s (\"1080P：仅 6\")"));
                 }
                 Ok(())
@@ -760,9 +632,9 @@ impl VideoProvider for TokenHubVideoProvider {
             provider: "tokenhub".into(),
         })?;
         // The quote asked the same before anything was reserved.
-        let roles: Vec<&str> = materialized.refs.iter().map(|r| r.role.as_str()).collect();
+        let roles = materialized.roles();
         self.preflight(model, base, extras, &roles)?;
-        let native = crate::providers::wire_model(self.config.as_ref(), &model.id, route.native).to_string();
+        let native = self.api.wire_model(&model.id, route.native).to_string();
         if route.shape == Shape::Kling {
             return self.kling_submit(model, route, &native, base, extras, materialized).await;
         }
@@ -787,47 +659,16 @@ impl VideoProvider for TokenHubVideoProvider {
                 obj.entry(k.clone()).or_insert_with(|| v.clone());
             }
         }
-        let creds = self.creds()?;
 
-        let url = format!("{}{}", self.api_base(), route.submit);
-        let builder = crate::providers::auth::apply(
-            &self.auth,
-            &creds,
-            self.client.post(&url).header("Content-Type", "application/json").json(&body),
-        )?;
-        let resp = crate::providers::inject_trace_headers(builder).send().await.map_err(|e| ProviderError::RequestFailed {
-            message: format!("TokenHub request failed: {e}"),
-            status_code: e.status().map(|s| s.as_u16()),
-            provider_error: None,
-            // A submit that timed out may still have made a billed task
-            // ("提交接口不做请求级幂等：每次提交均生成新的任务 ID").
-            retryable: e.is_connect(),
-        })?;
-        let data = crate::providers::read_vendor_json(resp, "TokenHub").await?;
+        let request = with_json(self.api.post(route.submit)?, body);
         // MiniMax's flat answer carries its verdict in base_resp ("status_code …
-        // 0 表示提交成功").
-        if let Some(code) = data["base_resp"]["status_code"].as_i64().filter(|c| *c != 0) {
-            return Err(ProviderError::RequestFailed {
-                message: format!("TokenHub {native} was not accepted: {code}: {}", data["base_resp"]["status_msg"].as_str().unwrap_or("")),
-                status_code: None,
-                provider_error: Some(data),
-                retryable: false,
-            });
-        }
-        let id_field = match route.shape {
-            Shape::HyVideo | Shape::Kling | Shape::MiniMaxFlat | Shape::MiniMaxContent | Shape::PixVerse | Shape::Vidu => "task_id",
-            Shape::WandVega | Shape::Magi => "id",
+        // 0 表示提交成功"); no other shape has one.
+        let data = send(request, "TokenHub", Call::Billed).await?.json_unless(minimax_refusal)?;
+        let id_at = match route.shape {
+            Shape::HyVideo | Shape::Kling | Shape::MiniMaxFlat | Shape::MiniMaxContent | Shape::PixVerse | Shape::Vidu => "/task_id",
+            Shape::WandVega | Shape::Magi => "/id",
         };
-        let Some(task_id) = data[id_field].as_str().filter(|t| !t.is_empty()) else {
-            let why = vendor_reason(&data).unwrap_or_else(|| format!("the answer names no {id_field}"));
-            return Err(ProviderError::RequestFailed {
-                message: format!("TokenHub {native} was not accepted: {why}"),
-                status_code: None,
-                provider_error: Some(data),
-                retryable: false,
-            });
-        };
-        Ok(VideoGenerationHandle { provider_job_id: task_id.to_string(), provider: "tokenhub".into(), model: model.id.clone() })
+        Ok(VideoGenerationHandle { provider_job_id: job_id(&data, id_at, "TokenHub")?, provider: "tokenhub".into(), model: model.id.clone() })
     }
 
     async fn poll_status(&self, handle: &VideoGenerationHandle) -> Result<VideoGenerationPollResult, ProviderError> {
@@ -835,25 +676,19 @@ impl VideoProvider for TokenHubVideoProvider {
             model: handle.model.clone(),
             provider: "tokenhub".into(),
         })?;
-        let creds = self.creds()?;
-        let url = format!("{}{}/{}", self.api_base(), route.tasks, handle.provider_job_id);
-        let builder = crate::providers::auth::apply(&self.auth, &creds, self.client.get(&url))?;
-        let resp = crate::providers::inject_trace_headers(builder).send().await.map_err(|e| ProviderError::RequestFailed {
-            message: format!("TokenHub poll failed: {e}"),
-            status_code: None,
-            provider_error: None,
-            retryable: true,
-        })?;
-        if route.shape == Shape::Kling {
-            // Kling's envelope: `code` 0, else an error (`read_kling`: 1302-1304
-            // and 5000-5002 may pass; TokenHub's unified codes share the ranges).
-            let data = super::kling::read_kling(resp, "via TokenHub poll").await?;
-            return super::kling::kling_task_result(&data, &handle.provider_job_id, "tokenhub");
-        }
-        let data = super::read_poll_json(resp, "tokenhub").await?;
-        if route.shape == Shape::PixVerse {
-            return pixverse_poll_result(&data);
-        }
+        let request = self.api.get(&format!("{}/{}", route.tasks, handle.provider_job_id))?;
+        let answer = send(request, "TokenHub", Call::Free).await?;
+        // A resold vendor answers in its own envelope; TokenHub's unified
+        // error codes share Kling's ranges. But TokenHub bills it, and by what a
+        // task returned in the end: one that failed or was cancelled costs
+        // nothing, whatever that vendor charges for its own. "未成功返回可用结果的任务
+        // 不计费，用户主动取消、已产生部分结果、超时重试及重复提交的计费规则以最终返回结果的视频秒数为准。"
+        // @see <https://cloud.tencent.com/document/product/1823/130054> (2026-12-26)
+        let data = match route.shape {
+            Shape::Kling => return kling_task_result(&answer.json_unless(kling_refusal)?, &handle.provider_job_id, "tokenhub"),
+            Shape::PixVerse => return Ok(pixverse_result(&answer.json_unless(pixverse_refusal)?, "tokenhub", Made::Nothing)),
+            _ => answer.json_unless(minimax_refusal)?,
+        };
 
         // MiniMax H3 answers one `task` ("V2 查询响应为 task 对象，无 base_resp、无顶层 status"),
         // the others the task itself.
@@ -897,17 +732,15 @@ impl VideoProvider for TokenHubVideoProvider {
         .filter(|u| !u.is_empty())
         .map(String::from);
         let (status, error) = match (status, &video_url) {
-            (GenerationStatus::Completed, None) => (GenerationStatus::Failed, Some("TokenHub reported success without a video URL".to_string())),
-            (GenerationStatus::Failed, _) => (
-                status,
-                Some(
-                    vendor_reason(task)
-                        .or_else(|| task["err_code"].as_str().filter(|m| !m.is_empty()).map(str::to_string))
-                        // "base_resp.status_msg … status=Fail 时该字段承载任务失败原因"
-                        .or_else(|| task["base_resp"]["status_msg"].as_str().filter(|m| !m.is_empty()).map(str::to_string))
-                        .unwrap_or_else(|| format!("TokenHub reported the task {}", state.unwrap_or("failed"))),
-                ),
-            ),
+            (GenerationStatus::Completed, None) => (GenerationStatus::Failed, Some("TokenHub reported success without a video URL".into())),
+            (GenerationStatus::Failed, _) => {
+                let why = vendor_reason(task)
+                    .or_else(|| task["err_code"].as_str().filter(|m| !m.is_empty()).map(str::to_string))
+                    // "base_resp.status_msg … status=Fail 时该字段承载任务失败原因"
+                    .or_else(|| task["base_resp"]["status_msg"].as_str().filter(|m| !m.is_empty()).map(str::to_string))
+                    .unwrap_or_else(|| format!("TokenHub reported the task {}", state.unwrap_or("failed")));
+                (status, Some(Failure::by_vendor(why)))
+            }
             _ => (status, None),
         };
         let mut metadata = HashMap::new();
@@ -925,19 +758,16 @@ impl VideoProvider for TokenHubVideoProvider {
         })
     }
 
-    async fn estimate_cost(&self, model: &ModelSchema, _request: &VideoGenerationRequest) -> Result<CostEstimate, ProviderError> {
-        Ok(build_cost_estimate(model.pricing.base_cost_usd, 0.0, CostSource::Estimated, Some(json!({ "model": model.id }))))
-    }
-
     async fn check_key(&self) -> KeyCheck {
-        crate::providers::image::tokenhub::KEY_QUESTION.ask(&self.client, self.api_base(), &self.auth, self.creds()).await
+        self.api.check_key(&crate::providers::image::tokenhub::KEY_QUESTION).await
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::proxy::materializer::{Cleanup, MaterializedRef};
+    use crate::proxy::materializer::MaterializedRefForm;
+    use crate::proxy::materializer::MaterializedRef;
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -945,10 +775,7 @@ mod tests {
     const SUBMIT: &str = "/wand/hunyuan-video/generation";
 
     fn ref_schema(id: &str) -> ModelSchema {
-        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        p.pop();
-        p.push("models");
-        crate::capabilities::CapabilityRegistry::from_dir(&p).expect("load").get(id).expect("model").clone()
+        crate::capabilities::CapabilityRegistry::shipped().get(id).expect("model").clone()
     }
 
     fn pooled(api_base: &str) -> TokenHubVideoProvider {
@@ -976,13 +803,12 @@ mod tests {
     }
 
     fn no_refs() -> MaterializedRequest {
-        MaterializedRequest { refs: vec![], cleanup: Cleanup::empty() }
+        MaterializedRequest { refs: vec![] }
     }
 
     fn frame() -> MaterializedRequest {
         MaterializedRequest {
             refs: vec![MaterializedRef { role: "first_frame".into(), form: MaterializedRefForm::Base64("iVBORw0KGgoAAAANSUhEUg==".into()), time_s: None }],
-            cleanup: Cleanup::empty(),
         }
     }
 
@@ -1188,7 +1014,7 @@ mod tests {
     async fn wand_frames_and_references_go_as_roled_image_parts() {
         let server = wand_accepting().await;
         let p = pooled(&server.uri());
-        let frames = MaterializedRequest { refs: vec![image("last_frame", "/9j/4AAQSkZJRgABAQ=="), image("first_frame", "iVBORw0KGgoAAAANSUhEUg==")], cleanup: Cleanup::empty() };
+        let frames = MaterializedRequest { refs: vec![image("last_frame", "/9j/4AAQSkZJRgABAQ=="), image("first_frame", "iVBORw0KGgoAAAANSUhEUg==")] };
         let mut e = extras();
         e.resolution = Some("1080P".into());
         p.generate(&ref_schema(WAND), &base("a door opens"), &e, &frames).await.expect("submitted");
@@ -1198,7 +1024,7 @@ mod tests {
         assert_eq!(body["content"][2]["role"], "last_frame");
         server.reset().await;
         Mock::given(method("POST")).and(path(WAND_TASKS)).respond_with(ResponseTemplate::new(201).set_body_json(json!({ "id": "v2", "status": "queued" }))).mount(&server).await;
-        let refs = MaterializedRequest { refs: vec![image("reference", "iVBORw0KGgoAAAANSUhEUg=="), image("reference", "iVBORw0KGgoAAAANSUhEUg==")], cleanup: Cleanup::empty() };
+        let refs = MaterializedRequest { refs: vec![image("reference", "iVBORw0KGgoAAAANSUhEUg=="), image("reference", "iVBORw0KGgoAAAANSUhEUg==")] };
         p.generate(&ref_schema(WAND), &base("these two characters meet"), &extras(), &refs).await.expect("submitted");
         let content = wand_body(&server).await["content"].clone();
         assert_eq!(content.as_array().map(Vec::len), Some(3));
@@ -1212,7 +1038,7 @@ mod tests {
         let server = MockServer::start().await;
         let p = pooled(&server.uri());
         for refs in [vec![image("first_frame", "iVBORw0KGgo="), image("reference", "iVBORw0KGgo=")], vec![image("last_frame", "iVBORw0KGgo=")]] {
-            let m = MaterializedRequest { refs, cleanup: Cleanup::empty() };
+            let m = MaterializedRequest { refs };
             let err = p.generate(&ref_schema(WAND), &base("x"), &extras(), &m).await.expect_err("refused");
             assert!(matches!(err, ProviderError::InvalidRequest(_)), "{err:?}");
         }
@@ -1303,7 +1129,7 @@ mod tests {
         let mut e = extras();
         e.aspect_ratio = Some("21:9".into());
         e.resolution = Some("1080p".into());
-        let frames = MaterializedRequest { refs: vec![image("last_frame", "/9j/4AAQSkZJRgABAQ=="), image("first_frame", "iVBORw0KGgoAAAANSUhEUg==")], cleanup: Cleanup::empty() };
+        let frames = MaterializedRequest { refs: vec![image("last_frame", "/9j/4AAQSkZJRgABAQ=="), image("first_frame", "iVBORw0KGgoAAAANSUhEUg==")] };
         pooled(&server.uri()).generate(&ref_schema(id), &base("the door opens"), &e, &frames).await.expect("submitted");
         let (at, body) = kling_sent(&server).await;
         assert_eq!(at, "/wand/kling/image-to-video");
@@ -1352,12 +1178,12 @@ mod tests {
     async fn tokenhubs_kling_rules_are_refused_before_any_call() {
         let server = MockServer::start().await;
         let p = pooled(&server.uri());
-        let both = || MaterializedRequest { refs: vec![image("first_frame", "iVBORw0KGgo="), image("last_frame", "iVBORw0KGgo=")], cleanup: Cleanup::empty() };
+        let both = || MaterializedRequest { refs: vec![image("first_frame", "iVBORw0KGgo="), image("last_frame", "iVBORw0KGgo=")] };
         let cases: Vec<(&str, Option<&str>, Option<bool>, MaterializedRequest)> = vec![
             ("tokenhub/kling-video-v2.5-turbo", Some("720p"), None, both()),
             ("tokenhub/kling-video-v2.6", Some("1080p"), None, both()),
             ("tokenhub/kling-video-v2.6", Some("720p"), Some(true), no_refs()),
-            ("tokenhub/kling-video-v3", Some("720p"), None, MaterializedRequest { refs: vec![image("last_frame", "iVBORw0KGgo=")], cleanup: Cleanup::empty() }),
+            ("tokenhub/kling-video-v3", Some("720p"), None, MaterializedRequest { refs: vec![image("last_frame", "iVBORw0KGgo=")] }),
         ];
         for (id, res, audio, refs) in cases {
             let mut e = extras();
@@ -1431,7 +1257,7 @@ mod tests {
         let mut e = extras();
         e.duration_seconds = 10.0;
         e.resolution = Some("768P".into());
-        let frames = MaterializedRequest { refs: vec![image("last_frame", "/9j/4AAQSkZJRgABAQ=="), image("first_frame", "iVBORw0KGgoAAAANSUhEUg==")], cleanup: Cleanup::empty() };
+        let frames = MaterializedRequest { refs: vec![image("last_frame", "/9j/4AAQSkZJRgABAQ=="), image("first_frame", "iVBORw0KGgoAAAANSUhEUg==")] };
         let h = p.generate(&ref_schema(id), &base("a dancer spins"), &e, &frames).await.expect("submitted");
         assert_eq!(h.provider_job_id, "m1");
         let (at, body) = posted(&server).await;
@@ -1475,7 +1301,7 @@ mod tests {
         );
         server.reset().await;
         Mock::given(method("POST")).and(path("/wand/minimax-video-v2/generation")).respond_with(ResponseTemplate::new(200).set_body_json(json!({ "task_id": "m3" }))).mount(&server).await;
-        let refs = MaterializedRequest { refs: vec![image("reference", "iVBORw0KGgo="), image("reference", "iVBORw0KGgo=")], cleanup: Cleanup::empty() };
+        let refs = MaterializedRequest { refs: vec![image("reference", "iVBORw0KGgo="), image("reference", "iVBORw0KGgo=")] };
         p.generate(&ref_schema("tokenhub/minimax-video-h3"), &base("these two meet"), &extras(), &refs).await.expect("submitted");
         let (_, body) = posted(&server).await;
         assert!(body["content"].as_array().unwrap()[1..].iter().all(|c| c["type"] == "image_url" && c["role"] == "reference_image"), "{body}");
@@ -1484,7 +1310,7 @@ mod tests {
         let mut e = extras();
         e.extra = Some(json!({ "prompt_expansion_mode": "quality", "aigc_watermark": true }));
         e.aspect_ratio = Some("9:16".into());
-        let frame = MaterializedRequest { refs: vec![image("first_frame", "iVBORw0KGgo=")], cleanup: Cleanup::empty() };
+        let frame = MaterializedRequest { refs: vec![image("first_frame", "iVBORw0KGgo=")] };
         p.generate(&ref_schema("tokenhub/minimax-video-h3-max"), &base("go"), &e, &frame).await.expect("submitted");
         let (_, body) = posted(&server).await;
         assert_eq!(body["extra"], json!({ "prompt_expansion_mode": "quality" }));
@@ -1492,7 +1318,7 @@ mod tests {
         assert!(body.get("ratio").is_none(), "image-to-video follows its image: {body}");
         assert_eq!(body["content"][1]["role"], "first_frame");
         let quiet = MockServer::start().await;
-        let mixed = MaterializedRequest { refs: vec![image("first_frame", "iVBORw0KGgo="), image("reference", "iVBORw0KGgo=")], cleanup: Cleanup::empty() };
+        let mixed = MaterializedRequest { refs: vec![image("first_frame", "iVBORw0KGgo="), image("reference", "iVBORw0KGgo=")] };
         assert!(matches!(pooled(&quiet.uri()).generate(&ref_schema("tokenhub/minimax-video-h3"), &base("x"), &extras(), &mixed).await, Err(ProviderError::InvalidRequest(_))));
         assert!(quiet.received_requests().await.unwrap().is_empty());
     }
@@ -1588,7 +1414,7 @@ mod tests {
         ] {
             server.reset().await;
             Mock::given(method("POST")).and(path(at)).respond_with(ResponseTemplate::new(200).set_body_json(json!({ "ErrCode": 0, "Resp": { "video_id": 7 } }))).mount(&server).await;
-            p.generate(&ref_schema(id), &base("go"), &e, &MaterializedRequest { refs, cleanup: Cleanup::empty() }).await.expect("submitted");
+            p.generate(&ref_schema(id), &base("go"), &e, &MaterializedRequest { refs }).await.expect("submitted");
             let (sent_at, body) = posted(&server).await;
             assert_eq!(sent_at, at);
             assert!(body.get(check).is_some(), "{at}: {body}");
@@ -1611,7 +1437,7 @@ mod tests {
         e.resolution = Some("1080p".into());
         assert!(matches!(p.generate(&ref_schema("tokenhub/pixverse-video-v5.6"), &base("x"), &e, &no_refs()).await, Err(ProviderError::InvalidRequest(_))));
         for refs in [vec![image("first_frame", "iVBORw0KGgo="), image("reference", "iVBORw0KGgo=")], vec![image("last_frame", "iVBORw0KGgo=")]] {
-            let m = MaterializedRequest { refs, cleanup: Cleanup::empty() };
+            let m = MaterializedRequest { refs };
             assert!(matches!(p.generate(&ref_schema("tokenhub/pixverse-video-c1"), &base("x"), &extras(), &m).await, Err(ProviderError::InvalidRequest(_))));
         }
         assert!(quiet.received_requests().await.unwrap().is_empty());
@@ -1619,6 +1445,24 @@ mod tests {
         Mock::given(method("POST")).and(path("/wand/pixverse/text-to-video")).respond_with(ResponseTemplate::new(200).set_body_json(json!({ "ErrCode": 500054, "ErrMsg": "prompt sensitive" }))).mount(&server).await;
         let err = pooled(&server.uri()).generate(&ref_schema("tokenhub/pixverse-video-c1"), &base("x"), &extras(), &no_refs()).await.expect_err("refused");
         assert!(!err.is_retryable() && err.to_string().contains("prompt sensitive"), "{err}");
+    }
+
+    /// A poll PixVerse couldn't answer just then is asked again, as
+    /// PixVerse's own adapter does; a code about the job itself is final.
+    #[tokio::test]
+    async fn a_passing_pixverse_code_is_asked_about_again() {
+        let h = VideoGenerationHandle { provider_job_id: "4242".into(), provider: "tokenhub".into(), model: "tokenhub/pixverse-video-v6.0".into() };
+        for (code, passing) in [(500, true), (500069, true), (712008, true), (99999, true), (500043, false), (400013, false)] {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/wand/pixverse/tasks/4242"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "ErrCode": code, "ErrMsg": "why" })))
+                .mount(&server)
+                .await;
+            let err = pooled(&server.uri()).poll_status(&h).await.expect_err("an error code");
+            assert_eq!(err.is_retryable(), passing, "ErrCode {code}: {err:?}");
+            assert!(err.to_string().contains("why"), "{err}");
+        }
     }
 
     /// The poll: "Resp.status … 1 成功 / 5 生成中 / 6 已删除 / 7 审核失败 / 8 生成失败", Resp.url.
@@ -1683,7 +1527,7 @@ mod tests {
             Mock::given(method("POST")).and(path(at)).respond_with(ResponseTemplate::new(200).set_body_json(json!({ "task_id": "vd2", "state": "created" }))).mount(&server).await;
             let mut e = extras();
             e.aspect_ratio = Some("1:1".into());
-            p.generate(&ref_schema(id), &base("go"), &e, &MaterializedRequest { refs, cleanup: Cleanup::empty() }).await.expect("submitted");
+            p.generate(&ref_schema(id), &base("go"), &e, &MaterializedRequest { refs }).await.expect("submitted");
             let (sent_at, body) = posted(&server).await;
             assert_eq!(sent_at, at);
             match at {
@@ -1701,15 +1545,15 @@ mod tests {
     async fn vidu_refuses_what_its_endpoint_cannot_take() {
         let quiet = MockServer::start().await;
         let p = pooled(&quiet.uri());
-        let refs = || MaterializedRequest { refs: vec![image("reference", "iVBORw0KGgo=")], cleanup: Cleanup::empty() };
+        let refs = || MaterializedRequest { refs: vec![image("reference", "iVBORw0KGgo=")] };
         let mut sound = extras();
         sound.audio = Some(true);
         let cases: Vec<(&str, BaseGenerationRequest, VideoExtras, MaterializedRequest)> = vec![
             ("tokenhub/vidu-video-q4-preview", base("x"), extras(), no_refs()),
             ("tokenhub/vidu-video-q4-preview", base("x"), sound, refs()),
             ("tokenhub/vidu-video-q3-turbo", base(&"y".repeat(2001)), extras(), refs()),
-            ("tokenhub/vidu-video-q3-turbo", base("x"), extras(), MaterializedRequest { refs: vec![image("first_frame", "iVBORw0KGgo="), image("reference", "iVBORw0KGgo=")], cleanup: Cleanup::empty() }),
-            ("tokenhub/vidu-video-q3-pro", base("x"), extras(), MaterializedRequest { refs: vec![image("last_frame", "iVBORw0KGgo=")], cleanup: Cleanup::empty() }),
+            ("tokenhub/vidu-video-q3-turbo", base("x"), extras(), MaterializedRequest { refs: vec![image("first_frame", "iVBORw0KGgo="), image("reference", "iVBORw0KGgo=")] }),
+            ("tokenhub/vidu-video-q3-pro", base("x"), extras(), MaterializedRequest { refs: vec![image("last_frame", "iVBORw0KGgo=")] }),
         ];
         for (id, b, e, m) in cases {
             let err = p.generate(&ref_schema(id), &b, &e, &m).await.expect_err("refused");
@@ -1729,7 +1573,7 @@ mod tests {
     async fn vidu_q2_start_end_limits_are_refused_before_any_call() {
         let quiet = MockServer::start().await;
         let p = pooled(&quiet.uri());
-        let both = || MaterializedRequest { refs: vec![image("first_frame", "iVBORw0KGgo="), image("last_frame", "iVBORw0KGgo=")], cleanup: Cleanup::empty() };
+        let both = || MaterializedRequest { refs: vec![image("first_frame", "iVBORw0KGgo="), image("last_frame", "iVBORw0KGgo=")] };
         let mut long = extras();
         long.duration_seconds = 9.0;
         let mut sound = extras();
@@ -1796,7 +1640,7 @@ mod tests {
         let quiet = MockServer::start().await;
         let mut seven = extras();
         seven.duration_seconds = 7.0;
-        let first = MaterializedRequest { refs: vec![image("first_frame", "iVBORw0KGgo=")], cleanup: Cleanup::empty() };
+        let first = MaterializedRequest { refs: vec![image("first_frame", "iVBORw0KGgo=")] };
         assert!(matches!(pooled(&quiet.uri()).generate(&ref_schema("tokenhub/kling-video-o1"), &base("x"), &seven, &first).await, Err(ProviderError::InvalidRequest(_))));
         assert!(quiet.received_requests().await.unwrap().is_empty());
     }
@@ -1806,7 +1650,7 @@ mod tests {
     const GOLDEN: &str = "iVBORw0KGgo=";
 
     fn with(refs: Vec<MaterializedRef>) -> MaterializedRequest {
-        MaterializedRequest { refs, cleanup: Cleanup::empty() }
+        MaterializedRequest { refs }
     }
 
     /// Submit `id` to a vendor that takes every POST: where it went and what
@@ -2019,10 +1863,7 @@ mod tests {
     /// Every TokenHub video row resolves to an endpoint.
     #[test]
     fn every_tokenhub_video_row_has_an_endpoint() {
-        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        p.pop();
-        p.push("models");
-        let reg = crate::capabilities::CapabilityRegistry::from_dir(&p).expect("load");
+        let reg = crate::capabilities::CapabilityRegistry::shipped();
         let rows: Vec<_> = reg.for_provider("tokenhub").filter(|m| m.media_type == crate::capabilities::MediaType::Video).collect();
         assert!(!rows.is_empty());
         for m in rows {

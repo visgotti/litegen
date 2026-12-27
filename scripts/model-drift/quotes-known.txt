@@ -22,16 +22,11 @@ bytedance/seedream-4-0-250828 | aspect ratio range: [1/16, 16]  # the page write
 bytedance/seedream-5-0-lite-260128 | aspect ratio range: [1/16, 16]  # the page writes the slash as \u002f inside script JSON, which the checker does not decode; read on the page 2026-12-23
 fal/flux-3-image | like how litellm can still use openrouter  # the user's words (2026-11-04), not a vendor quote
 fal/flux-3-image | maxitems 10  # an author's rendering of schema fields, not verbatim spec text
-fal/flux-3-image-klein-base | 50; negative_prompt  # an author's rendering of schema fields, not verbatim spec text
 fal/flux-3-image-klein-base | default: []  # an author's rendering of schema fields, not verbatim spec text
 fal/flux-3-max-video | a post-trained variant of flux 3 video, tuned for stronger prompt adherence and better visual quality  # an author's rendering of schema fields, not verbatim spec text
 fal/flux-3-video-draft | draft video (720p)  # an author's rendering of schema fields, not verbatim spec text
 fal/recraft-v4-style | a new one will be generated from the provided images  # an author's rendering of schema fields, not verbatim spec text
-fal/recraft-vectorize | keeps detail  # an author's rendering of schema fields, not verbatim spec text
-fal/sam-3 | point_prompts [{x, y, label 0 1, object_id, frame_index}], box_prompts [{x_min, y_min, x_max, y_max, object_id, frame_index}]  # an author's rendering of schema fields, not verbatim spec text
-fal/tripo-h3.1-multiview | is not documented (unverified): litegen sends the subject's left side, yaw 90. @see https://fal.ai/models/tripo3d/h3.1/multiview-to-3d/llms.txt (2026-10-30)  # an author's rendering of schema fields, not verbatim spec text
 replicate/flux-1.1-pro | $0.04 per output image  # composed from Replicate's pricing JSON (price and title fields) or its schema, not one run of page text
 replicate/flux-3-image | $0.048 per output image [image_output_count] when target resolution equals 1k  # composed from Replicate's pricing JSON (price and title fields) or its schema, not one run of page text
 replicate/sdxl | costs approximately $0.0043 to run on replicate, or 232 runs per $1, but this varies depending on your inputs  # composed from Replicate's pricing JSON (price and title fields) or its schema, not one run of page text
 replicate/sdxl | prompt strength when using img2img. 1.0 corresponds to full destruction of information in image  # composed from Replicate's pricing JSON (price and title fields) or its schema, not one run of page text
-runway/gen4-turbo | prompttext is optional  # not matched verbatim on 2026-11-16 (table layout, script-rendered text or a paraphrase); not checked one by one: re-quote it when the row is next edited

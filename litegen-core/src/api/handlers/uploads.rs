@@ -15,7 +15,7 @@
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::extract::{Path, Query, State};
+use axum::extract::State;
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
@@ -28,6 +28,10 @@ use crate::db::{DatabaseStore, UploadReservation};
 use crate::proxy::model3d_source::SourceError;
 use crate::proxy::storage::SpoolFile;
 use crate::types::{SourceKind, Upload, UploadKind, UploadLink, UploadReference};
+use crate::util::blocking::image_work;
+use crate::util::content::{beside_the_pixels, image_size_on_disk, png_size};
+use crate::util::room::Room;
+use crate::api::extract::{ApiPath, ApiQuery};
 
 /// How long an upload's link takes the file.
 const LINK_LIFE: chrono::Duration = chrono::Duration::minutes(15);
@@ -47,6 +51,10 @@ const MAX_HELD_BYTES: i64 = 2 * 1024 * 1024 * 1024;
 
 /// How much of the file's start [`recognise`] reads.
 const HEAD_BYTES: usize = 512;
+
+/// How long an image waits for its turn to be measured, which it has among all
+/// work on pictures. Then its upload is answered without its size.
+const MEASURED_WITHIN: std::time::Duration = std::time::Duration::from_secs(20);
 
 // ─── Whose it is ──────────────────────────────────────────────────────────────
 
@@ -82,9 +90,10 @@ async fn stands(db: &dyn DatabaseStore, owner: &str) -> Result<bool, sqlx::Error
     }
 }
 
-/// The bytes of the caller's upload `id`. One that was never sent, that is
-/// gone, or that is another app's gets the same answer.
-pub(crate) async fn read(state: &AppState, ctx: Option<&KeyContext>, id: &str) -> Result<bytes::Bytes, SourceError> {
+/// The bytes of the caller's upload `id`, unless they are over `max` or there
+/// is no `room` for them (`submit::read_stored`). One that was never sent,
+/// that is gone, or that is another app's gets the same answer.
+pub(crate) async fn read(state: &AppState, ctx: Option<&KeyContext>, id: &str, max: u64, room: &Room) -> Result<bytes::Bytes, SourceError> {
     let missing = || {
         SourceError::NotFound(format!(
             "upload {id} is not there: send its file to the link POST /v1/uploads gave for it, or make a new one \
@@ -92,14 +101,9 @@ pub(crate) async fn read(state: &AppState, ctx: Option<&KeyContext>, id: &str) -
         ))
     };
     let key = store_key(&owner_of(ctx), Uuid::parse_str(id).map_err(|_| missing())?);
-    match state.router.model3d_store.get(&key).await {
-        Ok(Some((bytes, _))) => Ok(bytes),
-        Ok(None) => Err(missing()),
-        Err(e) => {
-            tracing::warn!(upload_id = %id, error = %e, "could not read an upload back");
-            Err(SourceError::Fetch(format!("upload {id} could not be read from litegen's store; try again")))
-        }
-    }
+    let store = state.router.model3d_store.as_ref();
+    let read = super::submit::read_stored(store, &key, max, room, &format!("upload {id}")).await?;
+    read.map(|(bytes, _)| bytes).ok_or_else(missing)
 }
 
 // ─── What it is ───────────────────────────────────────────────────────────────
@@ -134,6 +138,15 @@ fn recognise(head: &[u8]) -> (UploadKind, Option<&'static str>, Option<&'static 
     }
 }
 
+/// The format of a mesh by its first bytes. An obj, stl, gltf or dae, which are
+/// text, don't say it there.
+pub(crate) fn mesh_format(file: &[u8]) -> Option<crate::mesh::MeshFormat> {
+    match recognise(&file[..file.len().min(4096)]) {
+        (UploadKind::Model3d, _, Some(format)) => crate::mesh::MeshFormat::parse(format),
+        _ => None,
+    }
+}
+
 /// The name of an image format no model takes, when the file is one: what a
 /// phone (HEIC) or a camera makes. The first two share MP4's container, so
 /// this is asked before [`recognise`].
@@ -147,11 +160,6 @@ fn unusable_image(head: &[u8]) -> Option<&'static str> {
         [b'I', b'I', b'*', 0, ..] | [b'M', b'M', 0, b'*', ..] => Some("TIFF"),
         _ => None,
     }
-}
-
-/// An image's size, from its header.
-fn image_size(path: &std::path::Path) -> Option<(u32, u32)> {
-    image::ImageReader::open(path).ok()?.with_guessed_format().ok()?.into_dimensions().ok()
 }
 
 // ─── The routes ───────────────────────────────────────────────────────────────
@@ -240,8 +248,8 @@ pub struct UploadLinkQuery {
 )]
 pub async fn put_upload(
     State(state): State<Arc<AppState>>,
-    Path(id): Path<String>,
-    Query(link): Query<UploadLinkQuery>,
+    ApiPath(id): ApiPath<String>,
+    ApiQuery(link): ApiQuery<UploadLinkQuery>,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
@@ -275,11 +283,13 @@ pub async fn put_upload(
     }
 
     let key = store_key(owner, id);
-    let Some(url) = state.router.model3d_store.url_of(&key) else { return unavailable() };
+    let store = &*state.router.model3d_store;
+    let Some(url) = store.url_of(&key) else { return unavailable() };
+    let file = crate::store::KeptFile::at(store, &key, &url);
     let (scope, tenant) = scope_of(owner);
     let expires_at = chrono::Utc::now() + KEPT_FOR;
     let room = announced.unwrap_or(MAX_BYTES) as i64;
-    let row = match state.db.reserve_upload(scope, tenant, &id.to_string(), &url, room, KEPT_FOR, MAX_HELD_BYTES).await {
+    let row = match state.db.reserve_upload(scope, tenant, &id.to_string(), &file, room, KEPT_FOR, MAX_HELD_BYTES).await {
         Ok(UploadReservation::Reserved(row)) => row,
         Ok(UploadReservation::Used) => {
             return err(StatusCode::CONFLICT, "upload_already_used", "this upload link has taken its file; make another with POST /v1/uploads for another file");
@@ -308,32 +318,26 @@ pub async fn put_upload(
     let (kind, content_type, format) = recognise(&received.head);
     let path = received.spool.path().to_path_buf();
     let size = match kind {
-        UploadKind::Image => tokio::task::spawn_blocking(move || image_size(&path)).await.ok().flatten(),
+        UploadKind::Image => match png_size(&received.head) {
+            Some(size) => Some(size),
+            None => {
+                let measured = image_work(beside_the_pixels(received.bytes), move || image_size_on_disk(&path));
+                tokio::time::timeout(MEASURED_WITHIN, measured).await.ok().and_then(Result::ok).flatten()
+            }
+        },
         _ => None,
     };
 
     // From here the row stays, whatever happens: the file may be in the store.
+    // The rest is done to its end even if the caller hangs up: its link would
+    // otherwise have taken a file that isn't there.
     reservation.row = None;
-    if let Err(e) = state.router.model3d_store.put_file(&key, received.spool.path(), content_type.unwrap_or("application/octet-stream")).await {
-        tracing::warn!(upload_id = %id, error = %e, "could not store an upload");
-        // Nothing half-stored is left, and the link is good again.
-        if state.router.model3d_store.delete(&key).await.is_ok() {
-            let _ = state.db.finish_tenant_file_deletion(row).await;
-        }
-        return unavailable();
-    }
-    match state.db.settle_upload(row, received.bytes as i64).await {
-        Ok(true) => {}
-        // Its app or org was deleted while the file arrived, and the row with
-        // it: nothing else would delete this file.
-        Ok(false) => {
-            if let Err(e) = state.router.model3d_store.delete(&key).await {
-                tracing::warn!(upload_id = %id, key = %key, error = %e, "could not delete the upload of a deleted app or org");
-            }
-            return invalid();
-        }
-        // The row still holds the size announced, and deletes the file in time.
-        Err(e) => tracing::warn!(upload_id = %id, error = %e, "could not record an upload's size"),
+    let size_bytes = received.bytes;
+    let storing = keep(state.clone(), id, key, row, received, content_type.unwrap_or("application/octet-stream"));
+    match crate::management::runtime::finish_even_if_dropped_with(storing).await {
+        Some(Kept::Stored) => {}
+        Some(Kept::Vanished) => return invalid(),
+        Some(Kept::Failed) | None => return unavailable(),
     }
     let answer = Upload {
         id: id.to_string(),
@@ -341,7 +345,7 @@ pub async fn put_upload(
         kind,
         content_type: content_type.map(str::to_string),
         format: format.map(str::to_string),
-        size_bytes: received.bytes,
+        size_bytes,
         width: size.map(|(w, _)| w),
         height: size.map(|(_, h)| h),
         expires_at,
@@ -360,6 +364,44 @@ pub async fn put_upload(
 #[schema(value_type = String, format = Binary)]
 #[allow(dead_code)]
 pub struct UploadBytes(Vec<u8>);
+
+/// What became of an upload that arrived whole.
+enum Kept {
+    Stored,
+    /// Its app or org was deleted while it arrived.
+    Vanished,
+    /// The store didn't take it; the link is good again.
+    Failed,
+}
+
+/// Put `received` in the store at `key` and its size on its `row`.
+async fn keep(state: Arc<AppState>, id: Uuid, key: String, row: i64, received: Received, content_type: &'static str) -> Kept {
+    let store = &state.router.model3d_store;
+    if let Err(e) = store.put_file(&key, received.spool.path(), content_type).await {
+        tracing::warn!(upload_id = %id, error = %e, "could not store an upload");
+        // Nothing half-stored is left, and the link is good again. Where the
+        // store can't say so, the row deletes what is there in a day.
+        if store.delete(&key).await.is_ok() {
+            if let Err(e) = state.db.finish_tenant_file_deletion(row).await {
+                tracing::warn!(upload_id = %id, error = %e, "could not give back the link of an upload that wasn't stored");
+            }
+        }
+        return Kept::Failed;
+    }
+    match state.db.settle_upload(row, received.bytes as i64).await {
+        Ok(true) => {}
+        // The row went with its app or org: nothing else would delete this file.
+        Ok(false) => {
+            if let Err(e) = store.delete(&key).await {
+                tracing::warn!(upload_id = %id, key = %key, error = %e, "could not delete the upload of a deleted app or org");
+            }
+            return Kept::Vanished;
+        }
+        // The row still holds the size announced, and deletes the file in time.
+        Err(e) => tracing::warn!(upload_id = %id, error = %e, "could not record an upload's size"),
+    }
+    Kept::Stored
+}
 
 /// An upload's reservation, given back when dropped while it still holds one.
 struct Reservation {
@@ -456,4 +498,271 @@ fn unavailable() -> Response {
 fn failed(what: &str, e: &sqlx::Error) -> Response {
     tracing::error!(error = %e, "could not {what}");
     unavailable()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::{ByteRange, ImageStorage, ImageStoreError, Served, StoredFile};
+    use futures::StreamExt;
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    use tokio::sync::Notify;
+
+    /// A store that says when a file starts to arrive, and takes it only when
+    /// it is told to.
+    #[derive(Default)]
+    struct SlowStore {
+        started: Notify,
+        go_on: Notify,
+        files: Mutex<HashMap<String, bytes::Bytes>>,
+    }
+
+    #[async_trait::async_trait]
+    impl ImageStorage for SlowStore {
+        async fn put(&self, key: &str, _: &bytes::Bytes, _: &str) -> Result<String, ImageStoreError> {
+            Ok(format!("slow://{key}"))
+        }
+        async fn delete(&self, key: &str) -> Result<(), ImageStoreError> {
+            self.files.lock().unwrap().remove(key);
+            Ok(())
+        }
+        async fn put_file(&self, key: &str, path: &std::path::Path, _: &str) -> Result<String, ImageStoreError> {
+            self.started.notify_one();
+            self.go_on.notified().await;
+            let bytes = std::fs::read(path).map_err(|e| ImageStoreError::UploadFailed(e.to_string()))?;
+            self.files.lock().unwrap().insert(key.to_string(), bytes.into());
+            Ok(format!("slow://{key}"))
+        }
+        async fn open(&self, key: &str, _: Option<ByteRange>) -> Result<Option<StoredFile>, ImageStoreError> {
+            let file = self.files.lock().unwrap().get(key).cloned();
+            Ok(file.map(|bytes| StoredFile {
+                content_type: "image/png".into(),
+                len: Some(bytes.len() as u64),
+                served: Served::Whole,
+                accepts_ranges: false,
+                body: futures::stream::once(async move { Ok(bytes) }).boxed(),
+            }))
+        }
+        fn url_of(&self, key: &str) -> Option<String> {
+            Some(format!("slow://{key}"))
+        }
+    }
+
+    async fn state_with(store: Arc<dyn ImageStorage>) -> Arc<AppState> {
+        state_of(store, Default::default()).await
+    }
+
+    async fn state_of(store: Arc<dyn ImageStorage>, config: crate::config::AppConfig) -> Arc<AppState> {
+        let db = Arc::new(crate::db::sqlite::SqliteDatabase::connect("sqlite::memory:").await.unwrap());
+        let mut router = crate::proxy::router::ProxyRouter::new(
+            Arc::new(crate::proxy::registry::ProviderRegistry::new()),
+            Arc::new(crate::proxy::cache::GenerationCache::new(&Default::default())),
+            Arc::new(config),
+        );
+        router.model3d_store = store;
+        Arc::new(AppState {
+            router: Arc::new(router),
+            db,
+            master_key: None,
+            registry: Arc::new(crate::capabilities::CapabilityRegistry::shipped()),
+            materializer: Arc::new(crate::proxy::materializer::Materializer::new()),
+            rate_limiter: Arc::new(crate::api::middleware::rate_limit::RateLimiter::new()),
+            in_flight: Arc::new(crate::api::middleware::backpressure::InFlightLimit::new(4)),
+            oauth: Default::default(),
+            mode: crate::config::Mode::SingleTenant,
+            secrets_key: None,
+            dev: Default::default(),
+            allow_password: true,
+        })
+    }
+
+    /// A slow store and a caller with a
+    /// short patience left a link that had "taken its file" and a file that
+    /// wasn't there.
+    #[tokio::test]
+    async fn a_caller_that_hangs_up_while_its_file_is_stored_still_has_it() {
+        let store = Arc::new(SlowStore::default());
+        let state = state_with(store.clone()).await;
+        let id = Uuid::new_v4().to_string();
+        let expires = (chrono::Utc::now() + LINK_LIFE).timestamp();
+        let query = state.router.link_signer.upload_query("platform", &id, expires);
+        let link = ApiQuery(axum::extract::Query::<UploadLinkQuery>::try_from_uri(&format!("/?{query}").parse().unwrap()).unwrap().0);
+        let file = b"\x89PNG\r\n\x1a\nthe rest of it";
+        let sent = tokio::spawn(put_upload(State(state.clone()), ApiPath(id.clone()), link, HeaderMap::new(), Body::from(&file[..])));
+        store.started.notified().await;
+        sent.abort();
+        let _ = sent.await;
+        store.go_on.notify_one();
+        let read_back = async {
+            loop {
+                match read(&state, None, &id, 1 << 20, &Room::default()).await {
+                    Ok(bytes) => return bytes,
+                    Err(_) => tokio::time::sleep(std::time::Duration::from_millis(5)).await,
+                }
+            }
+        };
+        let bytes = tokio::time::timeout(std::time::Duration::from_secs(5), read_back).await.expect("the file was stored all the same");
+        assert_eq!(&bytes[..], file);
+    }
+
+    /// A store that hands out any file, forty seconds after it is asked.
+    struct FortySeconds;
+
+    #[async_trait::async_trait]
+    impl ImageStorage for FortySeconds {
+        async fn put(&self, key: &str, _: &bytes::Bytes, _: &str) -> Result<String, ImageStoreError> {
+            Ok(format!("slow://{key}"))
+        }
+        async fn delete(&self, _: &str) -> Result<(), ImageStoreError> {
+            Ok(())
+        }
+        async fn open(&self, _: &str, _: Option<ByteRange>) -> Result<Option<StoredFile>, ImageStoreError> {
+            tokio::time::sleep(std::time::Duration::from_secs(40)).await;
+            let png = crate::providers::image::mock::MockProvider::placeholder_png();
+            let body = futures::stream::once(async move { Ok(png.into()) }).boxed();
+            Ok(Some(StoredFile { content_type: "image/png".into(), len: None, served: Served::Whole, accepts_ranges: false, body }))
+        }
+    }
+
+    /// A tenant may run the server that has the files a request names. Fifty,
+    /// each within the time one may take, kept it waiting for over an hour.
+    #[tokio::test]
+    async fn all_the_files_a_request_names_have_one_time_together() {
+        use crate::api::handlers::submit::{ready_references, ChainRequest, FileGate};
+        let state = state_with(Arc::new(FortySeconds)).await;
+        let schema = state.registry.resolve("mock/base64-refs-image").unwrap();
+        let named = |n: usize| -> Vec<crate::types::ReferenceImage> {
+            let one = |_| serde_json::json!({ "type": "upload", "value": Uuid::new_v4().to_string(), "role": "init" });
+            serde_json::from_value((0..n).map(one).collect()).unwrap()
+        };
+        let (chain, headers) = (ChainRequest::default(), HeaderMap::new());
+        tokio::time::pause();
+        for (files, answered) in [(1, true), (4, false)] {
+            let read = ready_references(&state, None, &schema, &named(files), &Default::default(), &FileGate::of(&chain, &headers)).await;
+            let Err(refused) = read else {
+                assert!(answered, "{files} files of forty seconds each were waited for");
+                continue;
+            };
+            assert!(!answered && refused.status() == StatusCode::SERVICE_UNAVAILABLE, "{files}: {}", refused.status());
+            let body: serde_json::Value = serde_json::from_slice(&axum::body::to_bytes(refused.into_body(), 4096).await.unwrap()).unwrap();
+            assert_eq!(body["error"]["code"], "source_unavailable", "{body}");
+        }
+    }
+
+    /// What a store waits for until it is told to go on.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum WaitsTo {
+        Read,
+        /// A file it has handed out once already.
+        ReadAgain,
+        Write,
+    }
+
+    /// A store that has any file, and waits.
+    struct WhenTold {
+        waits: WaitsTo,
+        read: Mutex<std::collections::HashSet<String>>,
+        asked: std::sync::atomic::AtomicUsize,
+        told: tokio::sync::watch::Receiver<bool>,
+    }
+
+    impl WhenTold {
+        async fn wait(&self) {
+            self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let _ = self.told.clone().wait_for(|told| *told).await;
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl ImageStorage for WhenTold {
+        async fn put(&self, key: &str, _: &bytes::Bytes, _: &str) -> Result<String, ImageStoreError> {
+            if self.waits == WaitsTo::Write {
+                self.wait().await;
+            }
+            Ok(format!("slow://{key}"))
+        }
+        async fn delete(&self, _: &str) -> Result<(), ImageStoreError> {
+            Ok(())
+        }
+        async fn open(&self, key: &str, _: Option<ByteRange>) -> Result<Option<StoredFile>, ImageStoreError> {
+            let first = self.read.lock().unwrap().insert(key.to_string());
+            if self.waits == WaitsTo::Read || (self.waits == WaitsTo::ReadAgain && !first) {
+                self.wait().await;
+            }
+            let png = crate::providers::image::mock::MockProvider::placeholder_png();
+            let body = futures::stream::once(async move { Ok(png.into()) }).boxed();
+            Ok(Some(StoredFile { content_type: "image/png".into(), len: None, served: Served::Whole, accepts_ranges: false, body }))
+        }
+    }
+
+    /// A request that waits for a file it names, or for its image to be
+    /// written, runs nothing meanwhile, and leaves its place to one that does.
+    /// The server that has the file, or takes it, may be anybody's: with a slow
+    /// one, as many requests as may run at once, for hardly any money, turned
+    /// everybody else's away.
+    #[tokio::test]
+    async fn a_request_that_waits_for_a_file_leaves_its_place_to_another() {
+        use tower::ServiceExt as _;
+        let mut turned_away = Vec::new();
+        for waits in [WaitsTo::Read, WaitsTo::ReadAgain, WaitsTo::Write] {
+            let (tell, told) = tokio::sync::watch::channel(false);
+            let store = Arc::new(WhenTold { waits, read: Mutex::default(), asked: Default::default(), told });
+            // To another row, which reads the pictures again in a form of its own.
+            let route = serde_json::json!({ "model": "mock/base64-refs-image", "deployments": [{ "provider": "mock", "model": "mock/multipart-refs-image" }] });
+            let routes = if waits == WaitsTo::ReadAgain { vec![serde_json::from_value(route).unwrap()] } else { Vec::new() };
+            let state = state_of(store.clone(), crate::config::AppConfig { model_routes: routes, ..Default::default() }).await;
+            state.router.registry.register_image_provider_named("mock", Arc::new(crate::providers::image::mock::MockProvider::new())).await;
+            let places = state.in_flight.capacity();
+            let app = crate::api::handlers::create_router(state);
+            let ask = |refs: serde_json::Value, keep: bool| {
+                let body = serde_json::json!({ "model": "mock/base64-refs-image", "prompt": "a hill", "reference_images": refs }).to_string();
+                let mut request = axum::http::Request::post("/v1/images/generations").header("content-type", "application/json");
+                if !keep {
+                    request = request.header("x-litegen-keep-outputs", "false");
+                }
+                let (app, request) = (app.clone(), request.body(Body::from(body)).unwrap());
+                async move {
+                    let answer = app.oneshot(request).await.unwrap();
+                    let status = answer.status();
+                    (status, String::from_utf8_lossy(&axum::body::to_bytes(answer.into_body(), usize::MAX).await.unwrap()).chars().take(200).collect::<String>())
+                }
+            };
+            let upload = || serde_json::json!([{ "type": "upload", "value": Uuid::new_v4().to_string(), "role": "init" }]);
+            let waiting: Vec<_> = (0..places).map(|_| tokio::spawn(ask(upload(), true))).collect();
+            let asked = async { while store.asked.load(std::sync::atomic::Ordering::SeqCst) < places { tokio::time::sleep(std::time::Duration::from_millis(5)).await } };
+            tokio::time::timeout(std::time::Duration::from_secs(20), asked).await.unwrap_or_else(|_| panic!("{waits:?}: each comes to the store"));
+            let png = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, crate::providers::image::mock::MockProvider::placeholder_png());
+            let (status, body) = ask(serde_json::json!([{ "type": "base64", "value": png, "role": "init" }]), false).await;
+            if status != StatusCode::OK {
+                turned_away.push(format!("{waits:?}: {body}"));
+            }
+            tell.send(true).unwrap();
+            for one in waiting {
+                let (status, body) = one.await.unwrap();
+                assert_eq!(status, StatusCode::OK, "{waits:?}, it goes on once the store does: {body}");
+            }
+        }
+        assert_eq!(turned_away, Vec::<String>::new());
+    }
+
+    /// A deployment whose row can't be made ready is passed over, and the next
+    /// one is asked. The request ran on without a place then.
+    #[tokio::test]
+    async fn a_request_goes_on_to_its_next_deployment_with_a_place() {
+        use crate::api::handlers::submit::{ChainRequest, FileGate, ForAnotherRow};
+        use crate::proxy::router::NotReady;
+        let state = state_with(Arc::new(FortySeconds)).await;
+        let places = crate::api::middleware::backpressure::InFlightLimit::new(1);
+        let place = places.place().unwrap();
+        let (chain, headers, ctx) = (ChainRequest::default(), HeaderMap::new(), Default::default());
+        let row = ForAnotherRow { state: &state, key_ctx: None, gate: &FileGate::of(&chain, &headers), sent: &[], ctx: &ctx, place: &place };
+        let gone = async {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            assert!(!places.is_full(), "another's while it is waited for");
+            Err::<(), _>(NotReady::Ever("the file is gone".into()))
+        };
+        assert_eq!(row.fetched(gone).await, Err(NotReady::Ever("the file is gone".into())));
+        assert!(places.is_full(), "it goes on without a place");
+    }
 }

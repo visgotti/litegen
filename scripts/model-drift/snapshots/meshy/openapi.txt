@@ -484,6 +484,67 @@
     },
     "type": "object"
   },
+  "POST /v2/remesh (application/json)": {
+    "properties": {
+      "decimation_mode": {
+        "enum": [
+          1,
+          2,
+          3,
+          4
+        ],
+        "type": "integer"
+      },
+      "input_task_id": {
+        "format": "uuid",
+        "type": "string"
+      },
+      "model_url": {
+        "type": "string"
+      },
+      "target_formats": {
+        "default": [
+          "glb"
+        ],
+        "items": {
+          "enum": [
+            "glb",
+            "obj",
+            "fbx",
+            "stl",
+            "usdz",
+            "blend",
+            "3mf"
+          ],
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "target_polycount": {
+        "default": 30000,
+        "maximum": 300000,
+        "minimum": 100,
+        "type": "integer"
+      },
+      "thumbnail_resolution": {
+        "default": 512,
+        "enum": [
+          512,
+          1024
+        ],
+        "type": "integer"
+      },
+      "topology": {
+        "default": "triangle",
+        "enum": [
+          "triangle",
+          "quad"
+        ],
+        "type": "string"
+      }
+    },
+    "type": "object"
+  },
   "POST /v2/retexture (application/json)": {
     "properties": {
       "enable_pbr": {

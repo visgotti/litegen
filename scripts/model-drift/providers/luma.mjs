@@ -44,8 +44,13 @@ const pollExcerpt = (spec, ours) => {
   return openapiExcerpt(doc, { paths: [key], ours, method: 'get' });
 };
 
+// Luma's API pages price neither Photon nor Ray Flash 2, and Ray 2 only at
+// 1080p and 4K (docs.lumalabs.ai/changelog/upscale.md, quoted in its rows).
+const NO_PRICE = "Luma publishes no API price for the row's default request: it is litegen's estimate (known-gaps.md)";
+
 export default {
   provider: 'luma',
+  unpublishedPrices: Object.fromEntries(['photon-1', 'photon-flash-1', 'dream-machine', 'ray-2', 'ray-flash-2'].map((id) => [`luma/${id}`, NO_PRICE])),
   models: {
     'luma/photon-1': 'photon-1',
     'luma/photon-flash-1': 'photon-flash-1',

@@ -1,0 +1,13 @@
+-- The webhook outbox carries the gateway's budget alerts too (029;
+-- docs/management-api.md, "Budget alerts"). A row with an `event` is one:
+--   - it has no generation and no key: its `generation_id` is its own id,
+--     unique as every row's is, and its `key_id` is '';
+--   - its `payload_json` is the alert as it was raised, written with the row;
+--   - it goes to the gateway's `alert_webhook_url` as it is when it is sent.
+-- A row without one is a job's terminal webhook, as before.
+--
+-- A replica from before this migration knows no alerts: one that it claims
+-- during a rolling upgrade ends `failed`, as no generation has its id. The
+-- replica that raises an alert sends its first attempt itself, so that takes
+-- an alert whose first attempt failed.
+ALTER TABLE webhook_outbox ADD COLUMN event TEXT;

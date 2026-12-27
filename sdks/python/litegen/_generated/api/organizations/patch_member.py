@@ -1,11 +1,12 @@
 from http import HTTPStatus
-from typing import Any, Dict, Optional, Union, cast
+from typing import Any, Dict, Optional, Union
 
 import httpx
 
 from ... import errors
 from ...client import AuthenticatedClient, Client
 from ...models.error_response import ErrorResponse
+from ...models.member_changed import MemberChanged
 from ...models.update_member_request import UpdateMemberRequest
 from ...types import Response
 
@@ -37,14 +38,19 @@ def _get_kwargs(
 
 def _parse_response(
     *, client: Union[AuthenticatedClient, Client], response: httpx.Response
-) -> Optional[Union[Any, ErrorResponse]]:
+) -> Optional[Union[ErrorResponse, MemberChanged]]:
     if response.status_code == 200:
-        response_200 = cast(Any, None)
+        response_200 = MemberChanged.from_dict(response.json())
+
         return response_200
     if response.status_code == 400:
         response_400 = ErrorResponse.from_dict(response.json())
 
         return response_400
+    if response.status_code == 401:
+        response_401 = ErrorResponse.from_dict(response.json())
+
+        return response_401
     if response.status_code == 403:
         response_403 = ErrorResponse.from_dict(response.json())
 
@@ -53,6 +59,30 @@ def _parse_response(
         response_404 = ErrorResponse.from_dict(response.json())
 
         return response_404
+    if response.status_code == 408:
+        response_408 = ErrorResponse.from_dict(response.json())
+
+        return response_408
+    if response.status_code == 409:
+        response_409 = ErrorResponse.from_dict(response.json())
+
+        return response_409
+    if response.status_code == 413:
+        response_413 = ErrorResponse.from_dict(response.json())
+
+        return response_413
+    if response.status_code == 415:
+        response_415 = ErrorResponse.from_dict(response.json())
+
+        return response_415
+    if response.status_code == 422:
+        response_422 = ErrorResponse.from_dict(response.json())
+
+        return response_422
+    if response.status_code == 503:
+        response_503 = ErrorResponse.from_dict(response.json())
+
+        return response_503
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
     else:
@@ -61,7 +91,7 @@ def _parse_response(
 
 def _build_response(
     *, client: Union[AuthenticatedClient, Client], response: httpx.Response
-) -> Response[Union[Any, ErrorResponse]]:
+) -> Response[Union[ErrorResponse, MemberChanged]]:
     return Response(
         status_code=HTTPStatus(response.status_code),
         content=response.content,
@@ -76,7 +106,7 @@ def sync_detailed(
     *,
     client: Union[AuthenticatedClient, Client],
     body: UpdateMemberRequest,
-) -> Response[Union[Any, ErrorResponse]]:
+) -> Response[Union[ErrorResponse, MemberChanged]]:
     """PATCH /v1/orgs/{id}/members/{user_id} — Change a member's role (requires member:write).
 
     Args:
@@ -89,7 +119,7 @@ def sync_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Union[Any, ErrorResponse]]
+        Response[Union[ErrorResponse, MemberChanged]]
     """
 
     kwargs = _get_kwargs(
@@ -111,7 +141,7 @@ def sync(
     *,
     client: Union[AuthenticatedClient, Client],
     body: UpdateMemberRequest,
-) -> Optional[Union[Any, ErrorResponse]]:
+) -> Optional[Union[ErrorResponse, MemberChanged]]:
     """PATCH /v1/orgs/{id}/members/{user_id} — Change a member's role (requires member:write).
 
     Args:
@@ -124,7 +154,7 @@ def sync(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Union[Any, ErrorResponse]
+        Union[ErrorResponse, MemberChanged]
     """
 
     return sync_detailed(
@@ -141,7 +171,7 @@ async def asyncio_detailed(
     *,
     client: Union[AuthenticatedClient, Client],
     body: UpdateMemberRequest,
-) -> Response[Union[Any, ErrorResponse]]:
+) -> Response[Union[ErrorResponse, MemberChanged]]:
     """PATCH /v1/orgs/{id}/members/{user_id} — Change a member's role (requires member:write).
 
     Args:
@@ -154,7 +184,7 @@ async def asyncio_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Union[Any, ErrorResponse]]
+        Response[Union[ErrorResponse, MemberChanged]]
     """
 
     kwargs = _get_kwargs(
@@ -174,7 +204,7 @@ async def asyncio(
     *,
     client: Union[AuthenticatedClient, Client],
     body: UpdateMemberRequest,
-) -> Optional[Union[Any, ErrorResponse]]:
+) -> Optional[Union[ErrorResponse, MemberChanged]]:
     """PATCH /v1/orgs/{id}/members/{user_id} — Change a member's role (requires member:write).
 
     Args:
@@ -187,7 +217,7 @@ async def asyncio(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Union[Any, ErrorResponse]
+        Union[ErrorResponse, MemberChanged]
     """
 
     return (

@@ -66,89 +66,26 @@
   }
 }
 
-## fal-ai/pixverse/v6/image-to-video — active image-to-video
+## fal-ai/minimax/hailuo-2.3/pro/image-to-video — active image-to-video
 {
-  "POST /fal-ai/pixverse/v6/image-to-video (application/json)": {
+  "POST /fal-ai/minimax/hailuo-2.3/pro/image-to-video (application/json)": {
     "properties": {
-      "duration": {
-        "default": 5,
-        "maximum": 15,
-        "minimum": 1,
-        "type": "integer"
-      },
       "enable_safety_checker": {
         "default": true,
         "type": "boolean"
       },
-      "generate_audio_switch": {
-        "default": false,
-        "type": "boolean"
-      },
-      "generate_multi_clip_switch": {
-        "default": false,
-        "type": "boolean"
-      },
       "image_url": {
-        "type": "string"
-      },
-      "negative_prompt": {
-        "default": "",
+        "_fal_ui_field": "image",
         "type": "string"
       },
       "prompt": {
+        "maxLength": 2000,
+        "minLength": 1,
         "type": "string"
       },
-      "resolution": {
-        "default": "720p",
-        "enum": [
-          "360p",
-          "540p",
-          "720p",
-          "1080p"
-        ],
-        "type": "string"
-      },
-      "seed": {
-        "anyOf": [
-          {
-            "type": "integer"
-          },
-          {
-            "type": "null"
-          }
-        ]
-      },
-      "style": {
-        "anyOf": [
-          {
-            "enum": [
-              "anime",
-              "3d_animation",
-              "clay",
-              "comic",
-              "cyberpunk"
-            ],
-            "type": "string"
-          },
-          {
-            "type": "null"
-          }
-        ]
-      },
-      "thinking_type": {
-        "anyOf": [
-          {
-            "enum": [
-              "enabled",
-              "disabled",
-              "auto"
-            ],
-            "type": "string"
-          },
-          {
-            "type": "null"
-          }
-        ]
+      "prompt_optimizer": {
+        "default": true,
+        "type": "boolean"
       }
     },
     "required": [
@@ -159,100 +96,22 @@
   }
 }
 
-## fal-ai/pixverse/v6/text-to-video — active text-to-video
+## fal-ai/minimax/hailuo-2.3/pro/text-to-video — active text-to-video
 {
-  "POST /fal-ai/pixverse/v6/text-to-video (application/json)": {
+  "POST /fal-ai/minimax/hailuo-2.3/pro/text-to-video (application/json)": {
     "properties": {
-      "aspect_ratio": {
-        "default": "16:9",
-        "enum": [
-          "16:9",
-          "4:3",
-          "1:1",
-          "3:4",
-          "9:16",
-          "2:3",
-          "3:2",
-          "21:9"
-        ],
-        "type": "string"
-      },
-      "duration": {
-        "default": 5,
-        "maximum": 15,
-        "minimum": 1,
-        "type": "integer"
-      },
       "enable_safety_checker": {
         "default": true,
         "type": "boolean"
       },
-      "generate_audio_switch": {
-        "default": false,
-        "type": "boolean"
-      },
-      "generate_multi_clip_switch": {
-        "default": false,
-        "type": "boolean"
-      },
-      "negative_prompt": {
-        "default": "",
-        "type": "string"
-      },
       "prompt": {
+        "maxLength": 2000,
+        "minLength": 1,
         "type": "string"
       },
-      "resolution": {
-        "default": "720p",
-        "enum": [
-          "360p",
-          "540p",
-          "720p",
-          "1080p"
-        ],
-        "type": "string"
-      },
-      "seed": {
-        "anyOf": [
-          {
-            "type": "integer"
-          },
-          {
-            "type": "null"
-          }
-        ]
-      },
-      "style": {
-        "anyOf": [
-          {
-            "enum": [
-              "anime",
-              "3d_animation",
-              "clay",
-              "comic",
-              "cyberpunk"
-            ],
-            "type": "string"
-          },
-          {
-            "type": "null"
-          }
-        ]
-      },
-      "thinking_type": {
-        "anyOf": [
-          {
-            "enum": [
-              "enabled",
-              "disabled",
-              "auto"
-            ],
-            "type": "string"
-          },
-          {
-            "type": "null"
-          }
-        ]
+      "prompt_optimizer": {
+        "default": true,
+        "type": "boolean"
       }
     },
     "required": [
@@ -262,112 +121,39 @@
   }
 }
 
-## fal-ai/pixverse/v6/transition — active image-to-video
+## fal-ai/minimax/hailuo-2.3/standard/image-to-video — active image-to-video
 {
-  "POST /fal-ai/pixverse/v6/transition (application/json)": {
+  "POST /fal-ai/minimax/hailuo-2.3/standard/image-to-video (application/json)": {
     "properties": {
-      "aspect_ratio": {
-        "default": "16:9",
+      "duration": {
+        "default": "6",
         "enum": [
-          "16:9",
-          "4:3",
-          "1:1",
-          "3:4",
-          "9:16",
-          "2:3",
-          "3:2",
-          "21:9"
+          "6",
+          "10"
         ],
         "type": "string"
-      },
-      "duration": {
-        "default": 5,
-        "maximum": 15,
-        "minimum": 1,
-        "type": "integer"
       },
       "enable_safety_checker": {
         "default": true,
         "type": "boolean"
       },
-      "end_image_url": {
-        "type": "string"
-      },
-      "first_image_url": {
-        "type": "string"
-      },
-      "generate_audio_switch": {
-        "default": false,
-        "type": "boolean"
-      },
-      "generate_multi_clip_switch": {
-        "default": false,
-        "type": "boolean"
-      },
-      "negative_prompt": {
-        "default": "",
+      "image_url": {
+        "_fal_ui_field": "image",
         "type": "string"
       },
       "prompt": {
+        "maxLength": 2000,
+        "minLength": 1,
         "type": "string"
       },
-      "resolution": {
-        "default": "720p",
-        "enum": [
-          "360p",
-          "540p",
-          "720p",
-          "1080p"
-        ],
-        "type": "string"
-      },
-      "seed": {
-        "anyOf": [
-          {
-            "type": "integer"
-          },
-          {
-            "type": "null"
-          }
-        ]
-      },
-      "style": {
-        "anyOf": [
-          {
-            "enum": [
-              "anime",
-              "3d_animation",
-              "clay",
-              "comic",
-              "cyberpunk"
-            ],
-            "type": "string"
-          },
-          {
-            "type": "null"
-          }
-        ]
-      },
-      "thinking_type": {
-        "anyOf": [
-          {
-            "enum": [
-              "enabled",
-              "disabled",
-              "auto"
-            ],
-            "type": "string"
-          },
-          {
-            "type": "null"
-          }
-        ]
+      "prompt_optimizer": {
+        "default": true,
+        "type": "boolean"
       }
     },
     "required": [
       "prompt",
-      "first_image_url",
-      "end_image_url"
+      "image_url"
     ],
     "type": "object"
   }

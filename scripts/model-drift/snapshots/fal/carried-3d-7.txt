@@ -1,0 +1,67 @@
+## hitem3d/hi3d/split — active 3d-to-3d (spec written for fal-ai/hitem3d/split)
+{
+  "POST /fal-ai/hitem3d/split (application/json)": {
+    "properties": {
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "export_format": {
+        "default": "glb",
+        "enum": [
+          "glb",
+          "obj",
+          "stl",
+          "fbx",
+          "usdz"
+        ],
+        "type": "string"
+      },
+      "joint": {
+        "default": "ball",
+        "enum": [
+          "none",
+          "ball",
+          "dovetail"
+        ],
+        "type": "string"
+      },
+      "level": {
+        "default": "medium",
+        "enum": [
+          "low",
+          "medium",
+          "high"
+        ],
+        "type": "string"
+      },
+      "mesh_url": {
+        "type": "string"
+      },
+      "model": {
+        "default": "character",
+        "enum": [
+          "character",
+          "general"
+        ],
+        "type": "string"
+      },
+      "part": {
+        "default": "a",
+        "enum": [
+          "a",
+          "b",
+          "c",
+          "d",
+          "e",
+          "f"
+        ],
+        "type": "string"
+      }
+    },
+    "required": [
+      "mesh_url"
+    ],
+    "type": "object"
+  }
+}

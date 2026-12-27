@@ -1474,3 +1474,56 @@ models:
         style: { required: false, min_count: 0, max_count: 1 }
     extra_allowlist: []
     tags: [3d, texture, meshy, 3d-operation]
+
+  # ─── Remesh (3D doc §3F: task remesh) ─────────────────────────────────────
+  - id: meshy/remesh
+    provider: meshy
+    media_type: model3d
+    task: remesh
+    native_orientation:
+      up: source
+      front: source
+      evidence: "Meshy's page: \"Meshy returns it as one centered mesh\", with no word of a turn. The geometry it returns has not been compared with an uploaded source."
+    display_name: Meshy Remesh
+    description: >-
+      Rebuilds any mesh at 100 to 300,000 faces, in triangles or mostly in
+      quads. It keeps its size and comes back centred, as one mesh without its
+      rig, animations and morph targets. A glb holds triangles alone: for quads
+      ask for an fbx or obj.
+    docs_url: https://docs.meshy.ai/api/v2/remesh
+    # @see https://docs.meshy.ai/api/v2/openapi.json (2026-12-27; RemeshRequest):
+    #   input_task_id, or model_url ("up to 400 MB from a URL or 100 MB as a
+    #   `data:` URI. A data URI must hold a GLB or glTF file"); topology
+    #   triangle (default) | quad: "GLB files store triangles only, so a `quad`
+    #   mesh is saved in a GLB with each quad split into two triangles. To keep
+    #   the quads, add `obj` or `fbx` to `target_formats`."; target_polycount
+    #   100–300000 (default 30000); decimation_mode, a level in its place;
+    #   target_formats. "The result keeps the file's size, but not its position:
+    #   it comes back as one centered mesh, without rigs, animations, or morph
+    #   targets."
+    # @see https://docs.meshy.ai/api/pricing.md (2026-12-27), credits a request:
+    #   "Remesh | 5" × $0.02, provisional.
+    pricing: { base_cost_usd: 0.10 }
+    capabilities: {}
+    prompt: { required: false, max_length: 0 }
+    params:
+      source_model:
+        kind: source_model
+        formats: [glb]
+        max_bytes: 100000000
+        label: Source mesh
+        description: "The mesh to rebuild: Meshy's own by its task id, anything else sent inline as a glb (at most 100 MB)."
+      target_polycount: { kind: int, min: 100, max: 300000, default: 30000, label: Target polycount, description: "The faces to aim for. The result can differ, by the mesh's shape." }
+      topology: { kind: string, enum_values: [triangle, quad], default: triangle, label: Topology, description: "Quads come in the fbx and obj; the glb holds each as two triangles." }
+      output_formats:
+        kind: string_array
+        # `target_formats` also makes blend and 3mf; litegen derives the 3mf.
+        enum_values: [glb, obj, fbx, stl, usdz]
+        max_items: 1
+        # One job returns every container it is asked for, in `output.model_urls`.
+        returned_together: [glb, obj, fbx, stl, usdz]
+        default: [glb]
+        label: Output formats
+        description: litegen asks Meshy for its glb, for its own fbx or usdz when one is promised, and for its own obj of quads; it derives the rest.
+    extra_allowlist: []
+    tags: [3d, remesh, meshy, 3d-operation]

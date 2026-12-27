@@ -10,6 +10,20 @@
 
 **Spec:** `docs/superpowers/specs/2026-11-04-mesh-fbx-layers-ascii-design.md`
 
+**Status: done.** What differs from the plan below:
+
+- **The rules are ufbx's to the letter**, so the test that holds the reader to them reads
+  ufbx's own values (`testdata/fbx/layers/ufbx.txt`, made by
+  `docs/superpowers/research/fbx/scripts/ufbx_eval.c`) for ufbx's seven Maya files at ten times
+  each, and the hand-built stacks are in `mesh/fbx_layers_tests.rs`.
+- **A bent path is keyed closer than 30 times a second** where the straight line between two
+  keys would stray from it by more than 0.1 % or 0.1°.
+- **The harness needs no variant of its own** for text: `mesh_matrix --fbx-ascii` writes every
+  FBX of a run as text, in the places the binary ones have, and `verify.mjs` judges them alike.
+- **The reader took two things from it:** an embedded file written as several base64 strings,
+  as the SDK writes a long one, was read to the end of the first; and an empty array
+  (`*0 { }`) broke the file.
+
 ## Global Constraints
 
 - The overview's "Rules every plan carries" apply.

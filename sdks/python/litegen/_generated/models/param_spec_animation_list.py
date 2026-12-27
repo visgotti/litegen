@@ -25,7 +25,7 @@ T = TypeVar("T", bound="ParamSpecAnimationList")
 
 @_attrs_define
 class ParamSpecAnimationList:
-    """The clips an `animate` model makes (`animations`, 3D doc §3C).
+    """The clips an `animate` model makes (`animations`).
 
     Attributes:
         max_items (int): The most clips one request may ask for.
@@ -36,7 +36,8 @@ class ParamSpecAnimationList:
             with the
             canonical preset (`Model3dAnimationPreset`) it plays. A request names
             either.
-        text_to_motion (Union['TextToMotionSpec', None, Unset]):
+        text_to_motion (Union['TextToMotionSpec', None, Unset]): Present when the model makes clips from a prompt (text-
+            to-motion).
     """
 
     max_items: int

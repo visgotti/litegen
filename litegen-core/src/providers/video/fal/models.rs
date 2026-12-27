@@ -101,12 +101,11 @@ pub enum Resolution {
     Sized(&'static [(&'static str, &'static str, u32, u32)]),
 }
 
-/// A clip an endpoint works on, of at most this many bytes. Its containers and
-/// how long it may be are the row's (`formats`, `min_duration_s`,
-/// `max_duration_s`), checked before anything is reserved.
+/// A clip an endpoint works on. Its containers, its size and how long it may be
+/// are the row's (`formats`, `max_bytes`, `min_duration_s`, `max_duration_s`),
+/// checked before anything is reserved.
 #[derive(Clone, Copy)]
 pub struct SourceClip {
-    pub max_bytes: u64,
     /// The endpoint takes several, as `video_urls`, and works on the first;
     /// any other takes one, as `video_url`.
     pub listed: bool,
@@ -114,6 +113,19 @@ pub struct SourceClip {
     /// request for more seconds than the source has would be charged for ones
     /// it can't make.
     pub cut_to_length: bool,
+}
+
+/// How a model makes a loop, a clip that runs on from its end into its start.
+/// It takes a first frame, no last one and no references.
+#[derive(Clone, Copy)]
+pub enum Loops {
+    /// It makes none.
+    None,
+    /// Its endpoints' own switch, `loop`.
+    Switch,
+    /// Endpoints of their own, from text and from a first frame, which make one
+    /// of these lengths, in seconds.
+    Apart { text: &'static Endpoint, image: &'static Endpoint, seconds: &'static [f64] },
 }
 
 /// The only resolutions, and frame rates where any are listed, a model makes a
@@ -143,6 +155,9 @@ pub struct FalModel {
     pub keyframes: Option<(Endpoint, u32)>,
     /// The source clip an operation works on.
     pub source: Option<SourceClip>,
+    /// It makes a window of its source again: `time_range` as `start_time` and
+    /// `duration`, in seconds, and the track `replace` names as `retake_mode`.
+    pub retakes: bool,
     pub length: Length,
     pub resolution: Resolution,
     pub aspect_ratio: bool,
@@ -158,8 +173,7 @@ pub struct FalModel {
     pub long_clips: &'static [LongClips],
     /// The resolutions its `hdr` extra goes with. Empty: it has none.
     pub hdr_at: &'static [&'static str],
-    /// The one length a `loop` is made at, never with a last frame.
-    pub loop_seconds: Option<u32>,
+    pub loops: Loops,
     /// The longest prompt, where fal counts UTF-8 bytes (the row's limit counts
     /// characters).
     pub prompt_bytes: Option<usize>,
@@ -199,6 +213,7 @@ const MODEL: FalModel = FalModel {
     references: None,
     keyframes: None,
     source: None,
+    retakes: false,
     length: Length::Fixed,
     resolution: Resolution::None,
     aspect_ratio: false,
@@ -208,7 +223,7 @@ const MODEL: FalModel = FalModel {
     fps_values: &[],
     long_clips: &[],
     hdr_at: &[],
-    loop_seconds: None,
+    loops: Loops::None,
     prompt_bytes: None,
 };
 
@@ -232,9 +247,8 @@ const PIXVERSE_V6: FalModel = FalModel { audio_priced: true, prompt_bytes: Some(
 /// Alibaba's and Vidu's models: the audio switch is `audio`.
 const AUDIO_NAMED: FalModel = FalModel { audio: "audio", ..USUAL };
 
-/// A source clip fal states no size for: litegen's own limit for one sent
-/// inline.
-const CLIP: SourceClip = SourceClip { max_bytes: 50_000_000, listed: false, cut_to_length: false };
+/// What most endpoints take: one clip, as `video_url`.
+const CLIP: SourceClip = SourceClip { listed: false, cut_to_length: false };
 
 /// An operation on a clip: its one endpoint, whose field for reference images
 /// beside the clip is `references` (empty when it takes none). It has no
@@ -385,18 +399,17 @@ pub const MODELS: &[FalModel] = &[
         ..FLUX_3
     },
     // FLUX 3 extend-video: "Extend a video, continuing from the source clip's
-    // final frames". The source is "MP4, under 50 MB and under 15 seconds"; the
-    // draft's, "at most 50 MiB". The draft takes no `resolution`.
+    // final frames". The draft takes no `resolution`.
     FalModel {
         id: "fal/flux-3-extend-video",
         text: Some(plain("blackforestlabs/flux-3/extend-video")),
-        source: Some(SourceClip { max_bytes: 50_000_000 - 1, ..CLIP }),
+        source: Some(CLIP),
         ..FLUX_3
     },
     FalModel {
         id: "fal/flux-3-extend-video-draft",
         text: Some(plain("blackforestlabs/flux-3/extend-video/draft")),
-        source: Some(SourceClip { max_bytes: 50 * 1024 * 1024, ..CLIP }),
+        source: Some(CLIP),
         resolution: Resolution::None,
         ..FLUX_3
     },
@@ -454,12 +467,14 @@ pub const MODELS: &[FalModel] = &[
     },
     // ─── Kling ───────────────────────────────────────────────────────────
     // 4.5 Preview's prompt is "Required when end_image_url is set, otherwise
-    // optional."
+    // optional." Its references take no frame, and without one the row asks for
+    // a prompt itself.
     FalModel {
         id: "fal/kling-video-v4.5-preview",
         text: Some(plain("kling/v4.5-preview/text-to-video")),
         image: Some(shaped(opens("kling/v4.5-preview/image-to-video", "start_image_url"))),
         first_last: Some(Endpoint { needs_prompt: true, ..shaped(ends("kling/v4.5-preview/image-to-video", "start_image_url", "end_image_url")) }),
+        references: Some(refers("kling/v4.5-preview/reference-to-video", "image_urls")),
         ..USUAL
     },
     // 4.0's reference-to-video takes a first and a last frame beside
@@ -668,6 +683,13 @@ pub const MODELS: &[FalModel] = &[
         image: Some(Endpoint { last_alone: true, ..shaped(ends("minimax/h3-max/image-to-video", "image_url", "end_image_url")) }),
         references: Some(refers("minimax/h3-max/reference-to-video", "reference_image_urls")),
         length: Length::Number,
+        // "one shot whose last frame flows back into its first", with no
+        // `generate_audio`.
+        loops: Loops::Apart {
+            text: &Endpoint { lacks: &["audio"], ..plain("minimax/h3-max/text-to-video/loop") },
+            image: &Endpoint { lacks: &["audio", "aspect_ratio"], ..opens("minimax/h3-max/image-to-video/loop", "image_url") },
+            seconds: &[2.125, 4.25, 6.375, 8.5, 10.625, 12.75],
+        },
         ..USUAL
     },
     FalModel {
@@ -816,15 +838,14 @@ pub const MODELS: &[FalModel] = &[
         references: Some(refers("meta/muse-video-2/reference-to-video", "reference_image_urls")),
         ..USUAL
     },
-    // Ray 3.2: "10s requires multi-keyframe input …; it is not supported with a
-    // single image_url / end_image_url anchor", and a loop is "Only valid for
-    // 5s, standard-dynamic-range generations without an end frame."
+    // Ray 3.2 makes `10s` too, which fal publishes no price for. A loop is "Only
+    // valid for 5s, standard-dynamic-range generations without an end frame."
     FalModel {
         id: "fal/luma-ray-3.2",
         text: Some(plain("luma/agent/ray/v3.2/text-to-video")),
-        image: Some(Endpoint { seconds: Some((5, 5)), ..ends("luma/agent/ray/v3.2/image-to-video", "image_url", "end_image_url") }),
-        length: Length::Text(&[5, 10], "s"),
-        loop_seconds: Some(5),
+        image: Some(ends("luma/agent/ray/v3.2/image-to-video", "image_url", "end_image_url")),
+        length: Length::Text(&[5], "s"),
+        loops: Loops::Switch,
         ..USUAL
     },
     FalModel {
@@ -873,8 +894,7 @@ pub const MODELS: &[FalModel] = &[
     // ─── Clips fal bills by their length ─────────────────────────────────
     // Each edit keeps its clip's length: Kling 4.0's and Luma's reframe have a
     // `duration` that would change it, which litegen doesn't send.
-    // "MP4, under 50 MB and under 15 seconds."
-    FalModel { source: Some(SourceClip { max_bytes: 50_000_000 - 1, ..CLIP }), ..on_a_clip("fal/flux-3-edit-video", "blackforestlabs/flux-3/edit-video", "") },
+    on_a_clip("fal/flux-3-edit-video", "blackforestlabs/flux-3/edit-video", ""),
     FalModel {
         resolution: Resolution::AsNamed,
         aspect_ratio: true,
@@ -923,4 +943,8 @@ pub const MODELS: &[FalModel] = &[
         ..on_a_clip("fal/luma-ray-3.2-reframe-video", "luma/agent/ray/v3.2/reframe", "")
     },
     on_a_clip("fal/bria-erase-video", "bria/video/erase/prompt", ""),
+    // ─── A window of a clip made again ───────────────────────────────────
+    // LTX-2.3: start_time "0–20", duration "2–20", retake_mode replace_audio |
+    // replace_video | replace_audio_and_video.
+    FalModel { retakes: true, ..on_a_clip("fal/ltx-2.3-retake-video", "fal-ai/ltx-2.3/retake-video", "") },
 ];

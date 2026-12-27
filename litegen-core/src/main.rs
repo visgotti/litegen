@@ -1,24 +1,21 @@
+// As in lib.rs: shipped code says why something can't fail.
+#![cfg_attr(not(test), warn(clippy::unwrap_used))]
+
 use std::collections::HashMap;
 use std::sync::Arc;
-use base64::Engine as _;
-use tower_http::trace::TraceLayer;
 use tracing::info;
 
 use litegen::api;
 use litegen::api::middleware::AppState;
 use litegen::config::{self, Mode};
 use litegen::observability::init_tracing;
-use litegen::proxy::{GenerationCache, ProxyRouter, ProviderRegistry, build_image_store, spawn_poller};
-use litegen::proxy::materializer::{Materializer, StorageAdapter};
+use litegen::proxy::{GenerationCache, ProxyRouter, ProviderRegistry};
+use litegen::proxy::materializer::Materializer;
 
-/// Decode a base64-encoded 32-byte secrets key. Returns `Some([u8;32])` only
-/// when the input decodes to exactly 32 bytes; otherwise `None`.
-fn decode_secrets_key(s: &Option<String>) -> Option<[u8; 32]> {
-    let raw = s.as_ref()?;
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(raw.trim())
-        .ok()?;
-    bytes.try_into().ok()
+/// End a start that can't go on, saying why and what to do.
+fn refuse(why: impl std::fmt::Display) -> ! {
+    eprintln!("FATAL: {why}");
+    std::process::exit(1)
 }
 
 /// The signals that ask litegen to stop gracefully: ctrl-c (SIGINT) everywhere,
@@ -65,11 +62,11 @@ impl StopSignals {
 }
 
 /// litegen's entry point. `.env` and the configuration are read here, before
-/// the async runtime starts its worker threads: `dotenvy` sets variables in
-/// the process environment, which is only sound while litegen is one thread.
+/// the async runtime starts its worker threads: setting a variable in the
+/// process environment is only sound while litegen is one thread.
 fn main() -> anyhow::Result<()> {
-    // The command line: `litegen [--config <file>]`. Anything else is refused,
-    // never ignored.
+    // The command line: `litegen [--config <file>]`. What it doesn't know is
+    // refused, never ignored.
     let args = config::parse_args(std::env::args_os().skip(1)).unwrap_or_else(|e| {
         eprintln!("litegen: {e}\n\n{}", config::USAGE);
         std::process::exit(2)
@@ -78,11 +75,23 @@ fn main() -> anyhow::Result<()> {
         print!("{}", config::USAGE);
         return Ok(());
     }
+    if args.version {
+        println!("litegen {}", litegen::version::both());
+        return Ok(());
+    }
 
-    // Load .env file if present
-    let _ = dotenvy::dotenv();
-    let env: HashMap<String, String> = std::env::vars().collect();
+    // The `.env` file, if there is one: a variable already set beats it.
     let cwd = std::env::current_dir()?;
+    let dot_env = config::dot_env(&cwd).unwrap_or_else(|e| {
+        eprintln!("litegen's configuration did not load: {e}");
+        std::process::exit(1)
+    });
+    for (name, value) in dot_env.settings {
+        if std::env::var_os(&name).is_none() {
+            std::env::set_var(name, value);
+        }
+    }
+    let env: HashMap<String, String> = std::env::vars().collect();
 
     // The config file (docs/configuration.md), read once. One that is there
     // but can't be read is a refusal, never a silent start on the defaults.
@@ -92,7 +101,8 @@ fn main() -> anyhow::Result<()> {
     });
     // A config that doesn't load is a refusal too: the defaults would drop
     // everything it set, from the master key to the database.
-    let config = config::load_config_with(&cwd, file.as_ref(), &env).unwrap_or_else(|e| refuse_to_start(file.as_ref(), &env, e));
+    let mut config = config::load_config_with(&cwd, file.as_ref(), &env).unwrap_or_else(|e| refuse_to_start(file.as_ref(), &env, e));
+    config.startup_warnings.extend(dot_env.warnings);
 
     // What `#[tokio::main]` built, now that the environment is settled.
     tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(serve(config))
@@ -124,7 +134,12 @@ fn refuse_to_start(file: Option<&config::ConfigFile>, env: &HashMap<String, Stri
 }
 
 /// Run litegen with `config` until a stop signal has drained it.
-async fn serve(config: config::AppConfig) -> anyhow::Result<()> {
+async fn serve(mut config: config::AppConfig) -> anyhow::Result<()> {
+    // What the operator left unset fits the machine.
+    let fitted = config.fit_to(litegen::util::machine::memory());
+    if let Some(bytes) = fitted.heavy_work {
+        litegen::util::heavy::set_aside(bytes);
+    }
     let config = Arc::new(config);
 
     // Initialize Prometheus metrics recorder (no built-in HTTP listener;
@@ -132,6 +147,7 @@ async fn serve(config: config::AppConfig) -> anyhow::Result<()> {
     // metrics off, nothing is recorded and no route is mounted.
     if config.observability.metrics_enabled {
         litegen::api::init_prometheus();
+        litegen::measures::begin(config.observability.metrics_are_guarded());
     }
 
     // Install W3C TraceContext propagator so outbound HTTP calls carry
@@ -142,7 +158,11 @@ async fn serve(config: config::AppConfig) -> anyhow::Result<()> {
 
     // Initialize tracing (and optionally OTel OTLP export if
     // OTEL_EXPORTER_OTLP_ENDPOINT is set).
-    init_tracing(&config.observability.log_level, config.observability.json_logs);
+    let traces = init_tracing(&config.observability.log_level, config.observability.json_logs).unwrap_or_else(|e| {
+        refuse(format!("refusing to start. {e}."))
+    });
+
+    info!(host = %config.server.host, port = config.server.port, "LiteGen {} is starting", litegen::version::both());
 
     // Settings that lost to a higher-precedence one.
     for warning in &config.startup_warnings {
@@ -153,40 +173,32 @@ async fn serve(config: config::AppConfig) -> anyhow::Result<()> {
         Some(path) => info!("config file: {}", path.display()),
         None => info!("no config file: none was named, and the working directory holds no litegen.yaml"),
     }
-
-    info!(
-        host = %config.server.host,
-        port = config.server.port,
-        "Starting LiteGen proxy"
-    );
+    info!("{fitted}");
 
     // Pre-bind security self-check. In single-tenant mode with no master key,
-    // auth_middleware grants anonymous requests full admin scope; bound to a
-    // non-loopback address that exposes the whole admin API to the network.
-    // Refuse to start in that case unless the operator explicitly opts in.
-    if let config::StartupSecurityCheck::UnauthenticatedExposure { host } =
-        config.startup_security_check()
-    {
-        let allow_no_auth = std::env::var("LITEGEN__ALLOW_NO_AUTH")
-            .map(|v| v.trim().eq_ignore_ascii_case("true"))
-            .unwrap_or(false);
-        if allow_no_auth {
-            tracing::warn!(
-                "SECURITY: starting with NO authentication — single-tenant mode has no \
-                 LITEGEN__MASTER_KEY set and is bound to non-loopback {host}. The full admin \
-                 API is reachable by anyone who can reach this port (allowed via \
-                 LITEGEN__ALLOW_NO_AUTH=true)."
-            );
-        } else {
-            eprintln!(
-                "FATAL: refusing to start. Single-tenant mode has no LITEGEN__MASTER_KEY set \
-                 and is bound to non-loopback address {host}, which would expose the full admin \
-                 API UNAUTHENTICATED to the network. Set LITEGEN__MASTER_KEY to a strong secret \
-                 (recommended), or bind to loopback (LITEGEN__SERVER__HOST=127.0.0.1) behind a \
-                 trusted reverse proxy. To intentionally run with no auth, set \
-                 LITEGEN__ALLOW_NO_AUTH=true."
-            );
-            std::process::exit(1);
+    // auth_middleware grants anonymous requests full admin scope: the whole
+    // admin API is anyone's who can reach litegen. Where the public could,
+    // refuse to start unless the operator explicitly opts in; and never start
+    // so without a word.
+    let allow_no_auth = std::env::var("LITEGEN__ALLOW_NO_AUTH").is_ok_and(|v| v.trim().eq_ignore_ascii_case("true"));
+    match config.startup_security_check() {
+        config::StartupSecurityCheck::Ok => {}
+        config::StartupSecurityCheck::OpenToThisMachine => tracing::warn!(
+            "SECURITY: no LITEGEN__MASTER_KEY is set, so litegen asks no one for a key and every request has full admin \
+             rights. That is for use on this machine alone: set a master key before anything, a reverse proxy on this \
+             host included, sends others' requests here."
+        ),
+        config::StartupSecurityCheck::UnauthenticatedExposure { reach } if allow_no_auth => tracing::warn!(
+            "SECURITY: starting with NO authentication: no LITEGEN__MASTER_KEY is set, so every request has full admin \
+             rights, and the public could reach this server: {reach}. Allowed by LITEGEN__ALLOW_NO_AUTH=true."
+        ),
+        config::StartupSecurityCheck::UnauthenticatedExposure { reach } => {
+            refuse(format!(
+                "refusing to start. Single-tenant mode has no LITEGEN__MASTER_KEY set, so every request would \
+                 have full admin rights without a key, and the public could reach this server: {reach}. \
+                 Set LITEGEN__MASTER_KEY to a strong secret. To run with no authentication on purpose, behind a proxy \
+                 that does its own, set LITEGEN__ALLOW_NO_AUTH=true."
+            ))
         }
     }
 
@@ -200,7 +212,8 @@ async fn serve(config: config::AppConfig) -> anyhow::Result<()> {
         }
         std::process::exit(1);
     }
-    for warning in config.dev_token_flag_warnings() {
+    let insecure_cookies = config.insecure_cookies_warning(std::env::var("LITEGEN__COOKIE_INSECURE_DEV").as_deref() == Ok("true"));
+    for warning in config.dev_token_flag_warnings().into_iter().chain(insecure_cookies) {
         tracing::warn!("{warning}");
     }
 
@@ -213,28 +226,50 @@ async fn serve(config: config::AppConfig) -> anyhow::Result<()> {
         }
         std::process::exit(1);
     }
+    // Nor is a route that can't work: the file's are held to what
+    // `PUT /v1/admin/routes` takes.
+    let routes: Vec<_> = config.model_routes.iter().map(litegen::management::runtime::route_config_to_spec).collect();
+    if let Err(e) = litegen::management::runtime::validate_routes("model_routes", &routes) {
+        refuse(e)
+    }
+
+    // The dashboard, where there is one to serve.
+    let dashboard = api::dashboard::folder().and_then(|dir| dir.map(|dir| api::dashboard::Dashboard::read(&dir).map(|it| (dir, it))).transpose());
+    let dashboard = dashboard.unwrap_or_else(|e| refuse(e));
+
+    // The models, before anything is made on the disk or in the database.
+    let (cap_registry, from) = litegen::start::catalog().unwrap_or_else(|e| refuse(e));
+    info!("models: {}, {from}", cap_registry.len());
+    let cap_registry = Arc::new(cap_registry);
 
     // Connect to database
+    if let Err(why) = litegen::start::reach_postgres(&config.database_url, &config.database_named_by).await {
+        refuse(why);
+    }
     let db: Arc<dyn litegen::db::DatabaseStore> =
-        Arc::from(litegen::db::connect(&config.database_url).await?);
+        Arc::from(litegen::db::connect(&config.database_url, config.postgres_settings()).await.unwrap_or_else(|e| match e {
+            // Said for whoever runs litegen already.
+            sqlx::Error::Configuration(why) => refuse(why),
+            e => refuse(e),
+        }));
 
     // Redis, when one is set: the state replicas share (docs/scaling.md). Only
     // settings that cannot work stop litegen. A Redis that is down does not:
     // every call falls back, and the connection is retried.
     let shared = match &config.redis {
-        Some(settings) => match litegen::shared::SharedRedis::connect(settings, "litegen:").await {
+        Some(settings) => match litegen::shared::SharedRedis::connect(settings, &settings.key_prefix).await {
             Ok(shared) => {
                 let target = settings.target();
                 match shared.ping().await {
-                    Ok(()) => info!("Redis at {target}: reachable"),
+                    Ok(()) => {
+                        info!("Redis at {target}: reachable");
+                        litegen::shared::warn_of_another_deployment(&*db, &config.database_url, &shared).await;
+                    }
                     Err(e) => tracing::warn!("Redis at {target}: unreachable ({e}); litegen keeps running and retries"),
                 }
                 Some(shared)
             }
-            Err(e) => {
-                eprintln!("FATAL: the Redis settings cannot be used: {e}");
-                std::process::exit(1);
-            }
+            Err(e) => refuse(format!("the Redis settings cannot be used: {e}")),
         },
         None => None,
     };
@@ -250,22 +285,14 @@ async fn serve(config: config::AppConfig) -> anyhow::Result<()> {
     let registry = Arc::new(ProviderRegistry::new());
     registry.init_from_config(&config).await;
 
-    let image_providers = registry.image_provider_names().await;
-    let video_providers = registry.video_provider_names().await;
-    info!(
-        image_providers = ?image_providers,
-        video_providers = ?video_providers,
-        "Providers initialized"
-    );
+    let providers = registry.configured_provider_names().await;
+    info!(?providers, "Providers initialized");
 
     // Initialize cache
     let cache = Arc::new(GenerationCache::new(&config.cache));
     if config.cache.enabled {
         info!("Generation cache enabled");
     }
-
-    // Initialize image storage backend
-    let image_store = build_image_store(&config.image_storage);
 
     // Build proxy router
     // The signing key: LITEGEN__SECRETS_KEY when usable, else the one stored in
@@ -274,19 +301,17 @@ async fn serve(config: config::AppConfig) -> anyhow::Result<()> {
     if !link_signer.persistent() {
         // A key of this process's own: no other replica, and no restart,
         // would accept the links it signs.
-        eprintln!(
-            "FATAL: litegen could not load its link-signing key from the database (the error is above). \
+        refuse(
+            "litegen could not load its link-signing key from the database (the error is above). \
              Without it this replica would sign links that no other replica, and no restart, accepts. \
              Fix the database, or set LITEGEN__SECRETS_KEY. If the stored value is damaged, delete the \
              link_signing_key row of server_secrets (links already handed out then stop verifying)."
-        );
-        std::process::exit(1);
+        )
     }
     let router = ProxyRouter::new(
         registry.clone(),
         cache.clone(),
         config.clone(),
-        image_store.clone(),
     )
     .with_link_signer(Arc::new(link_signer));
     let router = Arc::new(match &shared {
@@ -294,28 +319,7 @@ async fn serve(config: config::AppConfig) -> anyhow::Result<()> {
         None => router,
     });
 
-    // Build materializer (uses storage adapter for temp ref image uploads)
-    let storage_adapter = Arc::new(StorageAdapter::new(
-        Arc::new(litegen::proxy::storage::LocalStorage)
-    ));
-    // SSRF hardening: reference-image URLs are user-supplied and fetched
-    // server-side. The client follows no redirects, so a public host can't 3xx
-    // into an internal target, and connects only to public addresses, so a
-    // name whose answer changes after Materializer::fetch_url's check can't
-    // either (DNS rebinding). See util::ssrf.
-    let materializer = Arc::new(Materializer::new(
-        storage_adapter,
-        litegen::util::ssrf::public_only_client(),
-    ));
-
-    // Load capability registry
-    let cap_registry = std::sync::Arc::new(
-        litegen::capabilities::CapabilityRegistry::from_dir(&litegen::models_dir_path())
-            .unwrap_or_else(|e| {
-                eprintln!("failed to load model registry: {e}");
-                std::process::exit(1);
-            })
-    );
+    let materializer = Arc::new(Materializer::new());
 
     // A mapping that would do nothing is a config mistake worth seeing, and so
     // is a credential that no longer authenticates (Kling's old key pair).
@@ -332,13 +336,10 @@ async fn serve(config: config::AppConfig) -> anyhow::Result<()> {
         info!(providers = ?oauth.enabled_providers(), "OAuth providers enabled");
     }
 
-    // Decode the BYO-credential encryption key (base64 -> 32 bytes).
-    let secrets_key = decode_secrets_key(&config.secrets_key);
+    // What vendors' and buckets' keys are encrypted with before they are stored.
+    let secrets_key = config.secrets_key.as_deref().and_then(litegen::access::signing::decode_key);
     if config.mode == Mode::Hosted && secrets_key.is_none() {
-        tracing::error!(
-            "Hosted mode requires LITEGEN__SECRETS_KEY to be a base64-encoded 32-byte key; \
-             credential encryption will be unavailable until it is set"
-        );
+        tracing::error!("{}", config.no_secrets_key("Saving organizations' vendor keys, which hosted mode is for,"));
     }
 
     // Build app state
@@ -353,14 +354,9 @@ async fn serve(config: config::AppConfig) -> anyhow::Result<()> {
             Some(shared) => litegen::api::middleware::rate_limit::RateLimiter::with_shared(shared.clone()),
             None => litegen::api::middleware::rate_limit::RateLimiter::new(),
         }),
-        // Bodies are read within a budget of max_in_flight × 25 MiB and a
-        // deadline, before a slot is taken (api/middleware/body.rs).
-        in_flight: std::sync::Arc::new(
-            litegen::api::middleware::backpressure::InFlightLimit::with_body_timeout(
-                config.backpressure.max_in_flight,
-                config.server.request_body_timeout(),
-            ),
-        ),
+        // Bodies are read within a budget and a deadline, before a slot is
+        // taken (api/middleware/body.rs).
+        in_flight: std::sync::Arc::new(litegen::api::middleware::backpressure::InFlightLimit::of(&config)),
         oauth,
         mode: config.mode,
         secrets_key,
@@ -370,13 +366,27 @@ async fn serve(config: config::AppConfig) -> anyhow::Result<()> {
 
     // Layer what the management API stored (runtime models, provider configs,
     // routes, settings) over the YAML/env config.
-    match litegen::management::runtime::apply_at_boot(&state).await {
+    use litegen::supervise::{from_database, BOOT_RETRY_WAITS};
+    match from_database(&BOOT_RETRY_WAITS, async || litegen::management::runtime::apply_at_boot(&state).await).await {
         Ok(report) => tracing::info!(?report, "management runtime config applied"),
-        Err(e) => tracing::error!(error = %e, "failed to load management runtime config"),
+        Err(e) => {
+            refuse(format!(
+                "refusing to start. litegen could not load the settings saved through its admin API: {e}. \
+                 Without them it would run on the config file's, which may let anyone open stored files. \
+                 Fix the database, or run the version that wrote what this one can't read. To give up what was saved and \
+                 go back to the config file's, delete the row from gateway_settings (key 'gateway' for the settings, \
+                 'model_routes' for the routes)."
+            ))
+        }
     }
-    // What another replica saves (settings, routes, models, providers) reaches
-    // this one within 15 s, and within about a second when Redis is shared.
-    litegen::management::runtime::spawn_runtime_sync(state.clone(), std::time::Duration::from_secs(15), true);
+    // A route that can't do what it says is worth seeing now, not on the day it
+    // is needed. One the API saved was checked then, but the catalog may have
+    // changed since.
+    for route in state.router.model_routes() {
+        if let Some(why) = state.router.why_route_cannot_work(&state.registry, &route).await {
+            tracing::warn!("the model route '{}' can't work: {why}", route.model);
+        }
+    }
 
     // Single-tenant: the Owner is recorded twice, and transfers before
     // 2026-11-05 moved only one record. Name a pair left apart (docs/RUNBOOK.md).
@@ -400,8 +410,7 @@ async fn serve(config: config::AppConfig) -> anyhow::Result<()> {
         if let Some(problem) = litegen::auth::email::owner_email_problem(config.owner_email.as_deref()) {
             match db.count_users().await {
                 Ok(0) if config.auth.allow_password => {
-                    eprintln!("FATAL: refusing to start. {problem}. Set it to the first Owner's address, or unset it.");
-                    std::process::exit(1);
+                    refuse(format!("refusing to start. {problem}. Set it to the first Owner's address, or unset it."))
                 }
                 Ok(_) => tracing::warn!("{problem}; it applies only to the first signup, which can't come now (accounts exist, or password signup is off)"),
                 Err(e) => tracing::warn!(error = %e, "{problem}; could not tell whether the first signup is still to come"),
@@ -414,6 +423,21 @@ async fn serve(config: config::AppConfig) -> anyhow::Result<()> {
                 tracing::warn!("{warning}");
             }
         }
+    }
+    // An org's own vendor key under a name no provider has is never used, and
+    // the org's work runs on the gateway's key. Saving one is refused now.
+    match litegen::api::handlers::orgs::keys_of_unknown_providers(&*db).await {
+        Ok(kept) => {
+            for (org, provider) in kept {
+                tracing::warn!(
+                    org_id = %org,
+                    provider = %provider,
+                    "an organization's own vendor key is stored under a name no provider has, so it is never used: its generations run on the \
+                     gateway's key, or on none. Save it again under the provider's name (GET /v1/providers), then delete this one"
+                );
+            }
+        }
+        Err(e) => tracing::warn!(error = %e, "could not check the organizations' own vendor keys"),
     }
     // Hosted: versions before 2026-11-15 filed the master key's gateway and
     // account entries under the default org, whose Owners and Admins read
@@ -429,18 +453,11 @@ async fn serve(config: config::AppConfig) -> anyhow::Result<()> {
     // operator upgrading sees them (docs/management-api.md, "Key webhooks").
     litegen::proxy::webhook::spawn_refused_key_webhook_notice(db.clone(), config.mode, config.webhooks.internal_targets);
 
-    // Shutdown coordination: one stop signal (SIGINT/ctrl-c, or SIGTERM on
-    // unix; see `StopSignals`) fans out to the poller and to the server loop,
+    // Shutdown coordination: one stop (SIGINT/ctrl-c, or SIGTERM on unix; see
+    // `StopSignals`) fans out to the background loops and to the server loop,
     // which drain their work within the grace (`server.shutdown_grace_secs`).
-    // The channel carries the moment the signal came: the grace runs from it.
+    // The channel carries the moment the stop began: the grace runs from it.
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(None::<tokio::time::Instant>);
-    let stopped = |rx: &tokio::sync::watch::Receiver<Option<tokio::time::Instant>>| {
-        let mut rx = rx.clone();
-        async move {
-            let _ = rx.wait_for(Option::is_some).await;
-        }
-    };
-    let poller_shutdown = stopped(&shutdown_rx);
     // The grace is read at the stop: the vendor timeout it follows can be
     // changed at runtime (gateway settings).
     let shutdown_grace = {
@@ -448,9 +465,9 @@ async fn serve(config: config::AppConfig) -> anyhow::Result<()> {
         move || config.server.shutdown_grace(router.settings().vendor_timeout)
     };
     let server_shutdown = {
-        let (until_stop, grace) = (stopped(&shutdown_rx), shutdown_grace.clone());
+        let (mut stop, grace) = (shutdown_rx.clone(), shutdown_grace.clone());
         async move {
-            until_stop.await;
+            let _ = stop.wait_for(Option::is_some).await;
             grace()
         }
     };
@@ -460,100 +477,45 @@ async fn serve(config: config::AppConfig) -> anyhow::Result<()> {
     materializer.set_publisher(Arc::new(litegen::proxy::ref_publish::RefPublisher::new(
         router.model3d_store.clone(),
         config.server.public_base_url(),
+        // They are the callers' pictures: each is deleted when its hour is over.
+        Arc::new(litegen::proxy::tenant_files::FileQueue(db.clone())),
     )));
 
-    // Spawn background video-generation poller
-    let poller_handle = spawn_poller(
-        db.clone(),
-        registry.clone(),
-        secrets_key,
-        config.mode,
-        // Share the router's store rather than building a second instance, so
-        // both observers of completion write through the same backend.
-        router.model3d_store.clone(),
-        // Webhooks carry each app's files as its access mode hands them out.
-        Some(litegen::access::present::Presenting { router: router.clone(), db: db.clone(), secrets_key, mode: config.mode }),
-        poller_shutdown,
-    );
-
-    // The webhook outbox's dispatcher (migration 029): it sends the due
-    // deliveries of every replica's jobs, retries and a dead replica's
-    // included, and stops claiming at the stop signal.
-    let outbox_handle = litegen::proxy::webhook::outbox().clone().spawn(
-        db.clone(),
-        litegen::proxy::webhook::SendContext::new(
-            config.mode,
-            Some(litegen::access::present::Presenting { router: router.clone(), db: db.clone(), secrets_key, mode: config.mode }),
-            litegen::proxy::webhook::webhook_client(config.mode),
-        ),
-        stopped(&shutdown_rx),
-    );
-
-    // Each app's retention_days (docs/storage-access.md), in every store.
-    litegen::proxy::retention::spawn_retention_sweep(litegen::access::present::Presenting {
-        router: router.clone(),
-        db: db.clone(),
-        secrets_key,
-        mode: config.mode,
-    });
-
-    // The files of deleted orgs and apps (migration 031): every replica
-    // deletes the due ones from litegen's store, a dead replica's and its
-    // failed deletes included, until they're gone; it claims no more at the
-    // stop signal, and what it held is due again for the others.
-    litegen::proxy::tenant_files::spawn_tenant_file_deleter(db.clone(), router.model3d_store.clone(), stopped(&shutdown_rx));
-
-    // MCP OAuth keeps short-lived rows (sign-in requests, codes, tokens):
-    // clear out the expired ones hourly.
-    if config.mcp.enabled && config.mcp.oauth.enabled {
-        litegen::mcp::oauth::spawn_purger(db.clone(), stopped(&shutdown_rx));
-    }
-
-    // Billed requests record what they reserve (migration 030): this replica
-    // renews its requests' leases and gives back the reservations whose
-    // request can no longer finish, a crashed replica's included, from now
-    // until the process ends (docs/scaling.md, "Reservations").
-    litegen::management::reservations::spawn_upkeep(db.clone());
-
-    // The local backend also keeps assets on disk no longer than its own
-    // retention (never under 7 days), whatever an app sets.
+    // Every kept result is written here, after its vendor billed it: a
+    // directory litegen cannot write is a refusal to start, not a failure at
+    // every delivery.
     if config.image_storage.backend != "s3" {
-        // Every kept result is written here, after its vendor billed it: a
-        // directory litegen cannot write is a refusal to start, not a
-        // failure at every delivery.
-        if let Err(e) = litegen::proxy::storage::check_local_dir_writable(&config.image_storage.local_dir()) {
-            tracing::error!("{e}");
-            std::process::exit(1);
-        }
-        litegen::proxy::storage::spawn_retention_sweeper(
-            config.image_storage.local_dir(),
-            config.image_storage.retention_days(),
-        );
+        litegen::proxy::storage::check_local_dir_writable(&config.image_storage.local_dir()).unwrap_or_else(|e| refuse(e));
     }
 
     // A kept video waits on disk between its download and the store (review
     // 2026-11-11, P4): under the asset directory, in S3 mode too (the Docker
     // image's volume), and in the system temp dir only when litegen cannot
-    // write there. What a stop or crash left there a day ago is removed.
+    // write there. What a stop or a crash left there is swept hourly.
     let spool = config.image_storage.local_dir().join("litegen").join(".spool");
     match litegen::proxy::storage::check_local_dir_writable(&spool) {
         Ok(()) => litegen::proxy::storage::set_video_spool_dir(spool),
         Err(e) => tracing::warn!("{e}; finished videos wait in the system temp dir ({}) instead", std::env::temp_dir().display()),
     }
-    let swept = litegen::proxy::storage::sweep_spool(
-        &litegen::proxy::storage::video_spool_dir(),
-        std::time::Duration::from_secs(86_400),
-        std::time::SystemTime::now(),
-    );
-    if swept > 0 {
-        tracing::info!(removed = swept, "removed videos left mid-keep by an earlier run");
-    }
 
     // Install signal handlers: ctrl-c (SIGINT) or, on unix, SIGTERM (what
     // Docker and Kubernetes send to stop a container) starts the graceful stop.
     let stop = StopSignals::listen();
+    let drain_delay = config.server.drain_delay();
     tokio::spawn(async move {
         let signal = stop.wait().await;
+        // `/health/ready` says so from now on. With a drain delay all else goes
+        // on meanwhile, so a load balancer has sent its requests elsewhere by
+        // the time this replica refuses any.
+        litegen::shutdown::announce();
+        if !drain_delay.is_zero() {
+            info!(
+                signal,
+                "received the stop signal: /health/ready answers 503, and litegen goes on serving for {} s first (server.drain_delay_secs)",
+                drain_delay.as_secs()
+            );
+            tokio::time::sleep(drain_delay).await;
+        }
         info!(signal, "received the stop signal, shutting down gracefully");
         let _ = shutdown_tx.send(Some(tokio::time::Instant::now()));
     });
@@ -571,14 +533,7 @@ async fn serve(config: config::AppConfig) -> anyhow::Result<()> {
         Some(dir) => dir.to_path_buf(),
         None => std::env::current_dir()?,
     };
-    let hooks = match litegen::hooks::HookSet::start(
-        &config.hooks,
-        &hooks_dir,
-        config.backpressure.max_in_flight,
-        config.server.request_body_timeout(),
-    )
-    .await
-    {
+    let hooks = match litegen::hooks::HookSet::start(&config.hooks, &hooks_dir, litegen::hooks::HookLimits::of(&config)).await {
         Ok(hooks) => hooks,
         Err(e) => {
             eprintln!("{e}");
@@ -595,25 +550,32 @@ async fn serve(config: config::AppConfig) -> anyhow::Result<()> {
     }
 
     // Build axum router
-    let app = api::create_router_with_hooks(state, hooks)
-        .layer(cors_layer)
-        .layer(TraceLayer::new_for_http());
+    let app = api::create_router_with_hooks(state.clone(), hooks);
+    let (app, dashboard) = match dashboard {
+        Some((dir, dashboard)) => (dashboard.beside(app), Some(dir)),
+        None => (app, None),
+    };
+    let app = api::requests::noted(app.layer(cors_layer), &config.observability.metrics_path);
 
     // Start server
+    let listener = litegen::start::listen(&config).await.unwrap_or_else(|e| refuse(e));
     let addr = format!("{}:{}", config.server.host, config.server.port);
-    let listener = tokio::net::TcpListener::bind(&addr).await?;
 
-    info!(addr = %addr, "LiteGen proxy listening");
-    println!();
-    println!("  🚀 LiteGen proxy ready at http://{}", addr);
-    println!("  📊 Health at http://{}/health", addr);
-    if config.observability.metrics_enabled {
-        let gated = if config.observability.metrics_require_auth { " (needs a key)" } else { "" };
-        println!("  📈 Metrics at http://{}{}{gated}", addr, config.observability.metrics_path);
-    } else {
-        println!("  📈 Metrics off (observability.metrics_enabled)");
+    // Nothing refuses the start any more, so the loops may take work.
+    let background = litegen::background::start(&state, &shutdown_rx);
+
+    let metrics = match &config.observability {
+        off if !off.metrics_enabled => "off (observability.metrics_enabled)".to_string(),
+        at if at.metrics_are_guarded() => format!("{} (needs a key)", at.metrics_path),
+        at => at.metrics_path.clone(),
+    };
+    info!(%addr, health = "/health", probes = "/health/ready", %metrics, "LiteGen proxy listening");
+    if let Some(dir) = &dashboard {
+        info!("the dashboard is served from {}", dir.display());
     }
-    println!();
+    for said in litegen::start::last_words(&state, dashboard.is_some()).await {
+        info!("{said}");
+    }
 
     // Each request carries its connection's peer address (the MCP OAuth
     // endpoints limit sign-ins per address). A connection must send its
@@ -628,81 +590,15 @@ async fn serve(config: config::AppConfig) -> anyhow::Result<()> {
         ),
     }
 
-    // The poller starts nothing new after the stop; the rows it is polling
-    // get what is left of the grace, then are cut. Their claims are given
-    // back below either way.
     let deadline = shutdown_rx.borrow().unwrap_or_else(tokio::time::Instant::now) + shutdown_grace();
-    // A billed request runs in a task of its own, which outlives its
-    // connection: those still running get what is left of the grace too, then
-    // are cut while the runtime still runs, so what they reserved is given
-    // back before it goes away (at most 5 s more). Beside the steps below.
-    let finishing = tokio::spawn(litegen::shutdown::finish(deadline, std::time::Duration::from_secs(5)));
-    let mut poller_handle = poller_handle;
-    if tokio::time::timeout_at(deadline, &mut poller_handle).await.is_err() {
-        tracing::warn!("the shutdown grace ran out while the poller was polling: its current rows are cut (server.shutdown_grace_secs)");
-        poller_handle.abort();
+    background.finish(deadline).await;
+    // A SQLite database is one file again, for whoever copies it now.
+    if tokio::time::timeout(std::time::Duration::from_secs(5), db.close()).await.is_err() {
+        tracing::warn!("something still used the database 5 s after everything else had stopped");
     }
-
-    // The poller has stopped for good, so its claims are no use to anyone.
-    // Give them back: the other replicas then poll these rows at their next
-    // tick, not once the 30 s hold lapses. A failure only costs that wait,
-    // so it is logged and never stops the shutdown; the time limit keeps a
-    // database that has gone away from using up the grace period.
-    match tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        db.release_poll_claims(litegen::shared::replica_id()),
-    )
-    .await
-    {
-        Ok(Ok(freed)) => info!(freed, "released this replica's poll claims"),
-        Ok(Err(e)) => tracing::warn!(error = %e, "could not release this replica's poll claims; other replicas poll those rows once the claims lapse (30 s)"),
-        Err(_) => tracing::warn!("releasing this replica's poll claims took more than 5 s; other replicas poll those rows once the claims lapse (30 s)"),
-    }
-
-    // The outbox's dispatcher stopped claiming at the signal. The webhook
-    // attempts already sending get what is left of the grace; one still
-    // waiting for its slot sends nothing, and every other delivery stays due
-    // in the database, for another replica or for this one after its restart.
-    if tokio::time::timeout_at(deadline, outbox_handle).await.is_err() {
-        tracing::warn!("the webhook outbox's dispatcher did not stop within the grace (server.shutdown_grace_secs)");
-    }
-    let still_sending = litegen::proxy::webhook::deliveries().drain(deadline).await;
-    // Its claims on the deliveries it isn't sending go back, so the other
-    // replicas send those at their next tick, not once the leases lapse. An
-    // attempt still sending keeps its own until it ends or lapses (60 s), so
-    // no other replica sends that delivery while it may still be on the
-    // wire. As with the poll claims, a failure only costs that wait.
-    match tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        litegen::proxy::webhook::outbox().release_claims(&db),
-    )
-    .await
-    {
-        Ok(Ok(released)) => info!(freed = released.freed, kept = released.kept, "released this replica's webhook delivery claims"),
-        Ok(Err(e)) => tracing::warn!(error = %e, "could not release this replica's webhook delivery claims; other replicas send those deliveries once the claims lapse (60 s)"),
-        Err(_) => tracing::warn!("releasing this replica's webhook delivery claims took more than 5 s; other replicas send those deliveries once the claims lapse (60 s)"),
-    }
-    if !still_sending.is_empty() {
-        tracing::warn!(
-            count = still_sending.len(),
-            generations = ?still_sending,
-            "the shutdown grace ran out with webhook attempts still sending: they are cut, and their deliveries are sent again by another replica, or by this one after its restart (server.shutdown_grace_secs)"
-        );
-    }
-    if let Ok(finished) = finishing.await {
-        if finished.cut > 0 {
-            tracing::warn!(
-                count = finished.cut,
-                "the shutdown grace ran out with billed requests still running: they are cut, and what they reserved is given back (server.shutdown_grace_secs)"
-            );
-        }
-        if finished.left > 0 {
-            tracing::warn!(
-                count = finished.left,
-                "the stop's tracked work (reservation releases, a submit's rows, request-log writes) was still running 5 s after the grace: it is cut, and a sweep gives back the reservations it held once their leases lapse, about 2 minutes on (docs/RUNBOOK.md)"
-            );
-        }
-    }
+    // The spans that ended last, the cut requests' among them, still wait to
+    // be sent.
+    traces.send_the_rest(std::time::Duration::from_secs(3)).await;
     info!("LiteGen proxy stopped");
 
     Ok(())

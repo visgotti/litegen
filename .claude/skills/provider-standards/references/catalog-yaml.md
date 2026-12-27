@@ -89,6 +89,9 @@ following:
 - an `extra_params` entry that isn't allowlisted, isn't a plain kind, is one
   of the row's params, or has a default it doesn't take, and a price rule
   that reads an untyped `extra.<key>`;
+- a `needs_setting` that isn't a setting's name (lower case letters, digits and
+  `_`), and a price rule that reads `prompt_tokens_over_1000` on a row that takes
+  no prompt;
 - a `pattern` that isn't a regular expression;
 - a `litegen_params` key (the server computes it, like
   `output_formats.derivable_values`);
@@ -146,13 +149,15 @@ The canonical kind for each param (`canonical_param_kinds` in
 | Param | `kind` | Notes |
 |---|---|---|
 | `seed` | `seed` | `min` and `max` are required. Use the vendor's real range (Rodin is u16, most are u32). |
-| `negative_prompt`, `quality`, `style`, `resolution` | `string` | `enum_values` holds the vendor's exact spellings; `max_length` applies to free text. An image `resolution` is the exception: it is on litegen's one scale (`0.5K`, `0.75K`, `1K`, `1.5K`, `2K`, `4K`, plus FLUX 3 Image's `match_input`), default `1K`, and the adapter maps it to its vendor's spelling through a named table (`image_size` in google.rs, `kling_resolution`, `bfl_resolution`, `replicate_resolution`). A vendor's tier never goes in `extra_allowlist` (`image_tiers_are_one_resolution_param_on_one_scale`). |
+| `negative_prompt`, `quality`, `style`, `resolution` | `string` | `enum_values` holds the vendor's exact spellings; `max_length` applies to free text. An image `resolution` is the exception: it is on litegen's one scale (`0.5K`, `0.75K`, `1K`, `1.5K`, `2K`, `4K`, plus FLUX 3 Image's `match_input`), default `1K`, and the adapter maps it to its vendor's spelling through a named table (`image_size` in google.rs, `kling_resolution`, `bfl_resolution`, `tier_input` in replicate.rs). A vendor's tier never goes in `extra_allowlist` (`image_tiers_are_one_resolution_param_on_one_scale`). |
 | `steps`, `fps` | `int` | `min`, `max`, `default` |
 | `guidance_scale`, `strength` | `float` | `min`, `max`, `default` |
 | `duration_seconds` | `float` or `int` | Most vendors take fractional seconds; Runway takes whole ones. |
 | `size` | `size` | `mode: enum` with `values: [[w,h],…]` (these feed `supported_sizes`), or `mode: freeform` with `min_width`/`max_width`/`min_height`/`max_height`/`multiple_of` |
 | `aspect_ratio` | `aspect_ratio` | `allowed` holds the vendor's exact strings, plus an optional `default`. A video row whose frame image sets the clip's shape adds `frames_set_shape: always \| without_references` (see "One list serves every mode") |
 | `output_formats` | `string_array` | 3D only; see model3d-provider. Set `returned_together` when one vendor job returns several containers (Meshy's rig: `[glb, fbx]`); left out, a job returns the one container it is asked for. A generation that keeps nothing (`keep_outputs: false`) asking for more than its job returns is refused with `format_needs_keeping` |
+| `source_video` | `source_video` | A video operation's clip: `formats`, `min_duration_s`, `max_duration_s`, `max_bytes` |
+| `time_range` | `time_range` | The window a `retake` makes again: `min_window_s`, `max_window_s`, and `whole_seconds` where its ends must be |
 | `output_format`, `symmetry`, `topology` | `string` | 3D; `output_format` is the superseded scalar |
 | `texture`, `pbr`, `rig` | `bool` | 3D |
 | `target_polycount` | `int` | 3D |
@@ -279,7 +284,7 @@ Luma's `frame1`, Ray 2 on Bedrock, MiniMax's first-last-frame endpoint
 (`required: model, last_frame_image`) and its V2 API, whose create page lists
 "Image-to-video, last frame: `text` + 1 `image_url` (`role=last_frame`)."
 (its role enum's "must be paired with first_frame" disagrees; the H3 rows
-quote all three sources). `tests/pricing_api.rs` lists each vendor's answer
+quote all three sources). `tests/api/pricing_api.rs` lists each vendor's answer
 with its source and fails on a vendor it doesn't know.
 
 **A reference that needs a start frame.** When the vendor takes reference
@@ -319,7 +324,8 @@ never both: Vidu's rows, direct and on TokenHub; BytePlus's Seedance 2.x;
 Ideogram's MiniMax H3 and Seedance rows; TokenHub's WAND-Vega, MiniMax H3 and
 PixVerse; Runway's
 resold models whose image-to-video branch takes no `references`; fal's FLUX
-3.1 and every resold model but Kling's; and MiniMax's H3 family. Each names every frame role its row declares, so
+3.1 and every resold model but Kling's 4.0 and O3; Kling 4.5 Preview, direct
+too; and MiniMax's H3 family. Each names every frame role its row declares, so
 `[first_frame]` where the row takes no last frame (viduq4-preview, TokenHub's
 vidu-video-q4-preview, Runway's grok_imagine_1_5). In
 `catalog_conformance.rs`, `every_vidu_row_keeps_its_frames_and_references_apart`
@@ -339,22 +345,24 @@ the row's `provider_format`:
 
 | Caller sends | → `url` | → `base64` | → `multipart` |
 |---|---|---|---|
-| url | passed through | fetched server-side (SSRF-guarded, 20 MiB cap) and encoded | fetched, as `application/octet-stream` |
-| base64 | **not a fetchable URL**: an unusable `local://…` URL at HEAD, or an inline `data:` URI after an in-progress change (see known-gaps.md) | passed through (data: prefix stripped) | decoded |
+| url | passed through | fetched server-side (SSRF-guarded, 20 MiB cap) and encoded | fetched |
+| base64 | an inline `data:` URI; on a row with `data_uri: false`, published at litegen's own address for the vendor to fetch | passed through (data: prefix stripped) | decoded |
 | blob | same as base64 | encoded | passed through |
 
-The materializer is changing as this is written (MIME sniffing, `data:` URIs).
-Read `Materializer::convert` for the exact behavior in your checkout,
-including the content type a multipart part carries. If the vendor checks
-part types, set them from the bytes with `sniff_image_mime`.
+A `data:` URI and a multipart file carry the type of the image's own bytes,
+else the one the caller declared. An adapter gets what its vendor's field
+takes from the ref's form (`form.to_url()`, `to_base64()`, `to_part(name)`,
+`bytes()`, `image_type()`, all on `MaterializedRefForm`), never with a `match`
+of its own.
 
 Choose the form like this:
 
 - **`base64`** when the vendor accepts it. It works for every way a caller can
   send an image.
-- **`url`** only when the vendor takes nothing else. Such models only work
-  with caller-supplied public URLs, unless the vendor also accepts `data:`
-  URIs in that field (verify this live). Alternatively, declare
+- **`url`** only when the vendor takes nothing else. Where it refuses `data:`
+  URIs in that field (verify this live), say `data_uri: false`: an image the
+  caller didn't send by URL then needs a litegen the vendor can reach from
+  outside. Alternatively, declare
   `form: multipart` so the adapter receives raw bytes, and upload them to
   the vendor's own file API inside the adapter, as Leonardo's
   `upload_init_image` and PixVerse's image upload do. An upload URL taken
@@ -467,8 +475,7 @@ user first.
   (`capabilities::pricing`): the quote, the quota reservation and the charge
   all come from them, plus `cost_markup_percent`, times the images delivered
   for images. Video, 3D and late images are charged when the vendor accepts
-  the job, and refunded if it fails. An adapter's own `estimate_cost` result
-  is discarded.
+  the job, and refunded if it fails. An adapter computes no price.
 - Put the vendor's price string in a comment, quoted, with the arithmetic and
   `@see <pricing url> (YYYY-MM-DD)`:
   `# Default request (720p, 5 s): $0.055/s × 5 s = $0.275.`
@@ -488,7 +495,14 @@ user first.
   vendor's multi-view add-on), `references` (every reference sent),
   `references.<role>`, and on a video operation the clip it is given:
   `source_seconds`, `source_seconds_started` (rounded up) and
-  `source_megapixels`. A fact may also be a range a number falls in,
+  `source_megapixels`. `prompt_tokens_over_1000` is how many tokens the
+  request's text has past its first 1,000 (its UTF-8 bytes over 4: the prompt,
+  the negative prompt, an `extra.system_prompt`). A row whose vendor bills text
+  by the token ends its rules with
+  `{ add_per_item_usd: <USD a token>, per_item: prompt_tokens_over_1000 }`, and
+  has a line in `a_model_billed_by_the_token_charges_for_a_long_prompt`
+  (`catalog_conformance.rs`), which refuses a new free-text field the fact
+  doesn't count. A fact may also be a range a number falls in,
   `{ gt | gte | lt | lte: n }`, alone or together: a pixel tier is
   `{ when: { size: '*', megapixels: { gt: 1.048576, lte: 2.359296 } }, usd: … }`
   (`megapixels` is the size's pixels ÷ 1,000,000, and 1 MP when no size is
@@ -502,7 +516,7 @@ user first.
   `sync-models`, and with it the landing build. Four shapes stop it: an
   effect outside its `PRICE_EFFECTS` (the ones `pricing.rs` applies); a
   `"*"` on a fact every request has
-  (`duration_seconds`, `megapixels`, a source clip's, or a param with a default); an exact
+  (`duration_seconds`, `megapixels`, `prompt_tokens_over_1000`, a source clip's, or a param with a default); an exact
   value equal to a param's default that `param_default` doesn't apply
   (`aspect_ratio`, `size`); and an image row with a `directions` param. Fix
   the rule, or teach the derivation the new shape.

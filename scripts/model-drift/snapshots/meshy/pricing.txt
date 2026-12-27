@@ -22,3 +22,4 @@
 | API | Configuration | Credits |
 | Rigging | Automatic rigging | 5 per request |
 | Animation | Up to 10 actions per request | 3 per action |
+| Remesh | 5 |

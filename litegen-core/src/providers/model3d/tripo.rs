@@ -34,9 +34,10 @@
 //! - Files — `POST /v3/files`, multipart `file`; Verbatim: "Models: `GLB`,
 //!   `GLTF`, `FBX`, `OBJ`, `STL`. Max **150 MB**.":
 //!   <https://developers.tripo3d.ai/en/docs/files>
-//! - Errors — Verbatim: "A task-creation request may have succeeded even if
-//!   its response was lost; avoid resubmitting until its outcome is known.":
-//!   <https://developers.tripo3d.ai/en/docs/error-handling>
+//! - Errors — Verbatim: "Retry server errors only when safe. A task-creation
+//!   request may have succeeded even if its response was lost; avoid
+//!   resubmitting until its outcome is known.":
+//!   <https://developers.tripo3d.ai/en/docs/error-handling> (read 2026-12-26)
 //! - Retarget — `input` is, Verbatim, "The task_id of a rigged model" and
 //!   nothing else; `animations` "up to 5"; `animate_in_place` "Play animation
 //!   in place without displacement.":
@@ -54,21 +55,23 @@
 //!   row in models/tripo.yaml: <https://developers.tripo3d.ai/en/pricing>
 
 use async_trait::async_trait;
-use reqwest::{Client, Method, RequestBuilder, StatusCode};
+use reqwest::RequestBuilder;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use super::download::AssetError;
+use super::download::{Part, ResultFile, ResultFiles};
 use crate::capabilities::ModelSchema;
 use crate::providers::key_check::Question;
-use crate::providers::auth::{AuthSpec, ProviderCredentials};
+use crate::providers::auth::AuthSpec;
+use crate::providers::vendor_api::VendorApi;
+use crate::providers::vendor_call::{job_id, send, with_json, Answer, Call, Refusal, Refused};
 use crate::providers::{
-    build_cost_estimate, ApiKeyPool, BaseGenerationRequest, KeyCheck, Model3dExtras, Model3dFile,
-    Model3dGenerationHandle, Model3dGenerationPollResult, Model3dProvider, Preflight, ProviderError,
-    ProviderInstanceConfig, SourceDelivery, SourceInput,
+    BaseGenerationRequest, Failure, KeyCheck, Model3dExtras, Model3dGenerationHandle,
+    Model3dGenerationPollResult, Model3dProvider, Preflight, ProviderError, ProviderInstanceConfig, SourceDelivery,
+    SourceInput,
 };
-use crate::proxy::materializer::{MaterializedRef, MaterializedRefForm, MaterializedRequest};
+use crate::proxy::materializer::{MaterializedRef, MaterializedRequest};
 use crate::types::*;
 
 /// Tripo's free question about a key: the account's balance.
@@ -84,9 +87,6 @@ pub(crate) const KEY_QUESTION: Question = Question::get("Tripo", "/account/balan
 
 /// Tripo's v3 API for international accounts. `api_base` overrides it.
 const DEFAULT_API_BASE: &str = "https://openapi.tripo3d.ai/v3";
-
-/// Largest result pulled down: litegen's mesh reader refuses more anyway.
-const MAX_ASSET_BYTES: u64 = crate::mesh::MAX_INPUT_BYTES as u64;
 
 /// How often rig-check is polled: "Query once every 1-2 seconds" (task lifecycle).
 const CHECK_INTERVAL: Duration = Duration::from_millis(1500);
@@ -209,6 +209,25 @@ fn envelope_message(body: &Value) -> String {
     out
 }
 
+/// Tripo's refusal of a call, in its own words. Its status says whether the
+/// call may be sent again; a code of its own in a success is final. After a
+/// server error nobody says whether a create was taken ("Retry server errors only
+/// when safe"), unless it says that Tripo is away: "HTTP 503 — Service temporarily
+/// unavailable | Retry later".
+/// @see <https://developers.tripo3d.ai/en/docs/error-handling> (2026-12-26)
+fn refusal(answer: &Answer) -> Option<Refusal> {
+    let own = answer.json.as_ref();
+    if answer.status.is_success() && own.is_none_or(|body| body["code"].as_i64() == Some(0)) {
+        return None;
+    }
+    let refused = match answer.status {
+        reqwest::StatusCode::SERVICE_UNAVAILABLE => Refused::ForNow,
+        status if status.is_server_error() => Refused::Unsaid,
+        status => Refused::by(status),
+    };
+    Some(Refusal { why: own.map_or_else(|| answer.words(), envelope_message), refused })
+}
+
 /// A failed task's own reason.
 fn task_error(task: &Value) -> String {
     let msg = task["error_message"].as_str().filter(|m| !m.is_empty()).unwrap_or("no reason given");
@@ -218,33 +237,18 @@ fn task_error(task: &Value) -> String {
     }
 }
 
-/// The container a result URL names, from its path's extension.
-fn format_of(url: &str) -> String {
-    let path = url.split(['?', '#']).next().unwrap_or(url);
-    let ext = path.rsplit('/').next().and_then(|n| n.rsplit_once('.')).map(|(_, e)| e.to_ascii_lowercase());
-    match ext {
-        Some(e) if !e.is_empty() && e.len() <= 8 && e.chars().all(|c| c.is_ascii_alphanumeric()) => e,
-        _ => DEFAULT_MODEL3D_FORMAT.to_string(),
-    }
-}
-
-fn poll(status: GenerationStatus, progress: u8, error: Option<String>, files: Vec<Model3dFile>, meta: HashMap<String, Value>) -> Model3dGenerationPollResult {
-    Model3dGenerationPollResult { status, progress, files, error, metadata: meta, stage_context: None, next_stage: None }
+/// The files a finished task names, or why it has failed. Its picture is a
+/// courtesy.
+fn files_of(task: &Value) -> Result<Vec<ResultFile>, String> {
+    let link = |field: &str| task["output"][field].as_str().filter(|url| !url.is_empty());
+    let mesh = link("model_url").ok_or("Tripo finished without a model_url")?;
+    let picture = link("rendered_image_url").map(|url| ResultFile::new(Part::Preview, None, url));
+    Ok(std::iter::once(ResultFile::new(Part::Mesh, None, mesh)).chain(picture).collect())
 }
 
 pub struct TripoModel3dProvider {
-    config: Option<ProviderInstanceConfig>,
-    key_pool: Option<ApiKeyPool>,
-    auth: AuthSpec,
-    /// Tripo API calls.
-    client: Client,
-    /// Result downloads: no redirects, so a URL that passed the public-address
-    /// check cannot bounce into a private one.
-    asset_client: Client,
-    /// Whether a result URL must resolve to a public address. Only the tests,
-    /// whose mock vendor runs on loopback, turn it off.
-    public_assets_only: bool,
-    max_asset_bytes: u64,
+    pub(crate) api: VendorApi,
+    files: ResultFiles,
     check_interval: Duration,
 }
 
@@ -255,122 +259,26 @@ impl Default for TripoModel3dProvider {
 }
 
 impl TripoModel3dProvider {
-    /// The client for the vendor's API, carrying the operator's `extra_headers`
-    /// (result downloads use their own client and never carry them).
-    fn api_client(extra_headers: &std::collections::HashMap<String, String>) -> Client {
-        crate::providers::api_client(Duration::from_secs(120), extra_headers)
-    }
-
     pub fn new() -> Self {
         Self {
-            config: None,
-            key_pool: None,
-            auth: AuthSpec::bearer(),
-            client: Self::api_client(&Default::default()),
-            asset_client: crate::util::ssrf::public_only_download_client(Duration::from_secs(600), Duration::from_secs(60)),
-            public_assets_only: true,
-            max_asset_bytes: MAX_ASSET_BYTES,
+            api: VendorApi::new("tripo", DEFAULT_API_BASE, AuthSpec::bearer(), Duration::from_secs(120)),
+            files: ResultFiles::of("Tripo"),
             check_interval: CHECK_INTERVAL,
         }
     }
 
-    fn api_base(&self) -> &str {
-        self.config
-            .as_ref()
-            .and_then(|c| c.api_base.as_deref())
-            .unwrap_or(DEFAULT_API_BASE)
-            .trim_end_matches('/')
-    }
-
-    fn creds(&self) -> Result<ProviderCredentials, ProviderError> {
-        let base = self
-            .config
-            .as_ref()
-            .map(|c| c.credentials.clone())
-            .ok_or_else(|| ProviderError::NotConfigured("tripo".into()))?;
-        if let Some(pool) = &self.key_pool {
-            return Ok(base.with_api_key(pool.next().to_string()));
-        }
-        Ok(base)
-    }
-
-    pub(crate) fn request(&self, method: Method, path: &str) -> Result<RequestBuilder, ProviderError> {
-        let builder = self.client.request(method, format!("{}/{path}", self.api_base()));
-        let builder = crate::providers::auth::apply(&self.auth, &self.creds()?, builder)?;
-        Ok(crate::providers::inject_trace_headers(builder))
-    }
-
     /// Send a call and read Tripo's envelope: its `data` on `code: 0`.
     ///
-    /// A call that creates a task is never retried once it may have reached
-    /// Tripo: "A task-creation request may have succeeded even if its response
-    /// was lost". A connection that never opened, a 429 and a 5xx are answers
-    /// that it did not.
-    pub(crate) async fn call(&self, req: RequestBuilder, what: &str, creates_task: bool) -> Result<Value, ProviderError> {
-        let resp = req.send().await.map_err(|e| ProviderError::RequestFailed {
-            message: format!("tripo {what} failed: {e}"),
-            status_code: None,
-            provider_error: None,
-            retryable: e.is_connect() || !creates_task,
-        })?;
-        let status = resp.status();
-        let retry_after = crate::providers::retry_after_ms(resp.headers());
-        let text = resp.text().await.map_err(|e| ProviderError::RequestFailed {
-            message: format!("tripo {what} reply could not be read: {e}"),
-            status_code: Some(status.as_u16()),
-            provider_error: None,
-            retryable: !status.is_success() || !creates_task,
-        })?;
-        let json: Option<Value> = serde_json::from_str(&text).ok();
-        if !status.is_success() {
-            let retryable = status.is_server_error()
-                || status == StatusCode::REQUEST_TIMEOUT
-                || status == StatusCode::TOO_MANY_REQUESTS;
-            let message = match &json {
-                Some(j) => envelope_message(j),
-                None => text.chars().take(200).collect(),
-            };
-            if let Some(e) = crate::providers::rate_limited("tripo", status, retry_after, &message, json.as_ref()) {
-                return Err(e);
-            }
-            return Err(ProviderError::RequestFailed {
-                message: format!("tripo {what} returned HTTP {}: {message}", status.as_u16()),
-                status_code: Some(status.as_u16()),
-                provider_error: json,
-                retryable,
-            });
-        }
-        let Some(json) = json else {
-            return Err(ProviderError::RequestFailed {
-                message: format!("tripo {what} answered {} with a body that is not JSON", status.as_u16()),
-                status_code: Some(status.as_u16()),
-                provider_error: None,
-                retryable: !creates_task,
-            });
-        };
-        if json["code"].as_i64() != Some(0) {
-            return Err(ProviderError::RequestFailed {
-                message: format!("tripo {what} was refused: {}", envelope_message(&json)),
-                status_code: Some(status.as_u16()),
-                provider_error: Some(json),
-                retryable: false,
-            });
-        }
-        Ok(json["data"].clone())
+    /// One that creates a task is [`Call::Billed`]: "A task-creation request may
+    /// have succeeded even if its response was lost". That it did not, only a
+    /// connection that never opened says, or Tripo ([`refusal`]).
+    pub(crate) async fn call(&self, request: RequestBuilder, call: Call) -> Result<Value, ProviderError> {
+        Ok(send(request, "Tripo", call).await?.json_unless(refusal)?["data"].take())
     }
 
-    /// A created task's id out of `data`.
-    pub(crate) fn task_id(data: &Value, what: &str) -> Result<String, ProviderError> {
-        data["task_id"]
-            .as_str()
-            .filter(|t| !t.is_empty())
-            .map(str::to_string)
-            .ok_or_else(|| ProviderError::RequestFailed {
-                message: format!("tripo {what} answered without a task_id"),
-                status_code: None,
-                provider_error: Some(data.clone()),
-                retryable: false,
-            })
+    /// A task as Tripo reports it (`GET /v3/tasks/{id}`).
+    async fn task(&self, id: &str) -> Result<Value, ProviderError> {
+        self.call(self.api.get(&format!("tasks/{id}"))?, Call::Free).await
     }
 
     /// Upload a source litegen holds: `POST /v3/files`, multipart `file`.
@@ -386,13 +294,13 @@ impl TripoModel3dProvider {
             .mime_str("application/octet-stream")
             .map_err(|e| ProviderError::InvalidRequest(format!("tripo upload: {e}")))?;
         let form = reqwest::multipart::Form::new().part("file", part);
-        let data = self.call(self.request(Method::POST, "files")?.multipart(form), "upload", false).await?;
+        let data = self.call(self.api.post("files")?.multipart(form), Call::Free).await?;
         data["file_token"]
             .as_str()
             .filter(|t| !t.is_empty())
             .map(str::to_string)
             .ok_or_else(|| ProviderError::RequestFailed {
-                message: "tripo upload answered without a file_token".into(),
+                message: "Tripo took an upload and named no file_token".into(),
                 status_code: None,
                 provider_error: Some(data.clone()),
                 retryable: false,
@@ -414,35 +322,27 @@ impl TripoModel3dProvider {
     async fn create_from(
         &self,
         endpoint: &str,
-        what: &str,
         source: &SourceInput,
         body: impl Fn(&str) -> Value,
     ) -> Result<(String, String, SourceDelivery), ProviderError> {
         let (mut input, mut delivery) = self.input(source).await?;
-        let mut created = self.call(self.request(Method::POST, endpoint)?.json(&body(&input)), what, true).await;
+        let mut created = self.call(with_json(self.api.post(endpoint)?, body(&input)), Call::Billed).await;
         if matches!((&created, &delivery), (Err(e), SourceDelivery::VendorTask) if refuses_the_task(e)) {
             tracing::info!(task = %input, "tripo no longer has the source's task; uploading the file");
             (input, delivery) = (self.upload(source).await?, SourceDelivery::Upload);
-            created = self.call(self.request(Method::POST, endpoint)?.json(&body(&input)), what, true).await;
+            created = self.call(with_json(self.api.post(endpoint)?, body(&input)), Call::Billed).await;
         }
-        Ok((Self::task_id(&created?, what)?, input, delivery))
+        Ok((job_id(&created?, "/task_id", "Tripo")?, input, delivery))
     }
 
-    /// Upload a reference image and answer what a request names it by.
+    /// What a request names a reference image by: its link, or the token of an
+    /// upload.
     async fn upload_image(&self, image: &MaterializedRef) -> Result<String, ProviderError> {
-        use base64::Engine;
-        let decoded;
-        let bytes: &[u8] = match &image.form {
-            MaterializedRefForm::Url(url) => return Ok(url.clone()),
-            MaterializedRefForm::Base64(b64) => {
-                decoded = base64::engine::general_purpose::STANDARD
-                    .decode(b64)
-                    .map_err(|e| ProviderError::InvalidRequest(format!("the {} image is not base64: {e}", image.role)))?;
-                &decoded
-            }
-            MaterializedRefForm::MultipartField { bytes, .. } => bytes,
-        };
-        self.upload_bytes(bytes, crate::providers::image::tripo::upload_ext(bytes)?).await
+        if image.form.is_link() {
+            return Ok(image.form.to_url());
+        }
+        let bytes = image.form.bytes().ok_or_else(|| ProviderError::InvalidRequest(format!("the {} image is not base64", image.role)))?;
+        self.upload_bytes(&bytes, crate::providers::image::tripo::upload_ext(&bytes)?).await
     }
 
     /// The request's `extra`, less anything this adapter fills itself.
@@ -493,7 +393,7 @@ impl TripoModel3dProvider {
             }
         }
 
-        let mut body = json!({ "model": crate::providers::wire_model(self.config.as_ref(), &model.id, version) });
+        let mut body = json!({ "model": self.api.wire_model(&model.id, version) });
         let endpoint = match refs.as_slice() {
             [] => {
                 body["prompt"] = json!(base.prompt);
@@ -529,9 +429,8 @@ impl TripoModel3dProvider {
             body["model_seed"] = json!(seed);
         }
         Self::add_extras(&mut body, model, extras);
-        let created = self.call(self.request(Method::POST, &format!("generation/{endpoint}"))?.json(&body), endpoint, true).await?;
-        let task = Self::task_id(&created, endpoint)?;
-        Ok(Self::handle(model, task))
+        let created = self.call(with_json(self.api.post(&format!("generation/{endpoint}"))?, body), Call::Billed).await?;
+        Ok(Self::handle(model, job_id(&created, "/task_id", "Tripo")?))
     }
 
     /// `POST /v3/models/texture`: the source painted from a prompt, a `style`
@@ -552,7 +451,7 @@ impl TripoModel3dProvider {
         let style = match materialized.refs.iter().find(|r| r.role == "style") {
             Some(image) => {
                 let sent = self.upload_image(image).await?;
-                Some(if matches!(image.form, MaterializedRefForm::Url(_)) { json!({ "url": sent }) } else { json!({ "file_token": sent }) })
+                Some(if image.form.is_link() { json!({ "url": sent }) } else { json!({ "file_token": sent }) })
             }
             None => None,
         };
@@ -566,7 +465,7 @@ impl TripoModel3dProvider {
                 return Err(ProviderError::InvalidRequest(format!("'{}' paints from a prompt, a style image, or both; send one", model.id)));
             }
         };
-        let mut body = json!({ "model": crate::providers::wire_model(self.config.as_ref(), &model.id, version), "texture_prompt": guidance });
+        let mut body = json!({ "model": self.api.wire_model(&model.id, version), "texture_prompt": guidance });
         if let Some(pbr) = super::bool_or_default(model, "pbr", extras.pbr) {
             body["pbr"] = json!(pbr);
         }
@@ -575,7 +474,7 @@ impl TripoModel3dProvider {
         }
         Self::add_extras(&mut body, model, extras);
         let (task, _, delivery) = self
-            .create_from("models/texture", "texture", source, |input| {
+            .create_from("models/texture", source, |input| {
                 let mut body = body.clone();
                 body["input"] = json!(input);
                 body
@@ -640,23 +539,10 @@ impl TripoModel3dProvider {
         if extras.animations.iter().all(|c| c.in_place == Some(true)) {
             body["animate_in_place"] = json!(true);
         }
-        let created = self
-            .call(self.request(Method::POST, "animations/retarget")?.json(&body), "retarget", true)
-            .await?;
-        let task = Self::task_id(&created, "retarget")?;
+        let created = self.call(with_json(self.api.post("animations/retarget")?, body), Call::Billed).await?;
+        let task = job_id(&created, "/task_id", "Tripo")?;
         source.record(SourceDelivery::VendorTask);
         Ok(Self::handle(model, task))
-    }
-
-    /// Download a result file Tripo names, with no key, SSRF-checked and capped.
-    pub(crate) async fn fetch(&self, url: &str) -> Result<(Vec<u8>, String), AssetError> {
-        super::download::fetch_asset(&self.asset_client, url, self.max_asset_bytes, self.public_assets_only, "tripo").await
-    }
-
-    /// [`fetch`](Self::fetch), or for a job that keeps nothing (`links_only`)
-    /// only a check of the link, under the same rules.
-    async fn fetch_or_check(&self, url: &str, links_only: bool) -> Result<super::download::Fetched, AssetError> {
-        super::download::fetch_or_check(&self.asset_client, url, self.max_asset_bytes, self.public_assets_only, "tripo", links_only).await
     }
 
     /// How often a task is polled while a call waits on it.
@@ -668,7 +554,7 @@ impl TripoModel3dProvider {
     /// there, and polls without a real wait.
     #[cfg(test)]
     pub(crate) fn on_loopback_for_tests(&mut self) {
-        self.public_assets_only = false;
+        self.files.public_only = false;
         self.check_interval = Duration::from_millis(5);
     }
 
@@ -734,19 +620,11 @@ impl Model3dProvider for TripoModel3dProvider {
     }
 
     fn configure(&mut self, config: ProviderInstanceConfig) {
-        // Guarded: `ApiKeyPool::shared` panics on an empty list, and the
-        // registry builds every provider once with a default config.
-        if !config.api_keys.is_empty() {
-            self.key_pool = Some(ApiKeyPool::shared(config.api_keys.clone()));
-        }
-        self.client = Self::api_client(&config.extra_headers);
-        self.config = Some(config);
+        self.api.configure(config);
     }
 
     fn is_configured(&self) -> bool {
-        self.config
-            .as_ref()
-            .is_some_and(|c| self.auth.is_satisfied_by(&c.credentials) || self.key_pool.is_some())
+        self.api.is_configured()
     }
 
     /// Tripo's free rig-check. Its verdict decides whether the billed rig
@@ -773,10 +651,10 @@ impl Model3dProvider for TripoModel3dProvider {
                 },
             });
         }
-        let (task, input, delivery) = self.create_from("animations/rig-check", "rig-check", source, |input| json!({ "input": input })).await?;
+        let (task, input, delivery) = self.create_from("animations/rig-check", source, |input| json!({ "input": input })).await?;
         let started = Instant::now();
         loop {
-            let t = self.call(self.request(Method::GET, &format!("tasks/{task}"))?, "rig-check poll", false).await?;
+            let t = self.task(&task).await?;
             match t["status"].as_str().unwrap_or("") {
                 "success" => {
                     let found = t["output"]["rig_type"].as_str().unwrap_or("").to_string();
@@ -877,14 +755,13 @@ impl Model3dProvider for TripoModel3dProvider {
             (Some(i), Some(_)) => (i.to_string(), SourceDelivery::Upload),
             _ => self.input(source).await?,
         };
-        let mut body = json!({ "input": input, "model": rig_model(rig), "rig_type": rig, "out_format": Self::out_format(extras) });
+        let version = self.api.wire_model(&model.id, rig_model(rig));
+        let mut body = json!({ "input": input, "model": version, "rig_type": rig, "out_format": Self::out_format(extras) });
         if let Some(s) = spec {
             body["spec"] = json!(s);
         }
-        let created = self
-            .call(self.request(Method::POST, "animations/rig")?.json(&body), "rig", true)
-            .await?;
-        let task = Self::task_id(&created, "rig")?;
+        let created = self.call(with_json(self.api.post("animations/rig")?, body), Call::Billed).await?;
+        let task = job_id(&created, "/task_id", "Tripo")?;
         source.record(delivery);
         Ok(Self::handle(model, task))
     }
@@ -895,133 +772,55 @@ impl Model3dProvider for TripoModel3dProvider {
         self.poll_status_gated(handle, &crate::providers::AlwaysFetch).await
     }
 
-    /// On success, `gate` decides whether this observer downloads the
-    /// result, or for a job that keeps nothing only checks its links; after
-    /// a long wait for it, the task is read again for links that have not
-    /// expired.
     async fn poll_status_gated(
         &self,
         handle: &Model3dGenerationHandle,
         gate: &dyn crate::providers::FetchGate,
     ) -> Result<Model3dGenerationPollResult, ProviderError> {
-        let task = handle
-            .stage_context
-            .as_ref()
-            .and_then(|c| c["task_id"].as_str())
-            .filter(|t| !t.is_empty())
-            .unwrap_or(&handle.provider_job_id)
-            .to_string();
-        let t = self.call(self.request(Method::GET, &format!("tasks/{task}"))?, "poll", false).await?;
-        let meta: HashMap<String, Value> =
-            HashMap::from([("provider".to_string(), json!("tripo")), ("task_id".to_string(), json!(task))]);
-        let progress = t["progress"].as_u64().map(|p| p.min(100) as u8);
-        let status = t["status"].as_str().unwrap_or("");
-        match status {
-            "queued" => Ok(poll(GenerationStatus::Pending, progress.unwrap_or(0), None, Vec::new(), meta)),
-            "success" => {
-                if t["output"]["model_url"].as_str().filter(|u| !u.is_empty()).is_none() {
-                    return Ok(poll(GenerationStatus::Failed, 100, Some("tripo finished without a model_url".into()), Vec::new(), meta));
-                }
-                let answer = gate.ask().await;
-                let t = match answer {
-                    crate::providers::Fetch::StandAside => {
-                        let mut aside = poll(GenerationStatus::Completed, 100, None, Vec::new(), meta);
-                        crate::proxy::model3d_deliver::stand_aside(&mut aside);
-                        return Ok(aside);
-                    }
-                    crate::providers::Fetch::Go { waited } | crate::providers::Fetch::LinksOnly { waited }
-                        if waited >= crate::providers::REFRESH_LINKS_AFTER =>
-                    {
-                        let again = self.call(self.request(Method::GET, &format!("tasks/{task}"))?, "poll", false).await?;
-                        let fresh = again["status"].as_str() == Some("success")
-                            && again["output"]["model_url"].as_str().is_some_and(|u| !u.is_empty());
-                        if fresh { again } else { t }
-                    }
-                    crate::providers::Fetch::Go { .. } | crate::providers::Fetch::LinksOnly { .. } => t,
-                };
-                // Keeping nothing, the links are handed out: each is checked, no file is downloaded.
-                let links_only = matches!(answer, crate::providers::Fetch::LinksOnly { .. });
-                let url = t["output"]["model_url"].as_str().unwrap_or_default();
-                let mesh = match self.fetch_or_check(url, links_only).await {
-                    Ok(v) => v,
-                    Err(AssetError::Transient(e)) => return Err(e),
-                    Err(AssetError::Gone(why)) => {
-                        return Ok(poll(GenerationStatus::Failed, 100, Some(format!("tripo model could not be downloaded: {why}")), Vec::new(), meta))
-                    }
-                };
-                let format = format_of(url);
-                let content_type = crate::store::model3d_content_type(&format, &mesh.content_type).to_string();
-                let mut files = vec![Model3dFile {
-                    kind: Model3dAssetKind::Mesh,
-                    format,
-                    content_type,
-                    bytes: mesh.bytes,
-                    polycount: None,
-                    width: None,
-                    height: None,
-                    manifest: None,
-                    source_url: Some(url.to_string()),
-                    size_bytes: mesh.size_bytes,
-                }];
-                // A preview is a courtesy: one that will not download never
-                // fails a good mesh.
-                if let Some(img) = t["output"]["rendered_image_url"].as_str().filter(|u| !u.is_empty()) {
-                    match self.fetch_or_check(img, links_only).await {
-                        Ok(preview) => files.push(Model3dFile {
-                            kind: Model3dAssetKind::Preview,
-                            format: format_of(img),
-                            content_type: preview.content_type,
-                            bytes: preview.bytes,
-                            polycount: None,
-                            width: None,
-                            height: None,
-                            manifest: None,
-                            source_url: Some(img.to_string()),
-                            size_bytes: preview.size_bytes,
-                        }),
-                        Err(_) => tracing::warn!(task = %task, "tripo preview could not be downloaded; skipped"),
-                    }
-                }
-                Ok(poll(GenerationStatus::Completed, 100, None, files, meta))
-            }
-            "failed" => Ok(poll(GenerationStatus::Failed, 100, Some(format!("tripo task failed: {}", task_error(&t))), Vec::new(), meta)),
-            "cancelled" => Ok(poll(GenerationStatus::Failed, 100, Some("tripo task was cancelled".into()), Vec::new(), meta)),
-            "banned" | "expired" => Ok(poll(GenerationStatus::Failed, 100, Some(format!("tripo task {status}: {}", task_error(&t))), Vec::new(), meta)),
+        let ctx = handle.stage_context.as_ref();
+        let id = ctx.and_then(|c| c["task_id"].as_str()).filter(|id| !id.is_empty()).unwrap_or(&handle.provider_job_id);
+        let task = self.task(id).await?;
+        let meta = HashMap::from([("provider".to_string(), json!("tripo")), ("task_id".to_string(), json!(id))]);
+        let progress = |unsaid: u8| task["progress"].as_u64().map_or(unsaid, |p| p.min(100) as u8);
+        let failed = |why: Failure| Model3dGenerationPollResult::failed(why, meta.clone());
+        Ok(match task["status"].as_str() {
+            Some("queued") => Model3dGenerationPollResult::at(GenerationStatus::Pending, progress(0), meta),
             // `unknown` is Tripo's own word for a status it can't tell yet:
             // asked again, like `queued` and `running`.
-            "running" | "unknown" => Ok(poll(GenerationStatus::Processing, progress.unwrap_or(50), None, Vec::new(), meta)),
-            other => Ok(poll(
-                GenerationStatus::Failed,
-                0,
-                Some(crate::providers::video::unknown_state_message("tripo", Some(other).filter(|s| !s.is_empty()))),
-                Vec::new(),
-                meta,
-            )),
-        }
-    }
-
-    async fn estimate_cost(&self, model: &ModelSchema, _request: &Model3dGenerationRequest) -> Result<CostEstimate, ProviderError> {
-        Ok(build_cost_estimate(model.pricing.base_cost_usd, 0.0, CostSource::Estimated, None))
+            Some("running" | "unknown") => Model3dGenerationPollResult::at(GenerationStatus::Processing, progress(50), meta),
+            Some("success") => match files_of(&task) {
+                Ok(named) => {
+                    let again = async { Ok::<_, ProviderError>(files_of(&self.task(id).await?).ok()) };
+                    return self.files.deliver(gate, named, again, meta).await;
+                }
+                Err(why) => failed(why.into()),
+            },
+            // Of a task that failed or was cancelled "Frozen credits are
+            // released". `banned` and `expired` are reported as `failed` now.
+            // @see <https://developers.tripo3d.ai/en/docs/task-lifecycle> (2026-12-26)
+            Some("failed") => failed(Failure::by_vendor(format!("Tripo's task failed: {}", task_error(&task)))),
+            Some("cancelled") => failed(Failure::by_vendor("Tripo's task was cancelled")),
+            Some(ended @ ("banned" | "expired")) => failed(Failure::by_vendor(format!("Tripo's task is {ended}: {}", task_error(&task)))),
+            other => failed(crate::providers::video::unknown_state_message("tripo", other).into()),
+        })
     }
 
     async fn check_key(&self) -> KeyCheck {
-        KEY_QUESTION.ask(&self.client, self.api_base(), &self.auth, self.creds()).await
+        self.api.check_key(&KEY_QUESTION).await
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::providers::auth::ProviderCredentials;
     use crate::providers::{SourceDelivery, SourceInput};
-    use crate::proxy::materializer::{Cleanup, MaterializedRef, MaterializedRefForm};
+    use crate::proxy::materializer::{MaterializedRef, MaterializedRefForm};
     use wiremock::matchers::{body_json, body_partial_json, header, method, path};
     use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
     fn ref_schema(id: &str) -> ModelSchema {
-        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        p.pop();
-        p.push("models");
-        crate::capabilities::CapabilityRegistry::from_dir(&p).unwrap().get(id).unwrap().clone()
+        crate::capabilities::CapabilityRegistry::shipped().get(id).unwrap().clone()
     }
 
     fn provider(server: &MockServer) -> TripoModel3dProvider {
@@ -1032,8 +831,7 @@ mod tests {
             api_base: Some(format!("{}/v3", server.uri())),
             ..Default::default()
         });
-        p.public_assets_only = false;
-        p.check_interval = Duration::from_millis(5);
+        p.on_loopback_for_tests();
         p
     }
 
@@ -1046,11 +844,12 @@ mod tests {
 
     fn source(vendor_task_id: Option<&str>) -> SourceInput {
         SourceInput {
-            bytes: crate::providers::model3d::glb::generate_cube_glb("a knight"),
+            bytes: crate::providers::model3d::glb::generate_cube_glb("a knight").into(),
             format: "glb".into(),
             sha256: "00".into(),
             facts: crate::proxy::model3d_source::SourceFacts { triangles: 12, skinned: false, textured: false },
             vendor_task_id: vendor_task_id.map(str::to_string),
+            vendor_key: Default::default(),
             front: None,
             joint_naming: None,
             delivered: Default::default(),
@@ -1067,14 +866,14 @@ mod tests {
             extra: None,
             source: Some(src),
             animations: Vec::new(), fps: None,
-            preflight: None, fbx_color_space: None, fbx_light_units: None, usd_light_units: None, dae_morphs: None, usdz_root: None, usd_clips: None, format_source: None,output_packages: None, ktx2_textures: None,
+            preflight: None, fbx_color_space: None, fbx_light_units: None, fbx_encoding: None, usd_light_units: None, dae_morphs: None, usdz_root: None, usd_clips: None, format_source: None,output_packages: None, ktx2_textures: None,
             texture_resolution: None, keep_uvs: None,
             ground: None, center: None,
         }
     }
 
     fn no_refs() -> MaterializedRequest {
-        MaterializedRequest { refs: vec![], cleanup: Cleanup::empty() }
+        MaterializedRequest { refs: vec![] }
     }
 
     fn ok(data: Value) -> ResponseTemplate {
@@ -1287,6 +1086,29 @@ mod tests {
             .await;
         let err = provider(&busy).generate(&ref_schema("tripo/rig"), &base(), &x, &no_refs()).await.unwrap_err();
         assert!(err.is_retryable(), "a 429 was refused, not accepted: {err:?}");
+    }
+
+    /// "Retry server errors only when safe. A task-creation request may have
+    /// succeeded even if its response was lost": a create that ended in a 500 is
+    /// not sent again. "Service temporarily unavailable" is ("Retry later"), and
+    /// so is a question about a task, whatever the error.
+    /// @see <https://developers.tripo3d.ai/en/docs/error-handling> (2026-12-26)
+    #[tokio::test]
+    async fn a_create_that_ended_in_a_server_error_may_have_been_taken() {
+        for (status, body, lost) in [
+            (500, r#"{"code":1000,"message":"Unknown error on server side"}"#, true),
+            (500, r#"{"code":1001,"message":"Fatal error on server side"}"#, true),
+            (502, "<html>Bad Gateway</html>", true),
+            (503, r#"{"code":1008,"message":"Service temporarily unavailable"}"#, false),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(wiremock::matchers::any()).respond_with(ResponseTemplate::new(status).set_body_string(body)).mount(&server).await;
+            let mut x = extras(&["glb"], None, None, source(None));
+            x.preflight = Some(json!({ "input": "file_abc", "delivery": "upload", "rig_type": "biped" }));
+            let err = provider(&server).generate(&ref_schema("tripo/rig"), &base(), &x, &no_refs()).await.unwrap_err();
+            assert_eq!((matches!(err, ProviderError::Lost { .. }), err.is_retryable()), (lost, !lost), "HTTP {status}: {err:?}");
+            assert!(provider(&server).poll_status(&rig_handle()).await.unwrap_err().is_retryable(), "HTTP {status}");
+        }
     }
 
     // ─── Retarget: animations on a Tripo rig ────────────────────────────────
@@ -1669,10 +1491,7 @@ mod tests {
 
     #[test]
     fn every_tripo_row_is_served_here_and_every_model_here_is_in_the_catalog() {
-        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        p.pop();
-        p.push("models");
-        let catalog = crate::capabilities::CapabilityRegistry::from_dir(&p).unwrap();
+        let catalog = crate::capabilities::CapabilityRegistry::shipped();
         let rows: Vec<String> = catalog
             .for_provider("tripo")
             .filter(|m| m.media_type == crate::capabilities::MediaType::Model3d)
@@ -1716,7 +1535,6 @@ mod tests {
                     time_s: None,
                 })
                 .collect(),
-            cleanup: Cleanup::empty(),
         }
     }
 

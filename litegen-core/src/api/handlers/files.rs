@@ -1,12 +1,23 @@
 use super::*;
+use crate::api::errors::{error, retry_later};
+
+/// How long a caller litegen let in may keep the file it was sent.
+pub(super) const FOR_ITS_CALLER: &str = "private, max-age=86400";
+
+/// Marks an answer that is a file litegen passes on. What it says of its type
+/// and its length is the word of whoever keeps the file, and behind an app's
+/// own bucket that is a tenant's server: it isn't read as JSON because it says
+/// so, nor given room for the length it says.
+#[derive(Debug, Clone, Copy)]
+pub struct FileAnswer;
 
 /// The headers litegen serves every file from its own origin with: never
 /// sniffed into anything else, and sandboxed if a browser renders it (an SVG
 /// can carry script).
-fn own_origin_file_headers(content_type: String) -> [(axum::http::HeaderName, String); 4] {
+pub(super) fn own_origin_file_headers(content_type: String, cache_control: &str) -> [(axum::http::HeaderName, String); 4] {
     [
         (axum::http::header::CONTENT_TYPE, content_type),
-        (axum::http::header::CACHE_CONTROL, "private, max-age=86400".to_string()),
+        (axum::http::header::CACHE_CONTROL, cache_control.to_string()),
         (axum::http::header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
         (axum::http::header::CONTENT_SECURITY_POLICY, "sandbox".to_string()),
     ]
@@ -59,18 +70,13 @@ fn stored_file_response(
             let length = end.checked_sub(start).and_then(|n| n.checked_add(1)).filter(|_| file.len.is_none_or(|len| end < len));
             let Some(length) = length else {
                 error!(start, end, len = ?file.len, "a store answered a range with a span outside the file");
-                return (StatusCode::BAD_GATEWAY, Json(error_response("The asset could not be read from storage", 502))).into_response();
+                return error(StatusCode::BAD_GATEWAY, "storage_unreadable", "The asset could not be read from storage");
             };
             let of = file.len.map_or_else(|| "*".to_string(), |n| n.to_string());
             (StatusCode::PARTIAL_CONTENT, Some(length), Some(format!("bytes {start}-{end}/{of}")))
         }
         Served::Unsatisfiable => {
-            let body = serde_json::json!({ "error": {
-                "type": "invalid_request_error",
-                "code": "range_not_satisfiable",
-                "message": "the requested range lies outside the file",
-            }});
-            let mut resp = (StatusCode::RANGE_NOT_SATISFIABLE, Json(body)).into_response();
+            let mut resp = error(StatusCode::RANGE_NOT_SATISFIABLE, "range_not_satisfiable", "the requested range lies outside the file");
             // Only a length the store reported: never one made up.
             if let Some(Ok(v)) = file.len.map(|n| HeaderValue::from_str(&format!("bytes */{n}"))) {
                 resp.headers_mut().insert(header::CONTENT_RANGE, v);
@@ -80,6 +86,7 @@ fn stored_file_response(
     };
     let mut resp = axum::response::Response::new(axum::body::Body::from_stream(file.body));
     *resp.status_mut() = status;
+    resp.extensions_mut().insert(FileAnswer);
     let out = resp.headers_mut();
     for (name, value) in headers {
         if let Ok(v) = HeaderValue::from_str(&value) {
@@ -98,66 +105,51 @@ fn stored_file_response(
     resp
 }
 
-/// The bytes of one of `gen`'s files, from whichever store minted its URL (the
-/// app's own bucket when it has one, else litegen's), or streamed from the
-/// vendor when litegen kept no copy. A stored file streams, and answers
-/// `range` (see [`stored_file_response`]).
+/// The bytes of one of `gen`'s files, from whichever store has it (the app's
+/// own bucket when it has one, else litegen's), or streamed from the vendor
+/// when litegen kept no copy. A stored file streams, and answers `range` (see
+/// [`stored_file_response`]).
 pub(super) async fn serve_generation_file(
     state: &Arc<AppState>,
     gen: &crate::types::Generation,
     asset: GenerationAsset,
     range: Option<crate::store::ByteRange>,
 ) -> axum::response::Response {
-    if let Some(at) = gen.files_deleted_at {
-        let why = match gen.files_deleted_reason.as_deref() {
-            Some("retention") => "after its app's retention",
-            _ => "on request",
+    if let Some(why) = crate::proxy::retention::why_deleted(gen, &state.router.config.image_storage) {
+        let left = match gen.files_left.unwrap_or(0) {
+            0 => String::new(),
+            1 => "; 1 file was in none of the stores litegen uses, and stays where it is".to_string(),
+            n => format!("; {n} files were in none of the stores litegen uses, and stay where they are"),
         };
-        let body = serde_json::json!({ "error": {
-            "type": "not_found_error",
-            "code": "files_deleted",
-            "message": format!("this generation's files were deleted {why}, at {}", at.to_rfc3339()),
-        }});
-        return (StatusCode::GONE, Json(body)).into_response();
+        return error(StatusCode::GONE, "files_deleted", &format!("this generation's files {why}{left}"));
     }
     if !asset.kept {
         return vendor_file_response(state, &asset.url).await;
     }
-    let mut stores = vec![state.router.model3d_store.clone()];
-    let mut bucket_down = None;
-    if let Some(app) = gen.app_id.as_deref() {
-        match app_store_for_files(&state.db, state.secrets_key, &state.router.config.aws, tenant_bucket_of(state), app).await {
-            Ok(Some(s)) => stores.insert(0, s),
-            Ok(None) => {}
-            Err(why) => bucket_down = Some(why),
-        }
-    }
-    for store in &stores {
-        let Some(key) = store.key_of(&asset.url) else { continue };
-        match store.open(&key, range).await {
+    let unreadable = |why: &str| {
+        error!(generation_id = %gen.id, reason = %why, "a stored asset could not be read");
+        error(StatusCode::BAD_GATEWAY, "storage_unreadable", "The asset could not be read from storage")
+    };
+    let stores = crate::proxy::retention::stores_for(&crate::access::present::Presenting::of(state), gen.app_id.as_deref()).await;
+    let found = match stores.find(&gen.id, &crate::store::KeptFile::of(gen, &asset.url)).await {
+        Ok(found) => found,
+        // Try again later, rather than being sent to the bucket's own URL.
+        Err(why) => return unreadable(&why),
+    };
+    if let Some((store, key)) = found {
+        return match store.open(&key, range).await {
             Ok(Some(file)) => {
-                let headers = own_origin_file_headers(file.content_type.clone());
-                return stored_file_response(file, headers);
+                let headers = own_origin_file_headers(file.content_type.clone(), FOR_ITS_CALLER);
+                stored_file_response(file, headers)
             }
-            Ok(None) => {
-                return (StatusCode::NOT_FOUND, Json(error_response("The asset is no longer stored", 404))).into_response();
-            }
-            Err(e) => {
-                error!(generation_id = %gen.id, error = %e, "failed to read a stored asset");
-                return (StatusCode::BAD_GATEWAY, Json(error_response("The asset could not be read from storage", 502))).into_response();
-            }
-        }
-    }
-    // The file may be in the app's own bucket, which can't be used right now:
-    // try again later, rather than being sent to the bucket's own URL.
-    if let Some(why) = bucket_down {
-        error!(generation_id = %gen.id, reason = %why, "the app's bucket can't be used to read a stored asset");
-        return (StatusCode::BAD_GATEWAY, Json(error_response("The asset could not be read from storage", 502))).into_response();
+            Ok(None) => error(StatusCode::NOT_FOUND, "asset_not_found", "The asset is no longer stored"),
+            Err(e) => unreadable(&e.to_string()),
+        };
     }
     if asset.url.starts_with("https://") || asset.url.starts_with("http://") {
         return (StatusCode::TEMPORARY_REDIRECT, [(axum::http::header::LOCATION, asset.url)]).into_response();
     }
-    (StatusCode::NOT_FOUND, Json(error_response("Asset not found", 404))).into_response()
+    error(StatusCode::NOT_FOUND, "asset_not_found", "Asset not found")
 }
 
 /// The most of a vendor's file litegen streams through: a video's cap.
@@ -168,10 +160,7 @@ const MAX_VENDOR_FILE_BYTES: u64 = 1024 * 1024 * 1024;
 /// no redirects; a vendor that no longer has the file answers 410.
 async fn vendor_file_response(state: &Arc<AppState>, url: &str) -> axum::response::Response {
     use futures::StreamExt;
-    let failed = |status: StatusCode, code: &str, message: String| {
-        let kind = if status == StatusCode::GONE { "not_found_error" } else { "provider_error" };
-        (status, Json(serde_json::json!({ "error": { "type": kind, "code": code, "message": message } }))).into_response()
-    };
+    let failed = |status: StatusCode, code: &str, message: String| error(status, code, &message);
     if !state.router.config.storage_access.unchecked_vendor_hosts {
         if let Err(e) = crate::util::ssrf::check_public_url(url).await {
             return failed(StatusCode::BAD_GATEWAY, "vendor_file_unreachable", format!("the vendor's link is not a public URL litegen fetches: {e}"));
@@ -192,7 +181,8 @@ async fn vendor_file_response(state: &Arc<AppState>, url: &str) -> axum::respons
         }
         other => return failed(StatusCode::BAD_GATEWAY, "vendor_file_unreachable", format!("the vendor answered HTTP {other} for this file")),
     }
-    if resp.content_length().is_some_and(|n| n > MAX_VENDOR_FILE_BYTES) {
+    let len = resp.content_length();
+    if len.is_some_and(|n| n > MAX_VENDOR_FILE_BYTES) {
         return failed(StatusCode::BAD_GATEWAY, "vendor_file_unreachable", "the vendor's file is larger than litegen serves".into());
     }
     let content_type = resp
@@ -212,13 +202,17 @@ async fn vendor_file_response(state: &Arc<AppState>, url: &str) -> axum::respons
         }
         Ok(chunk)
     });
-    (StatusCode::OK, own_origin_file_headers(content_type), axum::body::Body::from_stream(body)).into_response()
+    let mut answer = (StatusCode::OK, Extension(FileAnswer), own_origin_file_headers(content_type, FOR_ITS_CALLER), axum::body::Body::from_stream(body)).into_response();
+    if let Some(len) = len {
+        answer.headers_mut().insert(axum::http::header::CONTENT_LENGTH, len.into());
+    }
+    answer
 }
 
 /// GET /mock/video/{id} — Serve animated GIF produced by mock/visual-video-gen.
 /// No auth required (mock-only endpoint, same as /metrics).
 pub async fn get_mock_video_bytes(
-    Path(id): Path<String>,
+    ApiPath(id): ApiPath<String>,
 ) -> impl IntoResponse {
     use crate::providers::video::visual_mock::global_store;
 
@@ -248,12 +242,12 @@ pub struct AssetLinkQuery {
 
 /// GET /v1/models3d/assets/{key} — Serve a result file litegen keeps, from
 /// its store (disk, or the bucket of an S3 deployment), as a stream; one
-/// `Range` is answered. Who may open it follows the app's access mode
-/// (`docs/storage-access.md`).
+/// `Range` is answered. Only a file its generation names and still keeps, and
+/// who may open it follows the app's access mode (`docs/storage-access.md`).
 pub async fn get_model3d_asset_bytes(
     State(state): State<Arc<AppState>>,
-    Path(key): Path<String>,
-    Query(link): Query<AssetLinkQuery>,
+    ApiPath(key): ApiPath<String>,
+    ApiQuery(link): ApiQuery<AssetLinkQuery>,
     headers: axum::http::HeaderMap,
 ) -> impl IntoResponse {
     use crate::access::AccessMode;
@@ -261,13 +255,7 @@ pub async fn get_model3d_asset_bytes(
     // Only litegen's own result files: never anything else under the asset
     // directory or in the bucket, and never a published reference, whose own
     // route checks its expiry.
-    let prefix = [
-        crate::proxy::storage::MODEL3D_PATH_PREFIX,
-        crate::proxy::storage::VIDEO_PATH_PREFIX,
-        crate::proxy::storage::IMAGE_RESULT_PATH_PREFIX,
-    ]
-    .into_iter()
-    .find(|p| key.strip_prefix(p).is_some_and(|rest| rest.starts_with('/')));
+    let prefix = crate::store::RESULT_PREFIXES.into_iter().find(|p| key.strip_prefix(p).is_some_and(|rest| rest.starts_with('/')));
     let Some(prefix) = prefix else { return not_found() };
     if key.split('/').any(|part| part == ".." || part.is_empty()) {
         return not_found();
@@ -277,21 +265,23 @@ pub async fn get_model3d_asset_bytes(
     let Some(generation_id) = key[prefix.len() + 1..].split('/').next().filter(|id| !id.is_empty()) else {
         return not_found();
     };
-    // The generation's app and that app's access settings, in one read
-    // (review 2026-11-11, P14): an unsigned request needs them whatever the
-    // order, since the mode that decides whether a signature is needed is
-    // the app's.
-    let (app_id, access) = match state.db.generation_file_access(generation_id).await {
-        Ok(Some(found)) => found,
-        // A generation that is gone (its app or org deleted) takes its files
-        // with it, whatever the defaults say; the sweep removes them later.
-        Ok(None) => return not_found(),
+    // The generation's app, that app's access settings and the files it names,
+    // in one read (review 2026-11-11, P14): an unsigned request needs them
+    // whatever the order, since the mode that decides whether a signature is
+    // needed is the app's.
+    let access = match state.db.generation_file_access(generation_id).await {
+        // Anyone can build such a path from a generation's id. What a cancelled
+        // job's delivery stored, or what its owner had deleted, is nobody's to
+        // open, though the file may still be there for a moment.
+        Ok(Some(found)) if found.files.iter().any(|file| file.has_key(&key)) => found,
+        // Nor is a file of a generation that is gone (its app or org deleted).
+        Ok(_) => return not_found(),
         Err(e) => {
             error!(generation_id = %generation_id, error = %e, "could not look up a stored file's generation");
-            return (StatusCode::INTERNAL_SERVER_ERROR, Json(error_response("could not check who may open this file", 500))).into_response();
+            return error(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", "could not check who may open this file");
         }
     };
-    let policy = crate::access::effective(&state.router.config.storage_access, &state.router.overrides().gateway, access.as_ref());
+    let policy = crate::access::effective(&state.router.config.storage_access, &state.router.overrides().gateway, access.settings.as_ref());
     let cache_control = match policy.mode {
         // Meshes are immutable once written and keyed by generation id.
         AccessMode::Public => "public, max-age=31536000, immutable".to_string(),
@@ -310,64 +300,54 @@ pub async fn get_model3d_asset_bytes(
             if !state.router.link_signer.verify_local(&key, issued, expires, signature) {
                 return not_found();
             }
-            match revocation_check(&state, app_id.as_deref(), generation_id, issued).await {
+            match revocation_check(&state, access.app_id.as_deref(), generation_id, issued).await {
                 Ok(()) => {}
                 Err(resp) => return resp,
             }
-            let remaining = expires - chrono::Utc::now().timestamp();
+            let remaining = expires - state.router.link_signer.now().timestamp();
             if remaining < 0 {
-                let body = serde_json::json!({ "error": {
-                    "type": "forbidden",
-                    "code": "link_expired",
-                    "message": "this link has expired; read the generation again for a fresh one",
-                }});
-                return (StatusCode::FORBIDDEN, Json(body)).into_response();
+                return error(StatusCode::FORBIDDEN, "link_expired", "this link has expired; read the generation again for a fresh one");
             }
             // Never cached past the link's own life.
             format!("private, max-age={}", remaining.min(3600))
         }
     };
     // Streamed, never read whole (see `stored_file_response`).
-    match state.router.model3d_store.open(&key, requested_range(&headers)).await.ok().flatten() {
-        Some(file) => {
-            let headers = [
-                (axum::http::header::CONTENT_TYPE, file.content_type.clone()),
-                (axum::http::header::CACHE_CONTROL, cache_control),
-                (axum::http::header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
-                (axum::http::header::CONTENT_SECURITY_POLICY, "sandbox".to_string()),
-            ];
+    match state.router.model3d_store.open(&key, requested_range(&headers)).await {
+        Ok(Some(file)) => {
+            let headers = own_origin_file_headers(file.content_type.clone(), &cache_control);
             stored_file_response(file, headers)
         }
-        None => (StatusCode::NOT_FOUND, "not found").into_response(),
+        Ok(None) => not_found(),
+        Err(e) => {
+            error!(key = %key, error = %e, "a stored file could not be read");
+            error(StatusCode::BAD_GATEWAY, "storage_unreadable", "The file could not be read from storage")
+        }
     }
 }
 
 /// GET /v1/refs/{token} — A reference litegen published for a vendor that
-/// fetches its inputs only by URL (L4). No auth: vendors fetch it without
-/// litegen's keys, and the token is unguessable and expires within the hour.
+/// fetches its inputs only by URL (L4), as a stream; one `Range` is answered.
+/// No auth: vendors fetch it without litegen's keys, and the token is
+/// unguessable and expires within the hour.
 pub async fn get_published_ref(
     State(state): State<Arc<AppState>>,
-    Path(token): Path<String>,
-) -> impl IntoResponse {
-    let found = match state.materializer.publisher() {
-        Some(p) => p.get(&token).await.ok().flatten(),
-        None => None,
-    };
-    match found {
-        Some((bytes, content_type)) => (
-            StatusCode::OK,
-            [
-                (axum::http::header::CONTENT_TYPE, content_type),
-                (axum::http::header::CACHE_CONTROL, "private, max-age=3600".to_string()),
-                // On litegen's own origin: never sniffed into anything else,
-                // and sandboxed if a browser renders it.
-                (axum::http::header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
-                (axum::http::header::CONTENT_SECURITY_POLICY, "sandbox".to_string()),
-            ],
-            bytes,
-        )
-            .into_response(),
-        None => (StatusCode::NOT_FOUND, "not found").into_response(),
+    ApiPath(token): ApiPath<String>,
+    headers: axum::http::HeaderMap,
+) -> axum::response::Response {
+    let not_found = || (StatusCode::NOT_FOUND, "not found").into_response();
+    let Some(publisher) = state.materializer.publisher() else { return not_found() };
+    match publisher.open(&token, requested_range(&headers)).await {
+        Ok(Some(file)) => {
+            let headers = own_origin_file_headers(file.content_type.clone(), "private, max-age=3600");
+            stored_file_response(file, headers)
+        }
+        Ok(None) => not_found(),
+        Err(e) => {
+            // Without the token, which opens the image for whoever reads the log.
+            error!(error = %e, "a published reference could not be read");
+            retry_later(StatusCode::SERVICE_UNAVAILABLE, "source_unavailable", "the image could not be read from its storage; try again", 1)
+        }
     }
 }
 

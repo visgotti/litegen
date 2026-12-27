@@ -74,12 +74,14 @@
 //! which has no transfer curve, is stored as is. Writing linear values straight
 //! into the bytes — what this codec once did — renders every colour visibly too
 //! dark. A material's base colour has nowhere else to go in PLY, so it is baked
-//! into the vertex colours of the primitives that use it (see
-//! `pose::degrade`).
+//! into the vertex colours of the primitives that use it, with the alpha its
+//! alpha mode draws (see `pose::degrade`).
 
+use super::budget::{Budget, Cost};
 use super::ir::Mesh;
 use super::math::{linear_to_srgb, srgb_to_linear};
-use super::scene::{Loss, LossKind, Node, Primitive, Scene, SceneMesh, Topology, MAX_SCENE_VERTICES};
+use super::names::{clip, quoted};
+use super::scene::{Loss, LossKind, Node, Primitive, Scene, SceneMesh, Topology};
 use super::MeshError;
 
 /// A real PLY header is a few hundred bytes. This cap is what stops a file that
@@ -91,27 +93,6 @@ const MAX_HEADER_BYTES: usize = 1 << 20;
 /// Cap on the `comment name ...` line we write. A name is a label; an unbounded
 /// one in a header is just a bigger blast radius for no benefit.
 const MAX_NAME_CHARS: usize = 256;
-
-/// How much of an offending token an error message may quote.
-///
-/// Error text goes to logs, to the operator, and potentially into a response,
-/// so an unbounded quote makes the input's size the error's size. The realistic
-/// case is not an attack: it is a vendor returning a minified JSON or HTML
-/// error page where a mesh was expected, which then comes back as a
-/// `NotThisFormat` whose Display string is the entire page.
-const MAX_QUOTED: usize = 80;
-
-/// Quote a header token for an error message, truncated on a char boundary.
-fn quoted(s: &str) -> String {
-    if s.len() <= MAX_QUOTED {
-        return format!("{s:?}");
-    }
-    let mut end = MAX_QUOTED;
-    while end > 0 && !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{:?}… ({} bytes)", &s[..end], s.len())
-}
 
 fn not_ply(detail: impl Into<String>) -> MeshError {
     MeshError::NotThisFormat { expected: super::MeshFormat::Ply, detail: detail.into() }
@@ -244,11 +225,11 @@ impl Scalar {
         if self.is_float() {
             return tok
                 .parse::<f64>()
-                .map_err(|_| bad(format!("'{tok}' is not a {} value", self.name())));
+                .map_err(|_| bad(format!("{} is not a {} value", quoted(tok), self.name())));
         }
         let v: i64 = tok
             .parse()
-            .map_err(|_| bad(format!("'{tok}' is not a {} value", self.name())))?;
+            .map_err(|_| bad(format!("{} is not a {} value", quoted(tok), self.name())))?;
         let (lo, hi) = self.range();
         let v = v as f64;
         if v < lo || v > hi {
@@ -368,7 +349,7 @@ fn parse_header(bytes: &[u8]) -> Result<Header, MeshError> {
         if lineno == 1 {
             let first = raw.strip_suffix(b"\r").unwrap_or(raw);
             if first.trim_ascii() != b"ply" {
-                let shown = String::from_utf8_lossy(&first[..first.len().min(MAX_QUOTED)]).into_owned();
+                let shown = String::from_utf8_lossy(&first[..first.len().min(240)]);
                 return Err(not_ply(format!("first line is {}, expected \"ply\"", quoted(&shown))));
             }
             continue;
@@ -437,17 +418,17 @@ fn parse_header(bytes: &[u8]) -> Result<Header, MeshError> {
                 }
                 let ename = tok.next().ok_or_else(|| bad("element line has no name"))?;
                 let count_tok = tok.next().ok_or_else(|| {
-                    bad(format!("element '{ename}' has no count"))
+                    bad(format!("element {} has no count", quoted(ename)))
                 })?;
                 let count: u64 = count_tok
                     .parse()
-                    .map_err(|_| bad(format!("element '{ename}' count {count_tok:?} is not a number")))?;
+                    .map_err(|_| bad(format!("element {} count {} is not a number", quoted(ename), quoted(count_tok))))?;
                 let count = usize::try_from(count)
-                    .map_err(|_| bad(format!("element '{ename}' count {count} does not fit in memory")))?;
+                    .map_err(|_| bad(format!("element {} count {count} does not fit in memory", quoted(ename))))?;
                 if !element_names.insert(ename.to_string()) {
                     // Two elements of the same name make "which one is the
                     // vertex list?" unanswerable; the spec does not allow it.
-                    return Err(bad(format!("duplicate element '{ename}'")));
+                    return Err(bad(format!("duplicate element {}", quoted(ename))));
                 }
                 elements.push(Element { name: ename.to_string(), count, props: Vec::new() });
             }
@@ -460,9 +441,9 @@ fn parse_header(bytes: &[u8]) -> Result<Header, MeshError> {
                     let c = tok.next().ok_or_else(|| bad("list property has no count type"))?;
                     let it = tok.next().ok_or_else(|| bad("list property has no item type"))?;
                     let c = Scalar::parse(c)
-                        .ok_or_else(|| bad(format!("unknown list count type {c:?}")))?;
+                        .ok_or_else(|| bad(format!("unknown list count type {}", quoted(c))))?;
                     let it = Scalar::parse(it)
-                        .ok_or_else(|| bad(format!("unknown list item type {it:?}")))?;
+                        .ok_or_else(|| bad(format!("unknown list item type {}", quoted(it))))?;
                     // A float count or a float index is not a thing any reader
                     // can act on, and silently truncating one would be a guess.
                     //
@@ -480,7 +461,7 @@ fn parse_header(bytes: &[u8]) -> Result<Header, MeshError> {
                     (Kind::List { count: c, item: it }, tok.next())
                 } else {
                     let t = Scalar::parse(ty)
-                        .ok_or_else(|| bad(format!("unknown property type {ty:?}")))?;
+                        .ok_or_else(|| bad(format!("unknown property type {}", quoted(ty))))?;
                     (Kind::Scalar(t), tok.next())
                 };
                 let pname = pname.ok_or_else(|| bad("property line has no name"))?;
@@ -516,9 +497,10 @@ trait Body {
     fn end_record(&mut self) -> Result<(), MeshError>;
     fn scalar(&mut self, t: Scalar) -> Result<f64, MeshError>;
     fn skip_scalar(&mut self, t: Scalar) -> Result<(), MeshError>;
-    /// A list's items, refused before any is read when it holds more than
-    /// `max` of them.
-    fn list(&mut self, count: Scalar, item: Scalar, max: usize) -> Result<Vec<f64>, MeshError>;
+    /// A list's items as the corners of a face or a strip, refused before any
+    /// is read when its triangles (n corners are n − 2 of them at most) would
+    /// not fit `budget`.
+    fn list(&mut self, count: Scalar, item: Scalar, budget: &Budget) -> Result<Vec<f64>, MeshError>;
     fn skip_list(&mut self, count: Scalar, item: Scalar) -> Result<(), MeshError>;
 
     /// Reject a declared record count that the remaining bytes cannot possibly
@@ -581,11 +563,9 @@ impl<'a> Body for Binary<'a> {
         Ok(())
     }
 
-    fn list(&mut self, count: Scalar, item: Scalar, max: usize) -> Result<Vec<f64>, MeshError> {
+    fn list(&mut self, count: Scalar, item: Scalar, budget: &Budget) -> Result<Vec<f64>, MeshError> {
         let n = self.list_len(count, item)?;
-        if n > max {
-            return Err(too_long(n, max));
-        }
+        fits_as_corners(n, budget)?;
         // `n` is only allocated after list_len has proved the bytes for it
         // exist, so a hostile count field costs a bounds check, not 32 GB.
         let mut out = Vec::with_capacity(n);
@@ -691,7 +671,7 @@ impl<'a> Body for Ascii<'a> {
         if let Some(it) = self.cur.as_mut() {
             if let Some(extra) = it.next() {
                 return Err(bad(format!(
-                    "record has more values than the header declares (trailing {extra:?})"
+                    "record has more values than the header declares (trailing {})", quoted(extra)
                 )));
             }
         }
@@ -712,11 +692,9 @@ impl<'a> Body for Ascii<'a> {
         Ok(())
     }
 
-    fn list(&mut self, count: Scalar, item: Scalar, max: usize) -> Result<Vec<f64>, MeshError> {
+    fn list(&mut self, count: Scalar, item: Scalar, budget: &Budget) -> Result<Vec<f64>, MeshError> {
         let n = self.list_len(count)?;
-        if n > max {
-            return Err(too_long(n, max));
-        }
+        fits_as_corners(n, budget)?;
         // Capacity is capped because the count is untrusted here too; the tokens
         // run out long before a real list gets this long.
         let mut out = Vec::with_capacity(n.min(1024));
@@ -740,7 +718,7 @@ impl<'a> Ascii<'a> {
         let tok = self.next_token()?;
         let raw = count.parse_ascii(tok)?;
         if raw < 0.0 {
-            return Err(bad(format!("list length {tok} is negative")));
+            return Err(bad(format!("list length {} is negative", quoted(tok))));
         }
         Ok(raw as usize)
     }
@@ -1017,19 +995,16 @@ fn splat_group(name: &str) -> Option<&'static str> {
 /// on its own tells nobody which record went wrong.
 fn at_record(elem: &str, i: usize, e: MeshError) -> MeshError {
     match e {
-        MeshError::Malformed(d) => MeshError::Malformed(format!("{elem} record {i}: {d}")),
-        MeshError::Unsupported(d) => MeshError::Unsupported(format!("{elem} record {i}: {d}")),
+        MeshError::Malformed(d) => MeshError::Malformed(format!("{} record {i}: {d}", clip(elem, 60))),
+        MeshError::Unsupported(d) => MeshError::Unsupported(format!("{} record {i}: {d}", clip(elem, 60))),
         other => other,
     }
 }
 
-/// A face list longer than the corners whose fan the mesh's index ceiling
-/// still has room for.
-fn too_long(n: usize, max: usize) -> MeshError {
-    MeshError::Unsupported(format!(
-        "a face of {n} corners; only {max} fit before its triangles pass the {}-index ceiling",
-        super::scene::MAX_SCENE_INDICES
-    ))
+/// Whether the triangles of a list of `n` corners still fit: checked before
+/// a corner is read, then charged as what they come to.
+fn fits_as_corners(n: usize, budget: &Budget) -> Result<(), MeshError> {
+    budget.fits(Cost::Indices, n.saturating_sub(2).saturating_mul(3), format_args!("a face of {n} corners"))
 }
 
 fn read_vertex<B: Body>(
@@ -1059,7 +1034,7 @@ fn read_face<B: Body>(
     plan: &FacePlan,
     positions: &[[f32; 3]],
     out: &mut Vec<u32>,
-    reserved: usize,
+    budget: &Budget,
     color: &mut [f64; 4],
 ) -> Result<(bool, bool), MeshError> {
     let idx_prop = plan.indices;
@@ -1077,11 +1052,7 @@ fn read_face<B: Body>(
             },
             Kind::List { count, item } => {
                 if i == idx_prop {
-                    // Counted against the ceiling across every face (and the
-                    // edges already read, `reserved`), before a corner is
-                    // read: a fan of n corners is 3(n − 2) indices.
-                    let room = super::scene::MAX_SCENE_INDICES.saturating_sub(out.len().saturating_add(reserved)) / 3 + 2;
-                    corners = b.list(count, item, room)?;
+                    corners = b.list(count, item, budget)?;
                 } else {
                     b.skip_list(count, item)?;
                 }
@@ -1111,6 +1082,7 @@ fn read_face<B: Body>(
         Some(pts) if idx.len() > 3 => super::polygon::triangles(&pts),
         _ => ((1..idx.len() - 1).map(|k| [0, k, k + 1]).collect(), false),
     };
+    budget.charge(Cost::Indices, tris.len() * 3, "the faces")?;
     for t in tris {
         out.extend_from_slice(&[idx[t[0]], idx[t[1]], idx[t[2]]]);
     }
@@ -1122,21 +1094,20 @@ fn read_face<B: Body>(
 /// (k+1, k, k+2) for odd k, so every triangle keeps the strip's winding. A
 /// triangle with a repeated corner — how strips are stitched — draws nothing
 /// and is dropped.
-fn read_strip<B: Body>(b: &mut B, elem: &Element, idx_prop: usize, out: &mut Vec<u32>, reserved: usize) -> Result<(), MeshError> {
+fn read_strip<B: Body>(b: &mut B, elem: &Element, idx_prop: usize, out: &mut Vec<u32>, budget: &Budget) -> Result<(), MeshError> {
     let mut list: Vec<f64> = Vec::new();
     b.start_record()?;
     for (i, p) in elem.props.iter().enumerate() {
         match p.kind {
             Kind::Scalar(t) => b.skip_scalar(t)?,
             Kind::List { count, item } if i == idx_prop => {
-                // A strip of n corners is at most 3(n − 2) indices.
-                let room = super::scene::MAX_SCENE_INDICES.saturating_sub(out.len().saturating_add(reserved)) / 3 + 2;
-                list = b.list(count, item, room)?;
+                list = b.list(count, item, budget)?;
             }
             Kind::List { count, item } => b.skip_list(count, item)?,
         }
     }
     b.end_record()?;
+    let before = out.len();
     let mut strip: Vec<u32> = Vec::new();
     for &v in &list {
         if v == -1.0 {
@@ -1155,7 +1126,7 @@ fn read_strip<B: Body>(b: &mut B, elem: &Element, idx_prop: usize, out: &mut Vec
             }
         }
     }
-    Ok(())
+    budget.charge(Cost::Indices, out.len() - before, "the strips")
 }
 
 /// One edge: its two ends onto `out`, and its colour when the plan has one.
@@ -1305,7 +1276,7 @@ fn compact(
     }
 }
 
-fn read_body<B: Body>(b: &mut B, h: &Header) -> Result<PlyData, MeshError> {
+fn read_body<B: Body>(b: &mut B, h: &Header, budget: &Budget) -> Result<PlyData, MeshError> {
     let mut positions: Vec<[f32; 3]> = Vec::new();
     let mut normals: Vec<[f32; 3]> = Vec::new();
     let mut indices: Vec<u32> = Vec::new();
@@ -1331,13 +1302,9 @@ fn read_body<B: Body>(b: &mut B, h: &Header) -> Result<PlyData, MeshError> {
         match elem.name.as_str() {
             "vertex" => {
                 saw_vertex = true;
-                if elem.count > super::scene::MAX_SCENE_VERTICES {
-                    return Err(MeshError::Unsupported(format!(
-                        "{} vertices, past the {}-vertex ceiling",
-                        elem.count,
-                        super::scene::MAX_SCENE_VERTICES
-                    )));
-                }
+                // The file's one pool: charged as what the primitives take of
+                // it, once that is known.
+                budget.fits(Cost::Vertices, elem.count, format_args!("{} vertices", elem.count))?;
                 let plan = plan_vertex(elem)?;
                 if let Some(n) = &plan.half_uv {
                     warnings.push(format!("vertex property '{n}' has no partner coordinate; texture coordinates were not read"));
@@ -1392,7 +1359,7 @@ fn read_body<B: Body>(b: &mut B, h: &Header) -> Result<PlyData, MeshError> {
                     let before = indices.len();
                     let mut c = [0.0f64; 4];
                     let (fanned, blind) =
-                        read_face(b, elem, &plan, &positions, &mut indices, edge_ends.len(), &mut c).map_err(|e| at_record("face", i, e))?;
+                        read_face(b, elem, &plan, &positions, &mut indices, budget, &mut c).map_err(|e| at_record("face", i, e))?;
                     fanned_concave += usize::from(fanned);
                     fanned_blind += usize::from(blind);
                     if let Some((_, alpha, scale)) = &plan.color {
@@ -1406,7 +1373,7 @@ fn read_body<B: Body>(b: &mut B, h: &Header) -> Result<PlyData, MeshError> {
                 let idx_prop = face_indices(elem)?;
                 declared_faces = declared_faces.saturating_add(elem.count);
                 for i in 0..elem.count {
-                    read_strip(b, elem, idx_prop, &mut indices, edge_ends.len()).map_err(|e| at_record("tristrips", i, e))?;
+                    read_strip(b, elem, idx_prop, &mut indices, budget).map_err(|e| at_record("tristrips", i, e))?;
                 }
             }
             "edge" => match plan_edge(elem)? {
@@ -1425,14 +1392,7 @@ fn read_body<B: Body>(b: &mut B, h: &Header) -> Result<PlyData, MeshError> {
                 Some(plan) => {
                     // Charged to the index budget before one record is read,
                     // from the declared count: two indices an edge.
-                    let charged = elem.count.saturating_mul(2).saturating_add(indices.len()).saturating_add(edge_ends.len());
-                    if charged > super::scene::MAX_SCENE_INDICES {
-                        return Err(MeshError::Unsupported(format!(
-                            "{} edges, past the {}-index ceiling",
-                            elem.count,
-                            super::scene::MAX_SCENE_INDICES
-                        )));
-                    }
+                    budget.charge(Cost::Indices, elem.count.saturating_mul(2), format_args!("{} edges", elem.count))?;
                     for i in 0..elem.count {
                         let mut c = [0.0f64; 4];
                         read_edge(b, elem, &plan, &mut edge_ends, &mut c).map_err(|e| at_record("edge", i, e))?;
@@ -1486,12 +1446,7 @@ fn read_body<B: Body>(b: &mut B, h: &Header) -> Result<PlyData, MeshError> {
         lines = Some(if !edge_colors.is_empty() {
             // An edge's colour colours its two ends, over the vertices' own,
             // as a face's colours its corners: each end a vertex of its own.
-            if edge_ends.len() > MAX_SCENE_VERTICES {
-                return Err(MeshError::Unsupported(format!(
-                    "edge colours give each of {} ends its own vertex, past the {MAX_SCENE_VERTICES}-vertex ceiling",
-                    edge_ends.len()
-                )));
-            }
+            budget.fits(Cost::Vertices, edge_ends.len(), format_args!("{} edge ends, each a vertex of its own colour", edge_ends.len()))?;
             PlyPart {
                 positions: gather(&positions, &edge_ends),
                 normals: normals.as_deref().map(|a| gather(a, &edge_ends)),
@@ -1507,11 +1462,7 @@ fn read_body<B: Body>(b: &mut B, h: &Header) -> Result<PlyData, MeshError> {
         // Each corner its own vertex, coloured by its face (over any vertex
         // colour, as three.js r170 PLYLoader.js:416-421 does).
         let corners = indices.len();
-        if corners > MAX_SCENE_VERTICES {
-            return Err(MeshError::Unsupported(format!(
-                "face colours give each of {corners} corners its own vertex, past the {MAX_SCENE_VERTICES}-vertex ceiling"
-            )));
-        }
+        budget.fits(Cost::Vertices, corners, format_args!("{corners} face corners, each a vertex of its own colour"))?;
         let take = |a: &[[f32; 3]]| indices.iter().map(|&i| a[i as usize]).collect::<Vec<_>>();
         let mut run = 0usize;
         let mut corner_colors = Vec::with_capacity(corners);
@@ -1547,9 +1498,11 @@ fn read_body<B: Body>(b: &mut B, h: &Header) -> Result<PlyData, MeshError> {
             (positions, normals, uvs, colors, indices) = (part.positions, part.normals, part.uvs, part.colors, part.indices);
         } else if declared_faces == 0 {
             topology = Topology::Points;
+            budget.charge(Cost::Indices, positions.len(), "the points")?;
             indices = (0..positions.len() as u32).collect();
         }
     }
+    budget.charge(Cost::Vertices, positions.len() + lines.as_ref().map_or(0, |l| l.positions.len()), "the faces and the edges")?;
 
     Ok(PlyData {
         positions,
@@ -1572,7 +1525,7 @@ fn read_body<B: Body>(b: &mut B, h: &Header) -> Result<PlyData, MeshError> {
 /// source, whereas the first vertex's is at least one the file contains. The
 /// per-vertex colours survive only through [`read_scene`].
 pub fn read(bytes: &[u8]) -> Result<Mesh, MeshError> {
-    let d = read_data(bytes)?;
+    let d = read_data(bytes, &Budget::for_input(bytes.len()))?;
     // The flat mesh draws triangles only: a file of points or of edges has
     // none (and `mesh::read` calls it empty).
     let indices = if d.topology == Topology::Triangles { d.indices } else { Vec::new() };
@@ -1593,7 +1546,12 @@ pub fn read_scene(bytes: &[u8]) -> Result<Scene, MeshError> {
 
 /// [`read_scene`], with what was read approximately.
 pub fn read_scene_warned(bytes: &[u8]) -> Result<(Scene, Vec<String>), MeshError> {
-    let d = read_data(bytes)?;
+    read_scene_within(bytes, &Budget::for_input(bytes.len()))
+}
+
+/// [`read_scene_warned`], charged to `budget`.
+pub(super) fn read_scene_within(bytes: &[u8], budget: &Budget) -> Result<(Scene, Vec<String>), MeshError> {
+    let d = read_data(bytes, budget)?;
     let mut warnings = d.warnings;
     if d.fanned_concave > 0 {
         warnings.push(format!(
@@ -1628,7 +1586,7 @@ pub fn read_scene_warned(bytes: &[u8]) -> Result<(Scene, Vec<String>), MeshError
     Ok((scene, warnings))
 }
 
-fn read_data(bytes: &[u8]) -> Result<PlyData, MeshError> {
+fn read_data(bytes: &[u8], budget: &Budget) -> Result<PlyData, MeshError> {
     let h = parse_header(bytes)?;
     let body = bytes.get(h.body_offset..).unwrap_or(&[]);
     // The one place an encoding becomes a byte order.
@@ -1639,11 +1597,11 @@ fn read_data(bytes: &[u8]) -> Result<PlyData, MeshError> {
             let text = std::str::from_utf8(body)
                 .map_err(|_| bad("ascii PLY body is not valid UTF-8"))?;
             let mut b = Ascii { lines: text.lines(), cur: None };
-            return read_body(&mut b, &h);
+            return read_body(&mut b, &h, budget);
         }
     };
     let mut b = Binary { buf: body, pos: 0, order };
-    read_body(&mut b, &h)
+    read_body(&mut b, &h, budget)
     // Trailing bytes past the last element are deliberately not an error: some
     // exporters pad, and the header fully determines where the data ends.
 }
@@ -1752,7 +1710,8 @@ pub fn prepare(scene: &Scene, opts: super::WriteOptions) -> Result<Scene, MeshEr
         p.colors = part.colors;
         p.indices = part.indices;
     }
-    // One pool has one set of columns.
+    // One pool has one set of columns. (Triangles without normals beside
+    // others that have some got theirs before the merge.)
     let mut prims: Vec<&mut Primitive> = s.meshes.iter_mut().flat_map(|m| m.primitives.iter_mut()).collect();
     let (any_normals, any_uvs, any_colors) =
         (prims.iter().any(|p| p.normals.is_some()), prims.iter().any(|p| !p.uvs.is_empty()), prims.iter().any(|p| p.colors.is_some()));
@@ -4162,7 +4121,7 @@ mod tests {
             let (s, _) = read_ok(&zeros(at, "", at * 12));
             assert_eq!((topologies(&s), s.drawable_count()), (vec![Topology::Points], at));
             let e = mesh::read_scene(&zeros(at + 1, "", (at + 1) * 12), MeshFormat::Ply, &NoSidecars).err();
-            assert!(matches!(&e, Some(MeshError::Unsupported(m)) if m.contains("4000000-vertex ceiling")), "{e:?}");
+            assert!(matches!(&e, Some(MeshError::Unsupported(m)) if m.contains("limit of 4000000 vertices")), "{e:?}");
             eprintln!("a 4M-point PLY, read and refused: {:?}", started.elapsed());
         }
 
@@ -4175,10 +4134,10 @@ mod tests {
         fn edges_are_charged_to_the_index_budget_before_they_are_read() {
             let edges = "element edge 6000001\nproperty int vertex1\nproperty int vertex2\n";
             let e = mesh::read_scene(&zeros(3, edges, 3 * 12 + 6_000_001 * 8), MeshFormat::Ply, &NoSidecars).err();
-            assert!(matches!(&e, Some(MeshError::Unsupported(m)) if m.contains("12000000-index ceiling")), "{e:?}");
+            assert!(matches!(&e, Some(MeshError::Unsupported(m)) if m.contains("limit of 12000000 indices")), "{e:?}");
             let ascii_edges = ascii(&format!("element vertex 2\n{XYZ}element edge 4000000000\nproperty int vertex1\nproperty int vertex2\n"), "0 0 0\n1 0 0\n0 1\n");
             let e = read_scene_warned(ascii_edges.as_bytes()).err();
-            assert!(matches!(&e, Some(MeshError::Unsupported(m)) if m.contains("12000000-index ceiling")), "{e:?}");
+            assert!(matches!(&e, Some(MeshError::Unsupported(m)) if m.contains("limit of 12000000 indices")), "{e:?}");
         }
 
         /// Faces, strips and edges are one index budget, whichever comes first.
@@ -4188,7 +4147,7 @@ mod tests {
         /// edge record in the file. 5,999,997 edges reach the ceiling exactly,
         /// so the charge lets them through (the file then ends for want of
         /// records). A face or a strip after edges is bounded by what the
-        /// edges leave (`reserved`): after 100 edges (200 indices) it may have
+        /// edges leave: after 100 edges (200 indices) it may have
         /// 3,999,935 corners, so one of 4,000,000, which a budget that forgot
         /// the edges would still read, is refused from its count alone.
         #[test]
@@ -4201,12 +4160,12 @@ mod tests {
             let over = ascii(&head(&format!("{two_triangles}{}", edges(5_999_999))), body);
             let e = read_scene_warned(over.as_bytes()).err();
             assert!(
-                matches!(&e, Some(MeshError::Unsupported(m)) if m.contains("5999999 edges") && m.contains("12000000-index ceiling")),
+                matches!(&e, Some(MeshError::Unsupported(m)) if m.contains("5999999 edges") && m.contains("limit of 12000000 indices")),
                 "one over, from the declared count: {e:?}"
             );
             let at = ascii(&head(&format!("{two_triangles}{}", edges(5_999_997))), body);
             let e = read_scene_warned(at.as_bytes()).err();
-            assert!(e.as_ref().is_some_and(|x| !x.to_string().contains("ceiling")), "at the ceiling the charge passes: {e:?}");
+            assert!(e.as_ref().is_some_and(|x| !x.to_string().contains("limit")), "at the ceiling the charge passes: {e:?}");
 
             for (element, what) in [("face", "a face"), ("tristrips", "a strip")] {
                 let list = format!("element {element} 1\nproperty list int int vertex_indices\n");
@@ -4214,7 +4173,7 @@ mod tests {
                 let file = ascii(&head(&format!("{}{list}", edges(100))), &body);
                 let e = read_scene_warned(file.as_bytes()).err();
                 assert!(
-                    matches!(&e, Some(MeshError::Unsupported(m)) if m.contains("a face of 4000000 corners; only 3999935 fit")),
+                    matches!(&e, Some(MeshError::Unsupported(m)) if m.contains("a face of 4000000 corners") && m.contains("limit of 12000000 indices")),
                     "{what} after 100 edges: {e:?}"
                 );
             }

@@ -1,12 +1,8 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import type { ModelSchema } from '@litegen/sdk';
 import { fanOutJobs, mergeParams, paramsOf, refsForModel, schemaInputs, wireValue } from './params';
+import { buildGenerationBody, buildSegmentationBody } from './single-request';
 import type { RefEntry } from './types';
-
-// SingleMode's module tree reads localStorage through the shared SDK client;
-// only its pure body builder is under test here.
-vi.mock('../sdk-client', () => ({ client: {} }));
-const { buildGenerationBody, buildSegmentationBody, runKindOf } = await import('./SingleMode');
 
 const schema = (s: Record<string, unknown>) => s as unknown as ModelSchema;
 
@@ -63,7 +59,7 @@ describe('wireValue: what a structured control sends', () => {
   });
 
   it('sends a clip name as typed, and none for a blank one: the server names and judges it', () => {
-    // E11c: litegen names a clip sent without one (its canonical preset,
+    // litegen names a clip sent without one (its canonical preset,
     // `clip-<n>`, `-2` on a repeat) and refuses an illegal or repeated name
     // in its own words; the page invents and drops nothing.
     const spec = { kind: 'animation_list', max_items: 5, presets: [{ id: 'mock:walk', canonical: 'walk' }, { id: 'mock:wave' }] };
@@ -130,7 +126,7 @@ describe('wireValue: what a structured control sends', () => {
 });
 
 describe('fields litegen applies, as the server serves them', () => {
-  // As GET /v1/models/{id} serves them (E11a): the fields and their bounds are
+  // As GET /v1/models/{id} serves them: the fields and their bounds are
   // the server's, in `litegen_params`; the page derives none from a shape.
   const maskFields = {
     mask_grow_px: { kind: 'int', min: 0, max: 100, label: 'Mask grow (px)' },
@@ -212,16 +208,7 @@ describe('a video request', () => {
   });
 });
 
-describe('what a run is', () => {
-  const info = (m: Record<string, unknown>) => m as unknown as Parameters<typeof runKindOf>[0];
-
-  it('runs a segmentation model at its own endpoint, and video and 3D models as jobs', () => {
-    expect(runKindOf(info({ media_type: 'image', capabilities: { task: 'segment' } }))).toBe('segment');
-    expect(runKindOf(info({ media_type: 'image', capabilities: { task: 'generate' } }))).toBe('image');
-    expect(runKindOf(info({ media_type: 'video', capabilities: { task: 'extend' } }))).toBe('video');
-    expect(runKindOf(info({ media_type: 'model3d', capabilities: { task: 'rig' } }))).toBe('model3d');
-  });
-
+describe('a segmentation', () => {
   it('builds a segmentation request from the image and its prompts, or says what is missing', () => {
     const spec = { kind: 'segmentation_prompts', types: ['point', 'text'], max_items: 4 } as unknown as Parameters<typeof buildSegmentationBody>[1];
     const refs: RefEntry[] = [{ id: '1', role: 'image', type: 'base64', value: 'data:image/png;base64,iVBORw0KGgo=', name: 'a.png' }];
@@ -237,23 +224,30 @@ describe('what a run is', () => {
       .toEqual(['needs an image to segment', 'needs a point, box or text prompt']);
     // Which prompts go together is the server's rule ("a text prompt ...
     // cannot be mixed with point or box prompts"): the submit says so, in its
-    // words; the page holds back only what is missing (E11b).
+    // words; the page holds back only what is missing.
     const mixed = { params: { prompts: [{ type: 'point', x: '1', y: '2' }, { type: 'text', text: 'cat' }] }, refs };
     expect(buildSegmentationBody('mock/segment-image', spec, mixed).problems).toEqual([]);
   });
 });
 
 describe('N images in Compare mode', () => {
-  it('are N requests of one image each, one tile apiece; a 3D job stays one', () => {
+  it('are N requests of one image each, one tile apiece; a clip and a 3D job stay one', () => {
     const jobs = fanOutJobs([
       { modelId: 'mock/visual-image-gen', mediaType: 'image' as const, request: { model: 'mock/visual-image-gen', n: 3 } },
       { modelId: 'mock/mesh-3d', mediaType: 'model3d' as const, request: { model: 'mock/mesh-3d' } },
+      { modelId: 'mock/video-gen', mediaType: 'video' as const, request: { model: 'mock/video-gen' } },
     ], 2);
     expect(jobs.map(j => [j.key, j.request])).toEqual([
       ['mock/visual-image-gen#0', { model: 'mock/visual-image-gen' }],
       ['mock/visual-image-gen#1', { model: 'mock/visual-image-gen' }],
       ['mock/mesh-3d#0', { model: 'mock/mesh-3d' }],
+      ['mock/video-gen#0', { model: 'mock/video-gen' }],
     ]);
+  });
+
+  it('are one to four, whatever was typed', () => {
+    const count = (n: number) => fanOutJobs([{ modelId: 'm', mediaType: 'image' as const, request: {} }], n).length;
+    expect([NaN, 0, -2, 1, 2.9, 4, 5, 13].map(count)).toEqual([1, 1, 1, 1, 2, 4, 4, 4]);
   });
 
   it('give a fixed seed one step per copy, within the model\'s range: N copies of one seed are one image billed N times', () => {

@@ -26,6 +26,7 @@ import { readdirSync, readFileSync, existsSync, statSync } from 'node:fs';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { selectProviders } from './lib.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -294,10 +295,15 @@ export function parseMaxLines(value, fallback = 60) {
   return Number(value);
 }
 
+/** The provider folders in either tree. */
+function snapshotFolders(...trees) {
+  const dirs = (d) => (existsSync(d) ? readdirSync(d).filter((f) => statSync(join(d, f)).isDirectory()) : []);
+  return [...new Set(trees.flatMap(dirs))].sort();
+}
+
 /** Every provider folder in either tree, or the ones named. */
 export function review({ baselineDir, freshDir, only }) {
-  const dirs = (d) => (existsSync(d) ? readdirSync(d).filter((f) => statSync(join(d, f)).isDirectory()) : []);
-  const providers = [...new Set([...dirs(baselineDir), ...dirs(freshDir)])].filter((p) => !only || only.includes(p)).sort();
+  const providers = snapshotFolders(baselineDir, freshDir).filter((p) => !only || only.includes(p));
   return providers.map((p) => reviewProvider(baselineDir, freshDir, p));
 }
 
@@ -306,6 +312,7 @@ export function review({ baselineDir, freshDir, only }) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   let values;
   let maxLines;
+  let trees;
   try {
     ({ values } = parseArgs({
       args: process.argv.slice(2),
@@ -320,12 +327,13 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     }));
     if (!values.fresh) throw new Error('--fresh <dir> is required: the snapshots folder a run wrote (check.mjs --snapshots)');
     maxLines = parseMaxLines(values['max-lines']);
+    const only = values.provider?.flatMap((v) => v.split(',')).map((s) => s.trim()).filter(Boolean);
+    trees = { baselineDir: resolve(values.baseline ?? join(here, 'snapshots')), freshDir: resolve(values.fresh), only };
+    // A mistyped name would read as "no snapshot differs".
+    selectProviders(new Map(snapshotFolders(trees.baselineDir, trees.freshDir).map((p) => [p, []])), [], only);
   } catch (e) {
     process.stderr.write(`review: ${e.message}\nusage: node scripts/model-drift/review.mjs --fresh <dir> [--baseline dir] [--provider a,b] [--max-lines 60]\n`);
     process.exit(2);
   }
-  const only = values.provider?.flatMap((v) => v.split(',')).map((s) => s.trim()).filter(Boolean);
-  const freshDir = resolve(values.fresh);
-  const results = review({ baselineDir: resolve(values.baseline ?? join(here, 'snapshots')), freshDir, only });
-  process.stdout.write(formatReview(results, { maxLines, freshDir }));
+  process.stdout.write(formatReview(review(trees), { maxLines, freshDir: trees.freshDir }));
 }

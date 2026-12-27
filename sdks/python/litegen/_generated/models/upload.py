@@ -31,7 +31,8 @@ class Upload:
             text (`obj`, `stl`, `gltf`, `dae`) can't be told apart: name its
             `format` yourself where you use it.
         height (Union[None, Unset, int]): An image's height in pixels.
-        width (Union[None, Unset, int]): An image's width in pixels.
+        width (Union[None, Unset, int]): An image's width in pixels. Absent for one that says no size, and where
+            litegen was too busy to measure it: the upload is as good without.
     """
 
     expires_at: datetime.datetime

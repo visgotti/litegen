@@ -1,18 +1,19 @@
 use async_trait::async_trait;
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
-use reqwest::Client;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
 use crate::capabilities::ModelSchema;
-use crate::proxy::materializer::{strip_data_prefix, MaterializedRef, MaterializedRefForm, MaterializedRequest};
+use crate::proxy::materializer::{MaterializedRef, MaterializedRequest};
 use crate::providers::key_check::Question;
-use crate::providers::auth::{AuthSpec, ProviderCredentials};
+use crate::providers::auth::AuthSpec;
+use crate::providers::vendor_api::VendorApi;
+use crate::providers::vendor_call::{send, with_json, Call};
 use crate::providers::{
-    ApiKeyPool, BaseGenerationRequest, GenerationOutput, ImageExtras, ImageProvider, KeyCheck, ProviderError,
-    ProviderInstanceConfig, build_cost_estimate,
+    BaseGenerationRequest, GenerationOutput, ImageExtras, ImageProvider, KeyCheck, ProviderError,
+    ProviderInstanceConfig,
 };
-use crate::types::*;
+use crate::util::content::{image_content_type, image_size};
 
 /// PixelLab's free question about a key: the balance, in USD and in the
 /// subscription's generations, either of which pays.
@@ -73,12 +74,6 @@ const OWNED_FIELDS: &[&str] = &[
     "color_image", "no_background", "seed", "text_guidance_scale",
 ];
 
-/// The size a request asks for, `None` when it names none.
-fn asked_size(extras: &ImageExtras) -> Option<(u32, u32)> {
-    let (w, h) = extras.size.as_deref()?.split_once(['x', 'X'])?;
-    Some((w.parse().ok()?, h.parse().ok()?))
-}
-
 /// PixelLab v2: native pixel art (PixelGenie L16). Every operation carried
 /// answers at once with the image at native size; a forced palette goes as
 /// `color_image`, an image of the colours.
@@ -87,42 +82,14 @@ fn asked_size(extras: &ImageExtras) -> Option<(u32, u32)> {
 /// @see <https://api.pixellab.ai/v2/openapi.json> (2026-12-23) — each endpoint's request; all answer
 ///   `{usage, image: {type, base64, format}}`
 pub struct PixelLabProvider {
-    config: Option<ProviderInstanceConfig>,
-    key_pool: Option<ApiKeyPool>,
-    auth: AuthSpec,
-    client: Client,
+    api: VendorApi,
 }
 
 impl PixelLabProvider {
-    /// The client for the vendor's API, carrying the operator's `extra_headers`
-    /// (result downloads use their own client and never carry them).
-    fn api_client(extra_headers: &std::collections::HashMap<String, String>) -> Client {
-        crate::providers::api_client(std::time::Duration::from_secs(110), extra_headers)
-    }
-
     pub fn new() -> Self {
         Self {
-            config: None,
-            key_pool: None,
-            auth: AuthSpec::bearer(),
-            client: Self::api_client(&Default::default()),
+            api: VendorApi::new("pixellab", "https://api.pixellab.ai/v2", AuthSpec::bearer(), super::LONGEST_CALL),
         }
-    }
-
-    fn api_base(&self) -> &str {
-        self.config.as_ref().and_then(|c| c.api_base.as_deref()).unwrap_or("https://api.pixellab.ai/v2")
-    }
-
-    fn creds(&self) -> Result<ProviderCredentials, ProviderError> {
-        let base = self
-            .config
-            .as_ref()
-            .map(|c| c.credentials.clone())
-            .ok_or_else(|| ProviderError::NotConfigured("pixellab".into()))?;
-        if let Some(pool) = &self.key_pool {
-            return Ok(base.with_api_key(pool.next().to_string()));
-        }
-        Ok(base)
     }
 
     /// A palette as PixelLab's `color_image`: a strip one pixel per colour.
@@ -143,18 +110,11 @@ impl PixelLabProvider {
     /// An image as PixelLab's `Base64Image`, and its size in pixels, which the
     /// operations on an image ask for beside it.
     fn image(r: &MaterializedRef) -> Result<(Value, (u32, u32)), ProviderError> {
-        let bytes = match &r.form {
-            MaterializedRefForm::Base64(b64) => B64.decode(strip_data_prefix(b64)).ok(),
-            MaterializedRefForm::MultipartField { bytes, .. } => Some(bytes.to_vec()),
-            MaterializedRefForm::Url(_) => None,
-        };
         let unreadable = || ProviderError::InvalidRequest(format!("the {} image could not be read", r.role));
-        let bytes = bytes.ok_or_else(unreadable)?;
-        let reader = image::ImageReader::new(std::io::Cursor::new(&bytes)).with_guessed_format().map_err(|_| unreadable())?;
-        let format = reader.format().map_or("png", |f| f.extensions_str().first().copied().unwrap_or("png"));
-        let size = reader.into_dimensions().map_err(|_| unreadable())?;
-        let format = if format == "jpg" { "jpeg" } else { format };
-        Ok((json!({ "type": "base64", "base64": B64.encode(&bytes), "format": format }), size))
+        let bytes = r.form.bytes().ok_or_else(unreadable)?;
+        let size = image_size(&bytes).ok_or_else(unreadable)?;
+        let format = image_content_type(&bytes).and_then(|kind| kind.strip_prefix("image/")).unwrap_or("png");
+        Ok((json!({ "type": "base64", "base64": r.form.to_base64(), "format": format }), size))
     }
 
     /// The request body of `operation`, over `extra`'s style hints: litegen's
@@ -167,7 +127,7 @@ impl PixelLabProvider {
         match operation {
             Operation::Pixflux | Operation::Pixen | Operation::Bitforge => {
                 body["description"] = json!(base.prompt);
-                body["image_size"] = size(asked_size(extras).unwrap_or((64, 64)));
+                body["image_size"] = size(super::asked_size(extras).unwrap_or((64, 64)));
                 if let Some((image, _)) = init {
                     body["init_image"] = image;
                 }
@@ -200,7 +160,7 @@ impl PixelLabProvider {
                     // the 16 to 256 px a side the row prices.
                     let longest = (w.max(h) as f64 / 4.0).clamp(16.0, 256.0);
                     let side = |px: u32| ((px as f64 / w.max(h) as f64 * longest).round() as u32).max(16);
-                    body["output_size"] = size(asked_size(extras).unwrap_or((side(w), side(h))));
+                    body["output_size"] = size(super::asked_size(extras).unwrap_or((side(w), side(h))));
                 }
             }
         }
@@ -236,15 +196,11 @@ impl ImageProvider for PixelLabProvider {
     }
 
     fn configure(&mut self, config: ProviderInstanceConfig) {
-        if !config.api_keys.is_empty() {
-            self.key_pool = Some(ApiKeyPool::shared(config.api_keys.clone()));
-        }
-        self.client = Self::api_client(&config.extra_headers);
-        self.config = Some(config);
+        self.api.configure(config);
     }
 
     fn is_configured(&self) -> bool {
-        self.config.as_ref().is_some_and(|c| self.auth.is_satisfied_by(&c.credentials) || self.key_pool.is_some())
+        self.api.is_configured()
     }
 
     /// What PixelLab can't make, refused before anything is quoted, reserved
@@ -256,11 +212,11 @@ impl ImageProvider for PixelLabProvider {
         let refuse = |why: &str| Err(ProviderError::InvalidRequest(format!("'{}': {why}", model.id)));
         match Operation::of(&model.id) {
             Some(Operation::Pixen) => {
-                let (w, h) = asked_size(extras).unwrap_or((64, 64));
+                let (w, h) = super::asked_size(extras).unwrap_or((64, 64));
                 if w.min(h) < 32 && w != h {
                     return refuse("an image with a side under 32 px must be square");
                 }
-                if extras.background.as_deref() == Some("transparent") && w as u64 * h as u64 > 65_536 {
+                if extras.background.as_deref() == Some("transparent") && super::pixels((w, h)) > 65_536 {
                     return refuse("a transparent image has at most 65536 pixels");
                 }
             }
@@ -281,86 +237,34 @@ impl ImageProvider for PixelLabProvider {
             return Err(ProviderError::ModelNotSupported { model: model.id.clone(), provider: "pixellab".into() });
         };
         // The quote asked the same before anything was reserved.
-        let roles: Vec<&str> = materialized.refs.iter().map(|r| r.role.as_str()).collect();
+        let roles = materialized.roles();
         self.preflight(model, base, extras, &roles)?;
-        let creds = self.creds()?;
         let body = Self::body(operation, base, extras, materialized)?;
-        let url = format!("{}/{}", self.api_base(), operation.path());
-        let builder = crate::providers::auth::apply(&self.auth, &creds, self.client.post(&url).json(&body))?;
-        let resp = crate::providers::inject_trace_headers(builder).send().await.map_err(|e| ProviderError::RequestFailed {
-            message: format!("PixelLab request failed: {e}"),
-            status_code: e.status().map(|s| s.as_u16()),
-            provider_error: None,
-            retryable: crate::providers::may_resend_after(&e, true),
-        })?;
-        let status = resp.status();
-        let retry_after = crate::providers::retry_after_ms(resp.headers());
-        let text = resp.text().await.unwrap_or_default();
-        if !status.is_success() {
-            // The status first: a gateway's 5xx page is a passing failure.
-            let answer: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-            let detail = answer["detail"]
-                .as_str()
-                .map(str::to_string)
-                .or_else(|| answer["detail"][0]["msg"].as_str().map(str::to_string))
-                .unwrap_or_else(|| if answer.is_null() { text.chars().take(200).collect() } else { answer.to_string() });
-            if let Some(e) = crate::providers::rate_limited("pixellab", status, retry_after, &format!("PixelLab API error: {detail}"), Some(&answer)) {
-                return Err(e);
-            }
-            return Err(ProviderError::RequestFailed {
-                message: format!("PixelLab API error: {detail}"),
-                status_code: Some(status.as_u16()),
-                provider_error: Some(answer),
-                retryable: status.as_u16() >= 500 || status.as_u16() == 429,
-            });
-        }
-        let answer: Value = serde_json::from_str(&text).map_err(|e| ProviderError::RequestFailed {
-            message: format!("Failed to parse PixelLab response: {e}"),
-            status_code: Some(status.as_u16()),
-            provider_error: None,
-            retryable: false,
-        })?;
-        let b64 = answer["image"]["base64"].as_str().ok_or_else(|| ProviderError::RequestFailed {
-            message: "PixelLab response has no image".into(),
-            status_code: None,
-            provider_error: Some(answer.clone()),
-            retryable: false,
-        })?;
+        let answer = send(with_json(self.api.post(operation.path())?, body), "PixelLab", Call::Billed).await?.json()?;
         // The docs' own example answers a data URL ("data:image/png;base64,…").
-        let data = B64.decode(strip_data_prefix(b64)).map_err(|e| ProviderError::RequestFailed {
-            message: format!("PixelLab image is not base64: {e}"),
-            status_code: None,
-            provider_error: None,
-            retryable: false,
-        })?;
+        let b64 = answer["image"]["base64"].as_str().ok_or_else(|| super::failed("PixelLab response has no image", &answer))?;
+        let bytes = super::inline_image(b64, "PixelLab")?;
         let mut metadata = HashMap::new();
         if let Some(usd) = answer["usage"]["usd"].as_f64() {
             metadata.insert("vendor_usd".to_string(), json!(usd));
         }
-        Ok(GenerationOutput { data, content_type: "image/png".into(), metadata, more: Vec::new() })
-    }
-
-    async fn estimate_cost(&self, model: &ModelSchema, _request: &ImageGenerationRequest) -> Result<CostEstimate, ProviderError> {
-        Ok(build_cost_estimate(model.pricing.base_cost_usd, 0.0, CostSource::Estimated, Some(json!({ "model": model.id }))))
+        Ok(super::output(bytes, "image/png", metadata))
     }
 
     async fn check_key(&self) -> KeyCheck {
-        KEY_QUESTION.ask(&self.client, self.api_base(), &self.auth, self.creds()).await
+        self.api.check_key(&KEY_QUESTION).await
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::proxy::materializer::Cleanup;
+    use crate::types::*;
     use wiremock::matchers::{header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     fn ref_schema(id: &str) -> ModelSchema {
-        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        p.pop();
-        p.push("models");
-        crate::capabilities::CapabilityRegistry::from_dir(&p).expect("load").get(id).expect("model").clone()
+        crate::capabilities::CapabilityRegistry::shipped().get(id).expect("model").clone()
     }
 
     fn provider(api_base: &str) -> PixelLabProvider {
@@ -411,7 +315,7 @@ mod tests {
             .mount(&server)
             .await;
         let out = provider(&server.uri())
-            .generate(&ref_schema("pixellab/pixflux"), &base("a knight"), &extras(), &MaterializedRequest { refs: vec![], cleanup: Cleanup::empty() })
+            .generate(&ref_schema("pixellab/pixflux"), &base("a knight"), &extras(), &MaterializedRequest { refs: vec![] })
             .await
             .expect("generate");
         assert_eq!(out.data, art);
@@ -435,7 +339,7 @@ mod tests {
             .mount(&server)
             .await;
         let err = provider(&server.uri())
-            .generate(&ref_schema("pixellab/pixflux"), &base("x"), &extras(), &MaterializedRequest { refs: vec![], cleanup: Cleanup::empty() })
+            .generate(&ref_schema("pixellab/pixflux"), &base("x"), &extras(), &MaterializedRequest { refs: vec![] })
             .await
             .unwrap_err();
         assert!(matches!(&err, ProviderError::RequestFailed { status_code: Some(422), retryable: false, .. }), "{err:?}");
@@ -445,7 +349,7 @@ mod tests {
     // ─── Pixen, Bitforge and the operations on an image, 2026-12-23 ─────────
     // @see <https://api.pixellab.ai/v2/openapi.json> (2026-12-23)
 
-    use crate::proxy::materializer::{MaterializedRef, MaterializedRefForm};
+    use crate::proxy::materializer::MaterializedRefForm;
 
     fn png(w: u32, h: u32) -> Vec<u8> {
         let mut out = Vec::new();
@@ -457,7 +361,6 @@ mod tests {
     fn images(roles: &[&str], w: u32, h: u32) -> MaterializedRequest {
         MaterializedRequest {
             refs: roles.iter().map(|role| MaterializedRef { role: role.to_string(), form: MaterializedRefForm::Base64(B64.encode(png(w, h))), time_s: None }).collect(),
-            cleanup: Cleanup::empty(),
         }
     }
 
@@ -567,10 +470,7 @@ mod tests {
     /// An id with no endpoint is refused, and every catalog row has one.
     #[test]
     fn every_catalog_row_has_its_own_endpoint() {
-        let mut dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        dir.pop();
-        dir.push("models");
-        let catalog = crate::capabilities::CapabilityRegistry::from_dir(&dir).unwrap();
+        let catalog = crate::capabilities::CapabilityRegistry::shipped();
         let mut ids: Vec<&str> = catalog.for_provider("pixellab").map(|m| m.id.as_str()).collect();
         ids.sort();
         assert_eq!(ids, ["pixellab/bitforge", "pixellab/image-to-pixelart", "pixellab/inpaint", "pixellab/pixen", "pixellab/pixflux", "pixellab/remove-background"]);

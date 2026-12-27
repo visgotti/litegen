@@ -18,6 +18,7 @@
 
 # field notes
 - `prompt`: The prompt length limit depends on the character type. English-only input supports up to 52,000 characters, and non-English-only input supports up to 22,000 characters. Mixed input must satisfy E / 52000 + N / 22000 <= 1, where E is the number of English characters and N is the number of non-English characters.
+- `prompt`: > Kling offers an official prompt optimization Skill tailored to Kling 4.5 Preview. It turns creative ideas, scripts, or a single starting frame into model-optimized video prompts, with support for shot-by-shot planning, selective refinements, and targeted revisions based on feedback on generated videos. Visit [Kling Skills](https://kling.ai/document-api/api/get-started/kling-skills#prompt-skill) to get started.
 - `settings.resolution`: 480p: Output video with a resolution of 480p. Setting 480p enables Draft Mode: generate a low-resolution draft for quick validation, then convert it to a 1080p final cut within 14 days of success. See [Draft to Video](https://kling.ai/document-api/api/video/4-5-preview/draft-to-video).
 - `settings.resolution`: 1080p: Output video with a resolution of 1080p.
 - `settings.resolution`: Output resolution is controlled by this parameter. Mentioning a resolution only in the prompt does not enable the corresponding output settings.

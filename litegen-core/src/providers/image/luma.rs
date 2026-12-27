@@ -4,14 +4,15 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 
 use crate::capabilities::ModelSchema;
-use crate::proxy::materializer::{MaterializedRefForm, MaterializedRequest};
+use crate::proxy::materializer::MaterializedRequest;
 use crate::providers::key_check::Question;
-use crate::providers::auth::{AuthSpec, ProviderCredentials};
+use crate::providers::vendor_api::VendorApi;
+use crate::providers::vendor_call::{job_id, send, with_json, Call};
+use crate::providers::auth::AuthSpec;
 use crate::providers::{
-    ApiKeyPool, BaseGenerationRequest, GenerationOutput, ImageExtras,
-    ImageProvider, KeyCheck, ProviderError, ProviderInstanceConfig, build_cost_estimate,
+    BaseGenerationRequest, Failure, GenerationOutput, ImageExtras,
+    ImageProvider, KeyCheck, ProviderError, ProviderInstanceConfig,
 };
-use crate::types::*;
 
 /// Luma's free question about a key: the account's credits.
 /// @see <https://docs.lumalabs.ai/reference/getcredits.md> (2026-12-23) — `GET /credits`, `credit_balance`: "Available
@@ -47,10 +48,7 @@ pub(crate) const LUMA_IMAGE_FORMATS: [(&str, &str); 2] = [("jpeg", "jpg"), ("png
 ///   Verbatim: "You can choose from our two model versions: photon-1 (default) photon-flash-1"
 ///   Verbatim: "You should upload and use your own cdn image urls, currently this is the only way to pass an image"
 pub struct LumaImageProvider {
-    config: Option<ProviderInstanceConfig>,
-    key_pool: Option<ApiKeyPool>,
-    auth: AuthSpec,
-    client: Client,
+    api: VendorApi,
     /// Result downloads: no redirects, so a URL that passed the public-address
     /// check cannot bounce into a private one.
     asset_client: Client,
@@ -60,43 +58,12 @@ pub struct LumaImageProvider {
 }
 
 impl LumaImageProvider {
-    /// The client for the vendor's API, carrying the operator's `extra_headers`
-    /// (result downloads use their own client and never carry them).
-    fn api_client(extra_headers: &std::collections::HashMap<String, String>) -> Client {
-        crate::providers::api_client(std::time::Duration::from_secs(180), extra_headers)
-    }
-
     pub fn new() -> Self {
         Self {
-            config: None,
-            key_pool: None,
-            auth: AuthSpec::bearer(),
-            client: Self::api_client(&Default::default()),
-            asset_client: crate::util::ssrf::public_only_download_client(
-                std::time::Duration::from_secs(120),
-                std::time::Duration::from_secs(30),
-            ),
+            api: VendorApi::new("luma", "https://api.lumalabs.ai/dream-machine/v1", AuthSpec::bearer(), super::LONGEST_CALL),
+            asset_client: super::download_client(),
             public_assets_only: true,
         }
-    }
-
-    fn api_base(&self) -> &str {
-        self.config
-            .as_ref()
-            .and_then(|c| c.api_base.as_deref())
-            .unwrap_or("https://api.lumalabs.ai/dream-machine/v1")
-    }
-
-    fn creds(&self) -> Result<ProviderCredentials, ProviderError> {
-        let base = self
-            .config
-            .as_ref()
-            .map(|c| c.credentials.clone())
-            .ok_or_else(|| ProviderError::NotConfigured("luma".into()))?;
-        if let Some(pool) = &self.key_pool {
-            return Ok(base.with_api_key(pool.next().to_string()));
-        }
-        Ok(base)
     }
 
     /// `None` for an id with no arm: refused, not billed as photon-1 (L13).
@@ -108,48 +75,19 @@ impl LumaImageProvider {
         }
     }
 
-    async fn poll_generation(&self, id: &str) -> Result<Value, ProviderError> {
-        let creds = self.creds()?;
-        let url = format!("{}/generations/{}", self.api_base(), id);
-        // As long as litegen waits for this call (the vendor timeout,
-        // docs/gateway-settings.md); 180 s when called directly.
-        let started = std::time::Instant::now();
-        let mut budget = crate::providers::PollBudget::new(std::time::Duration::from_secs(180), std::time::Duration::from_secs(2));
-        while budget.next().await {
-            let builder = crate::providers::auth::apply(&self.auth, &creds, self.client.get(&url))?;
-            let resp = match crate::providers::inject_trace_headers(builder).send().await {
-                Ok(resp) => resp,
-                // The job is Luma's now (and billed); a dropped poll is asked again.
-                Err(_) => continue,
-            };
-            // The status first: a gateway's 5xx page, a 408 or a 429 is asked
-            // again; any other error status is the answer.
-            let data = match crate::providers::video::read_poll_json(resp, "luma").await {
-                Ok(data) => data,
-                Err(ProviderError::RequestFailed { retryable: true, .. }) => continue,
-                Err(e) => return Err(e),
-            };
-            match data["state"].as_str() {
-                Some("completed") => return Ok(data),
-                Some("failed") => {
-                    let err = data["failure_reason"].as_str().unwrap_or("Unknown error").to_string();
-                    return Err(ProviderError::RequestFailed {
-                        message: format!("Luma image generation failed: {err}"),
-                        status_code: None,
-                        provider_error: Some(data),
-                        retryable: false,
-                    });
-                }
-                // state: queued | dreaming | completed | failed.
-                Some("queued") | Some("dreaming") => continue,
-                other => return Err(super::unknown_state("luma", other)),
+    /// Ask about a generation: its answer once it is completed. A state is
+    /// queued, dreaming, completed or failed.
+    async fn look(&self, id: &str) -> Result<Option<Value>, ProviderError> {
+        let data = super::ask(self.api.get(&format!("generations/{id}"))?, "Luma").await?.json()?;
+        match data["state"].as_str() {
+            Some("completed") => Ok(Some(data)),
+            Some("queued" | "dreaming") => Ok(None),
+            Some("failed") => {
+                let why = data["failure_reason"].as_str().unwrap_or("Unknown error");
+                Err(super::failed(Failure::by_vendor(format!("Luma image generation failed: {why}")), &data))
             }
+            other => Err(super::unknown_state("luma", other)),
         }
-        Err(ProviderError::Timeout { timeout_ms: budget.total_ms(started) })
-    }
-
-    async fn fetch_image_bytes(&self, url: &str) -> Result<Vec<u8>, ProviderError> {
-        super::fetch_result(&self.asset_client, url, self.public_assets_only, "luma image").await
     }
 }
 
@@ -162,25 +100,11 @@ impl Default for LumaImageProvider {
 impl LumaImageProvider {
     /// A finished job's result, as `generate` returns it: its image
     /// downloaded, with the vendor's ids.
-    async fn finish(&self, id: &str, final_result: Value) -> Result<GenerationOutput, ProviderError> {
-        let image_url = final_result["assets"]["image"].as_str().ok_or_else(|| ProviderError::RequestFailed {
-            message: "Luma completed result missing assets.image".to_string(),
-            status_code: None,
-            provider_error: Some(final_result.clone()),
-            retryable: false,
-        })?;
-
-        let bytes = self.fetch_image_bytes(image_url).await?;
-        let mut metadata = HashMap::new();
-        metadata.insert("id".to_string(), Value::String(id.to_string()));
-        metadata.insert("url".to_string(), Value::String(image_url.to_string()));
-
-        Ok(GenerationOutput {
-            data: bytes,
-            content_type: "image/jpeg".to_string(),
-            metadata,
-            more: Vec::new(),
-        })
+    async fn finish(&self, id: &str, result: Value) -> Result<GenerationOutput, super::NoImage> {
+        let url = result["assets"]["image"].as_str().ok_or_else(|| super::failed("Luma completed result missing assets.image", &result))?;
+        let bytes = super::fetch_result(&self.asset_client, url, self.public_assets_only, "luma image").await?;
+        let metadata = HashMap::from([("id".to_string(), json!(id)), ("url".to_string(), json!(url))]);
+        Ok(super::output(bytes, "image/jpeg", metadata))
     }
 }
 
@@ -191,17 +115,11 @@ impl ImageProvider for LumaImageProvider {
     }
 
     fn configure(&mut self, config: ProviderInstanceConfig) {
-        if !config.api_keys.is_empty() {
-            self.key_pool = Some(ApiKeyPool::shared(config.api_keys.clone()));
-        }
-        self.client = Self::api_client(&config.extra_headers);
-        self.config = Some(config);
+        self.api.configure(config);
     }
 
     fn is_configured(&self) -> bool {
-        self.config
-            .as_ref()
-            .is_some_and(|c| self.auth.is_satisfied_by(&c.credentials) || self.key_pool.is_some())
+        self.api.is_configured()
     }
 
     /// What Luma's image API can't make, refused before anything is quoted,
@@ -226,15 +144,13 @@ impl ImageProvider for LumaImageProvider {
         extras: &ImageExtras,
         materialized: &MaterializedRequest,
     ) -> Result<GenerationOutput, ProviderError> {
-        let creds = self.creds()?;
         // The quote asked the same before anything was reserved.
-        let roles: Vec<&str> = materialized.refs.iter().map(|r| r.role.as_str()).collect();
+        let roles = materialized.roles();
         self.preflight(model, base, extras, &roles)?;
         let native = Self::resolve_model(&model.id).ok_or_else(|| ProviderError::ModelNotSupported { model: model.id.clone(), provider: "luma".into() })?;
-        let url = format!("{}/generations/image", self.api_base());
 
         let mut body = json!({
-            "model": crate::providers::wire_model(self.config.as_ref(), &model.id, native),
+            "model": self.api.wire_model(&model.id, native),
             "prompt": base.prompt,
         });
         if let Some(ar) = extras.aspect_ratio.as_deref() {
@@ -251,13 +167,12 @@ impl ImageProvider for LumaImageProvider {
         let mut style_ref: Vec<Value> = Vec::new();
         let mut character_images: Vec<Value> = Vec::new();
         for r in &materialized.refs {
-            if let MaterializedRefForm::Url(u) = &r.form {
-                match r.role.as_str() {
-                    "style" | "style_ref" => style_ref.push(json!({ "url": u })),
-                    "modify" | "modify_image_ref" => body["modify_image_ref"] = json!({ "url": u }),
-                    "character" | "character_ref" => character_images.push(Value::String(u.clone())),
-                    _ => image_ref.push(json!({ "url": u })),
-                }
+            let url = r.form.to_url();
+            match r.role.as_str() {
+                "style" | "style_ref" => style_ref.push(json!({ "url": url })),
+                "modify" | "modify_image_ref" => body["modify_image_ref"] = json!({ "url": url }),
+                "character" | "character_ref" => character_images.push(Value::String(url)),
+                _ => image_ref.push(json!({ "url": url })),
             }
         }
         if !image_ref.is_empty() {
@@ -281,74 +196,33 @@ impl ImageProvider for LumaImageProvider {
             }
         }
 
-        let builder = crate::providers::auth::apply(
-            &self.auth,
-            &creds,
-            self.client.post(&url).header("Content-Type", "application/json").json(&body),
-        )?;
-        let resp = crate::providers::inject_trace_headers(builder)
-            .send()
-            .await
-            .map_err(|e| ProviderError::RequestFailed {
-                message: format!("Luma image request failed: {e}"),
-                status_code: e.status().map(|s| s.as_u16()),
-                provider_error: None,
-                retryable: crate::providers::may_resend_after(&e, true),
-            })?;
-
-        // The status before the body (read_vendor_json): a 429, a 408 or a
-        // 5xx turned the call away and is retried, after any `Retry-After`
-        // (docs/gateway-settings.md); any other error status is Luma's refusal.
-        let submit = crate::providers::read_vendor_json(resp, "Luma").await?;
-
-        let id = submit["id"].as_str().ok_or_else(|| ProviderError::RequestFailed {
-            message: "Luma response missing id".to_string(),
-            status_code: None,
-            provider_error: Some(submit.clone()),
-            retryable: false,
-        })?;
+        let submit = send(with_json(self.api.post("generations/image")?, body), "Luma", Call::Billed).await?.json()?;
+        let id = job_id(&submit, "/id", "Luma")?;
         // Accepted: from here on a failure must not re-send the job (L1).
-        extras.vendor_job.record(id);
-
-        let final_result = self.poll_generation(id).await?;
-        self.finish(id, final_result).await
+        extras.vendor_job.record(&id);
+        super::wait_for(super::ASK_EVERY, || self.look(&id), |result| self.finish(&id, result)).await
     }
 
     fn resumable(&self, _model: &ModelSchema) -> bool {
         true
     }
 
-    /// One look at an accepted job, read as `generate`'s own poll loop reads it.
+    /// One look at an accepted job, read as `generate` reads it.
     async fn poll_job(&self, _model: &str, job: &str, _resume: Option<&Value>) -> Result<crate::providers::ImageJobPoll, ProviderError> {
-        match super::poll_once(self.poll_generation(job)).await {
-            Ok(Some(result)) => self.finish(job, result).await.map(crate::providers::ImageJobPoll::Done),
-            Ok(None) => Ok(crate::providers::ImageJobPoll::Running),
-            Err(e) => super::job_failed(e),
-        }
-    }
-
-    async fn estimate_cost(
-        &self,
-        model: &ModelSchema,
-        _request: &ImageGenerationRequest,
-    ) -> Result<CostEstimate, ProviderError> {
-        Ok(build_cost_estimate(
-            model.pricing.base_cost_usd,
-            0.0,
-            CostSource::Estimated,
-            Some(json!({ "model": model.id })),
-        ))
+        super::look_again(self.look(job), |result| self.finish(job, result)).await
     }
 
     async fn check_key(&self) -> KeyCheck {
-        KEY_QUESTION.ask(&self.client, self.api_base(), &self.auth, self.creds()).await
+        self.api.check_key(&KEY_QUESTION).await
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::proxy::materializer::{Cleanup, MaterializedRef};
+    use crate::types::*;
+    use crate::proxy::materializer::MaterializedRefForm;
+    use crate::proxy::materializer::MaterializedRef;
     use wiremock::matchers::{method, path, path_regex};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -356,10 +230,7 @@ mod tests {
     /// rather than billed as another model.
     #[test]
     fn every_catalog_row_resolves_and_an_unknown_id_does_not() {
-        let mut dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        dir.pop();
-        dir.push("models");
-        let catalog = crate::capabilities::CapabilityRegistry::from_dir(&dir).unwrap();
+        let catalog = crate::capabilities::CapabilityRegistry::shipped();
         for m in catalog.for_provider("luma").filter(|m| m.media_type == crate::capabilities::MediaType::Image) {
             assert!(LumaImageProvider::resolve_model(&m.id).is_some(), "{} has no arm", m.id);
         }
@@ -367,10 +238,7 @@ mod tests {
     }
 
     fn ref_schema(id: &str) -> crate::capabilities::ModelSchema {
-        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        p.pop();
-        p.push("models");
-        let r = crate::capabilities::CapabilityRegistry::from_dir(&p).expect("load");
+        let r = crate::capabilities::CapabilityRegistry::shipped();
         r.get(id).expect("model").clone()
     }
 
@@ -454,7 +322,6 @@ mod tests {
         let extras = make_extras();
         let materialized = MaterializedRequest {
             refs: vec![MaterializedRef { role: "init".into(), form: MaterializedRefForm::Url("https://cdn/x.jpg".into()), time_s: None }],
-            cleanup: Cleanup::empty(),
         };
 
         let result = provider.generate(&schema, &base, &extras, &materialized).await;
@@ -510,7 +377,6 @@ mod tests {
                 MaterializedRef { role: "character".into(), form: MaterializedRefForm::Url("https://cdn/face1.jpg".into()), time_s: None },
                 MaterializedRef { role: "character".into(), form: MaterializedRefForm::Url("https://cdn/face2.jpg".into()), time_s: None },
             ],
-            cleanup: Cleanup::empty(),
         };
 
         provider.generate(&schema, &base, &make_extras(), &materialized).await.unwrap();
@@ -536,7 +402,7 @@ mod tests {
             let server = MockServer::start().await;
             Mock::given(method("POST")).respond_with(answer).mount(&server).await;
             let err = make_provider(&server.uri())
-                .generate(&ref_schema("luma/photon-1"), &make_base("x", "luma/photon-1"), &make_extras(), &MaterializedRequest { refs: vec![], cleanup: Cleanup::empty() })
+                .generate(&ref_schema("luma/photon-1"), &make_base("x", "luma/photon-1"), &make_extras(), &MaterializedRequest { refs: vec![] })
                 .await
                 .unwrap_err();
             match wait_ms {
@@ -553,7 +419,7 @@ mod tests {
         let server = MockServer::start().await;
         Mock::given(method("POST")).respond_with(ResponseTemplate::new(503).set_body_string("<html>Service Unavailable</html>")).mount(&server).await;
         let err = make_provider(&server.uri())
-                .generate(&ref_schema("luma/photon-1"), &make_base("x", "luma/photon-1"), &make_extras(), &MaterializedRequest { refs: vec![], cleanup: Cleanup::empty() })
+                .generate(&ref_schema("luma/photon-1"), &make_base("x", "luma/photon-1"), &make_extras(), &MaterializedRequest { refs: vec![] })
                 .await
                 .unwrap_err();
         assert!(matches!(&err, ProviderError::RequestFailed { retryable: true, status_code: Some(503), .. }), "{err:?}");

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { ModelInfo, ParamSpec } from '@litegen/sdk';
+import type { ParamSpec } from '@litegen/sdk';
 import {
   allShareOneJob,
   buildRequestForModel,
@@ -10,7 +10,8 @@ import {
   extraForModel,
   extraFromBody,
   extraToRaw,
-  maxRequestBytesOf,
+  fileNames,
+  filesOnTheirWay,
   maxTotalRefs,
   mergeExtras,
   mergeParams,
@@ -27,9 +28,11 @@ import {
   refsFromBody,
   roleLabel,
   schemaInputs,
+  stillOffered,
   vendorJobsNeeded,
   wireValue,
 } from './params';
+import type { RefEntry } from './types';
 
 // `clampToSpec` takes the loose internal spec shape, not the generated union.
 type AnySpecForTest = Parameters<typeof clampToSpec>[0];
@@ -102,7 +105,7 @@ describe('defaultForSpec for string_array', () => {
 
   it('shows the default the server serves, and invents none', () => {
     // GET /v1/models/{id} serves the list an omitted output_formats resolves
-    // to (E11d), so a format set the page is handed without one gets nothing
+    // to, so a format set the page is handed without one gets nothing
     // ticked rather than a client's guess at the server's fallback.
     expect(defaultForSpec(formats({ default: ['obj'] }))).toEqual(['obj']);
     expect(defaultForSpec(formats({}))).toEqual([]);
@@ -135,7 +138,7 @@ describe('clampToSpec for string_array', () => {
 
 describe('buildRequestForModel with string_array', () => {
   const schema = (params: Record<string, unknown>) =>
-    ({ params }) as unknown as Parameters<typeof buildRequestForModel>[1];
+    ({ prompt: {}, params }) as unknown as Parameters<typeof buildRequestForModel>[1];
   const shared = (params: Record<string, unknown>) =>
     ({ prompt: 'a fox', n: 1, strict: false, seed: '', params }) as unknown as Parameters<typeof buildRequestForModel>[2];
 
@@ -348,7 +351,8 @@ describe('defaultForSpec never invents a value to send', () => {
   });
 });
 
-const schemaOf = (s: Record<string, unknown>) => s as unknown as Parameters<typeof buildRequestForModel>[1];
+/** A served schema that says `s`; none comes without its prompt rule. */
+const schemaOf = (s: Record<string, unknown>) => ({ prompt: {}, ...s }) as unknown as Parameters<typeof buildRequestForModel>[1];
 const state = (s: Record<string, unknown>) =>
   ({ prompt: 'a fox', n: 1, strict: true, seed: '', params: {}, refs: [], extra: {}, ...s }) as unknown as Parameters<typeof buildRequestForModel>[2];
 
@@ -394,10 +398,10 @@ describe('buildRequestForModel', () => {
 // ─── Listed and bounded numbers: Compare narrows, the server judges ─────────
 //
 // Compare mode shares one value across models, so a model that lists its
-// values is sent only a value it lists (E11e). Otherwise a number goes as
+// values is sent only a value it lists. Otherwise a number goes as
 // typed, in its bounds or not: the server's check says what it takes (N5).
 
-describe('a listed value in a Compare run (E11e)', () => {
+describe('a listed value in a Compare run', () => {
   const listed = { kind: 'int', values: [512, 1024, 2048] } as unknown as AnySpecForTest;
   const textureModel = (values: number[]) => schemaOf({ params: { texture_resolution: { kind: 'int', values } } });
 
@@ -421,6 +425,54 @@ describe('a listed value in a Compare run (E11e)', () => {
     const ranged = schemaOf({ params: { texture_resolution: { kind: 'int', min: 256, max: 4096 } } });
     const merged = mergeParams({ a: ranged, b: textureModel([512, 1024]) });
     expect((merged[0].spec as unknown as { values: number[] }).values).toEqual([512, 1024]);
+  });
+
+  it('offers a list within the range of a model that has one, whole numbers and others alike', () => {
+    // Clip lengths: one takes 4, 6 or 8 seconds, the other anything from 5 to 15.
+    const lengths = (id: string, spec: object) => ({ [id]: schemaOf({ params: { duration_seconds: spec } }) });
+    const [merged] = mergeParams({ ...lengths('a', { kind: 'int', values: [4, 6, 8] }), ...lengths('b', { kind: 'float', min: 5, max: 15 }) });
+    expect(merged).toMatchObject({ spec: { kind: 'int', values: [6, 8] }, models: ['a', 'b'] });
+    expect(merged.apart).toBeUndefined();
+  });
+
+  it('says where models take nothing in common, however many more are chosen', () => {
+    const lengths = (id: string, spec: object) => ({ [id]: schemaOf({ params: { duration_seconds: spec } }) });
+    const [five, six] = [lengths('a', { kind: 'int', values: [5, 10] }), lengths('b', { kind: 'int', values: [6, 8] })];
+    expect(mergeParams({ ...five, ...six })[0].apart).toBe(true);
+    expect(mergeParams({ ...five, ...six, ...lengths('c', { kind: 'int', values: [5] }) })[0].apart, 'a third changes nothing').toBe(true);
+    expect(mergeParams({ ...lengths('a', { kind: 'int', min: 10, max: 20 }), ...lengths('b', { kind: 'int', min: 1, max: 5 }) })[0].apart, 'ranges too').toBe(true);
+    const resolution = (id: string, enum_values: string[]) => ({ [id]: schemaOf({ params: { resolution: { kind: 'string', enum_values } } }) });
+    expect(mergeParams({ ...resolution('a', ['480p']), ...resolution('b', ['1080p']) })[0].apart).toBe(true);
+  });
+
+  it('offers the one list there is where another model takes any text or size', () => {
+    const style = (id: string, enum_values: string[]) => ({ [id]: schemaOf({ params: { style: { kind: 'string', enum_values } } }) });
+    expect(mergeParams({ ...style('a', []), ...style('b', ['vivid']) })[0]).toMatchObject({ spec: { enum_values: ['vivid'] } });
+    const size = (id: string, spec: object) => ({ [id]: schemaOf({ params: { size: { kind: 'size', ...spec } } }) });
+    expect(mergeParams({ ...size('a', { mode: 'freeform' }), ...size('b', { mode: 'enum', values: [[512, 512]] }) })[0]).toMatchObject({ spec: { mode: 'enum', values: [[512, 512]] } });
+  });
+
+  it('shows a default only where it is each model’s own', () => {
+    // One makes 5 seconds unless told, the other 10: "5" beside both would promise a length one of them doesn't make.
+    const clips = (id: string, params: object) => ({ [id]: schemaOf({ params }) });
+    const five = clips('a', { duration_seconds: { kind: 'int', min: 3, max: 15, default: 5 }, resolution: { kind: 'string', enum_values: ['720p'], default: '720p' }, audio: { kind: 'bool', default: true } });
+    const ten = clips('b', { duration_seconds: { kind: 'int', min: 3, max: 15, default: 10 }, resolution: { kind: 'string', enum_values: ['720p'], default: '720p' }, audio: { kind: 'bool', default: false } });
+    const merged = Object.fromEntries(mergeParams({ ...five, ...ten }).map(p => [p.name, p]));
+    expect([merged.duration_seconds.mixed, defaultForSpec(merged.duration_seconds.spec)]).toEqual([true, '']);
+    expect([merged.resolution.mixed, defaultForSpec(merged.resolution.spec)]).toEqual([undefined, '720p']);
+    expect(merged.audio.mixed).toBe(true);
+    const third = clips('c', { duration_seconds: { kind: 'int', min: 3, max: 15, default: 10 } });
+    expect(mergeParams({ ...five, ...ten, ...third }).find(p => p.name === 'duration_seconds')!.mixed, 'a third that agrees with one of them changes nothing').toBe(true);
+  });
+
+  it('forgets a value that the models chosen since don’t all list', () => {
+    const lengths = (id: string, spec: object) => ({ [id]: schemaOf({ params: { duration_seconds: spec } }) });
+    const [ten, eight, two] = [[5, 10], [5, 8], [2]].map((values, i) => lengths('abc'[i], { kind: 'int', values }));
+    const picked = { duration_seconds: '10', prompt_strength: 1 };
+    expect(stillOffered(mergeParams(ten), picked)).toEqual(picked);
+    expect(stillOffered(mergeParams({ ...ten, ...eight }), picked), 'one of them has no 10').toEqual({ prompt_strength: 1 });
+    expect(stillOffered(mergeParams({ ...ten, ...eight }), { duration_seconds: '5' })).toEqual({ duration_seconds: '5' });
+    expect(stillOffered(mergeParams({ ...ten, ...two }), { duration_seconds: '5' }), 'nothing in common').toEqual({});
   });
 
   it('sends Single mode the value picked, listed or not: the server says why it will not do', () => {
@@ -531,14 +583,35 @@ describe('mergeRefRoles', () => {
   });
 });
 
-describe('maxRequestBytesOf', () => {
-  const info = (id: string, capabilities: Record<string, unknown>) => ({ id, capabilities }) as unknown as ModelInfo;
-  it("is the smallest request limit the selected models' listing states, or undefined", () => {
-    const models = [info('a', { max_request_bytes: 26_214_400 }), info('b', { max_request_bytes: 1_000_000 }), info('c', {})];
-    expect(maxRequestBytesOf(models, ['a'])).toBe(26_214_400);
-    expect(maxRequestBytesOf(models, ['a', 'b'])).toBe(1_000_000);
-    expect(maxRequestBytesOf(models, ['c'])).toBeUndefined();
-    expect(maxRequestBytesOf(models, [])).toBeUndefined();
+describe('a file sent from this computer', () => {
+  const clip = { kind: 'source_video', formats: ['mp4', 'mov'] } as unknown as ParamSpec;
+  const takesAnImage = schemaOf({ ref_inputs: { max_total: 1, roles: { init: { max_count: 1 } } } });
+  const sent: RefEntry = { id: '1', role: 'init', type: 'upload', value: 'up-1', name: 'photo.png' };
+  const sending: RefEntry = { ...sent, value: '' };
+
+  it('is named by its id, a clip or a mesh with its format', () => {
+    expect(refsForModel(takesAnImage, [sent])).toEqual([{ type: 'upload', value: 'up-1', role: 'init' }]);
+    expect(wireValue(clip as never, { type: 'upload', value: 'up-2', format: 'mov', name: 'clip.mov' })).toEqual({ type: 'upload', value: 'up-2', format: 'mov' });
+  });
+
+  it('goes with no request before it has arrived, and is waited for', () => {
+    expect(refsForModel(takesAnImage, [sending])).toEqual([]);
+    expect(wireValue(clip as never, { type: 'upload', value: '', name: 'clip.mov' })).toBeUndefined();
+    expect(filesOnTheirWay({ refs: [sending, sent], params: { source_video: { type: 'upload', value: '', name: 'clip.mov' }, steps: 4, palette: ['#fff'] } })).toEqual(['photo.png', 'clip.mov']);
+    // Chosen "a file", none picked yet: nothing to wait for.
+    expect(filesOnTheirWay({ refs: [sent], params: { source_video: { type: 'upload', value: '' } } })).toEqual([]);
+  });
+
+  it('comes back from history by its id, and the name kept beside it', () => {
+    const body = { reference_images: [{ type: 'upload', value: 'up-1', role: 'init' }], source_video: { type: 'upload', value: 'up-2', format: 'mp4' } };
+    expect(refsFromBody(body)).toEqual([{ id: 'restored-0', role: 'init', type: 'upload', value: 'up-1' }]);
+    expect(refsFromBody(body, { 'up-1': 'photo.png' })).toEqual([{ id: 'restored-0', role: 'init', type: 'upload', value: 'up-1', name: 'photo.png' }]);
+    expect(paramsFromBody(body)).toEqual({ source_video: { type: 'upload', value: 'up-2', format: 'mp4' } });
+    expect(paramsFromBody(body, { 'up-2': 'clip.mp4' })).toEqual({ source_video: { type: 'upload', value: 'up-2', format: 'mp4', name: 'clip.mp4' } });
+  });
+
+  it('keeps the names of the files a request used', () => {
+    expect(fileNames({ refs: [sent, sending], params: { source_video: { type: 'upload', value: 'up-2', name: 'clip.mov' } } })).toEqual({ 'up-1': 'photo.png', 'up-2': 'clip.mov' });
   });
 });
 

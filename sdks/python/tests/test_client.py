@@ -10,11 +10,15 @@ from httpx import ReadTimeout, Response
 
 from litegen import (
     AsyncLiteGenClient,
+    AsyncModel3dJob,
     AsyncVideoJob,
     LiteGenAPIError,
     LiteGenClient,
+    LiteGenError,
     LiteGenTimeoutError,
     LiteGenValidationError,
+    Model3dJob,
+    VideoJob,
     is_accepted,
 )
 
@@ -471,6 +475,54 @@ async def test_async_video_job_failed_submit_is_not_resent_by_the_next_waiter() 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("job_class", [AsyncVideoJob, AsyncModel3dJob])
+async def test_a_wait_that_is_cancelled_leaves_its_submit_running_and_sends_no_other(job_class: Any) -> None:
+    # `asyncio.wait_for(job.submitted, 5)` that times out cancels the
+    # waiter. The POST has reached the server by then, so using the job again
+    # must get that POST's answer, not start, and be billed for, a second job.
+    calls = 0
+
+    async def submit() -> tuple[dict[str, Any], dict[str, str]]:
+        nonlocal calls
+        calls += 1
+        await asyncio.sleep(0.05)
+        return {**_SUBMITTED_VIDEO, "id": f"job-{calls}"}, {"x-litegen-dropped-params": "fps"}
+
+    async def get_status(job_id: str) -> dict[str, Any]:
+        return {**_SUBMITTED_VIDEO, "id": job_id, "status": "completed", "progress": 100}
+
+    job = job_class(submit, get_status, interval=0.0, timeout=5.0)
+    with pytest.raises(asyncio.TimeoutError):
+        await asyncio.wait_for(job.submitted, 0.01)
+    final = await job
+    assert calls == 1
+    assert final["id"] == "job-1"
+    assert await job.dropped_params() == ["fps"]
+
+
+@pytest.mark.parametrize("job_class", [VideoJob, Model3dJob])
+def test_a_submit_that_was_interrupted_is_never_sent_again(job_class: Any) -> None:
+    # The sync side: Ctrl-C during the POST. The server may have
+    # started the job, so the next use says so instead of submitting another.
+    calls = 0
+
+    def submit() -> tuple[dict[str, Any], dict[str, str]]:
+        nonlocal calls
+        calls += 1
+        raise KeyboardInterrupt
+
+    job = job_class(submit, lambda _id: {**_SUBMITTED_VIDEO, "status": "completed"}, interval=0.0, timeout=5.0)
+    with pytest.raises(KeyboardInterrupt):
+        job.result()
+    for _ in range(2):
+        with pytest.raises(BaseException) as again:
+            job.result()
+        assert calls == 1
+        assert isinstance(again.value, LiteGenError), repr(again.value)
+        assert "interrupted" in str(again.value)
+
+
+@pytest.mark.asyncio
 @respx.mock
 async def test_async_video_job_await_returns_final() -> None:
     _mock_video_job()
@@ -640,6 +692,43 @@ async def test_async_wait_for_completion() -> None:
     assert final["status"] == "completed"
 
 
+# ─── Whose credentials a request carries ─────────────────────────────────────
+
+SESSION = {"cookie": "theme=dark; litegen_session=s-1", "X-CSRF-Token": "t"}
+
+
+@respx.mock
+@pytest.mark.parametrize(
+    ("given", "bearer"),
+    [
+        ({}, "sk_live_env"),
+        ({"api_key": "sk_live_given"}, "sk_live_given"),
+        # A session: the server would read a key first, and act for the key.
+        ({"default_headers": SESSION}, None),
+        ({"default_headers": {"Cookie": "litegen_session=s-1"}, "api_key": ""}, None),
+        ({"default_headers": SESSION, "api_key": "sk_live_given"}, "sk_live_given"),
+        # Another cookie, for a proxy in front say, is no sign-in.
+        ({"default_headers": {"Cookie": "proxy=1; old_litegen_session=s"}}, "sk_live_env"),
+    ],
+)
+def test_a_client_given_a_session_sends_no_key_but_the_one_it_was_given(
+    given: dict[str, Any], bearer: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LITEGEN_API_KEY", "sk_live_env")
+    route = respx.get("http://localhost:4000/v1/account").mock(return_value=Response(200, json={}))
+    LiteGenClient(**given).account.get()
+
+    async def run() -> None:
+        async with AsyncLiteGenClient(**given) as client:
+            await client.account.get()
+
+    asyncio.run(run())
+    for call in route.calls:
+        assert call.request.headers.get("authorization") == (f"Bearer {bearer}" if bearer else None)
+        assert call.request.headers.get("cookie") == {k.lower(): v for k, v in given.get("default_headers", {}).items()}.get("cookie")
+    assert route.call_count == 2
+
+
 # ─── Idempotency-Key ──────────────────────────────────────────────────────────
 # One key per paid request: a retry after a crash with the same key gets the
 # first response back and is billed nothing. Sent on the submit only.
@@ -785,6 +874,28 @@ def test_download_asset_follows_a_signed_redirect_without_the_key() -> None:
     assert "authorization" not in bucket.calls.last.request.headers
 
 
+@respx.mock
+def test_download_signed_follows_a_redirect_to_the_file() -> None:
+    # A file whose store the server no longer has is redirected to its own URL.
+    respx.get("http://localhost:4000/v1/generations/g1/assets/0/signed").mock(
+        return_value=Response(307, headers={"location": "https://old-bucket.example/litegen/g1/image.png"})
+    )
+    respx.get("https://old-bucket.example/litegen/g1/image.png").mock(return_value=Response(200, content=b"bytes"))
+    client = LiteGenClient(api_key="lg-secret")
+    assert client.generations.download_signed("g1", 0, "expires=1&signature=ab") == b"bytes"
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_async_download_signed_follows_a_redirect_to_the_file() -> None:
+    respx.get("http://localhost:4000/v1/generations/g1/assets/0/signed").mock(
+        return_value=Response(307, headers={"location": "https://old-bucket.example/litegen/g1/image.png"})
+    )
+    respx.get("https://old-bucket.example/litegen/g1/image.png").mock(return_value=Response(200, content=b"bytes"))
+    async with AsyncLiteGenClient(api_key="lg-secret") as client:
+        assert await client.generations.download_signed("g1", 0, "expires=1&signature=ab") == b"bytes"
+
+
 @pytest.mark.asyncio
 @respx.mock
 async def test_async_download_asset_follows_a_signed_redirect() -> None:
@@ -895,7 +1006,7 @@ def test_an_api_error_without_a_json_body_has_none() -> None:
         return_value=Response(502, text="<html>bad gateway</html>", headers={"content-type": "text/html"})
     )
     with pytest.raises(LiteGenAPIError) as exc:
-        LiteGenClient().keys.get("k1")
+        LiteGenClient(max_retries=0).keys.get("k1")
     assert exc.value.status == 502 and exc.value.body is None
 
 
@@ -906,3 +1017,82 @@ async def test_async_api_error_carries_the_json_body_it_came_with() -> None:
         with pytest.raises(LiteGenAPIError) as exc:
             await client.keys.get("k1")
     assert exc.value.body == _REFUSED
+
+
+# ─── A redirect is not an answer ─────────────────────────────────────────────
+
+_WRITES: list[tuple[str, Any]] = [
+    ("revoke a key", lambda c: c.keys.revoke("k1")),
+    ("make a key", lambda c: c.keys.create("ci")),
+    ("delete a generation", lambda c: c.generations.delete("g1")),
+    ("generate an image", lambda c: c.images.generate(prompt="p", model="m")),
+    ("list keys", lambda c: c.keys.list()),
+]
+
+
+@pytest.mark.parametrize("call", [c for _, c in _WRITES], ids=[name for name, _ in _WRITES])
+@respx.mock
+def test_a_redirect_raises_instead_of_passing_for_an_answer(call: Any) -> None:
+    # An http:// base URL behind a proxy that redirects to https. No
+    # call reached litegen, so a revoked key still works.
+    respx.route(host="gateway.example").mock(
+        return_value=Response(308, headers={"location": "https://gateway.example/v1/keys/k1"})
+    )
+    with pytest.raises(LiteGenAPIError) as exc:
+        call(LiteGenClient(base_url="http://gateway.example"))
+    assert exc.value.status == 308
+    assert "https://gateway.example/v1/keys/k1" in str(exc.value)
+    assert "base_url" in str(exc.value)
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_async_a_redirect_raises_instead_of_passing_for_an_answer() -> None:
+    respx.route(host="gateway.example").mock(return_value=Response(301, headers={"location": "https://gateway.example/"}))
+    async with AsyncLiteGenClient(base_url="http://gateway.example") as client:
+        with pytest.raises(LiteGenAPIError) as exc:
+            await client.keys.revoke("k1")
+    assert exc.value.status == 301
+    assert "https://gateway.example/" in str(exc.value)
+
+
+# ─── What an error is called, and what it says ───────────────────────────────
+
+
+@respx.mock
+@pytest.mark.parametrize(
+    "status,validation",
+    [(400, True), (404, True), (410, True), (422, True), (408, False), (413, False), (429, False), (500, False), (503, False)],
+)
+def test_only_a_request_the_server_refuses_as_it_stands_is_a_validation_error(status: int, validation: bool) -> None:
+    # A server at capacity answered 503 with type `validation_error`, so a
+    # caller who gives up on this class dropped a request it should have retried.
+    respx.post("http://localhost:4000/v1/images/generations").mock(
+        return_value=Response(status, json={"error": {"message": "no", "type": "validation_error", "code": "x"}})
+    )
+    with pytest.raises(LiteGenAPIError) as exc:
+        LiteGenClient().images.generate(prompt="p", model="m")
+    assert isinstance(exc.value, LiteGenValidationError) is validation
+    assert (exc.value.status, exc.value.type) == (status, "validation_error")
+
+
+@respx.mock
+@pytest.mark.parametrize(
+    "answer,message",
+    [
+        (Response(422, text="expected u32 at line 1"), "expected u32 at line 1"),
+        (Response(502), "HTTP 502 Bad Gateway"),
+        (Response(504, html="<html><h1>504</h1></html>"), "HTTP 504 Gateway Timeout"),
+        (Response(500, text=" \n"), "HTTP 500 Internal Server Error"),
+        (Response(500, json={"detail": "x"}), '{"detail":"x"}'),
+        (Response(500, json={"error": {"code": "internal"}}), '{"error":{"code":"internal"}}'),
+        (Response(500, json={"error": "a string"}), '{"error":"a string"}'),
+        (Response(500, text="x" * 5000), "x" * 500 + "…"),
+    ],
+    ids=["text", "no body", "a proxy's page", "a blank body", "other JSON", "no message", "an error that is no object", "a long text"],
+)
+def test_an_error_says_what_it_can_and_never_a_page_or_nothing(answer: Response, message: str) -> None:
+    respx.get("http://localhost:4000/v1/keys").mock(return_value=answer)
+    with pytest.raises(LiteGenAPIError) as exc:
+        LiteGenClient(max_retries=0).keys.list()
+    assert str(exc.value) == message

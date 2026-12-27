@@ -1,5 +1,5 @@
 /**
- * The Playground's pre-submit checks come from the server (E11b). The exact
+ * The Playground's pre-submit checks come from the server. The exact
  * body Generate would send goes to its family's quote route
  * (`POST /v1/{images,videos,models3d}/cost`), which runs the same validation
  * as the generation and calls no vendor. The server's refusal is the problem,
@@ -10,13 +10,17 @@
  * images inline included (up to the request limit), holds one of the server's
  * in-flight slots while it is read, and runs the operator's pre_call and
  * post_call hooks like any quote; Compare mode always did this for its cost
- * preview. A 402, 403 or 429 on a check raises no toast (`quietClient`).
+ * preview. A refusal that says nothing about the request (a 402, 403 or 429)
+ * is not shown: the submit says it.
  *
  * Pure, so its rules are unit-tested without a DOM.
  */
 
-/** The families with a quote route. A segmentation has none: its form is judged by what is missing. */
-export type CheckKind = 'image' | 'video' | 'model3d';
+import type { CostEstimate } from '@litegen/sdk';
+import type { MediaKind } from './types';
+
+/** What has a quote route. A segmentation has none: its form is judged by what is missing. */
+export type CheckKind = MediaKind;
 
 /** What the server said about one body. */
 export interface Verdict {
@@ -26,7 +30,7 @@ export interface Verdict {
   costUsd?: number;
 }
 
-type QuoteRoute = { estimateCost(body: never, signal?: AbortSignal): Promise<{ total_cost_usd?: number } | undefined> };
+type QuoteRoute = { estimateCost(body: never, signal?: AbortSignal): Promise<Pick<CostEstimate, 'total_cost_usd'>> };
 
 /** The quote routes, as the SDK client has them; a test passes a fake. */
 export interface Quoter {
@@ -39,6 +43,9 @@ const ROUTE: Record<CheckKind, keyof Quoter> = { image: 'images', video: 'videos
 
 /** No verdict: the server was not asked, or said nothing about the request itself. */
 const NO_VERDICT: Verdict = { problems: [] };
+
+/** What a refusal says to whoever writes a request by hand: how it holds an image. Here the form puts it in. */
+const HOW_TO_SEND = /: send it in `reference_images`, as \{.*\}$/;
 
 /**
  * What an error from a quote says about the request. Only a refusal of the
@@ -53,15 +60,14 @@ const NO_VERDICT: Verdict = { problems: [] };
 export function verdictOf(err: unknown): Verdict {
   const e = (typeof err === 'object' && err !== null ? err : {}) as { status?: unknown; type?: unknown; message?: unknown };
   const refusal = e.type === 'validation_error' && (e.status === 400 || e.status === 404 || e.status === 410);
-  return refusal && typeof e.message === 'string' ? { problems: [e.message] } : NO_VERDICT;
+  return refusal && typeof e.message === 'string' ? { problems: [e.message.replace(HOW_TO_SEND, '.')] } : NO_VERDICT;
 }
 
-/** Ask the family's quote route about `body`: the verdict, with the price when the server quoted one. */
+/** Ask the family's quote route about `body`: the verdict, with the price of one it takes. */
 export async function checkWithServer(kind: CheckKind, body: object, quoter: Quoter, signal?: AbortSignal): Promise<Verdict> {
   try {
-    const quote = await quoter[ROUTE[kind]].estimateCost(body as never, signal);
-    const cost = quote?.total_cost_usd;
-    return typeof cost === 'number' ? { problems: [], costUsd: cost } : { problems: [] };
+    const { total_cost_usd: costUsd } = await quoter[ROUTE[kind]].estimateCost(body as never, signal);
+    return { problems: [], costUsd };
   } catch (err) {
     return verdictOf(err);
   }

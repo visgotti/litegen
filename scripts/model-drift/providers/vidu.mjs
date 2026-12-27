@@ -4,7 +4,7 @@
 // lineup says nothing about the request it takes), the endpoint pages for the
 // four endpoints our video adapter routes between, and the one image page
 // (`POST /ent/v2/reference2image`, every image row's), which are every model's
-// typings. Since 2026-10 the API reference has one page per
+// typings; and the price page's tables. Since 2026-10 the API reference has one page per
 // model family and endpoint (`video-models/<family>/<endpoint>.md`), holding one
 // operation (a fenced `POST /ent/v2/<endpoint>` block and its body table) per
 // model. Ids come from table structure only: the Model Map's header rows, and
@@ -36,6 +36,22 @@ function videoTables(md) {
   if (!section) throw new Error('Model Map has no "Video Generation" section');
   return tables(section).filter((t) => t[0][0] === 'Model');
 }
+
+/** The price page: what a credit costs, then the sections of the families and images carried. */
+function priceSections(md) {
+  const text = md.replace(/\*\*/g, '').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1');
+  const found = sections(text, '#{2,3}').filter((s) => /^#{2,3} (?:Credit Unit Price|ViduQ\d|Vidu\d|Image Generation)/.test(s));
+  if (!found[0]?.startsWith('## Credit') || found.length < 2 || !found.every((s) => tables(s).length)) {
+    throw new Error('no credit price and model tables — the price page was restructured');
+  }
+  return found;
+}
+
+/** The names in a table's Model column. */
+const pricedModels = ([header, , ...rows]) => {
+  const at = header.findIndex((h) => /^Model(?: Version)?$/.test(h));
+  return at < 0 ? [] : rows.map((r) => r[at]);
+};
 
 /**
  * The page's operations: each fenced `POST|GET <url>` block, up to the next
@@ -211,6 +227,19 @@ export default {
     },
     ...Object.entries(FAMILY_PAGES).flatMap(([family, slugs]) => slugs.map((slug) => endpoint(family, slug))),
     page('image-generation', 'image-generation', 'reference2image'),
+    {
+      key: 'pricing',
+      index: true,
+      prices: true,
+      url: `${DOCS}/pricing.md`,
+      expect: 'text',
+      extract: (_md, body) => priceSections(body).flatMap(tables).flatMap(pricedModels),
+      snapshot: (_md, body) =>
+        priceSections(body)
+          .flatMap((s) => s.split('\n').map((l) => l.replace(/^>\s*/, '').trim()))
+          .filter((l) => l && l !== 'Note' && !/^\|[\s:|-]+\|$/.test(l))
+          .join('\n') + '\n',
+    },
     {
       key: 'pages',
       index: true,

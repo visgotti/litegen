@@ -39,6 +39,18 @@
   color: var(--text);
 }
 
+/* Where the code reaches the button, the button has a row of its own. */
+@media (max-width: 860px) {
+  .copy {
+    position: static;
+    display: flex;
+    margin: 10px 10px 0 auto;
+  }
+  .pre {
+    padding: 8px 18px 18px;
+  }
+}
+
 @media (max-width: 560px) {
   .pre {
     font-size: 0.8rem;
@@ -54,7 +66,7 @@
 
 .pre :global(.hljs-comment),
 .pre :global(.hljs-quote) {
-  color: #707888;
+  color: #8a93a6;
   font-style: italic;
 }
 

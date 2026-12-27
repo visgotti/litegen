@@ -28,15 +28,22 @@ class ProviderSettings:
     only their names.
 
         Attributes:
-            api_base (Union[None, Unset, str]):
+            api_base (Union[None, Unset, str]): Where the vendor's API is reached, when that isn't its own address: a
+                proxy, as an http(s) URL.
             credentials_extra (Union['ProviderSettingsCredentialsExtraType0', None, Unset]): What the vendor needs to know
                 beside the key, by name: Alibaba's
                 `workspace_id`. It is shown back, so never a secret.
             enabled (Union[None, Unset, bool]): False takes the provider out of service until re-enabled.
-            extra_headers (Union['ProviderSettingsExtraHeadersType0', None, Unset]):
-            model_mapping (Union['ProviderSettingsModelMappingType0', None, Unset]):
-            options (Union[Unset, Any]):
-            region (Union[None, Unset, str]):
+            extra_headers (Union['ProviderSettingsExtraHeadersType0', None, Unset]): Headers to send with every request to
+                the vendor, by name. Their values
+                aren't shown back.
+            model_mapping (Union['ProviderSettingsModelMappingType0', None, Unset]): The vendor's own name for a model, by
+                the model's id, where it isn't the
+                part of the id after `<provider>/`.
+            options (Union[Unset, Any]): What the provider's adapter reads beside the key and the address, by name. At most
+                64 KiB as JSON.
+            region (Union[None, Unset, str]): The region its requests are signed for, such as `us-west-2` (Bedrock,
+                Tencent).
     """
 
     api_base: Union[None, Unset, str] = UNSET

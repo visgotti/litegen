@@ -10,7 +10,7 @@ T = TypeVar("T", bound="VendorError")
 
 @_attrs_define
 class VendorError:
-    """What a vendor said when it refused or failed a request (PixelGenie L15):
+    """What a vendor said when it refused or failed a request:
     its HTTP status (none when it never answered), its own error code and its
     message.
 

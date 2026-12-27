@@ -3,36 +3,23 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use tower::ServiceExt;
 use crate::db::sqlite::SqliteDatabase;
+use crate::db::testing::TestStore;
 use crate::capabilities::CapabilityRegistry;
 use crate::config::{AppConfig, CacheGlobalConfig};
 use crate::proxy::cache::GenerationCache;
 use crate::proxy::registry::ProviderRegistry;
 use crate::proxy::router::ProxyRouter;
-use crate::proxy::storage::LocalStore;
-use crate::proxy::materializer::{Materializer, MaterializeError, TempStorage};
+use crate::proxy::materializer::Materializer;
 use crate::api::middleware::rate_limit::RateLimiter;
-use bytes::Bytes;
-
-struct NoopStorage;
-#[async_trait::async_trait]
-impl TempStorage for NoopStorage {
-    async fn put(&self, key: &str, _bytes: Bytes, _ct: &str) -> Result<String, MaterializeError> {
-        Ok(format!("local://{}", key))
-    }
-    async fn delete(&self, _key: &str) -> Result<(), MaterializeError> { Ok(()) }
-}
 
 async fn build_state() -> Arc<AppState> {
     let db = Arc::new(SqliteDatabase::connect("sqlite::memory:").await.expect("in-memory db"));
     let registry = Arc::new(ProviderRegistry::new());
     let config = Arc::new(AppConfig::default());
     let cache = Arc::new(GenerationCache::new(&CacheGlobalConfig::default()));
-    let image_store = Arc::new(LocalStore);
-    let router = Arc::new(ProxyRouter::new(registry, cache, config, image_store));
-    let materializer = Arc::new(Materializer::new(Arc::new(NoopStorage), reqwest::Client::new()));
-    let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    p.pop(); p.push("models");
-    let cap_registry = Arc::new(CapabilityRegistry::from_dir(&p).expect("models"));
+    let router = Arc::new(ProxyRouter::new(registry, cache, config));
+    let materializer = Arc::new(Materializer::new());
+    let cap_registry = Arc::new(CapabilityRegistry::shipped());
     Arc::new(AppState {
         router, db, master_key: None, registry: cap_registry, materializer,
         rate_limiter: Arc::new(RateLimiter::new()),
@@ -447,18 +434,100 @@ async fn audit_log_records_key_create() {
     let resp = app.clone().oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::CREATED, "POST /v1/keys should return 201");
 
-    // Give the audit log tokio::spawn a moment to complete.
-    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-
-    // GET /v1/audit?action=key.create
-    let req = Request::builder()
-        .method("GET").uri("/v1/audit?action=key.create")
-        .body(Body::empty()).unwrap();
-    let resp = app.oneshot(req).await.unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-    let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    // The entry is written in the background, after the answer.
+    let body = async {
+        loop {
+            let req = Request::get("/v1/audit?action=key.create").body(Body::empty()).unwrap();
+            let resp = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+            let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            if body["total"] != 0 {
+                break body;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    };
+    let body = tokio::time::timeout(std::time::Duration::from_secs(20), body).await.expect("the entry is written");
     assert_eq!(body["total"], 1, "should have 1 audit entry for key.create");
     assert_eq!(body["data"][0]["action"], "key.create");
     assert_eq!(body["data"][0]["actor_label"], "master-key");
+}
+
+/// A handler that panics is answered as every other failure of litegen's own,
+/// a 500 with the API's error body: only a billed request's was, and any
+/// other's connection dropped with no answer at all. What it panicked with is
+/// for the log, never the caller.
+#[tokio::test]
+async fn a_request_whose_handler_panics_is_answered_500() {
+    use crate::providers::{GenerationOutput, ImageExtras, ImageProvider, KeyCheck, ProviderError, ProviderInstanceConfig};
+
+    struct Panics;
+    #[async_trait::async_trait]
+    impl ImageProvider for Panics {
+        fn name(&self) -> &str { "mock" }
+        fn configure(&mut self, _config: ProviderInstanceConfig) {}
+        fn is_configured(&self) -> bool { true }
+        async fn generate(
+            &self,
+            _model: &crate::capabilities::ModelSchema,
+            _base: &BaseGenerationRequest,
+            _extras: &ImageExtras,
+            _materialized: &crate::proxy::materializer::MaterializedRequest,
+        ) -> Result<GenerationOutput, ProviderError> {
+            panic!("a vendor adapter that panics")
+        }
+        // Asked by the quote, and by the generation before it calls the vendor.
+        fn preflight(&self, _model: &crate::capabilities::ModelSchema, _base: &BaseGenerationRequest, _extras: &ImageExtras, _roles: &[&str]) -> Result<(), ProviderError> {
+            panic!("a check that panics")
+        }
+        async fn check_key(&self) -> KeyCheck {
+            panic!("a key check that panics")
+        }
+    }
+
+    let state = build_state().await;
+    state.router.registry.register_mock_image(Arc::new(Panics)).await;
+    let app = create_router(state);
+    for (method, path) in [("POST", "/v1/images/generations"), ("GET", "/health")] {
+        let request = Request::builder().method(method).uri(path).header("content-type", "application/json");
+        let request = request.body(Body::from(r#"{"model":"mock/image-gen","prompt":"a fox"}"#)).unwrap();
+        let mut resp = None;
+        let lines = crate::util::test_logs::log_lines_of(async { resp = Some(app.clone().oneshot(request).await.unwrap()) }).await;
+        let resp = resp.unwrap();
+        assert!(lines.iter().any(|l| l.contains("ERROR") && l.contains("that panics")), "{path}: what it panicked with is in the log: {lines:#?}");
+        assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR, "{path}");
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!((&body["error"]["type"], &body["error"]["message"]), (&"internal_error".into(), &"internal server error".into()), "{path}: {body}");
+        if path == "/health" {
+            assert!(lines.iter().any(|l| l.contains("method=GET") && l.contains("route=/health")), "and where: {lines:#?}");
+        }
+    }
+}
+
+// ── GET /v1/refs/{token} ────────────────────────────────────────────────
+
+/// A published image that can't be read just now isn't called gone: its vendor
+/// would give up the job over it. It is told to ask again, and the log says why,
+/// without the token, which opens the image.
+#[tokio::test]
+async fn a_published_reference_that_cannot_be_read_now_is_not_called_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let (base, secret) = ("https://litegen.example.com", "x".repeat(43));
+    let token = format!("{}-{secret}.png", chrono::Utc::now().timestamp() + 600);
+    // What is there can't be read.
+    std::fs::create_dir_all(dir.path().join(crate::proxy::ref_publish::REFS_PREFIX).join(&token)).unwrap();
+    let state = build_state().await;
+    let store = Arc::new(crate::store::LocalModel3dStorage::new(dir.path(), base.into()));
+    let later = Arc::new(crate::proxy::tenant_files::FileQueue(state.db.clone()));
+    state.materializer.set_publisher(Arc::new(crate::proxy::ref_publish::RefPublisher::new(store, base.into(), later)));
+    let app = create_router(state);
+    let mut resp = None;
+    let request = Request::get(format!("/v1/refs/{token}")).body(Body::empty()).unwrap();
+    let lines = crate::util::test_logs::log_lines_of(async { resp = Some(app.oneshot(request).await.unwrap()) }).await;
+    let resp = resp.unwrap();
+    assert_eq!((resp.status(), resp.headers().get("retry-after").and_then(|v| v.to_str().ok())), (StatusCode::SERVICE_UNAVAILABLE, Some("1")));
+    assert!(lines.iter().any(|l| l.contains("ERROR") && l.contains("reference") && l.contains("local read failed")), "{lines:#?}");
+    assert!(!lines.iter().any(|l| l.contains(&secret)), "{lines:#?}");
 }

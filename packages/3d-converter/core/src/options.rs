@@ -1,10 +1,9 @@
 //! The options a read and a write take: the HTTP converter's parameters
 //! (`from`, `to`, `units`, `up`, `from_units`, `from_up`, `fbx_color_space`,
-//! `fbx_light_units`, `usd_light_units`, `dae_morphs`, `usdz_root`,
-//! `usd_clips`, `package`; not
-//! `ktx2_textures`, whose `keep` the package does not offer, so it writes as
-//! the default, `png`, does), plus mesh's `fps`, which the HTTP API does not
-//! expose.
+//! `fbx_light_units`, `fbx_encoding`, `usd_light_units`, `dae_morphs`,
+//! `usdz_root`, `usd_clips`, `package`; not `ktx2_textures`, whose `keep` the
+//! package does not offer, so it writes as the default, `png`, does), plus
+//! mesh's `fps`, which the HTTP API does not expose.
 
 use crate::Format;
 
@@ -142,6 +141,44 @@ impl From<LightUnits> for litegen_mesh::LightUnits {
         match u {
             LightUnits::Photometric => litegen_mesh::LightUnits::Photometric,
             LightUnits::Blender => litegen_mesh::LightUnits::Blender,
+        }
+    }
+}
+
+/// How an FBX file is spelled. Either is FBX 7.4 and holds the same scene; one
+/// that is read may be either.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FbxEncoding {
+    /// The binary form, which everything that reads FBX reads (the default).
+    Binary,
+    /// The text form, for a person or a `diff` to read, mostly one and a half
+    /// to three times as large. The Autodesk SDK (Maya, 3ds Max, MotionBuilder,
+    /// Unity, Unreal), Godot, assimp, three.js and Blender's importer since 4.5
+    /// read it; Blender's older importer refuses it.
+    Ascii,
+}
+
+impl FbxEncoding {
+    pub const ALL: [FbxEncoding; 2] = [FbxEncoding::Binary, FbxEncoding::Ascii];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FbxEncoding::Binary => "binary",
+            FbxEncoding::Ascii => "ascii",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<FbxEncoding> {
+        let s = s.trim();
+        FbxEncoding::ALL.into_iter().find(|e| e.as_str().eq_ignore_ascii_case(s))
+    }
+}
+
+impl From<FbxEncoding> for litegen_mesh::FbxEncoding {
+    fn from(e: FbxEncoding) -> litegen_mesh::FbxEncoding {
+        match e {
+            FbxEncoding::Binary => litegen_mesh::FbxEncoding::Binary,
+            FbxEncoding::Ascii => litegen_mesh::FbxEncoding::Ascii,
         }
     }
 }
@@ -318,6 +355,7 @@ pub enum OptionName {
     FromUp,
     FbxColorSpace,
     FbxLightUnits,
+    FbxEncoding,
     UsdLightUnits,
     DaeMorphs,
     UsdzRoot,
@@ -326,7 +364,7 @@ pub enum OptionName {
 }
 
 impl OptionName {
-    pub const ALL: [OptionName; 15] = [
+    pub const ALL: [OptionName; 16] = [
         OptionName::From,
         OptionName::To,
         OptionName::FileName,
@@ -337,6 +375,7 @@ impl OptionName {
         OptionName::FromUp,
         OptionName::FbxColorSpace,
         OptionName::FbxLightUnits,
+        OptionName::FbxEncoding,
         OptionName::UsdLightUnits,
         OptionName::DaeMorphs,
         OptionName::UsdzRoot,
@@ -356,6 +395,7 @@ impl OptionName {
             OptionName::FromUp => "from_up",
             OptionName::FbxColorSpace => "fbx_color_space",
             OptionName::FbxLightUnits => "fbx_light_units",
+            OptionName::FbxEncoding => "fbx_encoding",
             OptionName::UsdLightUnits => "usd_light_units",
             OptionName::DaeMorphs => "dae_morphs",
             OptionName::UsdzRoot => "usdz_root",
@@ -405,6 +445,8 @@ pub struct WriteOptions {
     /// Only for fbx: how light intensities are written. Photometric when
     /// absent.
     pub fbx_light_units: Option<LightUnits>,
+    /// Only for fbx: whether the file is binary or text. Binary when absent.
+    pub fbx_encoding: Option<FbxEncoding>,
     /// Only for usdz, usda and usdc: how light intensities are written.
     /// Photometric when absent.
     pub usd_light_units: Option<LightUnits>,
@@ -432,6 +474,7 @@ impl WriteOptions {
             up: None,
             fbx_color_space: None,
             fbx_light_units: None,
+            fbx_encoding: None,
             usd_light_units: None,
             dae_morphs: None,
             usdz_root: None,

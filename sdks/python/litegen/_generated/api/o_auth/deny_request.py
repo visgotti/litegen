@@ -34,6 +34,10 @@ def _parse_response(
         response_401 = ErrorResponse.from_dict(response.json())
 
         return response_401
+    if response.status_code == 403:
+        response_403 = ErrorResponse.from_dict(response.json())
+
+        return response_403
     if response.status_code == 404:
         response_404 = ErrorResponse.from_dict(response.json())
 
@@ -62,7 +66,7 @@ def _build_response(
 def sync_detailed(
     id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
 ) -> Response[Union[ErrorResponse, OAuthRedirect]]:
     """POST /v1/oauth/requests/{id}/deny — Deny a sign-in request.
 
@@ -91,7 +95,7 @@ def sync_detailed(
 def sync(
     id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
 ) -> Optional[Union[ErrorResponse, OAuthRedirect]]:
     """POST /v1/oauth/requests/{id}/deny — Deny a sign-in request.
 
@@ -115,7 +119,7 @@ def sync(
 async def asyncio_detailed(
     id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
 ) -> Response[Union[ErrorResponse, OAuthRedirect]]:
     """POST /v1/oauth/requests/{id}/deny — Deny a sign-in request.
 
@@ -142,7 +146,7 @@ async def asyncio_detailed(
 async def asyncio(
     id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
 ) -> Optional[Union[ErrorResponse, OAuthRedirect]]:
     """POST /v1/oauth/requests/{id}/deny — Deny a sign-in request.
 

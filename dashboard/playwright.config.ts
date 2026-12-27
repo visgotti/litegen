@@ -1,20 +1,13 @@
 import { defineConfig } from '@playwright/test';
-import path from 'path';
-import { fileURLToPath } from 'url';
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+import { recording } from './e2e/recording';
+import { BINARY_PATH, SERVER_ENV } from './e2e/server';
 
 const MASTER_KEY = process.env.PLAYWRIGHT_MASTER_KEY ?? 'test-master-key-please-rotate';
-// The release binary by default; LITEGEN_E2E_BINARY points at another build —
-// e.g. target/debug/litegen, to iterate without a release compile.
-const BINARY_PATH = process.env.LITEGEN_E2E_BINARY
-  ? path.resolve(process.env.LITEGEN_E2E_BINARY)
-  : path.resolve(__dirname, '../litegen-core/target/release/litegen');
-const MODELS_DIR = path.resolve(__dirname, '../models');
 
 export default defineConfig({
   testDir: './e2e',
+  // A test.only left in a spec fails CI instead of hiding the rest.
+  forbidOnly: !!process.env.CI,
   timeout: 240_000,
   reporter: [
     ['list'],
@@ -25,12 +18,7 @@ export default defineConfig({
   ],
   use: {
     baseURL: 'http://127.0.0.1:5174/',
-    viewport: { width: 1280, height: 720 },
-    video: { mode: 'on', size: { width: 1280, height: 720 } },
-    trace: 'on',
-    launchOptions: {
-      slowMo: 250,
-    },
+    ...recording(true),
   },
   webServer: [
     {
@@ -40,15 +28,11 @@ export default defineConfig({
       reuseExistingServer: false,
       timeout: 30_000,
       env: {
-        LITEGEN__SERVER__HOST: '127.0.0.1',
+        ...SERVER_ENV,
         LITEGEN__SERVER__PORT: '5099',
         LITEGEN__DATABASE_URL: 'sqlite://:memory:',
         LITEGEN__MASTER_KEY: MASTER_KEY,
-        LITEGEN_MODELS_DIR: MODELS_DIR,
-        LITEGEN__PROVIDERS__MOCK__API_KEY: '',
         LITEGEN_CORS_ORIGINS: 'http://localhost:5174,http://127.0.0.1:5174',
-        LITEGEN__CORS__ALLOW_CREDENTIALS: 'true',
-        LITEGEN__COOKIE_INSECURE_DEV: 'true',
       },
     },
     {

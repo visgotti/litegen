@@ -19,12 +19,14 @@ class SpendLogsResponse:
         page (int):
         per_page (int):
         total (int):
+        total_pages (int):
     """
 
     data: List["SpendLogEntry"]
     page: int
     per_page: int
     total: int
+    total_pages: int
     additional_properties: Dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
@@ -39,6 +41,8 @@ class SpendLogsResponse:
 
         total = self.total
 
+        total_pages = self.total_pages
+
         field_dict: Dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -47,6 +51,7 @@ class SpendLogsResponse:
                 "page": page,
                 "per_page": per_page,
                 "total": total,
+                "total_pages": total_pages,
             }
         )
 
@@ -70,11 +75,14 @@ class SpendLogsResponse:
 
         total = d.pop("total")
 
+        total_pages = d.pop("total_pages")
+
         spend_logs_response = cls(
             data=data,
             page=page,
             per_page=per_page,
             total=total,
+            total_pages=total_pages,
         )
 
         spend_logs_response.additional_properties = d

@@ -12,23 +12,34 @@ use serde::{Deserialize, Serialize};
 /// (`api::handlers::create_router_with_hooks`); `docs/hooks.md` lists them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum RouteGroup {
-    /// `POST /v1/images/generations`, `/v1/images/segmentations`,
+    /// `POST /v1/images/generations`, `/v1/images/edits`, `/v1/images/segmentations`,
     /// `/v1/videos/generations` and `/v1/models3d/generations`.
     Generations,
     /// The price checks: `POST /v1/images/cost`, `/v1/videos/cost` and
     /// `/v1/models3d/cost`.
     Cost,
-    /// The job status reads: `GET /v1/videos/{id}` and `/v1/models3d/{id}`.
+    /// The job status reads: `GET /v1/images/{id}`, `/v1/videos/{id}` and
+    /// `/v1/models3d/{id}`.
     Status,
     /// `POST /v1/utils/models3d/convert`.
     Convert,
     /// The stored-file route, `GET /v1/generations/{id}/assets/{index}`.
     Files,
+    /// What else a `generate` key does with generations: `GET`, `PATCH`
+    /// (cancel) and `DELETE /v1/generations/{id}`,
+    /// `POST /v1/generations/{id}/revoke-links`, and `POST /v1/uploads`.
+    Jobs,
 }
 
 impl RouteGroup {
-    /// Every group: where a hook entry without `routes:` runs.
-    pub const ALL: [RouteGroup; 5] = [RouteGroup::Generations, RouteGroup::Cost, RouteGroup::Status, RouteGroup::Convert, RouteGroup::Files];
+    /// Every group.
+    pub const ALL: [RouteGroup; 6] =
+        [RouteGroup::Generations, RouteGroup::Cost, RouteGroup::Status, RouteGroup::Convert, RouteGroup::Files, RouteGroup::Jobs];
+
+    /// Where a hook entry without `routes:` runs: every group but the jobs.
+    /// The dashboard reads a generation with its session, and an auth hook
+    /// that knows tokens and keys refuses that, so an entry asks for them.
+    pub const DEFAULT: [RouteGroup; 5] = [RouteGroup::Generations, RouteGroup::Cost, RouteGroup::Status, RouteGroup::Convert, RouteGroup::Files];
 
     /// The group's name in `routes:`.
     pub fn name(self) -> &'static str {
@@ -38,6 +49,7 @@ impl RouteGroup {
             RouteGroup::Status => "status",
             RouteGroup::Convert => "convert",
             RouteGroup::Files => "files",
+            RouteGroup::Jobs => "jobs",
         }
     }
 }
@@ -122,17 +134,17 @@ pub struct HookConfig {
     #[serde(default)]
     pub env: BTreeMap<String, String>,
     /// The route groups whose requests the hook's `pre_call` and `post_call`
-    /// see. Unset: every hooked route.
+    /// see. Unset: every group but `jobs` ([`RouteGroup::DEFAULT`]).
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "route_groups")]
     pub routes: Option<Vec<RouteGroup>>,
 }
 
 /// `routes:` names at least one route group, each once: a hook that runs on
-/// every hooked route leaves the key out.
+/// the default groups leaves the key out.
 fn route_groups<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<RouteGroup>>, D::Error> {
     let groups = Option::<Vec<RouteGroup>>::deserialize(d)?.unwrap_or_default();
     if groups.is_empty() {
-        return Err(serde::de::Error::custom("routes: name at least one route group, or leave routes out to hook every route"));
+        return Err(serde::de::Error::custom("routes: name at least one route group, or leave routes out to hook all of them but jobs"));
     }
     if let Some(twice) = groups.iter().enumerate().find_map(|(i, g)| groups[..i].contains(g).then_some(g)) {
         return Err(serde::de::Error::custom(format!("routes: {:?} is named twice", twice.name())));
@@ -189,7 +201,7 @@ impl HookConfig {
             post_policy: self.on_error.unwrap_or(OnError::Allow),
             file_policy: self.on_error.unwrap_or(OnError::Refuse),
             env: self.env.clone(),
-            routes: self.routes.as_deref().unwrap_or(&RouteGroup::ALL).iter().copied().collect(),
+            routes: self.routes.as_deref().unwrap_or(&RouteGroup::DEFAULT).iter().copied().collect(),
             name,
             path,
             runtime,
@@ -338,18 +350,18 @@ mod tests {
     #[test]
     fn routes_names_route_groups() {
         assert_eq!(routes_of(serde_json::json!(["generations", "status"])), Ok(Some(vec![RouteGroup::Generations, RouteGroup::Status])));
-        assert_eq!(routes_of(serde_json::json!(["generations", "cost", "status", "convert", "files"])), Ok(Some(RouteGroup::ALL.to_vec())));
+        assert_eq!(routes_of(serde_json::json!(["generations", "cost", "status", "convert", "files", "jobs"])), Ok(Some(RouteGroup::ALL.to_vec())));
     }
 
     #[test]
     fn an_unknown_route_group_is_refused_naming_the_groups() {
         assert_eq!(
             routes_of(serde_json::json!(["generations", "costs"])),
-            Err(r#"routes: no route group is named "costs"; the groups are generations, cost, status, convert, files"#.to_string())
+            Err(r#"routes: no route group is named "costs"; the groups are generations, cost, status, convert, files, jobs"#.to_string())
         );
     }
 
-    const NO_ROUTES: &str = "routes: name at least one route group, or leave routes out to hook every route";
+    const NO_ROUTES: &str = "routes: name at least one route group, or leave routes out to hook all of them but jobs";
 
     #[test]
     fn an_empty_routes_list_is_refused() {
@@ -359,10 +371,11 @@ mod tests {
     }
 
     #[test]
-    fn a_hook_runs_on_every_route_group_unless_routes_names_fewer() {
+    fn a_hook_runs_on_every_route_group_but_the_jobs_unless_routes_names_others() {
         let dir = dir_with(&["a.py"]);
         let routes = |v| hook(v).resolve(dir.path()).unwrap().routes;
-        assert_eq!(routes(serde_json::json!({ "path": "a.py" })), std::collections::BTreeSet::from(RouteGroup::ALL));
+        let usual = RouteGroup::ALL.into_iter().filter(|g| *g != RouteGroup::Jobs).collect();
+        assert_eq!(routes(serde_json::json!({ "path": "a.py" })), usual);
         assert_eq!(
             routes(serde_json::json!({ "path": "a.py", "routes": ["status", "generations"] })),
             std::collections::BTreeSet::from([RouteGroup::Generations, RouteGroup::Status])
@@ -402,7 +415,7 @@ mod tests {
         assert_eq!(second("    routes: [cost, cost]\n"), r#"hooks[1] (hooks/tag.mjs): routes: "cost" is named twice"#);
         assert_eq!(
             second("    routes: [costs]\n"),
-            r#"hooks[1] (hooks/tag.mjs): routes: no route group is named "costs"; the groups are generations, cost, status, convert, files"#
+            r#"hooks[1] (hooks/tag.mjs): routes: no route group is named "costs"; the groups are generations, cost, status, convert, files, jobs"#
         );
         // serde's (an unknown key) and config-rs's (an unknown runtime, a
         // number that isn't one), each in its own words after the entry.

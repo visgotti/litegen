@@ -1,19 +1,11 @@
-from typing import (
-    TYPE_CHECKING,
-    Any,
-    Dict,
-    List,
-    Type,
-    TypeVar,
-    Union,
-    cast,
-)
+from typing import TYPE_CHECKING, Any, Dict, List, Type, TypeVar, Union, cast
 
 from attrs import define as _attrs_define
 from attrs import field as _attrs_field
 
 from ..models.model_3d_dae_morphs import Model3DDaeMorphs
 from ..models.model_3d_fbx_color_space import Model3DFbxColorSpace
+from ..models.model_3d_fbx_encoding import Model3DFbxEncoding
 from ..models.model_3d_format import Model3DFormat
 from ..models.model_3d_format_source import Model3DFormatSource
 from ..models.model_3d_generation_request_output_format import (
@@ -55,7 +47,7 @@ class Model3DGenerationRequest:
     false. A supported param with a bad VALUE is refused in both modes.
 
         Attributes:
-            model (str):
+            model (str): The model's id, as `GET /v1/models` lists it: `openai/gpt-image-2.6-flare`.
             extra (Union[Unset, Any]): Vendor fields with no canonical param, sent to the vendor as given:
                 only the keys in the model's `extra_allowlist` (`GET /v1/models/{id}`),
                 each of the type its `extra_params` entry gives, when it has one (a
@@ -63,23 +55,29 @@ class Model3DGenerationRequest:
                 Strict mode refuses any other key (`extra_key_unsupported`); `strict:
                 false` drops it and names it in `X-Litegen-Dropped-Params`. Where a
                 job's result is sent or stored, and whether the vendor publishes it,
-                are litegen's: it polls every job and fires your key's webhook.
-            metadata (Union['BaseGenerationRequestMetadataType0', None, Unset]): Your own labels for the job (PixelGenie
-                L17): a map of string values,
-                keys of letters, digits, `_`, `.` and `-`, at most 1 KB as JSON. Kept on
-                the generation, echoed on every answer and webhook, and filters
+                are litegen's: it polls every job and fires your key's webhook. At most
+                64 KiB as JSON.
+            metadata (Union['BaseGenerationRequestMetadataType0', None, Unset]): Your own labels for the job: a map of
+                string values,
+                keys of letters, digits, `_`, `.` and `-`, at most 1 KB as JSON. Sent
+                back as `metadata` on the answers to this request and its polls, kept on
+                the generation as `metadata.request.metadata` (in `GET
+                /v1/generations/{id}` and in the key's webhook), and filters
                 `GET /v1/logs` and `GET /v1/stats` as `metadata.<key>=<value>`.
             n (Union[Unset, int]): One image, video or mesh per request: more than 1 is refused
                 (`param_out_of_range`); send several requests for several. 0 is the
                 same as 1.
-            negative_prompt (Union[None, Unset, str]):
-            prompt (Union[Unset, str]): Whether a prompt is required is decided per model, by its
-                `prompt.required` in `GET /v1/models/{id}` — never by the wire format.
-                Omitting it is the same as sending `""`, which an image-to-3D model
-                with no prompt field (TRELLIS, Hunyuan3D v2) accepts and a text model
-                answers with `prompt_required`.
-            reference_images (Union[Unset, List['ReferenceImage']]):
-            seed (Union[None, Unset, int]):
+            negative_prompt (Union[None, Unset, str]): What to keep out of the result, in words, on a model that takes it.
+            prompt (Union[Unset, str]): What to make, in words. Whether a model needs a prompt is its
+                `prompt.required` in `GET /v1/models/{id}`: one left out is the same as
+                `""`, which an image-to-3D model with no prompt field (TRELLIS, Hunyuan3D
+                v2) accepts and a text model answers with `prompt_required`.
+            reference_images (Union[Unset, List['ReferenceImage']]): Images the model works from: one to edit, a mask, a
+                style, the first
+                frame of a clip. How many it takes, and in which roles, is its
+                `ref_inputs` in `GET /v1/models/{id}`.
+            seed (Union[None, Unset, int]): A number to start from, on a model that takes one: the same request with
+                the same seed gives a like result.
             strict (Union[Unset, bool]): `true` (the default) refuses a field the request has no such name for,
                 and a param the model does not take, with `param_unsupported`; `false`
                 drops both and names them in `X-Litegen-Dropped-Params`. A field inside
@@ -91,22 +89,74 @@ class Model3DGenerationRequest:
             animations (Union[List['AnimationRequest'], None, Unset]): The clips to make, in order: one glTF animation per
                 entry, named its
                 `name`, or the name litegen gives a clip that leaves it out.
-            center (Union[None, Unset, bool]): Centre the mesh's bounds on x and z (3D doc §3D). litegen applies it
+            center (Union[None, Unset, bool]): Centre the mesh's bounds on x and z. litegen applies it
                 on delivery, to any model's mesh.
-            dae_morphs (Union[Model3DDaeMorphs, None, Unset]):
-            fbx_color_space (Union[Model3DFbxColorSpace, None, Unset]):
-            fbx_light_units (Union[Model3DLightUnits, None, Unset]):
-            format_source (Union[Model3DFormatSource, None, Unset]):
+            dae_morphs (Union[Model3DDaeMorphs, None, Unset]): How the Collada (`dae`) litegen writes stores a mesh's morph
+                targets,
+                when litegen writes one for this request (a vendor Collada delivered as
+                it is keeps the vendor's): `bake` (the default) applies the targets at
+                each node's weights and drops their weight animation, which every
+                Collada reader opens; `keep` writes them as `<morph>` controllers with
+                their weight animation, which SceneKit (and so Xcode) and Godot read,
+                while three.js's ColladaLoader and assimp refuse the whole file. A
+                request that keeps nothing (`keep_outputs: false`) can't ask for `keep`:
+                `option_needs_keeping`.
+            fbx_color_space (Union[Model3DFbxColorSpace, None, Unset]): How FBX material and light colours are stored, when
+                litegen reads the
+                vendor's FBX or writes one for this request (a vendor FBX delivered as
+                it is keeps the vendor's): `srgb` (the default; three.js reads them so)
+                or `linear` (Blender, ufbx and assimp read both so, and Unity and Unreal
+                material colours). Vertex colours are sRGB either way.
+            fbx_encoding (Union[Model3DFbxEncoding, None, Unset]): How the `fbx` litegen writes for this request is spelled
+                (a vendor FBX
+                delivered as it is keeps the vendor's; `format_source: glb` has litegen
+                write it): `binary` (the default), which everything that reads FBX
+                reads, or `ascii`, its text form, for a person or a `diff` to read.
+                Either holds the same scene. The Autodesk SDK (Maya, 3ds Max,
+                MotionBuilder, Unity, Unreal), Godot, assimp, three.js and Blender's
+                importer since 4.5 read the text; Blender's older importer refuses it.
+                A request that keeps nothing (`keep_outputs: false`) can't ask for
+                `ascii`: `option_needs_keeping`.
+            fbx_light_units (Union[Model3DLightUnits, None, Unset]): The units FBX light strengths are stored in, when
+                litegen reads the
+                vendor's FBX or writes one for this request (a vendor FBX delivered as
+                it is keeps the vendor's units): `photometric` (the default; the
+                scene's own, as three.js's FBXLoader and ufbx read them: `Intensity` is
+                100 × the candela or lux) or `blender` (100 × the `energy` Blender's
+                own glTF importer gives the same scene's glTF light, so the lights open
+                in Blender as bright as the glTF does, and a vendor FBX that Blender
+                wrote reads as the glTF light whose import gives that `energy`).
+                Colours are in `fbx_color_space` either way.
+            format_source (Union[Model3DFormatSource, None, Unset]): Where a promised `fbx` or `usdz` comes from: `native`
+                (the default)
+                asks the vendor for its own export when it offers one, and litegen
+                makes the other containers from that file; `glb` asks for the vendor's
+                GLB, which carries the most, and litegen makes them all from it. Either
+                way one vendor job is billed.
             fps (Union[None, Unset, int]): Frames per second of the delivered clips.
-            ground (Union[None, Unset, bool]): Put the mesh's lowest point at y = 0 (3D doc §3D). litegen applies it
+            ground (Union[None, Unset, bool]): Put the mesh's lowest point at y = 0. litegen applies it
                 on delivery, to any model's mesh.
-            height_m (Union[None, Unset, float]): The delivered mesh's height in metres (3D doc §3D): litegen scales
+            height_m (Union[None, Unset, float]): The delivered mesh's height in metres: litegen scales
                 any mesh it delivers to it, and a rig model whose vendor takes a
                 height gets it too. At most 10,000 m, or within a model's own
                 `height_m` range.
-            joint_naming (Union[Model3DJointNaming, None, Unset]):
+            joint_naming (Union[Model3DJointNaming, None, Unset]): The joint names to deliver the rig with. `vendor` (the
+                default) keeps
+                the vendor's own.
             keep_uvs (Union[None, Unset, bool]): Paint the source's own UV layout rather than a new one.
-            ktx2_textures (Union[Model3DKtx2Textures, None, Unset]):
+            ktx2_textures (Union[Model3DKtx2Textures, None, Unset]): What delivery does with a KTX2 (Basis Universal)
+                texture, such as the
+                images of a GLB that requires `KHR_texture_basisu`. `png` (the default)
+                re-encodes it as PNG in every container, as WebP is, so no delivered
+                file needs an extension to read; the vendor's own file is delivered
+                beside it as `original`. `keep` leaves it as the vendor made it in the
+                `glb` and `gltf` containers (byte for byte, through
+                `KHR_texture_basisu`, which those files then require: for viewers that
+                upload KTX2 to the GPU, such as three.js with KTX2Loader, Babylon.js
+                and Godot), and every other container still gets PNG. A request that
+                keeps nothing (`keep_outputs: false`) can't ask for `keep`:
+                `option_needs_keeping`. litegen applies it on delivery, to any model's
+                mesh.
             output_format (Union[Unset, Model3DGenerationRequestOutputFormat]): Superseded by `output_formats`. A lone value
                 is folded into it; when both are sent, `output_formats` wins and this one is reported dropped.
             output_formats (Union[List[Model3DFormat], None, Unset]): Mesh containers to deliver, e.g. `["glb", "fbx"]`. A
@@ -130,19 +180,52 @@ class Model3DGenerationRequest:
                 false`) can't ask for packages: `option_needs_keeping`.
             pbr (Union[None, Unset, bool]): PBR materials. `false` asks for flat shading, not "no material".
             rig (Union[None, Unset, bool]): Auto-rig: deliver the mesh with a skeleton.
-            skeleton (Union[Model3DSkeleton, None, Unset]):
-            source_model (Union['SourceRef', None, Unset]):
-            symmetry (Union[Model3DSymmetry, None, Unset]):
+            skeleton (Union[Model3DSkeleton, None, Unset]): The skeleton to rig for, from the model's `skeleton` enum.
+            source_model (Union['SourceRef', None, Unset]): The mesh an operation (`rig`, `animate`, `texture`, `remesh`,
+                `segment`) works on, required by every model whose task is not
+                `generate`. A litegen generation id chains a step onto the last; a URL
+                or base64 bytes bring a mesh of your own and name its `format`.
+            symmetry (Union[Model3DSymmetry, None, Unset]): Symmetry handling.
             target_polycount (Union[None, Unset, int]): Approximate triangle budget for the mesh, within the model's
                 declared
                 `target_polycount` range.
             texture (Union[None, Unset, bool]): Texture the mesh, rather than returning bare geometry.
             texture_resolution (Union[None, Unset, int]): A `texture` model's map size in pixels, one of its
                 `texture_resolutions`.
-            topology (Union[Model3DTopology, None, Unset]):
-            usd_clips (Union[Model3DUsdClips, None, Unset]):
-            usd_light_units (Union[Model3DLightUnits, None, Unset]):
-            usdz_root (Union[Model3DUsdzRoot, None, Unset]):
+            topology (Union[Model3DTopology, None, Unset]): Face topology of the output mesh.
+            usd_clips (Union[Model3DUsdClips, None, Unset]): Which animation clips the `usda`, `usdc` or `usdz` litegen
+                writes for
+                this request holds (a vendor USD delivered as it is keeps the vendor's):
+                `all` keeps every clip as an alternative (a SkelAnimation prim for
+                each, chosen by a variant set `Animation`, as Apple's own tooling lays
+                them out), `first` keeps the first and names the rest in the losses.
+                Under `all` every clip's skeletal and blend-shape animation is kept;
+                rigid (node) motion is the first clip's only, the other clips' is
+                named in the losses, and a scene whose clips are all rigid writes as
+                `first`.
+                Unset is the container's default: `all` for `usda` and `usdc`, `first`
+                for `usdz` until AR Quick Look's behaviour with variants is checked on
+                a device. A request that keeps nothing (`keep_outputs: false`) can't
+                ask for `all`: `option_needs_keeping`.
+            usd_light_units (Union[Model3DLightUnits, None, Unset]): The units USD light strengths are stored in, when
+                litegen reads the
+                vendor's `usdz`, `usda` or `usdc` or writes one for this request (one delivered
+                as it is keeps the vendor's units): `photometric` (the default;
+                UsdLux's own, by the schema) or `blender` (the UsdLux values Blender's
+                USD exporter writes for the `energy` Blender's own
+                glTF importer gives the same scene's glTF light, so the lights open in
+                Blender as bright as the glTF does, and a vendor USD that Blender wrote
+                reads as the glTF light whose import gives that `energy`). A file
+                litegen wrote keeps its exact strengths in `customData`, which wins on
+                read under either choice.
+            usdz_root (Union[Model3DUsdzRoot, None, Unset]): What the root layer of a `usdz` litegen writes for this request
+                is (a
+                vendor USDZ delivered as it is keeps the vendor's): `usda` (the
+                default) is text, which `usdchecker --arkit` accepts and which
+                `<model-viewer>` hands to AR Quick Look; `usdc` is the binary crate,
+                as Apple's own packagers write it. Either way the root is the
+                package's first entry, 64-byte aligned. A request that keeps nothing
+                (`keep_outputs: false`) can't ask for `usdc`: `option_needs_keeping`.
     """
 
     model: str
@@ -158,6 +241,7 @@ class Model3DGenerationRequest:
     center: Union[None, Unset, bool] = UNSET
     dae_morphs: Union[Model3DDaeMorphs, None, Unset] = UNSET
     fbx_color_space: Union[Model3DFbxColorSpace, None, Unset] = UNSET
+    fbx_encoding: Union[Model3DFbxEncoding, None, Unset] = UNSET
     fbx_light_units: Union[Model3DLightUnits, None, Unset] = UNSET
     format_source: Union[Model3DFormatSource, None, Unset] = UNSET
     fps: Union[None, Unset, int] = UNSET
@@ -259,6 +343,14 @@ class Model3DGenerationRequest:
             fbx_color_space = self.fbx_color_space.value
         else:
             fbx_color_space = self.fbx_color_space
+
+        fbx_encoding: Union[None, Unset, str]
+        if isinstance(self.fbx_encoding, Unset):
+            fbx_encoding = UNSET
+        elif isinstance(self.fbx_encoding, Model3DFbxEncoding):
+            fbx_encoding = self.fbx_encoding.value
+        else:
+            fbx_encoding = self.fbx_encoding
 
         fbx_light_units: Union[None, Unset, str]
         if isinstance(self.fbx_light_units, Unset):
@@ -455,6 +547,8 @@ class Model3DGenerationRequest:
             field_dict["dae_morphs"] = dae_morphs
         if fbx_color_space is not UNSET:
             field_dict["fbx_color_space"] = fbx_color_space
+        if fbx_encoding is not UNSET:
+            field_dict["fbx_encoding"] = fbx_encoding
         if fbx_light_units is not UNSET:
             field_dict["fbx_light_units"] = fbx_light_units
         if format_source is not UNSET:
@@ -638,6 +732,23 @@ class Model3DGenerationRequest:
             return cast(Union[Model3DFbxColorSpace, None, Unset], data)
 
         fbx_color_space = _parse_fbx_color_space(d.pop("fbx_color_space", UNSET))
+
+        def _parse_fbx_encoding(data: object) -> Union[Model3DFbxEncoding, None, Unset]:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            try:
+                if not isinstance(data, str):
+                    raise TypeError()
+                fbx_encoding_type_1 = Model3DFbxEncoding(data)
+
+                return fbx_encoding_type_1
+            except:  # noqa: E722
+                pass
+            return cast(Union[Model3DFbxEncoding, None, Unset], data)
+
+        fbx_encoding = _parse_fbx_encoding(d.pop("fbx_encoding", UNSET))
 
         def _parse_fbx_light_units(
             data: object,
@@ -973,6 +1084,7 @@ class Model3DGenerationRequest:
             center=center,
             dae_morphs=dae_morphs,
             fbx_color_space=fbx_color_space,
+            fbx_encoding=fbx_encoding,
             fbx_light_units=fbx_light_units,
             format_source=format_source,
             fps=fps,

@@ -30,6 +30,10 @@ def _parse_response(
         response_401 = ErrorResponse.from_dict(response.json())
 
         return response_401
+    if response.status_code == 403:
+        response_403 = ErrorResponse.from_dict(response.json())
+
+        return response_403
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
     else:
@@ -49,7 +53,7 @@ def _build_response(
 
 def sync_detailed(
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
 ) -> Response[Union[CsrfResponse, ErrorResponse]]:
     """GET /v1/auth/csrf — Return the CSRF token for the current session.
 
@@ -72,7 +76,7 @@ def sync_detailed(
 
 def sync(
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
 ) -> Optional[Union[CsrfResponse, ErrorResponse]]:
     """GET /v1/auth/csrf — Return the CSRF token for the current session.
 
@@ -91,7 +95,7 @@ def sync(
 
 async def asyncio_detailed(
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
 ) -> Response[Union[CsrfResponse, ErrorResponse]]:
     """GET /v1/auth/csrf — Return the CSRF token for the current session.
 
@@ -112,7 +116,7 @@ async def asyncio_detailed(
 
 async def asyncio(
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
 ) -> Optional[Union[CsrfResponse, ErrorResponse]]:
     """GET /v1/auth/csrf — Return the CSRF token for the current session.
 

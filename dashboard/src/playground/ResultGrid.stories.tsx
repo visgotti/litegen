@@ -13,12 +13,11 @@ const threeD: ResultTileState = {
   request: { model: 'mock/mesh-3d', prompt: 'a low-poly fox' },
 };
 
-/** The Compare-mode result grid, which picks `ResultTile3D` or `ResultTile`
- *  per tile by media type. */
+/** The Compare-mode result grid. */
 const meta = {
   title: 'Playground/ResultGrid',
   component: ResultGrid,
-  args: { tiles: [], onRerun: fn() },
+  args: { tiles: [], onRerun: fn(), onGoOn: fn() },
   decorators: [Story => <div style={{ maxWidth: 1100 }}><Story /></div>],
 } satisfies Meta<typeof ResultGrid>;
 export default meta;

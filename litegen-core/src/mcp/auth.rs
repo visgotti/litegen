@@ -3,22 +3,30 @@
 //! dev mode. Session cookies are never read here: a web page could otherwise
 //! drive a signed-in browser's session through MCP.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use axum::body::HttpBody as _;
 use axum::extract::{Query, Request, State};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use rmcp::model::JsonRpcError;
+use rmcp::ErrorData;
 use tracing::Instrument;
 
+use super::dispatch::Rooms;
 use super::oauth::discovery;
 use super::oauth::principal::{resolve_access_token, AccessError};
 use super::oauth::token::ACCESS_PREFIX;
 use super::{McpShared, Surface};
-use crate::api::middleware::body::BodyError;
+use crate::api::errors::error;
+use crate::api::paced;
+use crate::api::middleware::body::{survey, BodyCharged, BodyError, UnreadableBody};
 use crate::api::middleware::{dev_bypass_context, missing_credentials_response, resolve_api_key, AppState, KeyContext};
+use crate::util::blocking::cpu_heavy;
 
 /// How the caller authenticated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +53,10 @@ pub struct Caller {
     pub surface: Surface,
     /// The `?toolsets=` the client asked for; `None` means all.
     pub toolsets: Option<Vec<String>>,
+    /// Room for the files the call names and for what it is answered with,
+    /// beside its own body in MCP's budget ([`McpShared::body`]), held until
+    /// the answer has been read.
+    pub rooms: Rooms,
 }
 
 /// Which browser origins may call MCP.
@@ -97,7 +109,7 @@ pub fn challenge(state: &AppState, path: &str, body: Option<Response>, error: Op
 }
 
 /// Authenticate an MCP request: Origin, then `?toolsets=`, then credentials.
-pub async fn mcp_auth(State(shared): State<Arc<McpShared>>, mut req: Request, next: Next) -> Response {
+pub async fn mcp_auth(State(shared): State<Arc<McpShared>>, req: Request, next: Next) -> Response {
     let path = req.uri().path().to_string();
     let Some(surface) = Surface::from_path(&path) else {
         return next.run(req).await;
@@ -106,23 +118,13 @@ pub async fn mcp_auth(State(shared): State<Arc<McpShared>>, mut req: Request, ne
     if let Some(origin) = req.headers().get(header::ORIGIN) {
         let allowed = origin.to_str().map(|o| shared.origins.allows(o)).unwrap_or(false);
         if !allowed {
-            return (
-                StatusCode::FORBIDDEN,
-                Json(serde_json::json!({ "error": { "message": "Origin not allowed", "type": "forbidden", "code": "forbidden_origin" } })),
-            )
-                .into_response();
+            return error(StatusCode::FORBIDDEN, "forbidden_origin", "Origin not allowed");
         }
     }
 
     let toolsets = match requested_toolsets(&req, surface) {
         Ok(t) => t,
-        Err(message) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({ "error": { "message": message, "type": "unknown_toolset", "code": "unknown_toolset" } })),
-            )
-                .into_response()
-        }
+        Err(message) => return error(StatusCode::BAD_REQUEST, "unknown_toolset", &message),
     };
 
     // The API accepts the token with or without the `Bearer ` prefix.
@@ -134,24 +136,13 @@ pub async fn mcp_auth(State(shared): State<Arc<McpShared>>, mut req: Request, ne
         .filter(|t| !t.is_empty());
 
     let (ctx, kind) = match token {
-        Some(token) if token.starts_with(ACCESS_PREFIX) => match resolve_access_token(&shared.state, &token, surface).await {
+        Some(token) if token.starts_with(ACCESS_PREFIX) => match crate::db::in_time(resolve_access_token(&shared.state, &token, surface)).await {
             Ok(ctx) => (ctx, CallerKind::OAuth),
             Err(AccessError::Invalid(reason)) => {
-                let body = (
-                    StatusCode::UNAUTHORIZED,
-                    Json(serde_json::json!({ "error": { "message": reason, "type": "invalid_token", "code": "invalid_token" } })),
-                )
-                    .into_response();
+                let body = error(StatusCode::UNAUTHORIZED, "invalid_token", reason);
                 return challenge(&shared.state, &path, Some(body), Some("invalid_token"));
             }
-            Err(AccessError::Store(e)) => {
-                tracing::error!(error = %e, "resolving an MCP OAuth token failed");
-                return (
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    Json(serde_json::json!({ "error": { "message": "try again", "type": "service_unavailable", "code": "service_unavailable" } })),
-                )
-                    .into_response();
-            }
+            Err(AccessError::Store(e)) => return crate::api::errors::not_looked_up(&e),
         },
         Some(token) => match resolve_api_key(&shared.state, &token).await {
             Ok(ctx) => {
@@ -173,46 +164,69 @@ pub async fn mcp_auth(State(shared): State<Arc<McpShared>>, mut req: Request, ne
         },
     };
 
+    crate::api::requests::made_by(&ctx);
+
     // Tool calls replay the API key; an OAuth caller's resolved principal
     // travels as a request extension instead (see `dispatch::authorized`).
     let authorization = match kind {
         CallerKind::Dev | CallerKind::OAuth => None,
         _ => authorization,
     };
-    req.extensions_mut().insert(Caller { ctx, kind, authorization, surface, toolsets });
 
     // Read the body once to name the JSON-RPC method for metrics and tracing,
     // then hand it on unchanged. It is read as the API's bodies are, charged
     // as it arrives and within the request body deadline
-    // (`api::middleware::body`), but to MCP's own budget: the call holds this
-    // charge to its end, and the request its tool replays through the API is
-    // charged to the API's.
-    let (parts, body) = match shared.body.read_request(req, super::MAX_BODY_BYTES).await {
+    // (`api::middleware::body`), but to MCP's own budget: this charge is held
+    // until the call's answer has been read, and the request its tool replays
+    // through the API is charged to the API's.
+    let (mut parts, body) = match shared.body.read_request(req, super::MAX_BODY_BYTES).await {
         Ok(read) => read,
-        Err(e) => {
-            // MCP's own error shape; the over-limit answer keeps its code and text.
-            let (kind, code, message) = match &e {
-                BodyError::TooLarge { .. } => ("payload_too_large", "payload_too_large", "The request is over MCP's 16 MiB limit".to_string()),
-                BodyError::TimedOut(_) => ("request_timeout", e.code(), e.message()),
-                BodyError::Busy => ("service_unavailable", e.code(), e.message()),
-                BodyError::Unreadable(_) => ("invalid_request_error", e.code(), e.message()),
-            };
-            let error = serde_json::json!({ "error": { "message": message, "type": kind, "code": code } });
-            let mut resp = (e.status(), Json(error)).into_response();
-            if matches!(e, BodyError::Busy) {
-                resp.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
-            }
-            return resp;
-        }
+        // The over-limit answer keeps MCP's own code and text.
+        Err(e @ BodyError::TooLarge { .. }) => return error(e.status(), "payload_too_large", "The request is over MCP's 16 MiB limit"),
+        Err(e) => return e.into_response(),
     };
-    let method = rpc_method(&body.bytes);
+    // rmcp builds the whole message, so its values are counted first, as those
+    // of every other JSON body are. What it builds takes far more memory than
+    // the text, and lives as long as the call, which may wait for minutes.
+    let (method, parsed) = match cpu_heavy(body.bytes.len(), || survey(&body.bytes).map(|found| (rpc_method(&body.bytes), found.parsed()))) {
+        Ok(read) => read,
+        Err(refused) => return invalid_request(&refused),
+    };
+    if body.hold_parsed(parsed).is_err() {
+        return BodyError::Busy.into_response();
+    }
     metrics::counter!("litegen_mcp_requests_total", "surface" => surface.as_str(), "method" => method).increment(1);
-    let span = tracing::info_span!("mcp.request", method, surface = surface.as_str(), caller = ?kind);
-    next.run(body.into_request(parts)).instrument(span).await
+    let span = tracing::info_span!("mcp.request", %method, surface = %surface.as_str(), caller = ?kind);
+    parts.extensions.insert(Caller { ctx, kind, authorization, surface, toolsets, rooms: Rooms { files: body.room(), own: body.own_room() } });
+    let held = body.charged();
+    let answer = next.run(body.into_request(parts)).instrument(span).await;
+    until_it_is_read(answer, held)
+}
+
+/// `answer`, which keeps the room its call `held` until its reader has taken
+/// it, and has a time to. A file handed over is megabytes of it, in one piece:
+/// whoever asked for many and read none had them all lie in memory.
+fn until_it_is_read(answer: Response, held: BodyCharged) -> Response {
+    let (mut parts, body) = answer.into_parts();
+    let len = body.size_hint().exact();
+    if len.is_some_and(|len| len <= paced::CHUNK as u64) {
+        return Response::from_parts(parts, body);
+    }
+    if let Some(len) = len {
+        parts.headers.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
+    }
+    Response::from_parts(parts, paced::as_it_comes(body, held))
+}
+
+/// A message that was not read, refused as JSON-RPC does it: an error that
+/// names no request, since none was read, with the API's own code beside it.
+fn invalid_request(refused: &UnreadableBody) -> Response {
+    let error = ErrorData::invalid_request(refused.message(), Some(serde_json::json!({ "code": refused.code() })));
+    (refused.status(), Json(JsonRpcError::new(None, error))).into_response()
 }
 
 /// The JSON-RPC method a request names, from a fixed list (a client must not
-/// be able to mint metric labels).
+/// be able to mint metric labels). Nothing else of the message is kept.
 fn rpc_method(body: &[u8]) -> &'static str {
     const KNOWN: [&str; 14] = [
         "initialize",
@@ -230,10 +244,33 @@ fn rpc_method(body: &[u8]) -> &'static str {
         "completion/complete",
         "subscriptions/listen",
     ];
-    let Ok(value) = serde_json::from_slice::<serde_json::Value>(body) else { return "invalid" };
-    if value.is_array() {
+    #[derive(serde::Deserialize)]
+    struct Message<'a> {
+        #[serde(borrow, default)]
+        method: Cow<'a, str>,
+    }
+    if body.trim_ascii_start().starts_with(b"[") {
         return "batch";
     }
-    let method = value.get("method").and_then(serde_json::Value::as_str).unwrap_or("");
-    KNOWN.iter().find(|m| **m == method).copied().unwrap_or("other")
+    let Ok(Message { method }) = serde_json::from_slice(body) else { return "invalid" };
+    KNOWN.iter().find(|known| **known == method).copied().unwrap_or("other")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_messages_method_is_one_of_a_fixed_list() {
+        for (body, method) in [
+            (r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"arguments":{"method":"ping"}}}"#, "tools/call"),
+            (r#"{"method":"tools\/list"}"#, "tools/list"),
+            (r#"{"method":"made/up"}"#, "other"),
+            (r#"{"jsonrpc":"2.0","id":1,"result":{}}"#, "other"),
+            (r#" [{"method":"ping"}]"#, "batch"),
+            ("not json", "invalid"),
+        ] {
+            assert_eq!(rpc_method(body.as_bytes()), method, "{body}");
+        }
+    }
 }

@@ -16,7 +16,17 @@
 //! against independent readers (`docs/superpowers/3d-format-conversion.md`).
 //! What a target cannot hold is reported by `mesh` as losses, not faked.
 
-use crate::mesh::MeshFormat;
+use unicode_normalization::UnicodeNormalization;
+
+use crate::mesh::{MeshError, MeshFormat, ReadOptions, SceneRead};
+
+/// Read a mesh as a caller sends it: its file, or a zip of that and the files
+/// it names ([`crate::mesh::read_package`]). A Mac writes an accent in a file's
+/// name as a letter and a mark, and the model that names the file mostly as
+/// one letter, so names are compared composed.
+pub fn read_sent(bytes: &[u8], from: MeshFormat, opts: ReadOptions) -> Result<SceneRead, MeshError> {
+    crate::mesh::read_package(bytes, from, |name| name.nfc().collect(), opts)
+}
 
 /// Containers litegen can produce locally from any other one it can read.
 pub fn derivable_formats() -> Vec<String> {
@@ -68,6 +78,14 @@ pub fn light_units(choice: Option<crate::types::Model3dLightUnits>) -> crate::me
     match choice.unwrap_or_default() {
         crate::types::Model3dLightUnits::Photometric => crate::mesh::LightUnits::Photometric,
         crate::types::Model3dLightUnits::Blender => crate::mesh::LightUnits::Blender,
+    }
+}
+
+/// The mesh library's FBX encoding for a request's `fbx_encoding`.
+pub fn fbx_encoding(choice: Option<crate::types::Model3dFbxEncoding>) -> crate::mesh::FbxEncoding {
+    match choice.unwrap_or_default() {
+        crate::types::Model3dFbxEncoding::Binary => crate::mesh::FbxEncoding::Binary,
+        crate::types::Model3dFbxEncoding::Ascii => crate::mesh::FbxEncoding::Ascii,
     }
 }
 

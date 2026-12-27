@@ -34,8 +34,11 @@
 //! bounded by the size the caller expects; the path tree is decoded with an
 //! explicit stack and refuses revisits (a jump that points backwards would
 //! otherwise loop forever); nested values (dictionaries) are depth-limited;
-//! and the number of decoded values is charged to the same budget as the text
-//! reader's.
+//! and what a count makes of a few bytes (2 bits code an integer, and LZ4 can
+//! repeat those 255 times over) is charged to the read's budget before it is
+//! built: every table by its entries, every value, string and path by what it
+//! holds. Paths stay the tree the file has them as, and only those of prims
+//! and of targets are ever written out.
 //!
 //! # Writing
 //!
@@ -67,10 +70,13 @@
 //! USD Tools 0.25.2), and the reader's truncation and bit-flip sweeps run on
 //! it too.
 
-use super::usd_stage::{Layer, ListOp, PrimSpec, Reference, RelSpec, Specifier, Value, Variability, MAX_LIST_OP_ITEMS, MAX_PATH_LEN};
-use super::usda::MAX_VALUES;
+use super::budget::{Budget, Cost, MAX_VALUES};
+use super::usd_stage::{
+    child_path, short, AttrSpec, Layer, ListOp, PrimSpec, Prop, Reference, RelSpec, Specifier, Value, Variability, MAX_LIST_OP_ITEMS, MAX_PATH_LEN, TEXT,
+};
 use super::{MeshError, MeshFormat};
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::rc::Rc;
 
 const MAGIC: &[u8; 8] = b"PXR-USDC";
 const BOOTSTRAP_LEN: usize = 88;
@@ -85,8 +91,8 @@ const LZ4_MAX_BLOCK: usize = 0x7E00_0000;
 const MAX_SECTIONS: u64 = 64;
 /// Nesting of dictionaries inside values.
 const MAX_VALUE_DEPTH: usize = 16;
-/// Largest structural table, in entries. Well past any real layer; it stops a
-/// count field from requesting a giant allocation before the data is checked.
+/// Largest structural table this writes, in entries. Well past any real layer,
+/// and within what a read's budget has the memory for.
 const MAX_TABLE: usize = 64 * 1024 * 1024;
 
 fn malformed(detail: impl Into<String>) -> MeshError {
@@ -282,10 +288,10 @@ fn decode_ints(data: &[u8], count: usize, wide: bool) -> Result<Vec<i64>, MeshEr
 
 /// `[u64 compressed size][TfFastCompression blob]` decoding to `count`
 /// integers.
+///
+/// The caller has charged them: 4 bytes and a quarter for each as they are
+/// unpacked (8 and a quarter when `wide`), and 8 as they are kept.
 fn compressed_ints(c: &mut Cursor<'_>, count: usize, wide: bool) -> Result<Vec<i64>, MeshError> {
-    if count > MAX_TABLE {
-        return Err(unsupported(format!("a table of {count} integers")));
-    }
     let size = c.count(1, "compressed integers")?;
     let blob = c.take(size)?;
     if count == 0 {
@@ -485,14 +491,23 @@ fn component(s: &[u8], size: usize, kind: u8) -> f64 {
 struct Crate<'a> {
     b: &'a [u8],
     minor: u8,
-    tokens: Vec<String>,
+    /// Pieces of the one text the token table is.
+    tokens: Vec<&'a str>,
     strings: Vec<u32>,
     paths: PathTable,
-    values: usize,
+    budget: &'a Budget,
 }
 
 /// A decoded field: its name and value.
-type Field = (String, Value);
+type Field<'a> = (&'a str, Value);
+
+/// A prim's spec as its fields fill it, and what puts its properties, which
+/// have specs of their own in any order, in theirs.
+struct OpenPrim {
+    path: String,
+    spec: PrimSpec,
+    order: Vec<String>,
+}
 
 /// How [`Crate::value`] ends its message for a value it does not decode.
 const UNREAD: &str = "which is not read";
@@ -501,7 +516,7 @@ const UNREAD: &str = "which is not read";
 /// decode (newer USD writes path expressions, splines, array edits): that
 /// field is skipped and its type named in `unread`, for the layer's warning,
 /// instead of failing the layer. Any other failure is the layer's.
-fn field_value(cr: &mut Crate, rep: u64, unread: &mut BTreeSet<String>) -> Result<Option<Value>, MeshError> {
+fn field_value(cr: &Crate, rep: u64, unread: &mut BTreeSet<String>) -> Result<Option<Value>, MeshError> {
     match cr.value(rep, 0) {
         Ok(v) => Ok(Some(v)),
         Err(MeshError::Unsupported(m)) if m.ends_with(UNREAD) => {
@@ -518,7 +533,7 @@ fn field_value(cr: &mut Crate, rep: u64, unread: &mut BTreeSet<String>) -> Resul
 /// (crateFile.h#L65-L146) and type numbers (crateDataTypes.h#L14-L109, which
 /// never change), compressed integers (crateFile.cpp#L2188-L2263,
 /// integerCoding.cpp#L21-L79) and LZ4 blocks.
-pub fn parse(bytes: &[u8], id: &str) -> Result<Layer, MeshError> {
+pub fn parse(bytes: &[u8], id: &str, budget: &Budget) -> Result<Layer, MeshError> {
     if !looks_like_crate(bytes) {
         return Err(MeshError::NotThisFormat {
             expected: MeshFormat::Usda,
@@ -563,33 +578,33 @@ pub fn parse(bytes: &[u8], id: &str) -> Result<Layer, MeshError> {
             .ok_or_else(|| malformed(format!("no {name} section")))
     };
 
-    let mut cr = Crate { b: bytes, minor, tokens: Vec::new(), strings: Vec::new(), paths: PathTable::default(), values: 0 };
+    // `n` entries of one of the tables, of `each` bytes in memory.
+    let table = |n: u64, each: usize, what: &str| -> Result<usize, MeshError> {
+        let n = usize::try_from(n).map_err(|_| malformed(format!("the count of {what} is absurd")))?;
+        budget.hold(n, each, format_args!("usdc: a table of {n} {what}"))?;
+        Ok(n)
+    };
+    /// An integer of a compressed table, kept and as it is unpacked.
+    const INT: usize = 16;
 
     // TOKENS
-    {
+    let text = {
         let mut c = Cursor::at(section("TOKENS")?, 0);
-        let count = c.u64()?;
-        let usize_ = c.u64()?;
+        let (count, bytes) = (c.u64()?, c.u64()?);
         let csize = c.count(1, "token blob")?;
-        let count = usize::try_from(count).ok().filter(|n| *n <= MAX_TABLE).ok_or_else(|| unsupported("too many tokens"))?;
-        let uncompressed = usize::try_from(usize_).ok().filter(|n| *n <= 1 << 28).ok_or_else(|| unsupported("the token table is too large"))?;
-        let blob = c.take(csize)?;
-        let raw = fast_decompress(blob, uncompressed)?;
-        if raw.len() != uncompressed {
+        let bytes = usize::try_from(bytes).ok().filter(|n| *n <= MAX_TOKEN_BYTES).ok_or_else(|| unsupported("the token table is too large"))?;
+        table(bytes as u64, 1, "bytes of tokens")?;
+        let raw = fast_decompress(c.take(csize)?, bytes)?;
+        if raw.len() != bytes {
             return Err(malformed("the token table decompresses to the wrong size"));
         }
-        let mut toks: Vec<String> = Vec::with_capacity(count.min(raw.len() + 1));
-        for t in raw.split(|b| *b == 0) {
-            if toks.len() == count {
-                break;
-            }
-            toks.push(String::from_utf8_lossy(t).into_owned());
-        }
-        if toks.len() != count {
-            return Err(malformed(format!("{count} tokens declared, {} present", toks.len())));
-        }
-        cr.tokens = toks;
+        (table(count, std::mem::size_of::<&str>(), "tokens")?, String::from_utf8(raw).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
+    };
+    let tokens: Vec<&str> = text.1.split('\0').take(text.0).collect();
+    if tokens.len() != text.0 {
+        return Err(malformed(format!("{} tokens declared, {} present", text.0, tokens.len())));
     }
+    let mut cr = Crate { b: bytes, minor, tokens, strings: Vec::new(), paths: PathTable::default(), budget };
     // STRINGS
     {
         let mut c = Cursor::at(section("STRINGS")?, 0);
@@ -607,8 +622,7 @@ pub fn parse(bytes: &[u8], id: &str) -> Result<Layer, MeshError> {
     // FIELDS
     let fields: Vec<(u32, u64)> = {
         let mut c = Cursor::at(section("FIELDS")?, 0);
-        let n = c.u64()?;
-        let n = usize::try_from(n).ok().filter(|n| *n <= MAX_TABLE).ok_or_else(|| unsupported("too many fields"))?;
+        let n = table(c.u64()?, INT + 8 + std::mem::size_of::<(u32, u64)>(), "fields")?;
         let toks = compressed_ints(&mut c, n, false)?;
         let rsize = c.count(1, "field values")?;
         let blob = c.take(rsize)?;
@@ -628,17 +642,20 @@ pub fn parse(bytes: &[u8], id: &str) -> Result<Layer, MeshError> {
     // FIELDSETS
     let fieldsets: Vec<i64> = {
         let mut c = Cursor::at(section("FIELDSETS")?, 0);
-        let n = c.u64()?;
-        let n = usize::try_from(n).ok().filter(|n| *n <= MAX_TABLE).ok_or_else(|| unsupported("too many field sets"))?;
+        let n = table(c.u64()?, INT, "field sets")?;
         compressed_ints(&mut c, n, false)?
     };
     // PATHS
     {
         let mut c = Cursor::at(section("PATHS")?, 0);
-        let total = c.u64()?;
-        let total = usize::try_from(total).ok().filter(|n| *n <= MAX_TABLE).ok_or_else(|| unsupported("too many paths"))?;
+        // Nothing in the file backs the first number: it only bounds the slots
+        // the entries name.
+        let total = usize::try_from(c.u64()?).map_err(|_| malformed("the count of paths is absurd"))?;
         let encoded = c.u64()?;
-        let encoded = usize::try_from(encoded).ok().filter(|n| *n <= total).ok_or_else(|| malformed("more encoded paths than paths"))?;
+        if encoded > total as u64 {
+            return Err(malformed("more encoded paths than paths"));
+        }
+        let encoded = table(encoded, 3 * INT + PathTable::ENTRY, "paths")?;
         let idx = compressed_ints(&mut c, encoded, false)?;
         let elem = compressed_ints(&mut c, encoded, false)?;
         let jumps = compressed_ints(&mut c, encoded, false)?;
@@ -647,14 +664,13 @@ pub fn parse(bytes: &[u8], id: &str) -> Result<Layer, MeshError> {
     // SPECS
     let specs: Vec<(usize, usize, i64)> = {
         let mut c = Cursor::at(section("SPECS")?, 0);
-        let n = c.u64()?;
-        let n = usize::try_from(n).ok().filter(|n| *n <= MAX_TABLE).ok_or_else(|| unsupported("too many specs"))?;
+        let n = table(c.u64()?, 3 * INT + std::mem::size_of::<(usize, usize, i64)>(), "specs")?;
         let pi = compressed_ints(&mut c, n, false)?;
         let fs = compressed_ints(&mut c, n, false)?;
         let st = compressed_ints(&mut c, n, false)?;
         (0..n)
             .map(|i| {
-                let p = usize::try_from(pi[i]).ok().filter(|p| *p < cr.paths.len()).ok_or_else(|| malformed("a spec names a path that does not exist"))?;
+                let p = usize::try_from(pi[i]).ok().filter(|p| *p < cr.paths.count).ok_or_else(|| malformed("a spec names a path that does not exist"))?;
                 let f = usize::try_from(fs[i]).ok().filter(|f| *f < fieldsets.len()).ok_or_else(|| malformed("a spec names a field set that does not exist"))?;
                 Ok((p, f, st[i]))
             })
@@ -664,13 +680,15 @@ pub fn parse(bytes: &[u8], id: &str) -> Result<Layer, MeshError> {
     // Specs to layer.
     let mut layer = Layer { id: id.to_string(), ..Default::default() };
     let mut unread: BTreeSet<String> = BTreeSet::new();
-    // Properties arrive in any order; they attach to their prim after, and are
-    // then put in the prim's authored `properties` order.
-    let mut props: Vec<(String, String, i64, Vec<Field>)> = Vec::new();
-    let mut orders: Vec<(String, Vec<String>)> = Vec::new();
-    let mut variant_sets: Vec<(String, String, Vec<String>)> = Vec::new();
-    for (path_index, fieldset, spec_type) in specs {
-        let path = cr.paths.get(path_index).flatten().cloned().ok_or_else(|| malformed("a spec's path was never decoded"))?;
+    // The prims, and by the slot of each one's path, its place among them.
+    let mut prims: Vec<OpenPrim> = Vec::new();
+    let mut prim_at: HashMap<usize, usize> = HashMap::new();
+    // Properties and variant sets arrive in any order; they attach to their
+    // prim, named by the slot of its path, after.
+    let mut props: Vec<(usize, &str, i64, Vec<Field>)> = Vec::new();
+    let mut variant_sets: Vec<(usize, &str, Vec<String>)> = Vec::new();
+    for (slot, fieldset, spec_type) in specs {
+        let entry = *cr.paths.slots.get(&slot).ok_or_else(|| malformed("a spec's path was never decoded"))?;
         let mut fields_here: Vec<Field> = Vec::new();
         let mut i = fieldset;
         loop {
@@ -683,8 +701,10 @@ pub fn parse(bytes: &[u8], id: &str) -> Result<Layer, MeshError> {
             // without this a single long run shared by a million specs costs
             // specs x run decodes (an inlined value charges nothing itself).
             cr.charge(1)?;
-            let name = cr.tokens[tok as usize].clone();
-            if let Some(v) = field_value(&mut cr, rep, &mut unread)? {
+            // Its name too: a field this reader does not know is kept by it.
+            let name = cr.tokens[tok as usize];
+            budget.hold(1, std::mem::size_of::<Field>() + name.len(), "usdc: the fields of the specs")?;
+            if let Some(v) = field_value(&cr, rep, &mut unread)? {
                 fields_here.push((name, v));
             }
             i += 1;
@@ -692,13 +712,9 @@ pub fn parse(bytes: &[u8], id: &str) -> Result<Layer, MeshError> {
         match spec_type {
             SPEC_PSEUDO_ROOT => {
                 for (k, v) in fields_here {
-                    match k.as_str() {
-                        "primChildren" => layer.root_children = strs(&v),
-                        "subLayers" => {
-                            for s in strs(&v) {
-                                layer.sublayers.push((s, 0.0, 1.0));
-                            }
-                        }
+                    match k {
+                        "primChildren" => layer.root_children = strs(v),
+                        "subLayers" => layer.sublayers.extend(strs(v).into_iter().map(|s| (s, 0.0, 1.0))),
                         "subLayerOffsets" => {
                             if let Value::Tuple(t) = &v {
                                 for (i, pair) in t.chunks_exact(2).enumerate() {
@@ -709,36 +725,39 @@ pub fn parse(bytes: &[u8], id: &str) -> Result<Layer, MeshError> {
                                 }
                             }
                         }
-                        _ => layer.meta.push((k, v)),
+                        _ => layer.meta.push((k.to_string(), v)),
                     }
                 }
             }
             SPEC_PRIM | SPEC_VARIANT => {
+                let path = cr.paths.text(&cr.tokens, entry);
+                budget.hold(1, std::mem::size_of::<OpenPrim>() + 3 * TEXT + path.len(), "usdc: the layer's prims")?;
                 let mut spec = PrimSpec {
                     // A variant's own spec carries no specifier: it is an
                     // opinion on the prim that owns the set.
                     specifier: if spec_type == SPEC_VARIANT { Specifier::Over } else { Specifier::Def },
                     ..Default::default()
                 };
-                let mut prop_order: Vec<String> = Vec::new();
+                let mut order: Vec<String> = Vec::new();
                 for (k, v) in fields_here {
-                    apply_prim_field(&mut spec, &k, v, &mut prop_order)?;
+                    apply_prim_field(&mut spec, k, v, &mut order)?;
                 }
-                orders.push((path.clone(), prop_order));
-                if layer.specs.insert(path.clone(), spec).is_some() {
-                    return Err(malformed(format!("two specs for {}", super::usd_stage::short(&path))));
+                if prim_at.insert(slot, prims.len()).is_some() {
+                    return Err(malformed(format!("two specs for {}", short(&path))));
                 }
+                prims.push(OpenPrim { path, spec, order });
             }
             SPEC_ATTRIBUTE | SPEC_RELATIONSHIP => {
-                let (prim, name) = super::usd_stage::split_property(&path).ok_or_else(|| malformed(format!("property spec at a prim path {}", super::usd_stage::short(&path))))?;
-                props.push((prim.to_string(), name.to_string(), spec_type, fields_here));
+                let at_a_prim = || malformed(format!("property spec at a prim path {}", short(&cr.paths.text(&cr.tokens, entry))));
+                let (prim, name) = cr.paths.property(&cr.tokens, entry).ok_or_else(at_a_prim)?;
+                budget.hold(1, std::mem::size_of::<(String, Prop)>() + 3 * TEXT + 3 * name.len(), "usdc: the layer's properties")?;
+                props.push((prim, name, spec_type, fields_here));
             }
             SPEC_VARIANT_SET => {
                 // `/Prim{set=}` lists the set's variants.
-                let Some(open) = path.rfind('{') else { continue };
-                let prim = path[..open].to_string();
-                let set = path[open + 1..].trim_end_matches('}').trim_end_matches('=').to_string();
-                let variants = fields_here.iter().find(|(k, _)| k == "variantChildren").map(|(_, v)| strs(v)).unwrap_or_default();
+                let Some((prim, set)) = cr.paths.variant_set(&cr.tokens, entry) else { continue };
+                budget.hold(1, std::mem::size_of::<(String, Vec<String>)>() + TEXT + set.len(), "usdc: the layer's variant sets")?;
+                let variants = fields_here.into_iter().find(|(k, _)| *k == "variantChildren").map(|(_, v)| strs(v)).unwrap_or_default();
                 variant_sets.push((prim, set, variants));
             }
             // Connection and relationship-target specs, expressions, mappers:
@@ -747,79 +766,57 @@ pub fn parse(bytes: &[u8], id: &str) -> Result<Layer, MeshError> {
         }
     }
     for (prim, name, kind, fields_here) in props {
-        let Some(spec) = layer.specs.get_mut(&prim) else { continue };
+        let Some(&at) = prim_at.get(&prim) else { continue };
+        let spec = &mut prims[at].spec;
+        if spec.prop(name).is_some() {
+            return Err(malformed(format!("two specs for property {}", short(name))));
+        }
         let prop = if kind == SPEC_ATTRIBUTE {
-            super::usd_stage::Prop::Attr(attr_from_fields(fields_here)?)
+            Prop::Attr(attr_from_fields(fields_here)?)
         } else {
-            let mut r = RelSpec::default();
-            for (k, v) in fields_here {
-                if k == "targetPaths" {
-                    if let FieldValue::PathOp(op) = path_op(v) {
-                        r.targets = Some(op);
-                    }
-                }
-            }
-            super::usd_stage::Prop::Rel(r)
+            let targets = fields_here.into_iter().filter(|(k, _)| *k == "targetPaths").filter_map(|(_, v)| list_op_strings(v)).next_back();
+            Prop::Rel(RelSpec { targets })
         };
-        if spec.prop(&name).is_some() {
-            return Err(malformed(format!("two specs for property {}", super::usd_stage::short(&name))));
-        }
-        spec.props.push((name, prop));
-    }
-    for (path, order) in orders {
-        if let Some(spec) = layer.specs.get_mut(&path) {
-            let rank = |n: &str| order.iter().position(|o| o == n).unwrap_or(usize::MAX);
-            spec.props.sort_by_key(|(n, _)| rank(n));
-        }
+        spec.props.entry(name, || prop);
     }
     for (prim, set, variants) in variant_sets {
-        if let Some(spec) = layer.specs.get_mut(&prim) {
-            spec.variant_sets.push((set, variants));
+        if let Some(&at) = prim_at.get(&prim) {
+            prims[at].spec.variant_sets.push((set.to_string(), variants));
         }
+    }
+    for OpenPrim { path, mut spec, order } in prims {
+        spec.props.sort_as(&order);
+        match layer.specs.entry(path) {
+            std::collections::hash_map::Entry::Occupied(e) => return Err(malformed(format!("two specs for {}", short(e.key())))),
+            std::collections::hash_map::Entry::Vacant(e) => e.insert(Rc::new(spec)),
+        };
     }
     if !unread.is_empty() {
         layer.warnings.push(format!(
             "layer {}: fields holding values of crate type(s) {} were skipped (a newer USD than this reader wrote them)",
-            super::usd_stage::short(id),
+            short(id),
             unread.into_iter().collect::<Vec<_>>().join(", ")
         ));
     }
     Ok(layer)
 }
 
-fn strs(v: &Value) -> Vec<String> {
+fn strs(v: Value) -> Vec<String> {
     match v {
-        Value::Strs(s) | Value::Tokens(s) | Value::Assets(s) => s.clone(),
-        Value::Str(s) | Value::Token(s) => vec![s.clone()],
+        Value::Strs(s) | Value::Tokens(s) | Value::Assets(s) => s,
+        Value::Str(s) | Value::Token(s) => vec![s],
         _ => Vec::new(),
     }
 }
 
-/// Field values that are list ops come back as `Value::List` of tagged
-/// entries; this unwraps them.
-enum FieldValue {
-    PathOp(ListOp<String>),
-    Other,
-}
-
-fn path_op(v: Value) -> FieldValue {
-    match list_op_strings(&v) {
-        Some(op) => FieldValue::PathOp(op),
-        None => FieldValue::Other,
-    }
-}
-
-/// A list op is encoded as `Dict` with keys explicit/add/prepend/append/delete
-/// (see `Crate::list_op`).
-fn list_op_strings(v: &Value) -> Option<ListOp<String>> {
-    let d = v.dict()?;
+/// A list op of strings: `Crate::list_op` gives one as a `Dict` with keys
+/// explicit/add/prepend/append/delete.
+fn list_op_strings(v: Value) -> Option<ListOp<String>> {
+    let Value::Dict(d) = v else { return None };
     let mut op = ListOp::default();
     let mut any = false;
     for (k, items) in d {
-        let items: Vec<String> = match items {
-            Value::Strs(s) => s.clone(),
-            _ => continue,
-        };
+        let Value::Strs(items) = items else { continue };
         any = true;
         match k.as_str() {
             "explicit" => op.explicit = Some(items),
@@ -833,8 +830,8 @@ fn list_op_strings(v: &Value) -> Option<ListOp<String>> {
     any.then_some(op)
 }
 
-fn list_op_refs(v: &Value) -> Option<ListOp<Reference>> {
-    let d = v.dict()?;
+fn list_op_refs(v: Value) -> Option<ListOp<Reference>> {
+    let Value::Dict(d) = v else { return None };
     let mut op = ListOp::default();
     for (k, items) in d {
         let Value::List(items) = items else { continue };
@@ -874,21 +871,21 @@ fn apply_prim_field(spec: &mut PrimSpec, k: &str, v: Value, prop_order: &mut Vec
             }
         }
         "typeName" => spec.type_name = v.as_str().unwrap_or("").to_string(),
-        "primChildren" => spec.children = strs(&v),
-        "properties" => *prop_order = strs(&v),
-        "apiSchemas" => spec.api_schemas = list_op_strings(&v),
+        "primChildren" => spec.children = strs(v),
+        "properties" => *prop_order = strs(v),
+        "apiSchemas" => spec.api_schemas = list_op_strings(v),
         // The text format's `inherits` is Sdf's `inheritPaths` field.
-        "inheritPaths" | "inherits" => spec.inherits = list_op_strings(&v),
-        "specializes" => spec.specializes = list_op_strings(&v),
-        "variantSetNames" => spec.variant_set_names = list_op_strings(&v),
-        "references" => spec.references = list_op_refs(&v),
+        "inheritPaths" | "inherits" => spec.inherits = list_op_strings(v),
+        "specializes" => spec.specializes = list_op_strings(v),
+        "variantSetNames" => spec.variant_set_names = list_op_strings(v),
+        "references" => spec.references = list_op_refs(v),
         "payload" => {
-            spec.payloads = match &v {
+            spec.payloads = match v {
                 // A single payload (crate < 0.8 writes one, not a list op).
                 Value::List(items) if items.len() == 1 && items[0].dict().is_some_and(|d| d.iter().any(|(k, _)| k == "asset")) => {
-                    list_op_refs(&Value::Dict(vec![("explicit".into(), Value::List(items.clone()))]))
+                    list_op_refs(Value::Dict(vec![("explicit".into(), Value::List(items))]))
                 }
-                _ => list_op_refs(&v),
+                v => list_op_refs(v),
             }
         }
         "variantSelection" => {
@@ -908,10 +905,10 @@ fn apply_prim_field(spec: &mut PrimSpec, k: &str, v: Value, prop_order: &mut Vec
     Ok(())
 }
 
-fn attr_from_fields(fields: Vec<Field>) -> Result<super::usd_stage::AttrSpec, MeshError> {
-    let mut a = super::usd_stage::AttrSpec::default();
+fn attr_from_fields(fields: Vec<Field>) -> Result<AttrSpec, MeshError> {
+    let mut a = AttrSpec::default();
     for (k, v) in fields {
-        match k.as_str() {
+        match k {
             "typeName" => a.type_name = v.as_str().unwrap_or("").to_string(),
             "default" => a.default = Some(v),
             "timeSamples" => {
@@ -933,7 +930,7 @@ fn attr_from_fields(fields: Vec<Field>) -> Result<super::usd_stage::AttrSpec, Me
                     a.samples = Some(samples);
                 }
             }
-            "connectionPaths" => a.connections = list_op_strings(&v),
+            "connectionPaths" => a.connections = list_op_strings(v),
             "variability" => {
                 a.variability = match v.as_i64() {
                     Some(0) => Variability::Varying,
@@ -946,7 +943,7 @@ fn attr_from_fields(fields: Vec<Field>) -> Result<super::usd_stage::AttrSpec, Me
             "elementSize" => a.element_size = v.as_i64(),
             // The text reader drops `custom` too: nothing reads it.
             "custom" => {}
-            _ => a.metadata.push((k, v)),
+            _ => a.metadata.push((k.to_string(), v)),
         }
     }
     // Quaternion attributes are stored x, y, z, w — already the stage's order.
@@ -958,34 +955,83 @@ fn attr_from_fields(fields: Vec<Field>) -> Result<super::usd_stage::AttrSpec, Me
 /// count is a number nothing in the file backs (OpenUSD's own `comp.usdc`
 /// declares 56 and encodes 55), and a 2 KB file declaring 64Mi slots sized a
 /// 1.6 GB table (2026-10-12 review, finding 8).
+///
+/// The paths stay the tree they are stored as: written out, those of a
+/// thousand properties under a path of 8 KB are 8 MB.
 #[derive(Debug, Default)]
 struct PathTable {
     count: usize,
-    slots: HashMap<usize, String>,
+    /// The entry that fills each slot named.
+    slots: HashMap<usize, usize>,
+    entries: Vec<PathEntry>,
+}
+
+/// One element of the path tree: what it adds to the path it is under.
+#[derive(Debug, Clone, Copy)]
+struct PathEntry {
+    /// The entry it is under; `None` for the first, the root path "/".
+    under: Option<usize>,
+    slot: usize,
+    token: usize,
+    property: bool,
+    /// The length of the whole path, and whether it ends in a variant
+    /// selection's '}', after which a child's name takes no separator.
+    len: usize,
+    closed: bool,
 }
 
 impl PathTable {
-    fn len(&self) -> usize {
-        self.count
+    /// What an entry takes, its slot's place included.
+    const ENTRY: usize = std::mem::size_of::<PathEntry>() + 2 * std::mem::size_of::<(usize, usize)>();
+
+    /// The path of `entry`, written out.
+    fn text(&self, tokens: &[&str], entry: usize) -> String {
+        let mut chain = vec![entry];
+        while let Some(under) = chain.last().and_then(|&e| self.entries[e].under) {
+            chain.push(under);
+        }
+        let mut path = String::with_capacity(self.entries[entry].len);
+        path.push('/');
+        for e in chain.into_iter().rev().skip(1).map(|e| self.entries[e]) {
+            let name = tokens[e.token];
+            if e.property {
+                path.push('.');
+            } else if path.len() > 1 && !path.ends_with('}') && !name.starts_with('{') {
+                path.push('/');
+            }
+            path.push_str(name);
+        }
+        path
     }
 
-    /// `None` past the declared table; `Some(None)` for a slot no entry fills.
-    fn get(&self, i: usize) -> Option<Option<&String>> {
-        (i < self.count).then(|| self.slots.get(&i))
+    /// The property `entry` is, as the slot of the prim it is on and its name.
+    fn property<'t>(&self, tokens: &[&'t str], entry: usize) -> Option<(usize, &'t str)> {
+        let e = self.entries[entry];
+        let name = tokens[e.token];
+        (e.property && !name.contains(['/', '}'])).then_some((self.entries[e.under?].slot, name))
+    }
+
+    /// The variant set `entry` is, as the slot of the prim it is on and its
+    /// name: the element `{set=}`.
+    fn variant_set<'t>(&self, tokens: &[&'t str], entry: usize) -> Option<(usize, &'t str)> {
+        let e = self.entries[entry];
+        let set = tokens[e.token].strip_prefix('{')?;
+        Some((self.entries[e.under?].slot, set.trim_end_matches('}').trim_end_matches('=')))
     }
 }
 
 /// Decode the PATHS tree: a pre-order walk where each entry carries its
 /// element token and a jump saying whether a child, a sibling or both follow.
-fn build_paths(tokens: &[String], total: usize, idx: &[i64], elem: &[i64], jumps: &[i64]) -> Result<PathTable, MeshError> {
-    let mut paths = PathTable { count: total, slots: HashMap::with_capacity(idx.len()) };
+fn build_paths(tokens: &[&str], total: usize, idx: &[i64], elem: &[i64], jumps: &[i64]) -> Result<PathTable, MeshError> {
+    let nothing = PathEntry { under: None, slot: 0, token: 0, property: false, len: 1, closed: false };
+    let mut paths = PathTable { count: total, slots: HashMap::with_capacity(idx.len()), entries: vec![nothing; idx.len()] };
     if idx.is_empty() {
         return Ok(paths);
     }
     let mut visited = vec![false; idx.len()];
-    // (entry to read next, parent path of that entry)
-    let mut stack: Vec<(usize, Option<String>)> = vec![(0, None)];
-    while let Some((mut cur, mut parent)) = stack.pop() {
+    // (entry to read next, the entry it is under)
+    let mut stack: Vec<(usize, Option<usize>)> = vec![(0, None)];
+    while let Some((mut cur, mut under)) = stack.pop() {
         loop {
             let this = cur;
             cur += 1;
@@ -995,29 +1041,30 @@ fn build_paths(tokens: &[String], total: usize, idx: &[i64], elem: &[i64], jumps
             if std::mem::replace(&mut visited[this], true) {
                 return Err(malformed("the path tree revisits an entry"));
             }
-            let path = match &parent {
-                None => "/".to_string(),
-                Some(p) => {
-                    let e = elem[this];
-                    let tok = tokens.get(e.unsigned_abs() as usize).ok_or_else(|| malformed("a path element names a token that does not exist"))?;
-                    let s = if e < 0 { format!("{p}.{tok}") } else { super::usd_stage::child_path(p, tok) };
-                    if s.len() > MAX_PATH_LEN {
-                        return Err(malformed("a path is longer than any real hierarchy"));
-                    }
-                    s
-                }
-            };
             let slot = usize::try_from(idx[this]).ok().filter(|i| *i < total).ok_or_else(|| malformed("a path index is out of range"))?;
-            paths.slots.insert(slot, path.clone());
+            let mut entry = PathEntry { under, slot, ..nothing };
+            if let Some(p) = under.map(|u| paths.entries[u]) {
+                entry.token = usize::try_from(elem[this].unsigned_abs()).unwrap_or(usize::MAX);
+                entry.property = elem[this] < 0;
+                let name = tokens.get(entry.token).ok_or_else(|| malformed("a path element names a token that does not exist"))?;
+                let separated = entry.property || (p.len > 1 && !p.closed && !name.starts_with('{'));
+                entry.len = p.len + usize::from(separated) + name.len();
+                entry.closed = name.ends_with('}') || (name.is_empty() && !separated && p.closed);
+                if entry.len > MAX_PATH_LEN {
+                    return Err(malformed("a path is longer than any real hierarchy"));
+                }
+            }
+            paths.entries[this] = entry;
+            paths.slots.insert(slot, this);
             let j = jumps[this];
             let has_child = j > 0 || j == -1;
             let has_sibling = j >= 0;
             if has_child {
                 if has_sibling {
                     let sib = usize::try_from(j).ok().and_then(|j| this.checked_add(j)).ok_or_else(|| malformed("a path jump overflows"))?;
-                    stack.push((sib, parent.clone()));
+                    stack.push((sib, under));
                 }
-                parent = Some(path);
+                under = Some(this);
             }
             if !(has_child || has_sibling) {
                 break;
@@ -1028,16 +1075,19 @@ fn build_paths(tokens: &[String], total: usize, idx: &[i64], elem: &[i64], jumps
 }
 
 impl<'a> Crate<'a> {
-    fn charge(&mut self, n: usize) -> Result<(), MeshError> {
-        self.values = self.values.saturating_add(n);
-        if self.values > MAX_VALUES {
-            return Err(unsupported(format!("the layer holds more than {MAX_VALUES} values")));
-        }
-        Ok(())
+    fn charge(&self, n: usize) -> Result<(), MeshError> {
+        self.budget.charge(Cost::Values, n, "usdc: the layer")
+    }
+
+    /// `s` as a string of the layer's own: a few bytes of the file can name a
+    /// token as long as the table.
+    fn own(&self, s: &str) -> Result<String, MeshError> {
+        self.budget.hold(1, TEXT + s.len(), "usdc: the layer's names and strings")?;
+        Ok(s.to_string())
     }
 
     fn token(&self, i: u64) -> Result<String, MeshError> {
-        self.tokens.get(i as usize).cloned().ok_or_else(|| malformed("a value names a token that does not exist"))
+        self.own(self.tokens.get(i as usize).ok_or_else(|| malformed("a value names a token that does not exist"))?)
     }
 
     fn string(&self, i: u64) -> Result<String, MeshError> {
@@ -1045,8 +1095,17 @@ impl<'a> Crate<'a> {
         self.token(t as u64)
     }
 
+    /// The path in slot `i`, `None` for the root path "/", which list items
+    /// that need no path name.
+    fn named_path(&self, i: u64) -> Result<Option<String>, MeshError> {
+        let entry = usize::try_from(i).ok().and_then(|i| self.paths.slots.get(&i)).ok_or_else(|| malformed("a value names a path that does not exist"))?;
+        let len = self.paths.entries[*entry].len;
+        self.budget.hold(1, TEXT + len, "usdc: the layer's paths")?;
+        Ok((len > 1).then(|| self.paths.text(&self.tokens, *entry)))
+    }
+
     fn path(&self, i: u64) -> Result<String, MeshError> {
-        self.paths.get(i as usize).flatten().cloned().ok_or_else(|| malformed("a value names a path that does not exist"))
+        Ok(self.named_path(i)?.unwrap_or_else(|| "/".to_string()))
     }
 
     fn at(&self, payload: u64) -> Result<Cursor<'a>, MeshError> {
@@ -1055,7 +1114,7 @@ impl<'a> Crate<'a> {
     }
 
     /// Decode a `ValueRep`.
-    fn value(&mut self, rep: u64, depth: usize) -> Result<Value, MeshError> {
+    fn value(&self, rep: u64, depth: usize) -> Result<Value, MeshError> {
         if depth > MAX_VALUE_DEPTH {
             return Err(malformed("values nest deeper than any real file"));
         }
@@ -1068,6 +1127,8 @@ impl<'a> Crate<'a> {
         if array_edit {
             return Err(unsupported("an array-edit value (crate 0.14), which is not read"));
         }
+        // It, and the tuple it may be: a matrix, the widest, has 16 numbers.
+        self.budget.hold(1, std::mem::size_of::<Value>() + 16 * 8, "usdc: the layer's values")?;
         if t == ty::TIME_SAMPLES {
             return self.time_samples(payload, depth);
         }
@@ -1081,7 +1142,7 @@ impl<'a> Crate<'a> {
         self.scalar(&mut c, t, depth)
     }
 
-    fn inlined(&mut self, t: u8, v: u32) -> Result<Value, MeshError> {
+    fn inlined(&self, t: u8, v: u32) -> Result<Value, MeshError> {
         let b = v.to_le_bytes();
         Ok(match t {
             ty::BOOL => Value::Bool(v != 0),
@@ -1119,7 +1180,7 @@ impl<'a> Crate<'a> {
         })
     }
 
-    fn numeric_scalar(&mut self, c: &mut Cursor<'_>, t: u8) -> Result<Option<Value>, MeshError> {
+    fn numeric_scalar(&self, c: &mut Cursor<'_>, t: u8) -> Result<Option<Value>, MeshError> {
         let Some((w, size, kind)) = numeric_layout(t) else { return Ok(None) };
         let s = c.take(w * size)?;
         if w == 1 {
@@ -1133,7 +1194,7 @@ impl<'a> Crate<'a> {
         Ok(Some(Value::Tuple(v)))
     }
 
-    fn scalar(&mut self, c: &mut Cursor<'_>, t: u8, depth: usize) -> Result<Value, MeshError> {
+    fn scalar(&self, c: &mut Cursor<'_>, t: u8, depth: usize) -> Result<Value, MeshError> {
         if let Some(v) = self.numeric_scalar(c, t)? {
             return Ok(v);
         }
@@ -1189,6 +1250,9 @@ impl<'a> Crate<'a> {
             }
             ty::VARIANT_SELECTION_MAP => {
                 let n = c.count(8, "variant selections")?;
+                if n > MAX_LIST_OP_ITEMS {
+                    return Err(unsupported(format!("{n} variant selections on one prim")));
+                }
                 self.charge(n)?;
                 let mut v = Vec::with_capacity(n);
                 for _ in 0..n {
@@ -1225,18 +1289,19 @@ impl<'a> Crate<'a> {
         })
     }
 
-    /// Path index 0 names the empty path in list items that need none.
+    /// Path index 0 names the empty path in list items that need none, as
+    /// does a slot no entry fills.
     fn path_or_empty(&self, i: u32) -> Result<String, MeshError> {
-        match self.paths.get(i as usize) {
-            Some(Some(p)) if p.as_str() != "/" => Ok(p.clone()),
-            Some(_) => Ok(String::new()),
-            None => Err(malformed("a value names a path that does not exist")),
+        if (i as usize) < self.paths.count && !self.paths.slots.contains_key(&(i as usize)) {
+            return Ok(String::new());
         }
+        Ok(self.named_path(u64::from(i))?.unwrap_or_default())
     }
 
-    fn dictionary(&mut self, c: &mut Cursor<'_>, depth: usize) -> Result<Value, MeshError> {
+    fn dictionary(&self, c: &mut Cursor<'_>, depth: usize) -> Result<Value, MeshError> {
         let n = c.count(12, "dictionary")?;
         self.charge(n)?;
+        self.budget.hold(n, std::mem::size_of::<(String, Value)>(), "usdc: the layer's dictionaries")?;
         let mut out = Vec::with_capacity(n);
         for _ in 0..n {
             let key = self.string(c.u32()? as u64)?;
@@ -1256,7 +1321,7 @@ impl<'a> Crate<'a> {
 
     /// Token, string and path list ops, as a `Dict` of item vectors keyed
     /// explicit/add/prepend/append/delete.
-    fn list_op(&mut self, c: &mut Cursor<'_>, t: u8) -> Result<Value, MeshError> {
+    fn list_op(&self, c: &mut Cursor<'_>, t: u8) -> Result<Value, MeshError> {
         let header = c.u8()?;
         let mut out: Vec<(String, Value)> = Vec::new();
         // Item vectors appear in this order when their bit is set.
@@ -1287,7 +1352,7 @@ impl<'a> Crate<'a> {
         Ok(Value::Dict(out))
     }
 
-    fn ref_list_op(&mut self, c: &mut Cursor<'_>, t: u8, depth: usize) -> Result<Value, MeshError> {
+    fn ref_list_op(&self, c: &mut Cursor<'_>, t: u8, depth: usize) -> Result<Value, MeshError> {
         let header = c.u8()?;
         let mut out: Vec<(String, Value)> = Vec::new();
         for (bit, name) in [(2u8, "explicit"), (4, "add"), (32, "prepend"), (64, "append"), (8, "delete"), (16, "reorder")] {
@@ -1318,7 +1383,7 @@ impl<'a> Crate<'a> {
         Ok(Value::Dict(out))
     }
 
-    fn time_samples(&mut self, payload: u64, depth: usize) -> Result<Value, MeshError> {
+    fn time_samples(&self, payload: u64, depth: usize) -> Result<Value, MeshError> {
         let mut c = self.at(payload)?;
         let start = c.pos;
         let off = c.i64()?;
@@ -1341,6 +1406,9 @@ impl<'a> Crate<'a> {
             return Err(malformed(format!("{} sample times but {n} values", times.len())));
         }
         self.charge(n)?;
+        // Each a list of its time and its value here, a pair of them after.
+        let sample = 3 * std::mem::size_of::<Value>() + 16 + std::mem::size_of::<(f64, Value)>();
+        self.budget.hold(n, sample, "usdc: the layer's time samples")?;
         let mut items = Vec::with_capacity(n);
         for t in times {
             let rep = c.u64()?;
@@ -1350,7 +1418,7 @@ impl<'a> Crate<'a> {
         Ok(Value::List(items))
     }
 
-    fn array(&mut self, t: u8, payload: u64, compressed: bool) -> Result<Value, MeshError> {
+    fn array(&self, t: u8, payload: u64, compressed: bool) -> Result<Value, MeshError> {
         if payload == 0 {
             return Ok(empty_array(t));
         }
@@ -1365,13 +1433,9 @@ impl<'a> Crate<'a> {
             return Err(unsupported(format!("an array of {n} elements")));
         }
         // Integer arrays.
-        if matches!(t, ty::INT | ty::UINT | ty::INT64 | ty::UINT64) {
+        if matches!(t, ty::INT | ty::UINT | ty::INT64 | ty::UINT64) && compressed && n >= MIN_COMPRESSED_ARRAY {
             self.charge(n)?;
-            let wide = matches!(t, ty::INT64 | ty::UINT64);
-            if compressed && n >= MIN_COMPRESSED_ARRAY {
-                let v = compressed_ints(&mut c, n, wide)?;
-                return Ok(Value::Ints(v));
-            }
+            return Ok(Value::Ints(compressed_ints(&mut c, n, matches!(t, ty::INT64 | ty::UINT64))?));
         }
         // Float arrays: compressed as exact integers ('i') or through a
         // lookup table ('t').
@@ -1745,7 +1809,7 @@ struct PathNode {
 /// separator (`/A{v=x}B`); a property follows a `.`. Any other shape (a
 /// relationship target `.rel[/B]`, a mapper) is not one this writer writes.
 fn path_elements(path: &str) -> Result<Vec<(usize, &str, bool)>, MeshError> {
-    let bad = || unsupported(format!("the path {} is not one this writer keeps", super::usd_stage::short(path)));
+    let bad = || unsupported(format!("the path {} is not one this writer keeps", short(path)));
     let b = path.as_bytes();
     if b.first() != Some(&b'/') {
         return Err(bad());
@@ -1907,7 +1971,7 @@ impl Encoder {
             return Ok(i);
         }
         if path.len() > MAX_PATH_LEN {
-            return Err(unsupported(format!("the path {} is longer than the reader reads", super::usd_stage::short(path))));
+            return Err(unsupported(format!("the path {} is longer than the reader reads", short(path))));
         }
         if let Some(&i) = self.path_ix.get(path) {
             return Ok(i);
@@ -1950,7 +2014,7 @@ impl Encoder {
     fn spec(&mut self, path: &str, spec_type: i64, fields: Vec<(&str, u64)>) -> Result<(), MeshError> {
         let p = self.path(path)?;
         if !self.spec_paths.insert(p) {
-            return Err(malformed(format!("two specs for {}", super::usd_stage::short(path))));
+            return Err(malformed(format!("two specs for {}", short(path))));
         }
         let ids = fields.into_iter().map(|(name, rep)| self.field(name, rep)).collect::<Result<Vec<u32>, MeshError>>()?;
         let set = match self.fieldset_ix.get(&ids) {
@@ -2237,10 +2301,10 @@ impl Encoder {
         // A NaN is neither before nor after another time, so the ordering
         // check below would let it through: finiteness is checked first.
         if samples.iter().any(|s| !s.0.is_finite()) {
-            return Err(unsupported(format!("the time samples of {} have a time that is not finite", super::usd_stage::short(attribute))));
+            return Err(unsupported(format!("the time samples of {} have a time that is not finite", short(attribute))));
         }
         if samples.windows(2).any(|w| w[0].0 >= w[1].0) {
-            return Err(unsupported(format!("the time samples of {} are not at strictly increasing times", super::usd_stage::short(attribute))));
+            return Err(unsupported(format!("the time samples of {} are not at strictly increasing times", short(attribute))));
         }
         let at = self.out.len();
         let times: Vec<f64> = samples.iter().map(|s| s.0).collect();
@@ -2361,9 +2425,9 @@ impl Encoder {
         // The prims, each before its children: an explicit stack, so a deep
         // hierarchy is not a deep recursion. A path nothing lists is not written, and is an error.
         let mut visited: HashSet<String> = HashSet::new();
-        let mut stack: Vec<(String, bool)> = layer.root_children.iter().rev().map(|n| (super::usd_stage::child_path("/", n), false)).collect();
+        let mut stack: Vec<(String, bool)> = layer.root_children.iter().rev().map(|n| (child_path("/", n), false)).collect();
         while let Some((path, variant)) = stack.pop() {
-            let spec = layer.specs.get(&path).ok_or_else(|| malformed(format!("{} is listed but has no spec", super::usd_stage::short(&path))))?;
+            let spec = layer.specs.get(&path).ok_or_else(|| malformed(format!("{} is listed but has no spec", short(&path))))?;
             let fields = self.prim_fields(spec, variant)?;
             self.spec(&path, if variant { SPEC_VARIANT } else { SPEC_PRIM }, fields)?;
             for (name, prop) in &spec.props {
@@ -2377,13 +2441,13 @@ impl Encoder {
             }
             for name in &spec.children {
                 self.check_prim_name(name)?;
-                next.push((super::usd_stage::child_path(&path, name), false));
+                next.push((child_path(&path, name), false));
             }
             visited.insert(path);
             stack.extend(next.into_iter().rev());
         }
         if let Some(orphan) = layer.specs.keys().filter(|p| !visited.contains(*p)).min() {
-            return Err(malformed(format!("the spec {} is not reached from the layer's root prims", super::usd_stage::short(orphan))));
+            return Err(malformed(format!("the spec {} is not reached from the layer's root prims", short(orphan))));
         }
         Ok(())
     }
@@ -2392,7 +2456,7 @@ impl Encoder {
         if super::usda::valid_prim_name(name) {
             return Ok(());
         }
-        Err(unsupported(format!("{} is not a prim name a path can hold", super::usd_stage::short(name))))
+        Err(unsupported(format!("{} is not a prim name a path can hold", short(name))))
     }
 
     /// A prim's (or a variant's) fields, in the order `usdcat` writes them:
@@ -2469,13 +2533,13 @@ impl Encoder {
     /// its connections, its metadata and its time samples; a relationship is uniform and its
     /// targets. (`Variability::Config` is written as `uniform`: OpenUSD has no third kind,
     /// and `usdcat` makes the same of the text `config`.)
-    fn property(&mut self, prim: &str, name: &str, prop: &super::usd_stage::Prop) -> Result<(), MeshError> {
+    fn property(&mut self, prim: &str, name: &str, prop: &Prop) -> Result<(), MeshError> {
         if name.is_empty() || name.contains(['/', '.', '{', '}', '[', ']']) {
-            return Err(unsupported(format!("{} is not a property name a path can hold", super::usd_stage::short(name))));
+            return Err(unsupported(format!("{} is not a property name a path can hold", short(name))));
         }
         let path = format!("{prim}.{name}");
         match prop {
-            super::usd_stage::Prop::Attr(a) => {
+            Prop::Attr(a) => {
                 let (t, array) = crate_type(&a.type_name)?;
                 let variability = match a.variability {
                     Variability::Varying => 0,
@@ -2497,7 +2561,7 @@ impl Encoder {
                 }
                 for (key, v) in &a.metadata {
                     if ATTR_FIELDS.contains(&key.as_str()) {
-                        return Err(unsupported(format!("the metadata {key} of {} is a field the crate keeps for itself", super::usd_stage::short(&path))));
+                        return Err(unsupported(format!("the metadata {key} of {} is a field the crate keeps for itself", short(&path))));
                     }
                     f.push((key, self.untyped(v, 0)?));
                 }
@@ -2506,7 +2570,7 @@ impl Encoder {
                 }
                 self.spec(&path, SPEC_ATTRIBUTE, f)
             }
-            super::usd_stage::Prop::Rel(r) => {
+            Prop::Rel(r) => {
                 let mut f: Vec<(&str, u64)> = vec![("variability", inline(ty::VARIABILITY, 1))];
                 if let Some(rep) = r.targets.as_ref().map(|op| self.path_list_op(op)).transpose()?.flatten() {
                     f.push(("targetPaths", rep));
@@ -2652,6 +2716,10 @@ pub fn write(layer: &Layer) -> Result<Vec<u8>, MeshError> {
 mod tests {
     use super::*;
 
+    fn parse(bytes: &[u8], id: &str) -> Result<Layer, MeshError> {
+        super::parse(bytes, id, &Budget::default())
+    }
+
     #[test]
     fn lz4_decodes_literals_matches_and_overlapping_runs() {
         // "abcabcabcabc" = literals "abc" + match(offset 3, length 9).
@@ -2736,11 +2804,10 @@ mod tests {
 
     #[test]
     fn a_path_tree_that_loops_is_refused() {
-        let tokens = vec!["".to_string(), "A".to_string()];
         // Entry 1 claims a sibling at 1 + (-1)... jumps of 0 mean "sibling
         // next"; make entry 1 jump back onto entry 0.
-        let r = build_paths(&tokens, 2, &[0, 1], &[0, 1], &[-1, 0]);
-        assert!(r.is_err(), "{r:?}");
+        let r = build_paths(&["", "A"], 2, &[0, 1], &[0, 1], &[-1, 0]);
+        assert!(r.is_err(), "a loop of {} entries", r.map_or(0, |t| t.entries.len()));
     }
 
     /// The byte offset of crate section `name`'s data, from the table of
@@ -2761,15 +2828,16 @@ mod tests {
     /// to fail the whole layer. A broken value still refuses it.
     #[test]
     fn a_value_of_an_unread_type_skips_its_field_not_the_layer() {
-        let mut cr = Crate { b: &[0u8; 64], minor: 11, tokens: Vec::new(), strings: Vec::new(), paths: PathTable::default(), values: 0 };
+        let budget = Budget::default();
+        let cr = Crate { b: &[0u8; 64], minor: 11, tokens: Vec::new(), strings: Vec::new(), paths: PathTable::default(), budget: &budget };
         let mut unread = std::collections::BTreeSet::new();
         for t in [57u64, 59] {
             assert!(cr.value((t << 48) | 8, 0).is_err());
-            assert!(matches!(field_value(&mut cr, (t << 48) | 8, &mut unread), Ok(None)), "type {t}");
+            assert!(matches!(field_value(&cr, (t << 48) | 8, &mut unread), Ok(None)), "type {t}");
         }
         assert_eq!(unread.into_iter().collect::<Vec<_>>(), ["57", "59"]);
         // A broken value is still the layer's error: an int array past the end.
-        assert!(field_value(&mut cr, (1u64 << 63) | (3u64 << 48) | 1000, &mut std::collections::BTreeSet::new()).is_err());
+        assert!(field_value(&cr, (1u64 << 63) | (3u64 << 48) | 1000, &mut std::collections::BTreeSet::new()).is_err());
     }
 
     /// Sort what USD itself keeps unordered, so two layers compare by content:
@@ -2793,12 +2861,12 @@ mod tests {
 
     fn by_content(mut l: Layer) -> Layer {
         sort_nested(&mut l.meta);
-        for spec in l.specs.values_mut() {
+        for spec in l.specs.values_mut().map(Rc::make_mut) {
             if let Some(d) = spec.custom_data.as_mut() {
                 sort_unordered(d);
             }
-            for (_, prop) in spec.props.iter_mut() {
-                if let super::super::usd_stage::Prop::Attr(a) = prop {
+            for prop in spec.props.iter_mut() {
+                if let Prop::Attr(a) = prop {
                     sort_unordered(&mut a.metadata);
                 }
             }
@@ -2812,7 +2880,7 @@ mod tests {
     /// tested on bytes our writer never produced.
     #[test]
     fn usdc_reader_fills_the_same_fields() {
-        let text = super::super::usda::parse(include_bytes!("testdata/usd/typed.usda"), "typed.usda").unwrap();
+        let text = super::super::usda::parse(include_bytes!("testdata/usd/typed.usda"), "typed.usda", &Budget::default()).unwrap();
         let krate = parse(include_bytes!("testdata/usd/typed.usdc"), "typed.usda").unwrap();
 
         // The crate holds these itself, so they are checked on the crate's own
@@ -2855,14 +2923,12 @@ mod tests {
             let t = t.trim_end_matches("[]");
             t.starts_with("half") || t.starts_with("quath") || (t.ends_with('h') && t.chars().any(|c| c.is_ascii_digit()))
         };
-        for spec in l.specs.values_mut() {
-            for (_, prop) in spec.props.iter_mut() {
-                if let super::super::usd_stage::Prop::Attr(a) = prop {
-                    if is_half(&a.type_name) {
-                        a.default.iter_mut().for_each(round_value);
-                        for (_, v) in a.samples.iter_mut().flatten() {
-                            round_value(v);
-                        }
+        for prop in l.specs.values_mut().flat_map(|spec| Rc::make_mut(spec).props.iter_mut()) {
+            if let super::Prop::Attr(a) = prop {
+                if is_half(&a.type_name) {
+                    a.default.iter_mut().for_each(round_value);
+                    for (_, v) in a.samples.iter_mut().flatten() {
+                        round_value(v);
                     }
                 }
             }
@@ -2879,7 +2945,7 @@ mod tests {
     /// differently, by design).
     #[test]
     fn the_text_and_crate_readers_agree_on_the_comp_and_stress_layers() {
-        let text = |bytes: &[u8], id: &str| super::super::usda::parse(bytes, id).unwrap();
+        let text = |bytes: &[u8], id: &str| super::super::usda::parse(bytes, id, &Budget::default()).unwrap();
         let comp_text = text(include_bytes!("testdata/usd/comp.usda"), "comp.usda");
         let comp_crate = parse(include_bytes!("testdata/usd/comp.usdc"), "comp.usda").unwrap();
         assert_eq!(by_content(comp_crate), by_content(comp_text));
@@ -2896,11 +2962,9 @@ mod tests {
     /// `comp.usdc` declares one slot more than it encodes).
     #[test]
     fn the_path_table_holds_entries_not_the_declared_count() {
-        let t = build_paths(&["/".to_string()], MAX_TABLE, &[0], &[0], &[-2]).unwrap();
-        assert_eq!((t.len(), t.slots.len()), (MAX_TABLE, 1));
-        assert_eq!(t.get(0), Some(Some(&"/".to_string())));
-        assert_eq!(t.get(5), Some(None), "a slot no entry fills");
-        assert_eq!(t.get(MAX_TABLE), None, "past the table");
+        let t = build_paths(&["/"], MAX_TABLE, &[0], &[0], &[-2]).unwrap();
+        assert_eq!((t.count, t.slots.len(), t.entries.len()), (MAX_TABLE, 1, 1));
+        assert_eq!((t.text(&["/"], 0).as_str(), t.slots.get(&5)), ("/", None));
 
         let cube = include_bytes!("testdata/usd/cube.usdc").to_vec();
         let honest = super::super::usd::read_usda(&cube, &super::super::package::NoSidecars).unwrap().scene;
@@ -2914,7 +2978,7 @@ mod tests {
     // ─── the crate writer ───────────────────────────────────────────────────
 
     fn usda_layer(text: &str) -> Layer {
-        super::super::usda::parse(text.as_bytes(), "t.usda").unwrap_or_else(|e| panic!("{e}"))
+        super::super::usda::parse(text.as_bytes(), "t.usda", &Budget::default()).unwrap_or_else(|e| panic!("{e}"))
     }
 
     fn clip(s: String) -> String {
@@ -2944,7 +3008,7 @@ mod tests {
             let (Some(g), Some(w)) = (got.specs.get(p), want.specs.get(p)) else {
                 return Some(format!("{p} is a spec of only one of the layers"));
             };
-            let bare = |s: &PrimSpec| PrimSpec { props: Vec::new(), ..s.clone() };
+            let bare = |s: &PrimSpec| PrimSpec { props: Default::default(), ..s.clone() };
             if bare(g) != bare(w) {
                 return Some(clip(format!("{p}: prim fields {:?} are not {:?}", bare(g), bare(w))));
             }
@@ -3006,7 +3070,7 @@ mod tests {
                 let mode = if self_contained { "self-contained" } else { "package" };
                 let opts = WriteOptions { self_contained, ..Default::default() };
                 let files = write_scene(&scene, MeshFormat::Usda, opts).unwrap_or_else(|e| panic!("{name} ({mode}): {e}")).package.files;
-                let layer = super::super::usda::parse(&files[0].bytes, "model.usda").unwrap_or_else(|e| panic!("{name} ({mode}): {e}"));
+                let layer = super::super::usda::parse(&files[0].bytes, "model.usda", &Budget::default()).unwrap_or_else(|e| panic!("{name} ({mode}): {e}"));
                 out.push((format!("{name} ({mode})"), layer));
             }
         }
@@ -3032,14 +3096,12 @@ mod tests {
             Value::Tuple(t) => t.iter_mut().for_each(|x| *x = f64::from(*x as f32)),
             _ => {}
         };
-        for spec in l.specs.values_mut() {
-            for (_, prop) in spec.props.iter_mut() {
-                if let super::super::usd_stage::Prop::Attr(a) = prop {
-                    if single(&a.type_name) {
-                        a.default.iter_mut().for_each(round);
-                        for (_, v) in a.samples.iter_mut().flatten() {
-                            round(v);
-                        }
+        for prop in l.specs.values_mut().flat_map(|spec| Rc::make_mut(spec).props.iter_mut()) {
+            if let super::Prop::Attr(a) = prop {
+                if single(&a.type_name) {
+                    a.default.iter_mut().for_each(round);
+                    for (_, v) in a.samples.iter_mut().flatten() {
+                        round(v);
                     }
                 }
             }
@@ -3146,7 +3208,7 @@ mod tests {
 
     #[test]
     fn the_bootstrap_says_0_8_0() {
-        let layer = Layer { id: "t.usdc".into(), root_children: vec!["P".into()], specs: [("/P".to_string(), PrimSpec::default())].into(), ..Default::default() };
+        let layer = Layer { id: "t.usdc".into(), root_children: vec!["P".into()], specs: [("/P".to_string(), Rc::default())].into(), ..Default::default() };
         let bytes = write(&layer).unwrap();
         assert!(looks_like_crate(&bytes));
         assert_eq!(&bytes[..8], b"PXR-USDC");
@@ -3346,8 +3408,8 @@ def Xform "P"
     /// One attribute on one prim, the smallest layer that holds it.
     fn one_attribute(type_name: &str, variability: Variability, default: Option<Value>, samples: Option<Vec<(f64, Value)>>) -> Layer {
         let attr = super::super::usd_stage::AttrSpec { type_name: type_name.into(), variability, default, samples, ..Default::default() };
-        let prim = PrimSpec { props: vec![("a".into(), super::super::usd_stage::Prop::Attr(attr))], ..Default::default() };
-        Layer { id: "t.usdc".into(), root_children: vec!["P".into()], specs: [("/P".to_string(), prim)].into(), ..Default::default() }
+        let prim = PrimSpec { props: vec![("a".into(), super::Prop::Attr(attr))].into(), ..Default::default() };
+        Layer { id: "t.usdc".into(), root_children: vec!["P".into()], specs: [("/P".to_string(), Rc::new(prim))].into(), ..Default::default() }
     }
 
     /// What a value is, as far as the crate's types are concerned: the
@@ -3601,7 +3663,7 @@ def Xform "P"
             }
         }
         // A spec nothing reaches is not dropped silently.
-        let orphan = Layer { id: "t.usdc".into(), specs: [("/Orphan".to_string(), PrimSpec::default())].into(), ..Default::default() };
+        let orphan = Layer { id: "t.usdc".into(), specs: [("/Orphan".to_string(), Rc::default())].into(), ..Default::default() };
         assert!(matches!(write(&orphan), Err(MeshError::Malformed(m)) if m.contains("/Orphan")));
     }
 
@@ -3672,15 +3734,15 @@ def Xform "P"
         let prims = |children: &[&str], specs: &[&str]| Layer {
             id: "t.usdc".into(),
             root_children: children.iter().map(|c| c.to_string()).collect(),
-            specs: specs.iter().map(|p| (p.to_string(), PrimSpec::default())).collect(),
+            specs: specs.iter().map(|p| (p.to_string(), Rc::default())).collect(),
             ..Default::default()
         };
         let long = "P".repeat(MAX_PATH_LEN);
         let mut too_long = prims(&[long.as_str()], &[]);
-        too_long.specs.insert(format!("/{long}"), PrimSpec::default());
+        too_long.specs.insert(format!("/{long}"), Rc::default());
         let target = RelSpec { targets: Some(ListOp::explicit(vec!["/P.rel[/B]".to_string()])) };
         let mut related = prims(&["P"], &[]);
-        related.specs.insert("/P".into(), PrimSpec { props: vec![("rel".into(), super::super::usd_stage::Prop::Rel(target))], ..Default::default() });
+        related.specs.insert("/P".into(), Rc::new(PrimSpec { props: vec![("rel".into(), super::Prop::Rel(target))].into(), ..Default::default() }));
 
         // (what, layer, malformed or unsupported, a word the message has)
         let cases: Vec<(&str, Layer, bool, &str)> = vec![
@@ -3701,5 +3763,84 @@ def Xform "P"
                 other => panic!("{what}: expected {} naming {word:?}, got {:?}", if malformed { "Malformed" } else { "Unsupported" }, other.map(|b| b.len())),
             }
         }
+    }
+
+    /// `text` as the crate [`write`] makes of it.
+    fn crated(text: &str) -> Vec<u8> {
+        write(&super::super::usda::parse(text.as_bytes(), "t.usda", &Budget::default()).unwrap()).unwrap()
+    }
+
+    /// A table is paid for by the number of entries it declares, and
+    /// refused before one is made: LZ4 backs sixty million of them with some
+    /// tens of kilobytes. (Not run on the old reader, which makes them.)
+    #[test]
+    fn a_table_is_refused_by_the_count_it_declares() {
+        let bytes = crated("#usda 1.0\ndef \"P\" {\n    float size = 2\n}\n");
+        let many = 60_000_000u64.to_le_bytes();
+        for (section, counts, what) in [("TOKENS", 1, "tokens"), ("FIELDS", 1, "fields"), ("FIELDSETS", 1, "field sets"), ("PATHS", 2, "paths"), ("SPECS", 1, "specs")] {
+            let mut b = bytes.clone();
+            let at = section_start(&b, section);
+            for k in 0..counts {
+                b[at + 8 * k..at + 8 * (k + 1)].copy_from_slice(&many);
+            }
+            let e = super::parse(&b, "t.usdc", &Budget::for_input(b.len())).map(|_| ()).unwrap_err();
+            assert!(matches!(&e, MeshError::Unsupported(m) if m.contains(&format!("a table of 60000000 {what}"))), "{section}: {e:?}");
+        }
+    }
+
+    /// One array of the file may be the value of many attributes, and
+    /// a path holds every path above it. Each is charged where it is decoded,
+    /// not where it is stored.
+    #[test]
+    fn what_a_crate_shares_is_charged_each_time_it_is_decoded() {
+        // An `int[]` of a hundred, at offset 8.
+        let mut b = vec![0u8; 8];
+        b.extend(100u64.to_le_bytes());
+        b.extend((0..100i32).flat_map(i32::to_le_bytes));
+        let budget = Budget::default().capped(Cost::Values, 299);
+        let cr = Crate { b: &b, minor: 11, tokens: Vec::new(), strings: Vec::new(), paths: PathTable::default(), budget: &budget };
+        let array = (1u64 << 63) | (3 << 48) | 8;
+        for asked in 1..=2 {
+            assert!(matches!(cr.value(array, 0), Ok(Value::Ints(v)) if v.len() == 100));
+            assert_eq!(budget.spent(Cost::Values), 100 * asked);
+        }
+        let e = cr.value(array, 0).unwrap_err();
+        assert!(matches!(&e, MeshError::Unsupported(m) if m.contains("299 decoded values")), "{e:?}");
+
+        let depth = 200;
+        let deep = crated(&format!("#usda 1.0\n{}{}", "def \"twenty_letters_a_name\" {\n".repeat(depth), "}\n".repeat(depth)));
+        let budget = Budget::default();
+        let layer = super::parse(&deep, "t.usdc", &budget).unwrap();
+        let paths: usize = layer.specs.keys().map(String::len).sum();
+        assert_eq!(paths, 22 * depth * (depth + 1) / 2);
+        assert!(budget.spent(Cost::Memory) >= paths, "{} bytes charged for {paths} of paths", budget.spent(Cost::Memory));
+    }
+
+    /// The crate's part: the name of a metadata field is one token
+    /// of the file however many specs use it. Each gets a copy, and each copy
+    /// is charged.
+    #[test]
+    fn a_field_name_that_specs_share_is_charged_to_each() {
+        let name = "n".repeat(8_000);
+        let attributes = |n: usize| memory(&format!("#usda 1.0\ndef \"A\" {{\n{}}}\n", (0..n).map(|i| format!(" float x{i} = 1 (\n {name} = 1\n )\n")).collect::<String>()));
+        let each = (attributes(20) - attributes(10)) / 10;
+        assert!(each >= name.len(), "an attribute is charged {each}");
+    }
+
+    /// The same of a variant set's name, which the prim's list of its sets and
+    /// the path of each variant hold once more each.
+    #[test]
+    fn a_variant_set_name_that_prims_share_is_charged_to_each() {
+        let name = "n".repeat(8_000);
+        let sets = |n: usize| memory(&format!("#usda 1.0\n{}", (0..n).map(|i| format!("def \"p{i}\" {{\n variantSet \"{name}\" = {{ \"v\" {{}} }}\n}}\n")).collect::<String>()));
+        let each = (sets(20) - sets(10)) / 10;
+        assert!(each >= 3 * name.len(), "a prim is charged {each}");
+    }
+
+    /// What reading the crate of `text` holds.
+    fn memory(text: &str) -> usize {
+        let budget = Budget::default();
+        super::parse(&crated(text), "t.usdc", &budget).unwrap();
+        budget.spent(Cost::Memory)
     }
 }

@@ -15,7 +15,7 @@ pub(crate) enum JobCredential {
 }
 
 impl JobCredential {
-    /// What the registry's `*_provider_for_request` takes: `None` for the
+    /// What the registry's `*_provider_for_job` takes: `None` for the
     /// gateway's own instance, else the org's key; `Err` with the reason
     /// when there is no key the job may be reached with.
     pub(crate) fn into_request_credentials(self) -> Result<Option<crate::providers::ProviderCredentials>, String> {
@@ -53,8 +53,8 @@ pub(crate) async fn resolve_job_credential(
 
 /// [`resolve_job_credential`], warning of a key that can't be read (no
 /// secrets key, or a failed lookup, decrypt or parse) only when `loud`, and
-/// logging it at debug otherwise: the poller asks about a skipped row every
-/// tick, and warns of it at its first skip and at each SKIP_WARNING_EVERY_SECS
+/// logging it at debug otherwise: the poller asks about a skipped row again
+/// and again, and warns of it at its first skip and at each SKIP_WARNING_EVERY_SECS
 /// mark of its age (`poll_row`).
 pub(super) async fn resolve_job_credential_logging(
     db: &Arc<dyn DatabaseStore>,

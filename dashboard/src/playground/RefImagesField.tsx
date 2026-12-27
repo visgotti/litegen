@@ -1,37 +1,39 @@
 import { useState } from 'react';
 import type { ChangeEvent } from 'react';
 import { X } from 'lucide-react';
+import { errorText } from '../errors';
+import { newId } from '../ids';
 import type { MergedRole, RefEntry } from './types';
-import { roleLabel } from './params';
-import { formatMiB, inlineBudget, inlineBytes, isFetchableUrl, readAsDataUrl, refsOfRoles } from './ref-images';
+import { appliesTo, roleLabel } from './params';
+import { formatMiB, inlineBudget, isFetchableUrl, readAsDataUrl, refsOfRoles } from './ref-images';
+import { useUploads } from './useUploads';
 
 interface Props {
   roles: MergedRole[];
   refs: RefEntry[];
   /** The tightest `max_total` among the selected models. */
   maxTotal?: number;
-  /** The largest request the server takes for these models, in bytes
-   *  (`capabilities.max_request_bytes`); uploads must fit inside it. */
+  /** The largest request the model takes, in bytes: an image that goes `inline` must fit inside it. */
   maxRequestBytes?: number;
   totalSelected: number;
-  onChange: (refs: RefEntry[]) => void;
+  /** Takes a change to the list, not a list: a file can arrive after others were added. */
+  onChange: (change: (refs: RefEntry[]) => RefEntry[]) => void;
   disabled?: boolean;
 }
-
-let nextId = 0;
-const newId = () => `ref-${Date.now().toString(36)}-${(nextId++).toString(36)}`;
 
 /**
  * Reference images, one block per role the selected models accept — `init`
  * for image-to-3D / image-to-image, `view-*` for multiview. Each image is a URL
- * the server fetches or a file sent inline as base64; the server hands it to
- * the provider in whichever form that provider takes, so the picker never has
- * to know. Each model is sent only the roles it declares (see
- * `refsForModel`), so a role's applicability note says who it reaches.
+ * the server fetches, or a file of this computer, sent to litegen once when it
+ * is picked; the server hands it to the provider in whichever form that
+ * provider takes, so the picker never has to know. Each model is sent only the
+ * roles it declares (see `refsForModel`), so a role's applicability note says
+ * who it reaches.
  */
 export default function RefImagesField({ roles, refs, maxTotal, maxRequestBytes, totalSelected, onChange, disabled }: Props) {
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const uploads = useUploads();
   if (roles.length === 0) return null;
 
   // Only the references in a role these models take count toward the caps.
@@ -39,9 +41,17 @@ export default function RefImagesField({ roles, refs, maxTotal, maxRequestBytes,
   const atTotalCap = maxTotal != null && shown.length >= maxTotal;
   const setError = (role: string, msg: string) => setErrors(prev => ({ ...prev, [role]: msg }));
 
-  const add = (entry: Omit<RefEntry, 'id'>) => {
-    onChange([...refs, { ...entry, id: newId() }]);
+  const add = (entry: Omit<RefEntry, 'id'>): string => {
+    const id = newId();
+    onChange(now => [...now, { ...entry, id }]);
     setError(entry.role, '');
+    return id;
+  };
+  const change = (id: string, patch: Partial<RefEntry>) => onChange(now => now.map(x => (x.id === id ? { ...x, ...patch } : x)));
+  const remove = ({ id, preview }: Pick<RefEntry, 'id' | 'preview'>) => {
+    uploads.stop(id);
+    if (preview) URL.revokeObjectURL(preview);
+    onChange(now => now.filter(x => x.id !== id));
   };
 
   const addUrl = (role: string) => {
@@ -54,26 +64,33 @@ export default function RefImagesField({ roles, refs, maxTotal, maxRequestBytes,
     setDrafts(prev => ({ ...prev, [role]: '' }));
   };
 
-  const addFile = async (role: string, e: ChangeEvent<HTMLInputElement>) => {
+  const addFile = async ({ role, inline }: MergedRole, e: ChangeEvent<HTMLInputElement>) => {
     const input = e.target;
     const file = input.files?.[0];
     input.value = ''; // let the same file be picked again after a removal
     if (!file) return;
-    if (!file.type.startsWith('image/')) {
-      setError(role, `${file.name} is not an image.`);
+    if (file.type && !file.type.startsWith('image/')) return setError(role, `${file.name} is not an image.`);
+    if (inline) {
+      const budget = maxRequestBytes === undefined ? Infinity : inlineBudget(maxRequestBytes);
+      if (file.size > budget) {
+        return setError(role, `${file.name} is ${formatMiB(file.size)}. It goes inside the request, so it may be ${formatMiB(budget)} at most.`);
+      }
+      try {
+        add({ role, type: 'base64', value: await readAsDataUrl(file), name: file.name });
+      } catch {
+        setError(role, `${file.name} could not be read.`);
+      }
       return;
     }
-    // The server's request-body limit, with each upload inline at 4/3 its size.
-    const budget = inlineBudget(maxRequestBytes);
-    if (budget !== undefined && inlineBytes(shown) + file.size > budget) {
-      setError(role, `${file.name} is ${formatMiB(file.size)}: uploads in one request are capped at ${formatMiB(budget)} `
-        + `in total, to fit the ${formatMiB(maxRequestBytes!)} request the server takes. Use a URL instead.`);
-      return;
-    }
+    const preview = URL.createObjectURL(file);
+    const id = add({ role, type: 'upload', value: '', name: file.name, preview });
     try {
-      add({ role, type: 'base64', value: await readAsDataUrl(file), name: file.name });
-    } catch {
-      setError(role, `${file.name} could not be read.`);
+      const upload = await uploads.send(id, file);
+      if (upload && upload.kind !== 'image') throw new Error(`${file.name} is not an image.`);
+      if (upload) change(id, { value: upload.id });
+    } catch (why) {
+      remove({ id, preview });
+      setError(role, errorText(why));
     }
   };
 
@@ -87,7 +104,7 @@ export default function RefImagesField({ roles, refs, maxTotal, maxRequestBytes,
         const tid = `pg-ref-${r.role}`;
         const mine = refs.filter(x => x.role === r.role);
         const canAdd = !disabled && !atTotalCap && mine.length < r.maxCount;
-        const applies = r.models.length === totalSelected ? 'all' : r.models.map(m => m.split('/').pop()).join(', ');
+        const applies = appliesTo(r.models, totalSelected);
         const requiredFor = r.requiredBy.length === totalSelected
           ? 'required'
           : r.requiredBy.length ? `required by ${r.requiredBy.map(m => m.split('/').pop()).join(', ')}` : '';
@@ -98,15 +115,19 @@ export default function RefImagesField({ roles, refs, maxTotal, maxRequestBytes,
                 {roleLabel(r.role)} <code className="pg-ref-key">{r.role}</code>
                 {requiredFor && <span className="pg-ref-required" data-testid={`${tid}-required`}>{requiredFor}</span>}
               </span>
-              <span className="pg-param-applies" data-testid={`${tid}-applies`}>{applies}</span>
+              {applies && <span className="pg-param-applies" data-testid={`${tid}-applies`}>{applies}</span>}
             </div>
             {mine.length > 0 && (
               <ul className="pg-ref-list">
                 {mine.map((x, i) => (
                   <li key={x.id} className="pg-ref-item" data-testid={`${tid}-item-${i}`}>
-                    <img src={x.value} alt="" className="pg-ref-thumb" loading="lazy" />
+                    {/* Of an upload from an earlier visit, or a generation, there is only the id. */}
+                    {(x.type === 'upload' || x.type === 'generation') && !x.preview
+                      ? <span className="pg-ref-thumb" />
+                      : <img src={x.preview ?? x.value} alt="" className="pg-ref-thumb" loading="lazy" />}
                     <span className="pg-ref-name" title={x.type === 'url' ? x.value : x.name}>
-                      {x.type === 'url' ? x.value : `${x.name ?? 'upload'} (inline)`}
+                      {x.type === 'url' ? x.value : x.name ?? (x.type === 'generation' ? `the image of ${x.value}` : 'an uploaded image')}
+                      {x.type === 'upload' && !x.value && ' · sending…'}
                     </span>
                     {/* A keyframe is pinned at a time (3D doc §5); blank lets
                         the model spread its keyframes itself. */}
@@ -116,13 +137,13 @@ export default function RefImagesField({ roles, refs, maxTotal, maxRequestBytes,
                         <input type="number" className="input" min={0} step="any" placeholder="auto"
                           data-testid={`${tid}-time-${i}`} aria-label={`Keyframe ${i + 1} time in seconds`}
                           value={x.time_s ?? ''} disabled={disabled}
-                          onChange={e => onChange(refs.map(y => (y.id === x.id ? { ...y, time_s: e.target.value } : y)))} />
+                          onChange={e => change(x.id, { time_s: e.target.value })} />
                         s
                       </label>
                     )}
                     <button type="button" className="pg-ref-remove" aria-label={`Remove ${roleLabel(r.role).toLowerCase()} ${i + 1}`}
                       data-testid={`${tid}-remove-${i}`} disabled={disabled}
-                      onClick={() => onChange(refs.filter(y => y.id !== x.id))}>
+                      onClick={() => remove(x)}>
                       <X size={12} aria-hidden="true" />
                     </button>
                   </li>
@@ -131,7 +152,7 @@ export default function RefImagesField({ roles, refs, maxTotal, maxRequestBytes,
             )}
             {canAdd && (
               <div className="pg-ref-add">
-                {!r.uploadOnly && (
+                {!r.inline && (
                   <>
                     <input type="url" className="input" placeholder="https://… image URL" data-testid={`${tid}-url`}
                       aria-label={`${roleLabel(r.role)} URL`}
@@ -145,7 +166,7 @@ export default function RefImagesField({ roles, refs, maxTotal, maxRequestBytes,
                 <label className="btn btn-secondary pg-ref-upload">
                   Upload
                   <input type="file" accept="image/*" data-testid={`${tid}-file`} className="pg-ref-file"
-                    onChange={e => void addFile(r.role, e)} />
+                    aria-label={`${roleLabel(r.role)} file`} onChange={e => void addFile(r, e)} />
                 </label>
               </div>
             )}

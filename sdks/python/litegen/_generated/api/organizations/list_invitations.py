@@ -7,17 +7,29 @@ from ... import errors
 from ...client import AuthenticatedClient, Client
 from ...models.error_response import ErrorResponse
 from ...models.pending_invitation import PendingInvitation
-from ...types import Response
+from ...types import UNSET, Response, Unset
 
 
 def _get_kwargs(
     id: str,
+    *,
+    page: Union[Unset, int] = 1,
+    per_page: Union[Unset, int] = 10000,
 ) -> Dict[str, Any]:
+    params: Dict[str, Any] = {}
+
+    params["page"] = page
+
+    params["per_page"] = per_page
+
+    params = {k: v for k, v in params.items() if v is not UNSET and v is not None}
+
     _kwargs: Dict[str, Any] = {
         "method": "get",
         "url": "/v1/orgs/{id}/invitations".format(
             id=id,
         ),
+        "params": params,
     }
 
     return _kwargs
@@ -35,10 +47,22 @@ def _parse_response(
             response_200.append(response_200_item)
 
         return response_200
+    if response.status_code == 401:
+        response_401 = ErrorResponse.from_dict(response.json())
+
+        return response_401
     if response.status_code == 403:
         response_403 = ErrorResponse.from_dict(response.json())
 
         return response_403
+    if response.status_code == 404:
+        response_404 = ErrorResponse.from_dict(response.json())
+
+        return response_404
+    if response.status_code == 503:
+        response_503 = ErrorResponse.from_dict(response.json())
+
+        return response_503
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
     else:
@@ -60,11 +84,15 @@ def sync_detailed(
     id: str,
     *,
     client: Union[AuthenticatedClient, Client],
+    page: Union[Unset, int] = 1,
+    per_page: Union[Unset, int] = 10000,
 ) -> Response[Union[ErrorResponse, List["PendingInvitation"]]]:
     """GET /v1/orgs/{id}/invitations — List an org's pending invitations (requires member:invite).
 
     Args:
         id (str):
+        page (Union[Unset, int]):  Default: 1.
+        per_page (Union[Unset, int]):  Default: 10000.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -76,6 +104,8 @@ def sync_detailed(
 
     kwargs = _get_kwargs(
         id=id,
+        page=page,
+        per_page=per_page,
     )
 
     response = client.get_httpx_client().request(
@@ -89,11 +119,15 @@ def sync(
     id: str,
     *,
     client: Union[AuthenticatedClient, Client],
+    page: Union[Unset, int] = 1,
+    per_page: Union[Unset, int] = 10000,
 ) -> Optional[Union[ErrorResponse, List["PendingInvitation"]]]:
     """GET /v1/orgs/{id}/invitations — List an org's pending invitations (requires member:invite).
 
     Args:
         id (str):
+        page (Union[Unset, int]):  Default: 1.
+        per_page (Union[Unset, int]):  Default: 10000.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -106,6 +140,8 @@ def sync(
     return sync_detailed(
         id=id,
         client=client,
+        page=page,
+        per_page=per_page,
     ).parsed
 
 
@@ -113,11 +149,15 @@ async def asyncio_detailed(
     id: str,
     *,
     client: Union[AuthenticatedClient, Client],
+    page: Union[Unset, int] = 1,
+    per_page: Union[Unset, int] = 10000,
 ) -> Response[Union[ErrorResponse, List["PendingInvitation"]]]:
     """GET /v1/orgs/{id}/invitations — List an org's pending invitations (requires member:invite).
 
     Args:
         id (str):
+        page (Union[Unset, int]):  Default: 1.
+        per_page (Union[Unset, int]):  Default: 10000.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -129,6 +169,8 @@ async def asyncio_detailed(
 
     kwargs = _get_kwargs(
         id=id,
+        page=page,
+        per_page=per_page,
     )
 
     response = await client.get_async_httpx_client().request(**kwargs)
@@ -140,11 +182,15 @@ async def asyncio(
     id: str,
     *,
     client: Union[AuthenticatedClient, Client],
+    page: Union[Unset, int] = 1,
+    per_page: Union[Unset, int] = 10000,
 ) -> Optional[Union[ErrorResponse, List["PendingInvitation"]]]:
     """GET /v1/orgs/{id}/invitations — List an org's pending invitations (requires member:invite).
 
     Args:
         id (str):
+        page (Union[Unset, int]):  Default: 1.
+        per_page (Union[Unset, int]):  Default: 10000.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -158,5 +204,7 @@ async def asyncio(
         await asyncio_detailed(
             id=id,
             client=client,
+            page=page,
+            per_page=per_page,
         )
     ).parsed

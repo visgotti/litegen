@@ -137,12 +137,75 @@ test('the site lists every catalogued provider, and only those', () => {
   assert.deepEqual(brands.map((b) => b.id).sort(), Object.keys(shipped()).sort());
 });
 
-test('every diagram node is a catalogued provider', () => {
+/** The diagram's provider nodes, as nodes.ts writes them: id and position in each layout. */
+function diagramNodes() {
   const src = readFileSync(join(ROOT, 'src/components/infra-flow/nodes.ts'), 'utf8');
-  const ids = [...src.matchAll(/\{ id: '([a-z0-9-]+)', role: 'provider'/g)].map((m) => m[1]);
-  assert.ok(ids.length > 0, 'no provider nodes found');
+  const place = String.raw`\{ x: ([\d.]+), y: ([\d.]+) \}`;
+  return [...src.matchAll(new RegExp(String.raw`\{ id: '([a-z0-9-]+)', role: 'provider'.*?pos: ${place}, posMobile: ${place}`, 'g'))].map(([, id, ...at]) => {
+    const [x, y, mx, my] = at.map(Number);
+    return { id, wide: { x, y }, stacked: { x: mx, y: my } };
+  });
+}
+
+test('the diagram has a node for every catalogued provider, and room for each in the shaders', () => {
+  const nodes = diagramNodes();
+  assert.deepEqual(nodes.map((n) => n.id).sort(), Object.keys(shipped()).sort());
+  const flow = (file) => readFileSync(join(ROOT, 'src/components/infra-flow', file), 'utf8');
+  const [, most] = /MAX_NODES = (\d+);/.exec(flow('types.ts'));
+  assert.ok(nodes.length + 2 <= Number(most), `the app, the gateway and ${nodes.length} providers in ${most} places`);
+  const sizes = [...flow('shader.ts').matchAll(/array<vec4<f32>, (\d+)>/g), ...flow('shader-glsl.ts').matchAll(/vec4 (?:geom|nodeMeta|nodeFlags)\[(\d+)\]/g)].map((m) => m[1]);
+  assert.deepEqual(sizes, Array(6).fill(most), 'both shaders hold as many');
+});
+
+test("no label of the diagram covers another, a card or the prompt's way in, or leaves the stage, and no list of models does, at any width", () => {
   const caps = shipped();
-  for (const id of ids) assert.ok(caps[id], `diagram node ${id} serves no catalog model`);
+  // From where on a node's list opens another way (nodes.ts).
+  const [, turnsOf] = /PANEL_TURNS = (\{.*?\}) as const;/.exec(readFileSync(join(ROOT, 'src/components/infra-flow/nodes.ts'), 'utf8'));
+  const turns = JSON.parse(turnsOf.replace(/(\w+):/g, '"$1":'));
+  const css = readFileSync(join(ROOT, 'src/components/InfraFlow.module.css'), 'utf8');
+  const [, listWidth, listHeight] = /\.panel \{[^}]*?\n  width: (\d+)px;[^}]*?\n  max-height: (\d+)px;/s.exec(css).map(Number);
+  // The app's mark, the gateway's card, and between them the corridor.
+  const cards = {
+    wide: (w, h) => [
+      { id: 'the app', x: 0.07 * w, y: h / 2, w: 104, h: 104 },
+      { id: 'the gateway', x: w / 2, y: h / 2, w: 330, h: 207 },
+      { id: 'the corridor', x: (0.07 * w + w / 2 - 165) / 2, y: h / 2, w: w / 2 - 165 - 0.07 * w, h: 24 },
+    ],
+    stacked: (w, h) => [
+      { id: 'the app', x: w / 2, y: 0.047 * h, w: 104, h: 104 },
+      { id: 'the gateway', x: w / 2, y: 0.173 * h, w: Math.min(330, 0.96 * w), h: 222 },
+    ],
+  };
+  const box = ({ id, x, y, w, h }) => ({ id, left: x - w / 2, right: x + w / 2, top: y - h / 2, bottom: y + h / 2 });
+  // A label as it is drawn: the mark, the name, and the tags, which wrap.
+  const label = (id, stacked) => {
+    const tags = Object.values(caps[id].outputs).filter(Boolean).length;
+    return stacked ? { w: 64, h: 59 + 22 * tags } : { w: 86, h: 65 + 22 * Math.min(tags, 2) };
+  };
+  for (const [layout, stages] of Object.entries({ wide: [[872, 820], [976, 820], [1072, 940], [1180, 940]], stacked: [[272, 1500], [342, 1500], [560, 1500], [870, 1500]] })) {
+    for (const [width, height] of stages) {
+      const boxes = diagramNodes().map((n) => {
+        const [x, y] = [(n[layout].x / 100) * width, (n[layout].y / 100) * height];
+        return box({ id: n.id, x, y, ...label(n.id, layout === 'stacked') });
+      });
+      const inside = (b) => b.left >= 0 && b.right <= width && b.top >= 0 && b.bottom <= height;
+      const lists = diagramNodes().map((n, i) => {
+        const [{ x, y }, at, node] = [n[layout], turns[layout], boxes[i]];
+        const w = layout === 'stacked' ? Math.min(listWidth, 0.46 * (width + 48)) : listWidth;
+        const left = x < at.start ? node.left : x > at.end ? node.right - w : (node.left + node.right - w) / 2;
+        const top = y > at.up ? node.top - 10 - listHeight : node.bottom + 10;
+        return { id: `${n.id}'s models`, left, right: left + w, top, bottom: top + listHeight };
+      });
+      for (const b of [...boxes, ...lists]) assert.ok(inside(b), `${layout} at ${width}: ${b.id} ${b.id.endsWith('models') ? 'leave' : 'leaves'} the stage`);
+      const drawn = [...boxes, ...cards[layout](width, height).map(box)];
+      for (const [i, a] of boxes.entries()) {
+        for (const b of drawn.slice(i + 1)) {
+          const over = Math.min(a.right, b.right) > Math.max(a.left, b.left) && Math.min(a.bottom, b.bottom) > Math.max(a.top, b.top);
+          assert.ok(!over, `${layout} at ${width}: ${a.id} and ${b.id}`);
+        }
+      }
+    }
+  }
 });
 
 // ─── 3D, background removal, segmentation and sources (D4) ───────────────────

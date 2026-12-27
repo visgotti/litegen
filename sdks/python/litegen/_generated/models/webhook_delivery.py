@@ -15,22 +15,27 @@ class WebhookDelivery:
     """One row in the `webhook_deliveries` table.
 
     Attributes:
-        attempt_number (int):
+        attempt_number (int): Which attempt of its delivery it is, from 1.
         created_at (datetime.datetime):
         generation_id (str):
         id (str):
-        key_id (str):
-        payload_json (str):
+        key_id (str): The key whose webhook it is.
+        payload_json (str): The body that was sent.
         success (bool): Whether this attempt was successful (HTTP 2xx).
         url (str):
         delivery_id (Union[None, Unset, str]): The delivery this attempt belongs to, `whd-` and a UUID: the
             `X-Litegen-Delivery-Id` the receiver got. Every attempt of one
             delivery has the same one. `null` on attempts recorded before
             migration 029.
-        error_message (Union[None, Unset, str]):
+        error_message (Union[None, Unset, str]): What went wrong. Null when nothing did.
+        left_out (Union[Unset, List[str]]): In a list, what isn't in this row because it is over 16 KiB, or found no
+            room on a page that brings 4 MiB of such texts: `payload_json` (then
+            `""`), `response_body` or `error_message`. Or a `url` of more than 2,048
+            characters, which is cut. `GET /v1/keys/{id}/webhook-deliveries/{attempt_id}`
+            has it. Absent when nothing was left out.
         response_body (Union[None, Unset, str]): The first 16 KiB of the endpoint's reply, cut at a character boundary.
             The rest is never read.
-        status_code (Union[None, Unset, int]):
+        status_code (Union[None, Unset, int]): What the endpoint answered. Null when no answer came.
     """
 
     attempt_number: int
@@ -43,6 +48,7 @@ class WebhookDelivery:
     url: str
     delivery_id: Union[None, Unset, str] = UNSET
     error_message: Union[None, Unset, str] = UNSET
+    left_out: Union[Unset, List[str]] = UNSET
     response_body: Union[None, Unset, str] = UNSET
     status_code: Union[None, Unset, int] = UNSET
     additional_properties: Dict[str, Any] = _attrs_field(init=False, factory=dict)
@@ -76,6 +82,10 @@ class WebhookDelivery:
         else:
             error_message = self.error_message
 
+        left_out: Union[Unset, List[str]] = UNSET
+        if not isinstance(self.left_out, Unset):
+            left_out = self.left_out
+
         response_body: Union[None, Unset, str]
         if isinstance(self.response_body, Unset):
             response_body = UNSET
@@ -106,6 +116,8 @@ class WebhookDelivery:
             field_dict["delivery_id"] = delivery_id
         if error_message is not UNSET:
             field_dict["error_message"] = error_message
+        if left_out is not UNSET:
+            field_dict["left_out"] = left_out
         if response_body is not UNSET:
             field_dict["response_body"] = response_body
         if status_code is not UNSET:
@@ -150,6 +162,8 @@ class WebhookDelivery:
 
         error_message = _parse_error_message(d.pop("error_message", UNSET))
 
+        left_out = cast(List[str], d.pop("left_out", UNSET))
+
         def _parse_response_body(data: object) -> Union[None, Unset, str]:
             if data is None:
                 return data
@@ -179,6 +193,7 @@ class WebhookDelivery:
             url=url,
             delivery_id=delivery_id,
             error_message=error_message,
+            left_out=left_out,
             response_body=response_body,
             status_code=status_code,
         )

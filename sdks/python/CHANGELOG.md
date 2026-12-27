@@ -9,6 +9,112 @@ minor release may change behaviour, and says how here.
 
 ### Added
 
+- `end_user=` and `tags=` on `images.generate`, `submit` and `segment`,
+  `videos.generate`, `models3d.generate` and the three `estimate_cost`: which of
+  your customers a request is for, in any alphabet, and labels to split spend
+  by. A customer's budget, block and spend report count only what names them.
+- `request_timeout=`, `max_retries=` and `extra_headers=` of one call, on the
+  same methods. On a job, whose `timeout=` is how long to wait for it, the first
+  and the last hold for each of its requests.
+- `max_retries=` on the client: how often a request is sent again that failed
+  for the moment (a 429, 502, 503 or 504, a connection refused or cut), after
+  the server's `Retry-After`. Set, it holds for what is billed too: the client
+  makes one `Idempotency-Key` for all tries of a request, so it is made and
+  billed once, and a try cut off in the middle is answered with what the server
+  made of it. Left out, only reads and prices are sent again (see Changed).
+- Everything has types. `images.generate`, `submit`, `segment` and
+  `estimate_cost`, and `videos.generate` and `estimate_cost`, name the fields
+  they take (`ImageGenerateParams`, `VideoGenerateParams`,
+  `ImageSegmentParams`), and every method the shape it answers: an
+  `ImageGenerationResponse`, a `VideoGenerationResponse`, a `ModelInfo`, an
+  `EntityLimits`, where 76 of 128 said `Any`. An editor completes them, and a
+  type checker finds a misspelt field, `keys` and `limits` included. All of the
+  API's schemas are in `litegen.types`.
+- `fbx_encoding="ascii"` on `models3d.convert` writes an FBX as text, and a zip
+  of a model and the files it names goes in as it is.
+- `images.get_status(id)`, `images.wait_for_completion(id)` and
+  `images.poll(id)`: the picture of an `images.submit` that answered with a
+  generation to come, or of a `generate` whose vendor ran out of time, in the
+  shape `generate` answers (`ImageGenerationState`).
+- Lists to their end: `for generation in client.generations.iterate():` brings
+  every row once, page after page, and `logs.iterate`, `audit.iterate`,
+  `spend.iterate_logs` and `keys.iterate_webhook_deliveries` do the same with
+  the filters of their lists. On the async client, `async for`.
+- What one is looking for, on more lists: `logs.list` and its CSV export by
+  `id=`, `media_type=`, `key_id=`, `user_id=`, `end_user=` and `tag=`;
+  `generations.list` by `status=`, `media_type=`, `model=`, `key_id=`,
+  `end_user=`, `from_=` and `to=`; `keys.list` by `q=` (in the name, say) and
+  `status=`; `audit.list` by `actor=` and `target_id=`; `spend.report` and
+  `spend.logs` by `status=`; `models.list` by what a model can do (`supports=`)
+  and its `task=`; `admin.models.list` by `provider=`, `media_type=`, `source=`
+  and `disabled=`. The master key reads another organization's logs, generations
+  and statistics with `org_id=`.
+- Whose it was, by name: `key_name`, `user_email`, `end_user` and `tags` on the
+  rows of `logs.list`; `key_name`, `user_email`, `org_name`, `app_name` and
+  `error` on those of `spend.logs`; `name` on each group of `spend.report`;
+  `entity_name` on limits; `owner` and `last_used_at` on the keys of `keys.list`.
+- `actor_user_id` on the rows of `audit.list`: the account behind an entry.
+- On `health.check()`: the server's `version`; `circuits`, what is left alone for
+  a while because it kept failing; and of each provider its `keys` one by one,
+  whether the account has credit, and how many requests failed lately.
+- `keys.create("shop", scopes=["generate"], limits={"max_budget_usd": 20,
+  "budget_duration": "1mo"})`: a key's scopes as a list, and its budget in the
+  call that makes it.
+- `keys.current()`: the key the client acts with, where it acts and what it may
+  do.
+- `admin.providers.check(name)`: whether the vendor takes the key that is stored.
+- `admin.test_alert()`: sends a test alert to the gateway's `alert_webhook_url`,
+  and answers what became of it.
+- `generations.download_thumbnail(id, index)`: a picture small, for the row of a
+  list.
+- `admin.orgs.suspend(org_id, reason=...)` and `admin.orgs.resume(org_id)`: stop
+  an organization without deleting it, and let it go on.
+- `account.patch(current_password=..., email=...)`: another address to sign in
+  with.
+- `request_id` on `LiteGenAPIError` and in `response_meta`: the server's
+  `X-Request-Id`, which every line it logged about the request carries. Send
+  your own with `extra_headers`.
+- `generation_id` on `LiteGenAPIError`: the generation a failed request made,
+  whose row is `logs.get(generation_id)`. On an image's `vendor_timeout`, the
+  picture still to come.
+- `LiteGenConnectionError`: nobody listens at the address, or the connection was
+  cut. It names the address and the reason (see Changed).
+- `id` on a video's job, as a 3D one has it.
+- `model` on a route's deployment (`admin.routes.replace`): which of the
+  provider's models it runs, when that isn't the one of the same name.
+- `account` on both clients, for the person signed in: `get`, `patch` (a new
+  password), `connect("github")` (where to go to sign in with it from then on),
+  `disconnect("github")`, `accept_invitation(token)`,
+  `list_sessions` and `revoke_session`. They take a person's session; an API
+  key gets a 403 `session_required`.
+- `model`, `provider`, `status`, `from_` and `to` on `logs.list`, beside
+  `metadata`; and `logs.export_csv(...)` and `audit.export_csv(...)`, which take
+  the filters of `list` and return the log as a CSV file's bytes: 10,000 rows a
+  `page`, the newest first.
+- `admin.org_limits`: what the gateway's operator lets each organization use, which
+  its people see (`entity_type` `org_cap` in `limits.list` and `limits.me`) and
+  can't change. Its budget counts only what runs on the gateway's own vendor
+  keys. `default_org_max_budget_usd` and `default_org_budget_duration` in the
+  gateway's settings hold for the ones without, and `follows_default` says so.
+- `needs_setting` on a model: what its provider needs beside the key, such as the
+  bucket Luma Ray 2 on Bedrock writes to. Without it the model isn't available.
+- `logs.get(request_id)`: one request's log row.
+- `audit.get(entry_id)`: one entry of the audit log. A list leaves out what is
+  large, a long prompt or all that a change found and left, and names it in the
+  row's `left_out`: `audit.get`, `logs.get` and `generations.get` have it.
+- `keys.get_webhook_delivery(key_id, attempt_id)`: one attempt of a webhook
+  delivery, with all that was sent and came back.
+- `limits.list_page` and `end_users.list_page`: one page, with the totals.
+- `days=` on `stats.get` (1 to 365; 30 when left out, see Changed), and
+  `group_by="hour"` on `spend.report`, whose answer's `truncated` says when
+  groups were left out.
+- `status` and `revoked_at` on `ApiKeyDetail`.
+- `verify_webhook(body, signature, api_key)`: whether a webhook was signed for
+  your key, from the raw body and its `X-Litegen-Signature` header. It is
+  `False` when the key is empty.
+- `keys.create` takes `scopes`, `token_quota`, `rpm_limit`, `webhook_url` and
+  `expires_at` beside the name, and answers an `ApiKeyCreatedResponse`;
+  `keys.rotate(key_id)` gives a key a new secret (`RotatedKeyResponse`).
 - `provider="fal"` on `models.list`: one vendor's models. An unknown name is a 400
   (`unknown_provider`) that lists the ones there are.
 - `available=True` on `models.list`: only the models whose provider is set up
@@ -151,7 +257,7 @@ minor release may change behaviour, and says how here.
   (404 `invitation_not_found` when no invitation with that id waits in the
   org). To send a lost link again, revoke the invitation and invite anew.
   The `orgs` methods take the master key or a signed-in person's session;
-  an API key gets a 403 `forbidden`.
+  an API key gets a 403 `session_required`.
 - `users.password_reset_link(user_id)`
   (`POST /v1/users/{id}/password-reset`), returning a `PasswordResetLink`.
   Its `token` and `reset_url` (`None` when the server has no
@@ -176,11 +282,12 @@ minor release may change behaviour, and says how here.
   whether a hit is charged the cached answer's price (by default it is;
   `False` makes hits free).
 - In `litegen.types`, held to `sdks/openapi.json` like the 3D types:
-  `UpdateApiKeyRequest`, `ApiKeyDetail`, `WebhookDelivery`,
-  `WebhookDeliveryPage`, `WebhookDeliveryState`, `WebhookDeliveryStatus`,
-  `AuditLogEntry`, `AuditLogPage`, `PatchProviderConfigRequest`,
-  `ProviderConfigView`, `InviteResponse`, `PendingInvitation`, `Role`,
-  `PasswordResetLink` and the log and settings types above.
+  `UpdateApiKeyRequest`, `ApiKeyDetail`, `UpdateEndUserRequest`,
+  `WebhookDelivery`, `WebhookDeliveryPage`, `WebhookDeliveryState`,
+  `WebhookDeliveryStatus`, `AuditLogEntry`, `AuditLogPage`,
+  `PatchProviderConfigRequest`, `ProviderConfigView`, `InviteResponse`,
+  `PendingInvitation`, `Role`, `PasswordResetLink` and the log and settings
+  types above.
 - In the generated client: `admin_patch_provider`, `list_invitations`,
   `revoke_invitation`, `redeliver_webhook_delivery` and
   `issue_password_reset`, with the models `PatchProviderConfigRequest`,
@@ -215,6 +322,87 @@ minor release may change behaviour, and says how here.
 
 ### Changed
 
+- A read (every `GET`, and `estimate_cost`) that fails for the moment is sent
+  again, twice at most: after a 429, 502, 503 or 504, or a lost connection. For
+  the first failure to be raised as before: `max_retries=0`. `health` is asked
+  once whatever it says, and so is every change, unless it is billed and
+  `max_retries` is set.
+- A lost connection raises a `LiteGenConnectionError`. It is a `LiteGenError`
+  and an `httpx.TransportError`, but no longer an `httpx.ConnectError`,
+  `ReadError` or `RemoteProtocolError`: that one is its `__cause__`.
+- A wait for a job reads its state less often the longer it runs, unless you
+  give an `interval`: every 2 s for the first 20 s, then after a tenth of the
+  time waited, at most 10 s. A job of ten minutes takes some 77 reads, not 300.
+- A `LiteGenTimeoutError` says how long the request was given, by which option,
+  and of a billed one that it may be made all the same. It said `timed out`.
+- A `/v1` at the end of `base_url` is left off, so the address OpenAI's SDK is
+  given works here too.
+- `import litegen` takes about half as long. The generated classes it has
+  at its top level (`litegen.ImageGenerationRequest` and 45 more, which no
+  method answers) are loaded when you ask for one, and a type checker is no
+  longer told of them: what the client answers is in `litegen.types`.
+- `stats.get` counts the last 30 days, where it counted everything the log
+  holds, so the same call may answer less than it did, `total_cost_usd`
+  included. Give it `days=`, up to 365, to look further back, as for what an
+  older project (`metadata=`) has cost. The gateway counts, so an older SDK
+  gets the 30 days too; `since` in the answer says from when.
+- An error's `code` says what went wrong, and its `type` which family of
+  errors that belongs to, where it often repeated the code, or said
+  `request_error` or `auth_error`: a spent budget's is `quota_exceeded` now, a
+  rate limit's `rate_limit_error`, a missing key's `not_found_error`. litegen's
+  `docs/errors.md` lists every code. If you match one of these codes, match its
+  new name:
+  - `not_found_error` is `generation_not_found`, `asset_not_found`,
+    `artifact_not_found`, `key_not_found`, `delivery_not_found` or
+    `model_not_found`.
+  - `forbidden` is `forbidden_permission` where your role or key lacks the
+    permission, `session_required` where an API key asks for what only a
+    person gets, and `no_active_org`. It is still the code for what isn't
+    yours to do in any role, and for a scope you may not give a key.
+  - `internal_error`, for a cancel that comes too late, is
+    `generation_finished` or `generation_finishing`.
+  - `provider_error`, for a kept file that can't be read, is
+    `storage_unreadable`.
+  - `invalid_request_error` is `provider_error` for a vendor's failure that
+    another try won't mend, and `invalid_metadata_key` for a `metadata`
+    filter. An unknown scope keeps it.
+  - `invalid_credentials`, for an organization's vendor key that lacks a part,
+    is `credentials_incomplete`.
+  - `secrets_not_configured` is `secrets_key_missing`, as it already was on the
+    gateway's own settings.
+- A revoked key stays revoked: `keys.unblock`, and `keys.patch` with
+  `is_active=True`, raise a 409 `key_revoked` where they brought it back, and
+  so does `keys.rotate`. And you can't unblock a key of your own that somebody
+  else blocked (403 `blocked_by_another`), unless you are the organization's
+  Owner.
+- A management request with a field its route doesn't have, a misspelt one say,
+  is a 400 `unknown_field` that names it and lists the ones there are. It used
+  to be left out without a word.
+- An `X-Litegen-Tags` or `X-Litegen-End-User` header that can't be read, or is
+  too long, is a 400 `invalid_tags` or `invalid_end_user` before anything runs.
+  The request used to go ahead without it, under no tag or end user.
+- `end_users.update` sends `None` as `null`, which clears `alias` and
+  `metadata`, as `keys.patch` does. It used to leave the field out: leave out
+  what should stay as it is.
+- A client whose `default_headers` hold a person's session (the cookie
+  `litegen_session`) no longer sends the `LITEGEN_API_KEY` of its environment
+  beside it. The server reads a key first, so it acted for the key. An
+  `api_key` you pass is still sent.
+- In the generated client, `response_format` on an `ImageGenerationRequest` is
+  an `ImageResponseFormat` (`URL` or `B64_JSON`), not a `str`, and
+  `AcceptInvitationRequest` needs its `password`. `images.generate` takes
+  `response_format="url"` as before, and so does `from_dict`.
+- `limits.list` and `end_users.list` read page after page, since the server
+  answers at most 500 rows at once. They return every row, as before. So do the
+  lists of keys, invitations, sessions and connected apps, of which it answers
+  10,000 at once.
+- Every text a management request brings has a length: 256 characters for a name,
+  2,048 for a URL, 16 KiB for `metadata`. A longer one is a 400
+  `param_too_long`, and a body over 128 KiB a 413. What was stored before stays.
+- `end_users.set_limits`, and `limits` on `end_users.create`, need a
+  `max_budget_usd`, a number or `None`, while the gateway has a default budget
+  for end users: 400 `invalid_limits` without it. Limits take the default's
+  place, and a rate limit alone used to lift it.
 - `AnimationRequest.name` is `NotRequired[str | None]`: litegen names a clip
   that leaves it out (`walk` after its preset, else `clip-<n>`).
 - What `X-Litegen-Dropped-Params` covers: fields the request has no such name
@@ -223,8 +411,9 @@ minor release may change behaviour, and says how here.
   `+N more` count past that; `dropped_params` and `response_meta` keep that
   entry.
 - `LiteGenAPIError.retryable` comes with every router error, such as a 503
-  `circuit_open` (every deployment of a model route cooling down, with
-  `retry_after`), not only a vendor's. New codes callers may see:
+  `circuit_open` (the model keeps failing at its vendors, on a route or not, so
+  litegen leaves them alone for a moment; `retry_after` says how long), not
+  only a vendor's. New codes callers may see:
   `circuit_open`, `cache_clear_incomplete` (`cache.clear`, 503),
   `request_unsupported` and `prompt_required` (both `LiteGenValidationError`),
   `provider_not_configured`, `range_not_satisfiable` (416).
@@ -286,6 +475,17 @@ minor release may change behaviour, and says how here.
 
 ### Removed
 
+- `ApiKey` and `RoutingStrategy`, at `litegen.*`. A key is an `ApiKeyDetail`
+  (`litegen.types`), as `keys.get` returns it. A route for
+  `admin.routes.replace` is a dict, and its `strategy` one of the four words
+  the method lists.
+- With them, in `litegen._generated.models`: `ApiKeyEntry`, `CredentialEntry`,
+  `ProviderConfig`, `Organization`, `OrganizationMember`, `User`, `Session`,
+  `Invitation`, `PasswordReset`, `ModelRoute`, `Deployment` and `CacheConfig`.
+  They left the API's document, where no operation used them.
+- `github_callback` and `google_callback` in `litegen._generated.api.auth`: the
+  server has no such routes any more. In `litegen._generated.api.organizations`,
+  `transfer_owner` is called `transfer_org_owner` now.
 - The `additional_properties` bag of nine generated models, whose schemas
   now refuse unknown keys (`additionalProperties: false`): `ModelSchema`,
   `CapabilityModelPricing`, `ModelCapabilityFlags`, `PromptSpec`,
@@ -298,6 +498,37 @@ minor release may change behaviour, and says how here.
 
 ### Fixed
 
+- A filter that `spend.report` or `spend.logs` doesn't have is a `TypeError`. It
+  was sent along and passed over, so a misspelt one counted everything.
+- `mypy --strict` takes `from litegen import LiteGenClient`. It said that the
+  package doesn't export the name.
+- An `authorization` in `default_headers` beside an `api_key` was sent as one
+  header with two values, unless it was written `Authorization`.
+- `generations.download_signed` follows a redirect to the file, as
+  `download_asset` does.
+- The package says that it is typed (`py.typed`): mypy read every name of it as
+  `Any`. And it no longer installs `pydantic`, which it never used.
+- `LiteGenValidationError` is raised only for a request refused as it stands (a
+  400, 404, 410 or 422). A 503 `server_at_capacity`, a 408 or a 413 of type
+  `validation_error` is a plain `LiteGenAPIError`: a program that gives up on
+  the first class no longer gives up on a server that is full for a moment.
+- An error's message is never empty and never a proxy's web page: the server's
+  own message, else the body's text, else `HTTP 502 Bad Gateway`. An `error`
+  that isn't an object no longer breaks the client.
+- A redirect raises `LiteGenAPIError` (`status` 301, 308, …) naming where it
+  points. It used to be returned as an answer, so with an `http://` base URL
+  behind a proxy that redirects to https, `keys.revoke` seemed to work and
+  revoked nothing. Set `base_url` to the address that answers.
+- A job whose submit you stopped waiting for is not submitted, and billed,
+  again. On the async client the request runs on when a wait for it is
+  cancelled (`asyncio.wait_for(job.submitted, 5)`), and using the job again
+  gets its answer. On the sync client, using a job whose submit was interrupted
+  (Ctrl-C) raises `LiteGenError`.
+- A poll ends at its `timeout` though a status read hangs: the read is given no
+  more than the time left. One read could take the client's whole request
+  timeout, 11.5 minutes by default.
+- `videos.get_status` and `keys.revoke` percent-encode the id they are given,
+  as every other method does.
 - A test webhook (`POST /v1/keys/{id}/test-webhook`) is signed like a job's
   webhook, so a receiver that checks signatures accepts it.
 - In single-tenant mode the master key may list and invite users (`GET` and

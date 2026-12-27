@@ -223,8 +223,10 @@ pub trait McpOAuthStore: Send + Sync {
         surface: Surface,
     ) -> Result<Option<Grant>, sqlx::Error>;
     async fn update_grant_scopes(&self, id: &str, scopes: &[String]) -> Result<(), sqlx::Error>;
-    /// A person's unrevoked grants, newest first.
-    async fn list_grants_for_user(&self, user_id: &str) -> Result<Vec<Grant>, sqlx::Error>;
+    /// A person's unrevoked grants, or only those for `org_id`, newest first,
+    /// each with its client's name while that is known. The `page`th `per_page`
+    /// of them, and how many there are.
+    async fn list_grants_for_user(&self, user_id: &str, org_id: Option<&str>, page: u32, per_page: u32) -> Result<(Vec<(Grant, Option<String>)>, u64), sqlx::Error>;
     /// Revoke a grant and every token it issued; true when it was active.
     async fn revoke_grant(&self, id: &str, at: DateTime<Utc>) -> Result<bool, sqlx::Error>;
     async fn touch_grant(&self, id: &str, at: DateTime<Utc>) -> Result<(), sqlx::Error>;

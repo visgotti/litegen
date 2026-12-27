@@ -1,48 +1,57 @@
-//! Prometheus metrics setup and handler.
+//! The metrics as Prometheus reads them. What there is to count is in
+//! [`crate::measures`].
 //!
-//! Initialises a `PrometheusHandle` (without spawning its own HTTP listener)
-//! via `PrometheusBuilder::install_recorder()` and stores it in a process-wide
-//! `OnceLock`. The router serves [`metrics_handler`] at
+//! [`init_prometheus`] sets up the library that adds the numbers up, without the
+//! web server it could bring. The router serves [`metrics_handler`] at
 //! `observability.metrics_path` (default `/metrics`) unless
-//! `observability.metrics_enabled` is false, behind a credential that may
-//! read the deployment when `observability.metrics_require_auth` is true. It
-//! calls `handle.render()` to produce the standard Prometheus text exposition
-//! format.
+//! `observability.metrics_enabled` is false: to anybody, or behind a credential
+//! ([`crate::config::ObservabilityConfig::metrics_are_guarded`]).
 use std::sync::OnceLock;
 
-use metrics_exporter_prometheus::{PrometheusBuilder, PrometheusHandle};
+use axum::extract::Request;
+use axum::http::header;
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
+use metrics_exporter_prometheus::{Matcher, PrometheusBuilder, PrometheusHandle};
+
+use crate::measures::{Kind, BUCKETS, SERIES};
 
 static PROMETHEUS_HANDLE: OnceLock<PrometheusHandle> = OnceLock::new();
 
-/// Install the Prometheus recorder (no-HTTP variant) and stash the handle.
-///
-/// Calling this more than once is a no-op; the first call wins.
-/// Returns a reference to the installed handle.
+/// Set up the counting, once: the first call does, and every other gets what it made.
 pub fn init_prometheus() -> &'static PrometheusHandle {
     PROMETHEUS_HANDLE.get_or_init(|| {
-        PrometheusBuilder::new()
-            .install_recorder()
-            .expect("failed to install Prometheus recorder")
+        let mut builder = PrometheusBuilder::new();
+        for (name, upto) in BUCKETS {
+            builder = builder.set_buckets_for_metric(Matcher::Full(name.to_string()), upto).expect("no list of buckets is empty");
+        }
+        let handle = builder.install_recorder().expect("nothing else installs a metrics recorder");
+        for (name, kind, says) in SERIES {
+            match kind {
+                Kind::Counter => metrics::describe_counter!(name, says),
+                Kind::Gauge => metrics::describe_gauge!(name, says),
+                Kind::Histogram => metrics::describe_histogram!(name, says),
+            }
+        }
+        handle
     })
 }
 
-/// Get the handle if already installed.
-pub fn prometheus_handle() -> Option<&'static PrometheusHandle> {
-    PROMETHEUS_HANDLE.get()
+/// `GET` at `observability.metrics_path`: every series, in Prometheus' text format.
+pub async fn metrics_handler() -> impl IntoResponse {
+    let body = PROMETHEUS_HANDLE.get().map(PrometheusHandle::render).unwrap_or_default();
+    ([(header::CONTENT_TYPE, "text/plain; version=0.0.4")], body)
 }
 
-/// `GET` at `observability.metrics_path` (default `/metrics`): render all
-/// registered metrics in Prometheus text format.
-pub async fn metrics_handler() -> impl axum::response::IntoResponse {
-    let body = match PROMETHEUS_HANDLE.get() {
-        Some(h) => h.render(),
-        None => String::new(),
-    };
-    (
-        axum::http::StatusCode::OK,
-        [(axum::http::header::CONTENT_TYPE, "text/plain; version=0.0.4")],
-        body,
-    )
+/// Around the metrics where they need a credential: whoever has the `token` made for them
+/// (`observability.metrics_token`) needs no other. It opens nothing else, so a monitoring server that is broken into
+/// gives nothing away but these.
+pub(crate) async fn open_to(token: std::sync::Arc<str>, request: Request, next: Next) -> Response {
+    let sent = request.headers().get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer "));
+    if sent.is_some_and(|sent| crate::auth::tokens::constant_time_eq(sent, &token)) {
+        return metrics_handler().await.into_response();
+    }
+    next.run(request).await
 }
 
 #[cfg(test)]

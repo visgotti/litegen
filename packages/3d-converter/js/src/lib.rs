@@ -158,7 +158,12 @@ impl Input {
         }
         // Bytes in another shape: say how to pass them, rather than read the
         // object's keys as file names.
-        let shape = value.unchecked_ref::<js_sys::Object>().constructor().name().as_string().unwrap_or_default();
+        // (An object made with `Object.create(null)` has no constructor to name it.)
+        let shape = js_sys::Reflect::get(value, &"constructor".into())
+            .and_then(|class| js_sys::Reflect::get(&class, &"name".into()))
+            .ok()
+            .and_then(|name| name.as_string())
+            .unwrap_or_default();
         let hint = if value.is_instance_of::<js_sys::ArrayBuffer>() {
             Some("pass `new Uint8Array(buffer)`".to_string())
         } else if js_sys::ArrayBuffer::is_view(value) {

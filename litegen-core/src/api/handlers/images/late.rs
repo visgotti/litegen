@@ -47,23 +47,17 @@ pub(super) async fn resumable_at(
     state.router.registry.image_provider_for_request(provider, org.get(provider)).await.is_some_and(|p| p.resumable(schema))
 }
 
-/// Whether an image job of `schema` would be delivered late whichever
-/// provider takes it, as which one does isn't known until the call runs: with
-/// a model route in effect, every deployment that can be served (one that
-/// can't takes no job) is [`resumable_at`]; otherwise the model's own provider
-/// is. `Prefer` (RFC 7240) is honoured only then.
-pub(super) async fn late_wherever_taken(
-    state: &AppState,
-    schema: &crate::capabilities::ModelSchema,
-    org: &crate::proxy::router::OrgCredentials,
-) -> bool {
-    let Some(deployments) = state.router.dispatch_route(schema) else {
-        return resumable_at(state, &schema.provider, org, schema).await;
-    };
+/// Whether this image's job would be delivered late whichever provider takes
+/// it, as which one does isn't known until the call runs: every deployment it
+/// may go to that can be served is [`resumable_at`]. One that can't be, or
+/// whose row can't run the request, takes no job. `Prefer` (RFC 7240) is
+/// honoured only then.
+pub(super) async fn late_wherever_taken(state: &AppState, validated: &ValidatedImage, org: &crate::proxy::router::OrgCredentials) -> bool {
     let mut served = false;
-    for provider in deployments {
-        match state.router.registry.image_provider_for_request(&provider, org.get(&provider)).await {
-            Some(p) if !p.resumable(schema) => return false,
+    for d in &validated.plan.deployments {
+        let Some(row) = d.runs(&validated.schema).filter(|_| !org.closed_to(&d.provider)) else { continue };
+        match state.router.registry.image_provider_for_request(&d.provider, org.get(&d.provider)).await {
+            Some(p) if !p.resumable(row) => return false,
             Some(_) => served = true,
             None => {}
         }
@@ -77,10 +71,12 @@ pub(super) struct LateImage {
     /// The provider that took the job: on a model route, the deployment's,
     /// which need not be the model's own. The poller asks it about the job.
     pub(super) provider: String,
-    /// The account the job runs on, as video records it: `org:{org_id}` when
-    /// the org's own credential for `provider` took it, else `platform`. The
-    /// poller asks about the job with that account's key.
+    /// The row of its own that deployment ran, if it ran one.
+    pub(super) vendor_model: Option<String>,
+    /// The account the job runs on ([`vendor_account`]).
     pub(super) vendor_account: String,
+    /// Which of that account's keys took it (`SubmittedJob::vendor_key`).
+    pub(super) vendor_key: Option<String>,
     pub(super) resume: Option<serde_json::Value>,
     pub(super) response_format: String,
     pub(super) price: f64,
@@ -92,84 +88,40 @@ pub(super) struct LateImage {
 /// to finish (docs/async-images.md). A caller that asked for async hears
 /// 202 with the generation; a sync caller hears the 504 it always did, now
 /// naming the generation that will hold the image.
-#[allow(clippy::too_many_arguments)]
 pub(super) async fn accept_late_image(
     state: &Arc<AppState>,
     key_ctx: Option<&crate::api::middleware::KeyContext>,
     validated: &ValidatedImage,
     extras: &ImageExtras,
     late: LateImage,
-    reserved: QuotaHold,
-    mut limits: crate::management::enforce::LimitGuard,
-    attributed: crate::management::types::Attribution,
+    limits: crate::management::enforce::LimitGuard,
     start: std::time::Instant,
 ) -> axum::response::Response {
     let id = format!("litegen-img-{}", Uuid::new_v4());
     let model = validated.schema.id.clone();
     let provider = late.provider.clone();
-    let org_id = key_ctx.and_then(|c| c.org_id.clone());
-    let app_id = key_ctx.and_then(|c| c.app_id.clone());
-    let latency = start.elapsed().as_millis() as i64;
-    let db = state.db.clone();
-    if let Err(e) = db
-        .log_request(&id, &model, &provider, "pending", "image", late.price, latency, None, validated.request.base.metadata.as_ref(), org_id.as_deref(), app_id.as_deref())
-        .await
-    {
-        tracing::warn!(generation_id = %id, error = %e, "failed to log the late image request");
-    }
-    // The request, for the Logs trace, as a video's submit keeps it: the
-    // output is the generation's once the poller delivers it.
-    let artifact = RequestArtifact {
-        request_id: id.clone(),
-        media_type: "image".to_string(),
-        prompt: Some(validated.request.base.prompt.clone()),
-        negative_prompt: validated.request.base.negative_prompt.clone(),
-        params_json: serde_json::to_value(extras).ok(),
-        refs_meta_json: build_refs_meta(&validated.request.base.reference_images),
-        output_kind: "url".to_string(),
-        output_value: None,
-        output_mime: None,
-        output_truncated: false,
-        error_message: None,
-        created_at: chrono::Utc::now(),
-        org_id: org_id.clone(),
-        app_id: app_id.clone(),
+    let job = SubmittedJob {
+        id: &id,
+        media_type: "image",
+        model: &model,
+        provider: &provider,
+        vendor_model: late.vendor_model.as_deref(),
+        vendor_job: Some(&late.job),
+        vendor_account: &late.vendor_account,
+        vendor_key: late.vendor_key.as_deref(),
+        // Charged now, as a video submit is.
+        cost: late.price,
+        latency_ms: start.elapsed().as_millis() as i64,
+        base: &validated.request.base,
+        ctx: &validated.ctx,
+        params: serde_json::to_value(extras).ok(),
+        metadata: serde_json::json!({ "image_job": { "resume": late.resume, "response_format": late.response_format } }),
     };
-    if let Err(e) = db.insert_request_artifact(&artifact).await {
-        tracing::warn!(generation_id = %id, error = %e, "failed to store the late image's request artifact");
-    }
-    crate::management::enforce::attribute(&db, &id, &attributed).await;
-    let inserted = db
-        .insert_generation(&id, key_ctx.and_then(|c| c.key_id).as_ref(), &model, &provider, "image", Some(&late.job), late.price, org_id.as_deref(), app_id.as_deref())
-        .await;
-    // Charged now, as a video submit is; a job litegen could not record is
-    // charged nothing, and its caller hears the timeout it would have.
-    let charge = if inserted.is_ok() { late.price } else { 0.0 };
-    settle_quota(state, reserved, charge).await;
-    let charged_to = limits.charged_to();
-    limits.settle(state, charge).await;
-    if let Err(e) = inserted {
-        tracing::error!(generation_id = %id, error = %e, "a late image's row could not be written");
-        let _ = db.update_request_log_status(&id, "failed", Some("generation_record_failed")).await;
-        // Its org or app deleted while it ran: the rows it did write go too.
-        crate::proxy::tenant_files::forget_a_request_of_a_vanished_tenant(&*db, key_ctx, &id, Some(&id), &[]).await;
-        return generation_error_response(&crate::proxy::router::ProxyError::VendorTimeout { model, provider, vendor_job_id: Some(late.job) });
-    }
-    let request = request_record(&validated.request.base, serde_json::to_value(extras).ok(), &validated.ctx);
-    let recorded = serde_json::json!({
-        "request": request,
-        "billing": { "limits": charged_to },
-        "vendor_account": late.vendor_account,
-        "end_user": attributed.end_user,
-        "image_job": { "resume": late.resume, "response_format": late.response_format },
-    });
-    if let Err(e) = db.merge_generation_metadata_if_active(&id, &recorded).await {
-        tracing::warn!(generation_id = %id, error = %e, "failed to record the late image request on its row");
-    }
-    // Its org or app deleted while it ran: its rows go too, and its caller
-    // hears what that of a job litegen couldn't record does.
-    if crate::proxy::tenant_files::forget_a_request_of_a_vanished_tenant(&*db, key_ctx, &id, Some(&id), &[]).await {
-        return generation_error_response(&crate::proxy::router::ProxyError::VendorTimeout { model, provider, vendor_job_id: Some(late.job) });
+    // A job litegen could not record is delivered to nobody: its caller hears
+    // the timeout it would have.
+    if let Err(err) = record_submitted(state, key_ctx, job, limits).await {
+        tracing::error!(generation_id = %id, error = %err, "a late image's row could not be written");
+        return generation_error_response(state.mode, &crate::proxy::router::ProxyError::VendorTimeout { model, provider, vendor_job_id: Some(late.job) }, Some(&id));
     }
     let mut resp = match late.prefer {
         Some((_, applied)) => {
@@ -181,29 +133,22 @@ pub(super) async fn accept_late_image(
                 created: chrono::Utc::now().timestamp(),
             };
             let mut resp = (StatusCode::ACCEPTED, Json(body)).into_response();
-            if let Ok(v) = axum::http::HeaderValue::from_str(&format!("/v1/generations/{id}")) {
+            // Relative to the request's own URL: a proxy may serve the API under
+            // a prefix, which an absolute path would leave out.
+            if let Ok(v) = axum::http::HeaderValue::from_str(&format!("../generations/{id}")) {
                 resp.headers_mut().insert(axum::http::header::LOCATION, v);
             }
             if let Ok(v) = axum::http::HeaderValue::from_str(&applied) {
                 resp.headers_mut().insert("preference-applied", v);
             }
             // What the request dropped, as its 200 would say (N1).
-            with_dropped(resp, &validated.dropped)
+            with_dropped(resp, &validated.plan.dropped(&validated.dropped))
         }
         None => {
             let e = crate::proxy::router::ProxyError::VendorTimeout { model: model.clone(), provider: provider.clone(), vendor_job_id: Some(late.job.clone()) };
-            let body = serde_json::json!({
-                "error": {
-                    "message": format!("{e}; litegen delivers it to GET /v1/generations/{id} when it finishes"),
-                    "type": "vendor_timeout",
-                    "code": "vendor_timeout",
-                    "retryable": false,
-                    "vendor_job_id": late.job,
-                    "generation_id": id,
-                    "status": "processing",
-                }
-            });
-            (StatusCode::GATEWAY_TIMEOUT, Json(body)).into_response()
+            let message = format!("{e}; litegen delivers it to GET /v1/generations/{id} when it finishes");
+            let fields = serde_json::json!({ "retryable": false, "vendor_job_id": late.job, "generation_id": id, "status": "processing" });
+            crate::api::errors::error_with(StatusCode::GATEWAY_TIMEOUT, e.code(), &message, fields)
         }
     };
     resp.extensions_mut().insert(crate::api::middleware::idempotency::VendorAttempted);
@@ -216,7 +161,7 @@ mod late_route_tests {
     //! it (late-route, 2026-11-14): on a model route, the deployment's
     //! adapter, not the model's own. No shipped adapter takes a job it can't
     //! be asked about again for another vendor's model, so this uses a test
-    //! vendor that does. tests/late_images_api.rs covers the shipped ones.
+    //! vendor that does. tests/api/late_images_api.rs covers the shipped ones.
     use super::*;
     use axum::body::Body;
     use axum::http::Request;
@@ -245,13 +190,6 @@ mod late_route_tests {
             extras.vendor_job.record("held-job-1");
             Err(crate::providers::ProviderError::Timeout { timeout_ms: 0 })
         }
-        async fn estimate_cost(
-            &self,
-            model: &crate::capabilities::ModelSchema,
-            _request: &ImageGenerationRequest,
-        ) -> Result<CostEstimate, crate::providers::ProviderError> {
-            Ok(crate::providers::build_cost_estimate(model.pricing.base_cost_usd, 0.0, CostSource::Estimated, None))
-        }
         async fn check_key(&self) -> crate::providers::KeyCheck {
             crate::providers::KeyCheck::accepted("ok")
         }
@@ -276,7 +214,7 @@ mod late_route_tests {
         let config = crate::config::AppConfig {
             model_routes: vec![crate::config::ModelRouteConfig {
                 model: "mock/priced-image".into(),
-                deployments: vec![crate::config::DeploymentConfig { provider: name.into(), weight: 1, max_retries: 0, timeout_seconds: 30, rpm_limit: 0 }],
+                deployments: vec![crate::config::DeploymentConfig { provider: name.into(), model: None, weight: 1, max_retries: 0, timeout_seconds: 30, rpm_limit: 0 }],
                 strategy: None,
                 cache: None,
             }],
@@ -286,27 +224,13 @@ mod late_route_tests {
             registry,
             Arc::new(crate::proxy::cache::GenerationCache::new(&crate::config::CacheGlobalConfig::default())),
             Arc::new(config),
-            Arc::new(crate::proxy::storage::LocalStore),
         ));
-        struct NoTemp;
-        #[async_trait::async_trait]
-        impl crate::proxy::materializer::TempStorage for NoTemp {
-            async fn put(&self, k: &str, _b: bytes::Bytes, _c: &str) -> Result<String, crate::proxy::materializer::MaterializeError> {
-                Ok(format!("local://{k}"))
-            }
-            async fn delete(&self, _k: &str) -> Result<(), crate::proxy::materializer::MaterializeError> {
-                Ok(())
-            }
-        }
-        let mut models = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        models.pop();
-        models.push("models");
         let state = Arc::new(AppState {
             router,
             db,
             master_key: None,
-            registry: Arc::new(crate::capabilities::CapabilityRegistry::from_dir(&models).unwrap()),
-            materializer: Arc::new(crate::proxy::materializer::Materializer::new(Arc::new(NoTemp), reqwest::Client::new())),
+            registry: Arc::new(crate::capabilities::CapabilityRegistry::shipped()),
+            materializer: Arc::new(crate::proxy::materializer::Materializer::new()),
             rate_limiter: Arc::new(crate::api::middleware::rate_limit::RateLimiter::new()),
             in_flight: Arc::new(crate::api::middleware::backpressure::InFlightLimit::new(8)),
             oauth: crate::auth::oauth::OAuthConfig::default(),
@@ -330,7 +254,7 @@ mod late_route_tests {
         let body: serde_json::Value = serde_json::from_slice(&axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap()).unwrap();
         assert_eq!(status, StatusCode::GATEWAY_TIMEOUT, "{body}");
         assert_eq!(body["error"]["vendor_job_id"], "held-job-1", "{body}");
-        assert!(body["error"]["generation_id"].is_null(), "nothing can ask the deployment about its job, so no generation is promised: {body}");
+        assert!(body["error"]["status"].is_null(), "nothing can ask the deployment about its job, so it isn't said to run on: {body}");
         assert!(state.db.list_active_generations(10).await.unwrap().is_empty(), "no row for the poller to ask the wrong vendor about");
     }
 
@@ -358,13 +282,6 @@ mod late_route_tests {
             materialized: &crate::proxy::materializer::MaterializedRequest,
         ) -> Result<crate::providers::GenerationOutput, crate::providers::ProviderError> {
             crate::providers::ImageProvider::generate(&self.inner, model, base, extras, materialized).await
-        }
-        async fn estimate_cost(
-            &self,
-            model: &crate::capabilities::ModelSchema,
-            request: &ImageGenerationRequest,
-        ) -> Result<CostEstimate, crate::providers::ProviderError> {
-            crate::providers::ImageProvider::estimate_cost(&self.inner, model, request).await
         }
         async fn check_key(&self) -> crate::providers::KeyCheck {
             crate::providers::ImageProvider::check_key(&self.inner).await

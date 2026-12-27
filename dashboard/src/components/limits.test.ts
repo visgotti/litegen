@@ -2,16 +2,15 @@ import { describe, it, expect } from 'vitest';
 import type { EntityLimits } from '@litegen/sdk';
 import {
   EMPTY_FORM,
+  allowedLabel,
   budgetState,
   budgetUsedPercent,
   durationLabel,
   entityLabel,
   formFromLimits,
-  formatUsd,
-  isoDay,
   limitsFromForm,
   resetsIn,
-  spendBars,
+  namedModels,
 } from './limits';
 
 const row = (over: Partial<EntityLimits> = {}): EntityLimits => ({
@@ -61,6 +60,14 @@ describe('limits form', () => {
     });
   });
 
+  it('tells an allowlist of no model from none at all, and keeps it', () => {
+    // Saved as `null`, whoever was shut out could use every model again.
+    const shut = formFromLimits(row({ allowed_models: [] }));
+    expect(limitsFromForm({ ...shut, maxBudget: '20' })).toMatchObject({ max_budget_usd: 20, allowed_models: [] });
+    expect(limitsFromForm(formFromLimits(row({ allowed_models: null })))).toMatchObject({ allowed_models: null });
+    expect([[], null, ['a'], ['a', 'b']].map(allowedLabel)).toEqual(['no model', 'all models', '1 model', '2 models']);
+  });
+
   it('keeps metadata it is given', () => {
     const out = limitsFromForm(EMPTY_FORM, { team: 'growth' });
     expect(typeof out === 'object' && out.metadata).toEqual({ team: 'growth' });
@@ -96,13 +103,6 @@ describe('budget state', () => {
 });
 
 describe('formatting', () => {
-  it('formats money', () => {
-    expect(formatUsd(null)).toBe('—');
-    expect(formatUsd(0)).toBe('$0.00');
-    expect(formatUsd(5.5)).toBe('$5.50');
-    expect(formatUsd(0.004)).toBe('$0.0040');
-  });
-
   it('labels durations', () => {
     expect(durationLabel(null)).toBe('Lifetime');
     expect(durationLabel('1mo')).toBe('Monthly');
@@ -119,32 +119,22 @@ describe('formatting', () => {
     expect(resetsIn('2026-10-01T00:00:20Z', now)).toBe('resets in 1m');
   });
 
-  it('labels entities without their org prefix', () => {
-    expect(entityLabel({ entity_type: 'member', entity_id: 'o1:u1' }, { u1: 'jane@x.test' })).toBe('jane@x.test');
-    expect(entityLabel({ entity_type: 'end_user', entity_id: 'o1:cust:42' })).toBe('cust:42');
-    expect(entityLabel({ entity_type: 'app', entity_id: 'a1' })).toBe('a1');
+  it('names whom a limit holds, by id without its org prefix where there is no name', () => {
+    expect(entityLabel({ entity_type: 'member', entity_id: 'o1:u1', entity_name: 'jane@x.test' })).toBe('jane@x.test');
+    expect(entityLabel({ entity_type: 'member', entity_id: 'o1:u1' })).toBe('u1');
+    expect(entityLabel({ entity_type: 'end_user', entity_id: 'o1:cust:42', entity_name: 'cust:42' })).toBe('cust:42');
+    expect(entityLabel({ entity_type: 'end_user', entity_id: 'o1:cust:42', entity_name: 'Jane & Co' })).toBe('cust:42 (Jane & Co)');
+    expect(entityLabel({ entity_type: 'org', entity_id: 'o1', entity_name: 'Acme' })).toBe('Acme');
+    expect(entityLabel({ entity_type: 'org_cap', entity_id: 'o1', entity_name: 'Acme' })).toBe('set by its operator');
   });
 });
 
-describe('spend bars', () => {
-  it('scales widths to the costliest row and names groups', () => {
-    const bars = spendBars(
-      [
-        { group: 'k1', requests: 4, failed_requests: 1, cost_usd: 10 },
-        { group: null, requests: 1, failed_requests: 0, cost_usd: 2.5 },
-      ],
-      { k1: 'Prod key' },
-    );
-    expect(bars).toEqual([
-      { label: 'Prod key', requests: 4, failed: 1, cost: 10, width: 100 },
-      { label: '(none)', requests: 1, failed: 0, cost: 2.5, width: 25 },
-    ]);
-    expect(spendBars([{ group: 'x', requests: 1, failed_requests: 0, cost_usd: 0 }])[0]!.width).toBe(0);
-  });
-
-  it('formats days', () => {
-    const now = new Date('2026-10-12T15:00:00Z');
-    expect(isoDay(0, now)).toBe('2026-10-12');
-    expect(isoDay(30, now)).toBe('2026-09-12');
+describe('the models an allowlist names', () => {
+  it('are named, the first few of many', () => {
+    expect(namedModels([])).toBe('no model');
+    expect(namedModels(['a'])).toBe('a');
+    expect(namedModels(['a', 'b'])).toBe('a and b');
+    expect(namedModels(['a', 'b', 'c', 'd', 'e'])).toBe('a, b, c, d, and e');
+    expect(namedModels(['a', 'b', 'c', 'd', 'e', 'f', 'g'])).toBe('a, b, c, d, and 3 more');
   });
 });

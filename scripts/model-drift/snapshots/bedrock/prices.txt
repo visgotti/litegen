@@ -1,0 +1,5 @@
+Stable Diffusion 3.5 Large, an image: $0.08
+Stable Image Core, an image: $0.04
+Stable Image Ultra, an image: $0.14
+Luma Ray2 720p 24 fps, a second: $1.5
+Luma Ray2 540p 24 fps, a second: $0.75

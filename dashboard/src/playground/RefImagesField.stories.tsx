@@ -12,7 +12,7 @@ type Props = ComponentProps<typeof RefImagesField>;
 /** RefImagesField is controlled; this holds the list so adding/removing is live. */
 function Controlled({ refs, onChange, ...rest }: Props) {
   const [v, setV] = useState<RefEntry[]>(refs);
-  return <RefImagesField {...rest} refs={v} onChange={next => { setV(next); onChange(next); }} />;
+  return <RefImagesField {...rest} refs={v} onChange={change => { setV(change); onChange(change); }} />;
 }
 
 // `ref_inputs` exactly as the catalog declares them (models/fal.yaml, mock.yaml).
@@ -48,8 +48,8 @@ const urlRef = (role: string): RefEntry => ({ id: `${role}-url`, role, type: 'ur
 
 /**
  * Reference images for the selected models — one block per role they accept.
- * A URL is fetched by the server; an upload travels inline as base64. Each
- * model is sent only the roles it declares.
+ * A URL is fetched by the server; a file is sent to litegen once, and named by
+ * its id. Each model is sent only the roles it declares.
  */
 const meta = {
   title: 'Playground/RefImagesField',

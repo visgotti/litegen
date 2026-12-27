@@ -15,8 +15,9 @@ The request had no usable credentials.
 - With no header at all, a client that supports OAuth offers to sign in
   instead; see [OAuth](#oauth).
 
-**402 with `quota_exceeded` when connecting.** The key's lifetime quota is
-spent. Raise or remove it on the Keys page.
+**402 with `quota_exceeded` from a generation.** The key's lifetime quota is
+spent, or what is left doesn't cover the price. The key still connects, reads
+its jobs and files, and cancels. Raise or remove the quota on the Keys page.
 
 **403 "Host header is not allowed".** Your reverse proxy sends a `Host`
 LiteGen does not know. Pass the original `Host` through, set
@@ -177,20 +178,25 @@ the name is misspelled.
 **`HTTP 4xx …` tool errors.** These are LiteGen's own answers: the same
 status, code and message the HTTP API gives. Common ones:
 - `budget_exceeded` (402): a budget on the key, org, app, member or end user
-  is spent. `get_my_limits` shows which.
+  is spent, or what the gateway lets your organization spend on its vendor
+  keys. `get_my_limits` shows which.
 - `model_not_allowed` (403): the org, the app or a limit on your key restricts
   models. `list_models` shows the ones you can use.
 - `provider_not_configured` (400): the gateway has no key for that model's
-  provider. `list_models` leaves such models out.
-- `invalid_request_error` (400): a parameter is wrong; `get_model` shows the
-  model's parameters.
+  provider, or the key lacks a setting the model needs beside it, which the
+  message names. `list_models` leaves such models out.
+- `param_enum_mismatch`, `param_out_of_range` and the other `param_…` codes
+  (400): a parameter is wrong. The message says what the model takes, and
+  `get_model` shows all of it. [Every code](../errors.md).
 - `request_unsupported` (400): the model can't make this combination (for
   example MiniMax Hailuo at 10 s and 1080P). Nothing was sent to the vendor or
   billed; change the request.
 - `rate_limit_exceeded` (429): the key's per-minute limit. Each tool call
-  counts as one request, and each status read `wait_for_generation` makes
-  counts too. It paces itself to use at most half the key's limit and sits
-  out a 429 instead of failing.
+  counts as one request, but for those that ask how a job is doing
+  (`wait_for_generation`, `get_generation`, `get_video_status`,
+  `get_3d_model_status`): a key may ask that ten times as often.
+  `wait_for_generation` takes half of that at most, and sits out a 429 instead
+  of failing.
 
 **An upload is refused.** `upload_unsupported_image`: models take PNG, JPEG,
 WebP or GIF, and a phone's photo is often a HEIC. The answer has the command
@@ -201,8 +207,9 @@ refused: the link starts with `server.public_base_url`, which the agent's
 machine must be able to reach ([uploads](../uploads.md)).
 
 **`list_models` comes back empty.** Nothing you may use has its provider set
-up, or your limits allow nothing of that `media_type`. `all: true` lists every
-model, with `is_available` saying which have a provider. On your own gateway,
+up, its key lacks what the model needs beside it (`needs_setting`, such as a
+bucket), or your limits allow nothing of that `media_type`. `all: true` lists
+every model, with `is_available` saying which you can use. On your own gateway,
 set one up on `/admin/mcp` with `import_provider_keys`
 ([importing keys](../provider-config.md#importing-keys-from-a-file)).
 
@@ -211,6 +218,12 @@ set one up on `/admin/mcp` with `import_provider_keys`
 `provider_key_files` setting, on its own server. Add the file or its directory
 there and restart. A path on your machine doesn't count when LiteGen runs
 elsewhere, a container included.
+
+**"… replaces all of … Left out, and so cleared: …".** The tool replaces
+everything that is stored there, and the call didn't mention something that is
+set. Nothing was changed. Send what the message names to keep it, or `null` to
+clear it. To change one setting of a provider, `update_gateway_provider` keeps
+the rest by itself.
 
 **"LiteGen ignored these parameters".** The call used `strict: false` and
 the model doesn't take those parameters. Drop them, or check `get_model`.
@@ -224,16 +237,18 @@ characters. Use the tool's paging or filter arguments; for models, filter
 **The client times out during image generation.** Some image models take a
 minute or more, and clients default to short limits: Claude Code allows 60 s
 per HTTP request, Codex 60 s per tool call, and OpenAI's Agents SDK only 5 s
-per session request. Raise the limit (each client page shows how) to at
-least 600 s.
+per session request. Where the model's vendor works in jobs, `generate_image`
+answers after 45 s (`timeout_seconds`) with a job id for `wait_for_generation`.
+A vendor that answers with the image itself is waited for: raise the limit for
+those (each client page shows how) to at least 600 s. The image a client gave
+up on is made and billed all the same: `list_generations` finds it, and the
+same call with the same `idempotency_key` returns it.
 
 **`wait_for_generation` keeps returning "Still processing".** It waits at
 most `timeout_seconds` (default 45, max 230) so it fits client limits. Call
 it again with the same id; the job keeps running on LiteGen in between. It
 reads the job's state at once, then again after two seconds, and the gap
-grows to ten. A key limited to N requests a minute reads at most N/2 times a
-minute: at 6 a minute, every 20 seconds. So a tightly limited key can get
-"Still processing" after a single read.
+grows to ten.
 
 **No progress updates.** Progress needs a client that sends a progress token
 and a proxy that does not buffer `text/event-stream` responses. See
@@ -246,5 +261,8 @@ and a proxy that does not buffer `text/event-stream` responses. See
 skipped (never an error) when the image can't be fetched or decoded. The
 full image is always at its URL.
 
-**"The converted file is … over MCP's 8 MiB limit".** Call
+**A preview shows a grey checkerboard.** It stands for what is transparent in
+the picture, which a JPEG can't show. The file itself has no checkerboard.
+
+**"The converted file is over MCP's 8 MiB limit".** Call
 `POST {public_base_url}/v1/utils/models3d/convert` directly for large meshes.

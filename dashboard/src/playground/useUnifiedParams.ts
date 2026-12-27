@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
-import type { ModelSchema, ImageGenerationRequest } from '@litegen/sdk';
+import type { ImageGenerationRequest } from '@litegen/sdk';
 import type { MergedExtra, MergedParam, MergedRole, SharedFormState } from './types';
 import {
   buildRequestForModel,
@@ -9,10 +9,11 @@ import {
   mergeExtras,
   mergeParams,
   mergeRefRoles,
+  stillOffered,
 } from './params';
-import { useModelSchemas } from './useModelSchemas';
+import { useModelSchemas, type ModelSchemas } from './useModelSchemas';
 
-interface UnifiedParams {
+interface UnifiedParams extends ModelSchemas {
   merged: MergedParam[];
   /** Reference-image roles the selected models accept. */
   roles: MergedRole[];
@@ -20,39 +21,44 @@ interface UnifiedParams {
   maxRefs: number | undefined;
   /** Provider-passthrough keys the selected models allow. */
   extras: MergedExtra[];
-  form: SharedFormState;
+  form: Form;
   /** What each control shows: the user's value, else the schema's default. */
   params: Record<string, unknown>;
-  setForm: Dispatch<SetStateAction<SharedFormState>>;
+  setForm: Dispatch<SetStateAction<Form>>;
   setParam: (name: string, value: unknown) => void;
   /** Forget the user's value so the model's own default applies again. */
   resetParam: (name: string) => void;
-  schemasById: Record<string, ModelSchema>;
-  buildRequests: (modelIds: string[]) => Array<{ modelId: string; request: ImageGenerationRequest }>;
+  buildRequests: (modelIds: string[], prompt: string) => Array<{ modelId: string; request: ImageGenerationRequest }>;
 }
 
-const INITIAL: SharedFormState = { prompt: '', n: 1, strict: true, seed: '', params: {}, refs: [], extra: {} };
+/** The prompt is the page's: Single and Compare share it. */
+type Form = Omit<SharedFormState, 'prompt'>;
+const INITIAL: Form = { n: '1', strict: true, seed: '', params: {}, refs: [], extra: {} };
 
-/** `skip` names params the caller renders a dedicated control for. */
-export function useUnifiedParams(selectedIds: string[], skip?: ReadonlySet<string>): UnifiedParams {
-  const schemasById = useModelSchemas(selectedIds);
+/** `skip` names params the caller renders a dedicated control for; `from` is what the form begins with. */
+export function useUnifiedParams(selectedIds: string[], skip?: ReadonlySet<string>, from?: Partial<Form>): UnifiedParams {
+  const read = useModelSchemas(selectedIds);
+  const { schemasById } = read;
   const merged = useMemo(() => mergeParams(schemasById, skip), [schemasById, skip]);
   const roles = useMemo(() => mergeRefRoles(schemasById), [schemasById]);
   const maxRefs = useMemo(() => maxTotalRefs(schemasById), [schemasById]);
   const extras = useMemo(() => mergeExtras(schemasById), [schemasById]);
-  const [form, setForm] = useState<SharedFormState>(INITIAL);
+  const [form, setForm] = useState({ ...INITIAL, ...from });
 
   // Derive display values during render: a stored override wins, else the
   // spec default. No effect/state-sync needed — params no longer present in
   // `merged` simply fall out, and untouched params show their default. Only
-  // `form.params` (what the user actually set) is ever sent.
+  // `set` is ever sent: what the user set, of what every model still offers.
+  const set = useMemo(() => (selectedIds.length > 1 ? stillOffered(merged, form.params) : form.params), [selectedIds.length, merged, form.params]);
   const params = useMemo(() => {
     const out: Record<string, unknown> = {};
     for (const p of merged) {
-      out[p.name] = p.name in form.params ? form.params[p.name] : defaultForSpec(p.spec);
+      // Their own defaults differ: a box would say on or off for all of them.
+      const unset = p.mixed && p.spec.kind === 'bool' ? '' : defaultForSpec(p.spec);
+      out[p.name] = p.name in set ? set[p.name] : unset;
     }
     return out;
-  }, [merged, form.params]);
+  }, [merged, set]);
 
   const setParam = (name: string, value: unknown) =>
     setForm(prev => ({ ...prev, params: { ...prev.params, [name]: value } }));
@@ -64,13 +70,13 @@ export function useUnifiedParams(selectedIds: string[], skip?: ReadonlySet<strin
       return { ...prev, params: rest };
     });
 
-  const buildRequests: UnifiedParams['buildRequests'] = (modelIds) =>
+  const buildRequests: UnifiedParams['buildRequests'] = (modelIds, prompt) =>
     modelIds
       .filter(id => schemasById[id])
       .map(id => ({
         modelId: id,
-        request: buildRequestForModel(id, schemasById[id], form),
+        request: buildRequestForModel(id, schemasById[id], { ...form, params: set, prompt }),
       }));
 
-  return { merged, roles, maxRefs, extras, form, params, setForm, setParam, resetParam, schemasById, buildRequests };
+  return { merged, roles, maxRefs, extras, form, params, setForm, setParam, resetParam, buildRequests, ...read };
 }

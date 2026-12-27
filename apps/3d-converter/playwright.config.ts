@@ -8,6 +8,8 @@ const wants = (name: string) => project === undefined || project === name;
 
 export default defineConfig({
   testDir: './e2e',
+  // A test.only left in a spec fails CI instead of hiding the rest.
+  forbidOnly: !!process.env.CI,
   timeout: 180_000,
   // One at a time: WebGL is drawn in software, and the videos stay smooth.
   workers: 1,

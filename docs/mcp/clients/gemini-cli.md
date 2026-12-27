@@ -123,7 +123,7 @@ page in your browser: pick the organization, the app and the scopes, and
 approve. It listens for the answer on `localhost`, checks it comes from
 LiteGen (`iss`), and keeps the tokens in `~/.gemini/mcp-oauth-tokens.json`.
 To cut it off on LiteGen's side, revoke it under **Connected apps** on the
-dashboard's Connect AI tools page.
+dashboard's Connect page.
 
 ## Troubleshooting
 

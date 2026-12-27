@@ -36,20 +36,21 @@ class ModelSchema:
     """
     Attributes:
         capabilities (ModelCapabilityFlags):
-        display_name (str):
-        id (str):
+        display_name (str): Its name for people.
+        id (str): `<provider>/<name>`. The name is the vendor's own for the model, unless
+            the provider's `model_mapping` has another for it.
         media_type (CapabilityMediaType):
         pricing (CapabilityModelPricing):
         prompt (PromptSpec): How a model treats the request's `prompt`. Lengths count characters.
-        provider (str):
-        deprecated_at (Union[None, Unset, str]): When the vendor deprecated the model (`YYYY-MM-DD`); it still serves it
-            (L14).
-        description (Union[Unset, str]):
+        provider (str): The provider that serves it, as `GET /v1/providers` names it.
+        deprecated_at (Union[None, Unset, str]): When the vendor deprecated the model (`YYYY-MM-DD`); it still serves
+            it.
+        description (Union[Unset, str]): What it is good for, in a sentence or two.
         docs_url (Union[None, Unset, str]): The vendor's own API reference page for the endpoint this model calls —
             the page to re-read when a field mapping is questioned. An absolute
             `https://` URL (the loader refuses anything else); every non-mock 3D
             model carries one.
-        extra_allowlist (Union[Unset, List[str]]):
+        extra_allowlist (Union[Unset, List[str]]): The fields of a request's `extra` that go to its vendor as they are.
         extra_params (Union[Unset, ModelSchemaExtraParams]): The vendor's type for an `extra_allowlist` key, by key:
             `bool`,
             `int`, `float`, `string` or `string_array`, with its bounds or values
@@ -68,15 +69,29 @@ class ModelSchema:
             sets it is refused, and the admin API reads and ignores it, as it
             does `status`, so a served schema posted back to `POST`/`PUT
             /v1/admin/models` works.
-        native_orientation (Union['NativeOrientation', None, Unset]):
-        params (Union[Unset, ModelSchemaParams]):
-        preserves_unmasked (Union[None, PreservesUnmasked, Unset]):
-        ref_inputs (Union['RefInputSpec', None, Unset]):
+        native_orientation (Union['NativeOrientation', None, Unset]): 3D only: the axes the vendor builds its meshes
+            along, declared once a
+            run has shown them. Absent means unproven: the mesh is never turned and
+            its manifest says `front: "unverified"`.
+        needs_setting (Union[None, Unset, str]): What the model needs beside its provider's key, by the name
+            `GET /v1/providers` lists it under (`settings`): Luma Ray 2 on Bedrock a
+            bucket to write to (`s3_output_uri`), HappyWan the key's workspace
+            (`workspace_id`). On a key without it the model isn't available
+            (`is_available`), and a quote or a generation is a 400
+            `provider_not_configured`. Absent: the key is enough.
+        params (Union[Unset, ModelSchemaParams]): The parameters it takes, by name: the kind of each, its bounds or its
+            values, and its default.
+        preserves_unmasked (Union[None, PreservesUnmasked, Unset]): Image edits: what the vendor promises about pixels
+            outside the edit
+            area, in its own words.
+        ref_inputs (Union['RefInputSpec', None, Unset]): The reference images it takes: how many, in which roles, and in
+            which
+            form. Without it, none.
         replaced_by (Union[None, Unset, str]): The catalog model to move to.
         retires_at (Union[None, Unset, str]): The vendor's announced shutdown date (`YYYY-MM-DD`). From the day
             after it, litegen neither lists nor serves the model.
-        status (Union[Unset, ModelStatus]): Where a model is in its vendor's lifecycle (L14).
-        tags (Union[Unset, List[str]]):
+        status (Union[Unset, ModelStatus]): Where a model is in its vendor's lifecycle.
+        tags (Union[Unset, List[str]]): Words to find it by.
         task (Union[Unset, ModelTask]): What a catalog model does.
 
             An operation on an existing asset is a model of its own, submitted to its
@@ -104,6 +119,7 @@ class ModelSchema:
     extra_params: Union[Unset, "ModelSchemaExtraParams"] = UNSET
     litegen_params: Union[Unset, "ModelSchemaLitegenParams"] = UNSET
     native_orientation: Union["NativeOrientation", None, Unset] = UNSET
+    needs_setting: Union[None, Unset, str] = UNSET
     params: Union[Unset, "ModelSchemaParams"] = UNSET
     preserves_unmasked: Union[None, PreservesUnmasked, Unset] = UNSET
     ref_inputs: Union["RefInputSpec", None, Unset] = UNSET
@@ -164,6 +180,12 @@ class ModelSchema:
             native_orientation = self.native_orientation.to_dict()
         else:
             native_orientation = self.native_orientation
+
+        needs_setting: Union[None, Unset, str]
+        if isinstance(self.needs_setting, Unset):
+            needs_setting = UNSET
+        else:
+            needs_setting = self.needs_setting
 
         params: Union[Unset, Dict[str, Any]] = UNSET
         if not isinstance(self.params, Unset):
@@ -235,6 +257,8 @@ class ModelSchema:
             field_dict["litegen_params"] = litegen_params
         if native_orientation is not UNSET:
             field_dict["native_orientation"] = native_orientation
+        if needs_setting is not UNSET:
+            field_dict["needs_setting"] = needs_setting
         if params is not UNSET:
             field_dict["params"] = params
         if preserves_unmasked is not UNSET:
@@ -337,6 +361,15 @@ class ModelSchema:
             d.pop("native_orientation", UNSET)
         )
 
+        def _parse_needs_setting(data: object) -> Union[None, Unset, str]:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            return cast(Union[None, Unset, str], data)
+
+        needs_setting = _parse_needs_setting(d.pop("needs_setting", UNSET))
+
         _params = d.pop("params", UNSET)
         params: Union[Unset, ModelSchemaParams]
         if isinstance(_params, Unset):
@@ -431,6 +464,7 @@ class ModelSchema:
             extra_params=extra_params,
             litegen_params=litegen_params,
             native_orientation=native_orientation,
+            needs_setting=needs_setting,
             params=params,
             preserves_unmasked=preserves_unmasked,
             ref_inputs=ref_inputs,

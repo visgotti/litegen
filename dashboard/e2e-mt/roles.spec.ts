@@ -1,4 +1,5 @@
 import { test, expect, type Browser, type Page } from '@playwright/test';
+import { actsIn, openKey } from './support';
 
 // What a hosted tenant sees by role (playwright.multitenant.config.ts):
 // - /health is the operator's (registry P1: 403 for a tenant), so the Health
@@ -89,7 +90,8 @@ test("a hosted Owner is not offered the deployment's own settings: its org's ser
 
   const asked: string[] = [];
   page.on('request', r => { if (new URL(r.url()).pathname.startsWith('/v1/admin/')) asked.push(new URL(r.url()).pathname); });
-  await page.getByRole('link', { name: 'Gateway', exact: true }).click();
+  await expect(page.getByRole('link', { name: 'Gateway', exact: true })).toHaveCount(0);
+  await page.goto('/gateway');
   await expect(page.getByTestId('forbidden-403')).toContainText('system:config');
   expect(asked, 'the page asks nothing of the gateway admin API').toEqual([]);
 });
@@ -103,6 +105,7 @@ test('an account in no organization can make one, or join one by an invitation',
     await page.goto('/members');
     for (const { email } of [maker, joiner]) {
       await page.getByTestId(`member-remove-${email}`).click();
+      await page.getByTestId('confirm-ok').click();
       await expect(page.getByTestId(`member-row-${email}`)).toHaveCount(0, { timeout: 15_000 });
     }
 
@@ -122,7 +125,7 @@ test('an account in no organization can make one, or join one by an invitation',
     // One makes an org of its own: it owns it and the dashboard opens in it.
     await maker.page.getByTestId('no-org-name').fill('Fresh Co');
     await maker.page.getByTestId('no-org-create').click();
-    await expect(maker.page.getByTestId('org-switcher').locator('option:checked')).toHaveText('Fresh Co', { timeout: 15_000 });
+    await expect(actsIn(maker.page)).toHaveText('Fresh Co', { timeout: 15_000 });
     await expect(maker.page.getByTestId('user-menu-role')).toContainText(/owner/i);
     await expect(maker.page.getByTestId('no-org')).toHaveCount(0);
     expect((await servedMe(maker.page)).orgs.map(o => [o.name, o.role])).toEqual([['Fresh Co', 'owner']]);
@@ -132,15 +135,13 @@ test('an account in no organization can make one, or join one by an invitation',
     await expect(joiner.page.getByTestId('account-email')).toContainText(joiner.email, { timeout: 15_000 });
     await expect(joiner.page.getByTestId('account-sessions-table')).toBeVisible();
 
-    // The other is invited again, opens the link and proves its password: it is back in the org.
+    // The other is invited again, and opens the link signed in: one press, and it is back in the org.
     const link = await inviteAgain(page, joiner.email);
     await joiner.page.goto(link);
     await expect(joiner.page.getByTestId('accept-email')).toContainText(joiner.email, { timeout: 15_000 });
-    await joiner.page.getByTestId('accept-password').fill(PW);
-    await joiner.page.getByTestId('accept-confirm-password').fill(PW);
-    await joiner.page.getByTestId('accept-submit').click();
+    await joiner.page.getByTestId('accept-join').click();
     await joiner.page.waitForURL('**/');
-    await expect(joiner.page.getByTestId('org-switcher').locator('option:checked')).toHaveText('Leavers Co', { timeout: 15_000 });
+    await expect(actsIn(joiner.page)).toHaveText('Leavers Co', { timeout: 15_000 });
     await expect(joiner.page.getByTestId('no-org')).toHaveCount(0);
   } finally {
     await maker.page.context().close();
@@ -157,18 +158,19 @@ test('a person removed from the org it acts in carries on in its other org', asy
     const made = await person.request.post('http://127.0.0.1:5274/v1/orgs', { headers: { 'x-csrf-token': csrf }, data: { name: 'Own Co' } });
     expect(made.status(), await made.text()).toBe(200);
     await person.reload();
-    await expect(person.getByTestId('org-switcher').locator('option:checked')).toHaveText('Former Co', { timeout: 15_000 });
+    await expect(actsIn(person)).toHaveText('Former Co', { timeout: 15_000 });
 
     // The Owner removes it from Former Co, the org its dashboard acts in.
     await page.goto('/members');
     await page.getByTestId(`member-remove-${email}`).click();
+    await page.getByTestId('confirm-ok').click();
     await expect(page.getByTestId(`member-row-${email}`)).toHaveCount(0, { timeout: 15_000 });
 
     // Its dashboard opens in the org it still belongs to, and nothing is refused.
     const refused: string[] = [];
     person.on('response', r => { if (r.status() === 403) refused.push(new URL(r.url()).pathname); });
     await person.reload();
-    await expect(person.getByTestId('org-switcher').locator('option:checked')).toHaveText('Own Co', { timeout: 15_000 });
+    await expect(actsIn(person)).toHaveText('Own Co', { timeout: 15_000 });
     await expect(person.getByTestId('user-menu-role')).toContainText(/owner/i);
     await expect(person.locator('.alert-error')).toHaveCount(0);
     expect(refused, 'no request names the org it left').toEqual([]);
@@ -180,8 +182,7 @@ test('a person removed from the org it acts in carries on in its other org', asy
 test("a tenant's Health page keeps the probes and names provider health as the operator's", async ({ page }) => {
   await signUpOwner(page, 'Health Co');
   const health = page.waitForResponse(r => new URL(r.url()).pathname === '/health');
-  // By the nav link: /health typed into the address bar is the backend's own route (the dev proxy's).
-  await page.getByRole('link', { name: 'Health' }).click();
+  await page.goto('/status');
   expect((await health).status(), 'provider health is the operator\'s (registry P1)').toBe(403);
   await expect(page.getByTestId('health-provider-note')).toContainText("operator's");
   await expect(page.getByTestId('health-liveness-badge')).toContainText('alive');
@@ -225,7 +226,7 @@ test('a Viewer reads, with no generation or quote UI', async ({ page, browser })
   try {
     await expect(viewer.getByRole('link', { name: 'Playground' })).toHaveCount(0);
     await viewer.goto('http://127.0.0.1:5274/playground');
-    await expect(viewer.getByTestId('playground-viewer-note')).toBeVisible({ timeout: 15_000 });
+    await expect(viewer.getByTestId('forbidden-403')).toContainText('takes a member’s role', { timeout: 15_000 });
     await expect(viewer.getByTestId('playground-generate')).toHaveCount(0);
     await expect(viewer.getByTestId('pg-mode-compare')).toHaveCount(0);
     // Reading stays: the Generations page.
@@ -260,6 +261,7 @@ test("the key form says, in place, why a Viewer's key cannot hold generate", asy
   const row = page.locator('[data-testid^="key-row-"]').filter({ hasText: 'member-key' });
   await expect(row).toBeVisible({ timeout: 15_000 });
   const keyId = (await row.getAttribute('data-testid'))!.replace('key-row-', '');
+  await openKey(page, keyId);
   await page.getByTestId(`edit-key-${keyId}`).click();
   await page.getByTestId('edit-scopes').fill('generate,read');
   const patched = page.waitForResponse(r => r.request().method() === 'PATCH' && new URL(r.url()).pathname.startsWith('/v1/keys/'));

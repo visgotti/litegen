@@ -11,8 +11,8 @@ class EffectiveBreaker:
     """The circuit breaker in force (`GET /v1/admin/settings`).
 
     Attributes:
-        open_for_seconds (int):
-        threshold (int):
+        open_for_seconds (int): How long an open breaker stays open.
+        threshold (int): Failures in a row of one model that open its breaker.
     """
 
     open_for_seconds: int

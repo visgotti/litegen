@@ -22,16 +22,18 @@ use serde_json::{json, Map, Value};
 use super::crypto::random_token;
 use super::store::{McpOAuthStore, OAuthClient, Registration};
 use super::OAuthShared;
-use crate::util::ssrf::{self, CappedDownloadError};
 
 /// How long a fetched metadata document is trusted before it is fetched again.
 const METADATA_TTL: chrono::Duration = chrono::Duration::hours(24);
-const METADATA_TIMEOUT: Duration = Duration::from_secs(5);
+const METADATA_DEADLINE: Duration = Duration::from_secs(5);
 const METADATA_MAX_BYTES: u64 = 64 * 1024;
 /// The largest registration request.
 pub const REGISTER_MAX_BYTES: usize = 16 * 1024;
 const MAX_REDIRECT_URIS: usize = 10;
 const MAX_NAME_CHARS: usize = 200;
+/// The longest `client_id` that is a URL: as long as any URL that is kept. It is
+/// with each grant its app has, and in the list of them.
+const MAX_CLIENT_URL_CHARS: usize = 2048;
 
 /// Fetches a client's metadata document.
 #[async_trait]
@@ -39,9 +41,8 @@ pub trait MetadataFetcher: Send + Sync {
     async fn fetch(&self, url: &str) -> Result<Vec<u8>, String>;
 }
 
-/// Fetches metadata documents from the public internet only: `https`, no
-/// redirects, 5 s, at most 64 KiB, and from public addresses only, the host
-/// pinned to the addresses that were checked (anyone can name a URL here).
+/// Fetches metadata documents from the public internet only (anyone can name a
+/// URL here): `https`, no redirects, 5 s and at most 64 KiB.
 pub struct PublicFetcher;
 
 #[async_trait]
@@ -50,13 +51,8 @@ impl MetadataFetcher for PublicFetcher {
         if !url.starts_with("https://") {
             return Err("a client metadata document must be served over https".into());
         }
-        let client = ssrf::pinned_public_client(url, METADATA_TIMEOUT).await.map_err(|e| e.to_string())?;
-        match ssrf::download_capped(&client, url, METADATA_MAX_BYTES).await {
-            Ok((bytes, _)) => Ok(bytes),
-            Err(CappedDownloadError::Status(status)) => Err(format!("the document answered {status}")),
-            Err(CappedDownloadError::TooLarge { max, .. }) => Err(format!("the document is over {max} bytes")),
-            Err(CappedDownloadError::Transport(e)) => Err(e),
-        }
+        let fetched = crate::util::ssrf::fetch(url, METADATA_MAX_BYTES, METADATA_DEADLINE, &Default::default()).await;
+        fetched.map(|(bytes, _)| bytes).map_err(|e| format!("the document could not be fetched: {e}"))
     }
 }
 
@@ -92,6 +88,9 @@ pub async fn resolve_client(
     client_id: &str,
     now: DateTime<Utc>,
 ) -> Result<OAuthClient, ClientError> {
+    if is_metadata_url(client_id) && client_id.len() > MAX_CLIENT_URL_CHARS {
+        return Err(ClientError::InvalidMetadata(format!("a client_id that is a URL may have at most {MAX_CLIENT_URL_CHARS} characters")));
+    }
     let known = store.get_client(client_id).await?;
     if !is_metadata_url(client_id) {
         return known
@@ -346,6 +345,6 @@ pub async fn register(State(shared): State<Arc<OAuthShared>>, body: Bytes) -> Re
 }
 
 /// An RFC 7591 error answer.
-fn registration_error(status: StatusCode, error: &str, description: &str) -> Response {
-    (status, [(header::CACHE_CONTROL, "no-store")], Json(json!({ "error": error, "error_description": description }))).into_response()
+fn registration_error(status: StatusCode, code: &str, description: &str) -> Response {
+    (status, [(header::CACHE_CONTROL, "no-store")], Json(json!({ "error": code, "error_description": description }))).into_response()
 }

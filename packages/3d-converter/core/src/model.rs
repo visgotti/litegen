@@ -9,7 +9,7 @@ use litegen_mesh::{normalize, zip, Scene};
 use crate::detect::detect_format;
 use crate::input::{choose_primary, gather, role_for, roles, unrecognized, Resolver};
 use crate::{
-    DaeMorphs, Error, ErrorCode, FbxColorSpace, FileRole, Format, Input, InputFileInfo, LightUnits, Loss, ModelInfo, OptionName, Packaging,
+    DaeMorphs, Error, ErrorCode, FbxColorSpace, FbxEncoding, FileRole, Format, Input, InputFileInfo, LightUnits, Loss, ModelInfo, OptionName, Packaging,
     ReadOptions, Unit, UpAxis, UsdzRoot, WriteOptions,
 };
 
@@ -81,6 +81,8 @@ impl Model {
                 // The library's Draco limits and faces-per-point pre-check
                 // (litegen's server makes them settings; here, the defaults).
                 draco: litegen_mesh::DracoOptions::default(),
+                // The caller's own machine, and its own file.
+                memory: None,
             },
         )
         .map_err(|e| mismatch_names_from(e, format, options.from.is_some()))?;
@@ -107,7 +109,7 @@ impl Model {
 
     /// What reading it dropped or approximated, in prose: a material library
     /// or texture that was not supplied, a glTF extension the converter does
-    /// not carry, lines and points, an FBX animation layer.
+    /// not carry, lines and points, an FBX animation layer's Mute or Solo.
     pub fn warnings(&self) -> &[String] {
         &self.warnings
     }
@@ -176,10 +178,12 @@ fn write_scene_as(
         fps: options.fps,
         fbx_color_space: options.fbx_color_space.unwrap_or(FbxColorSpace::Srgb).into(),
         fbx_light_units: options.fbx_light_units.unwrap_or(LightUnits::Photometric).into(),
+        fbx_encoding: options.fbx_encoding.unwrap_or(FbxEncoding::Binary).into(),
         usd_light_units: options.usd_light_units.unwrap_or(LightUnits::Photometric).into(),
         dae_morphs: options.dae_morphs.unwrap_or(DaeMorphs::Bake).into(),
         usdz_root: options.usdz_root.unwrap_or(UsdzRoot::Usda).into(),
         usd_clips: options.usd_clips.map(Into::into),
+        memory: None,
     };
     let mut written = litegen_mesh::write_scene(scene, options.to.into(), mesh_options)?;
     for normalize::Undecodable { texture: t, reason: why } in &left_out.dropped {
@@ -365,6 +369,7 @@ fn check_write_options(options: &WriteOptions, source: Option<Format>) -> Result
         (options.up.is_some(), OptionName::Up),
         (options.fbx_color_space.is_some(), OptionName::FbxColorSpace),
         (options.fbx_light_units.is_some(), OptionName::FbxLightUnits),
+        (options.fbx_encoding.is_some(), OptionName::FbxEncoding),
         (options.usd_light_units.is_some(), OptionName::UsdLightUnits),
         (options.dae_morphs.is_some(), OptionName::DaeMorphs),
         (options.usdz_root.is_some(), OptionName::UsdzRoot),
@@ -381,6 +386,7 @@ fn check_write_options(options: &WriteOptions, source: Option<Format>) -> Result
                 (None, OptionName::Fps) => {
                     e.text(" applies when ").option(OptionName::To).text(" is fbx, dae, usdz, usda or usdc, which key animation at a fixed rate")
                 }
+                (None, OptionName::FbxEncoding) => e.text(" applies when ").option(OptionName::To).text(" is fbx"),
                 (None, OptionName::DaeMorphs) => e.text(" applies when ").option(OptionName::To).text(" is dae"),
                 (None, OptionName::UsdzRoot) => e.text(" applies when ").option(OptionName::To).text(" is usdz"),
                 (None, OptionName::UsdClips) => e.text(" applies when ").option(OptionName::To).text(" is usda, usdc or usdz"),

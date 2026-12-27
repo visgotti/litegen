@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { GatewaySettingLimits, GatewaySettings } from '@litegen/sdk';
-import { cacheSummary, numberIn, runtimeBody, runtimeFormOf, sealFormOf, sealValue, settingsBody, type RuntimeForm } from './gateway-settings';
+import { cacheSummary, defaultBudget, runtimeBody, runtimeFormOf, sealFormOf, sealValue, settingsBody, settingsFormOf, settingsUpdate, type RuntimeForm } from './gateway-settings';
 
 const blank: RuntimeForm = {
   cacheEnabled: '', cacheChargeHits: '', cacheTtl: '', cacheMaxItems: '', cacheMaxBytes: '',
@@ -98,15 +98,10 @@ describe('cacheSummary', () => {
   });
 });
 
-describe('numberIn', () => {
-  it('takes a number in the served range, blank as null, and says why not', () => {
-    const range = LIMITS.cost_markup_percent;
-    expect(numberIn(' 12.5 ', 'Cost markup', range)).toBe(12.5);
-    expect(numberIn('', 'Cost markup', range)).toBeNull();
-    expect(numberIn('1500', 'Cost markup', range)).toBe('Cost markup must be a number from 0 to 1000.');
-    expect(numberIn('abc', 'Cost markup', range)).toBe('Cost markup must be a number from 0 to 1000.');
-    expect(numberIn('-5', 'Cost markup', undefined)).toBe(-5);
-    expect(numberIn('abc', 'Default end-user budget', undefined)).toBe('Default end-user budget must be a number.');
+describe('defaultBudget', () => {
+  it('says what is in force, whichever window it has', () => {
+    const of = (budget_duration: string | null) => defaultBudget({ max_budget_usd: 5, budget_duration });
+    expect([of('1mo'), of('30d'), of('36h'), of(null), defaultBudget(null)]).toEqual(['$5.00 monthly', '$5.00 every 30 days', '$5.00 every 36h', '$5.00 in all', 'no budget']);
   });
 });
 
@@ -140,5 +135,40 @@ describe('settingsBody', () => {
     const stored = { cost_markup_percent: 10, cache_max_bytes: 2_097_152, a_later_setting: 'kept' } as unknown as GatewaySettings;
     expect(settingsBody(stored, { cost_markup_percent: 20, retry_max_retries: null }))
       .toEqual({ cost_markup_percent: 20, cache_max_bytes: 2_097_152, a_later_setting: 'kept', retry_max_retries: null });
+  });
+});
+
+describe('the whole form', () => {
+  const stored: Partial<GatewaySettings> = {
+    cost_markup_percent: 12.5, alert_webhook_url: 'https://hooks.example/x', default_end_user_max_budget_usd: 5, default_end_user_budget_duration: '30d',
+    default_org_max_budget_usd: 20, default_org_budget_duration: '1mo',
+    encrypt_provider_credentials: true, storage_access_mode: 'signed', storage_access_signed_url_ttl_seconds: 600, storage_access_keep_outputs: false,
+    cache_enabled: true, retry_max_retries: 1,
+  };
+
+  it('saves unchanged as it was read, and keeps a setting it has no field for', () => {
+    const later = { ...stored, a_setting_added_later: 'kept' } as Partial<GatewaySettings>;
+    expect(settingsUpdate(settingsFormOf(later), later, LIMITS).body).toMatchObject(later as Record<string, unknown>);
+  });
+
+  it('sends 0 as an organization\'s budget, which leaves it only its own vendor keys', () => {
+    expect(settingsUpdate({ ...settingsFormOf(stored), orgBudget: '0' }, stored, LIMITS).body).toMatchObject({ default_org_max_budget_usd: 0, default_org_budget_duration: '1mo' });
+  });
+
+  it('clears what was emptied, so that the config applies again', () => {
+    const form = { ...settingsFormOf(stored), markup: '', webhook: ' ', endUserBudget: '', endUserWindow: '', orgBudget: '', orgWindow: '', seal: '' as const };
+    expect(settingsUpdate(form, stored, LIMITS).body).toMatchObject({
+      cost_markup_percent: null, alert_webhook_url: null, default_end_user_max_budget_usd: null, default_end_user_budget_duration: null,
+      default_org_max_budget_usd: null, default_org_budget_duration: null, encrypt_provider_credentials: null,
+    });
+  });
+
+  it('says what is no number or out of its range, wherever it is, and sends nothing', () => {
+    const form = settingsFormOf({});
+    expect(settingsUpdate({ ...form, markup: '1500' }, {}, LIMITS)).toEqual({ error: 'Cost markup must be a number from 0 to 1000.' });
+    expect(settingsUpdate({ ...form, endUserBudget: 'abc' }, {}, LIMITS)).toEqual({ error: 'Default end-user budget must be a number of at least 0.' });
+    expect(settingsUpdate({ ...form, orgBudget: '-1' }, {}, LIMITS)).toEqual({ error: 'Budget of an organization without limits must be a number of at least 0.' });
+    expect(settingsUpdate({ ...form, access: { ...form.access, ttl: '59' } }, {}, LIMITS).error).toContain('from 60 to 604800');
+    expect(settingsUpdate({ ...form, runtime: { ...form.runtime, retries: '9' } }, {}, LIMITS).error).toContain('Retries must be a whole number from 0 to 5');
   });
 });

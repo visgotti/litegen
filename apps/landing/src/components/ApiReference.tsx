@@ -6,17 +6,29 @@
  * Replaces the previously-embedded Redoc widget (which shipped its own white,
  * three-pane app and clashed hard with the page). We read the OpenAPI spec at
  * build time and render it with the same visual language as {@link
- * ModelsReference}: tag groups, collapsible endpoint rows, and expandable
- * detail with parameters, request/response schemas, and a copyable curl call.
+ * ModelsReference}: tag groups, collapsible endpoint rows, each with an address
+ * of its own (`…#create_api_key`), and expandable detail: what the operation
+ * does, a copyable curl call, parameters and request/response schemas.
  */
 import { useMemo, useState } from 'react';
 import { useTranslations } from 'next-intl';
-import { Check, Copy, Download } from 'lucide-react';
+import { Check, Copy, Download, UserRound } from 'lucide-react';
 import spec from '../../public/openapi.json';
 import { buildApiModel, type Endpoint, type Field, type OpenApiSpec } from '@/lib/openapi';
+import { REQUEST_EXAMPLES } from '@/lib/request-examples';
+import { endpointText, finder } from '@/lib/search';
+import { ApiLine, ApiText } from './ApiText';
+import { RowLink } from './RowLink';
+import { useCopy } from './useCopy';
+import { useOpenRows } from './useOpenRows';
 import styles from './ApiReference.module.css';
 
-const MODEL = buildApiModel(spec as unknown as OpenApiSpec);
+const MODEL = buildApiModel(spec as unknown as OpenApiSpec, REQUEST_EXAMPLES);
+const IDS: ReadonlySet<string> = new Set(MODEL.groups.flatMap((g) => g.endpoints.map((e) => e.id)));
+/** What each operation can be found by, as `finder` compares it. */
+const TEXTS = new Map(MODEL.groups.flatMap((g) => g.endpoints.map((e) => [e.id, endpointText(e, g)])));
+type Translate = ReturnType<typeof useTranslations>;
+
 const METHOD_CLASS: Record<string, string> = {
   get: styles.get,
   post: styles.post,
@@ -27,31 +39,28 @@ const METHOD_CLASS: Record<string, string> = {
   options: styles.options,
 };
 
-/** Small copy-to-clipboard button that flips to a check for a moment. */
-function CopyButton({ text, label }: { text: string; label: string }) {
-  const [copied, setCopied] = useState(false);
+/** A command or an answer, with a button that copies it. */
+function Code({ text, label }: { text: string; label: string }) {
+  const [copied, copy] = useCopy();
   return (
-    <button
-      type="button"
-      className={styles.copy}
-      aria-label={label}
-      onClick={async () => {
-        try {
-          await navigator.clipboard.writeText(text);
-          setCopied(true);
-          window.setTimeout(() => setCopied(false), 1400);
-        } catch {
-          /* clipboard unavailable — no-op */
-        }
-      }}
-    >
-      {copied ? <Check size={14} /> : <Copy size={14} />}
-    </button>
+    <div className={styles.code}>
+      <button type="button" className={styles.copy} aria-label={label} onClick={() => copy(text)}>
+        {copied ? <Check size={14} /> : <Copy size={14} />}
+      </button>
+      <pre tabIndex={0}>
+        <code>{text}</code>
+      </pre>
+    </div>
   );
 }
 
+/** Whether a field or parameter has to be sent. */
+function Need({ required, t }: { required: boolean; t: Translate }) {
+  return <span className={required ? styles.req : styles.opt}>{t(required ? 'required' : 'optional')}</span>;
+}
+
 /** Recursive schema field list — name · type · constraints · description. */
-function FieldList({ fields, depth = 0 }: { fields: Field[]; depth?: number }) {
+function FieldList({ fields, t, depth = 0 }: { fields: Field[]; t: Translate; depth?: number }) {
   return (
     <ul className={styles.fields} style={depth ? { marginLeft: 14 } : undefined}>
       {fields.map((f) => (
@@ -59,15 +68,11 @@ function FieldList({ fields, depth = 0 }: { fields: Field[]; depth?: number }) {
           <div className={styles.fieldHead}>
             <code className={styles.fieldName}>{f.name}</code>
             <span className={styles.fieldType}>{f.type}</span>
-            {f.required ? (
-              <span className={styles.req}>required</span>
-            ) : (
-              <span className={styles.opt}>optional</span>
-            )}
-            {f.default !== undefined && <span className={styles.fieldMeta}>default {f.default}</span>}
+            <Need required={f.required} t={t} />
+            {f.default !== undefined && <span className={styles.fieldMeta}>{t('defaultEq', { v: f.default })}</span>}
             {f.constraint && <span className={styles.fieldMeta}>{f.constraint}</span>}
           </div>
-          {f.description && <p className={styles.fieldDesc}>{f.description}</p>}
+          {f.description && <ApiText className={styles.fieldDesc} text={f.description} />}
           {f.enumValues && (
             <div className={styles.enums}>
               {f.enumValues.map((v) => (
@@ -77,7 +82,7 @@ function FieldList({ fields, depth = 0 }: { fields: Field[]; depth?: number }) {
               ))}
             </div>
           )}
-          {f.fields && <FieldList fields={f.fields} depth={depth + 1} />}
+          {f.fields && <FieldList fields={f.fields} t={t} depth={depth + 1} />}
         </li>
       ))}
     </ul>
@@ -91,28 +96,43 @@ function statusClass(status: string): string {
   return styles.err;
 }
 
-function EndpointRow({ ep, t }: { ep: Endpoint; t: ReturnType<typeof useTranslations> }) {
-  const [open, setOpen] = useState(false);
+function EndpointRow({ ep, t, open, onToggle }: { ep: Endpoint; t: Translate; open: boolean; onToggle: () => void }) {
   return (
     <li id={ep.id} className={styles.row}>
       <button
         type="button"
         className={styles.rowHead}
         aria-expanded={open}
-        onClick={() => setOpen((v) => !v)}
+        onClick={onToggle}
       >
-        <span className={styles.chevron} aria-hidden="true">
-          {open ? '▾' : '▸'}
-        </span>
+        <span className={styles.chevron} aria-hidden="true" />
         <span className={`${styles.method} ${METHOD_CLASS[ep.method]}`}>{ep.method}</span>
         <code className={styles.path}>{ep.path}</code>
-        <span className={styles.summary}>{ep.title}</span>
+        <span className={styles.summary}>
+          <ApiLine text={ep.title} />
+        </span>
+        {ep.auth === 'session' && (
+          <span className={styles.person}>
+            <UserRound size={12} aria-hidden="true" /> {t('authSessionShort')}
+          </span>
+        )}
         {ep.deprecated && <span className={styles.deprecated}>{t('deprecated')}</span>}
       </button>
 
       {open && (
         <div className={styles.detail}>
-          {ep.description && <p className={styles.endpointDesc}>{ep.description}</p>}
+          <div className={styles.detailHead}>
+            <p className={styles.auth}>
+              <ApiLine text={t(ep.auth === 'session' ? 'authSession' : ep.auth === 'none' ? 'authNone' : 'authKey')} />
+            </p>
+            <RowLink id={ep.id} />
+          </div>
+          {ep.text && <ApiText className={styles.endpointDesc} text={ep.text} />}
+
+          <section className={styles.block}>
+            <h4 className={styles.blockTitle}>{t('example')}</h4>
+            <Code text={ep.curl} label={t('copy')} />
+          </section>
 
           {ep.params.length > 0 && (
             <section className={styles.block}>
@@ -124,14 +144,10 @@ function EndpointRow({ ep, t }: { ep: Endpoint; t: ReturnType<typeof useTranslat
                       <code className={styles.fieldName}>{p.name}</code>
                       <span className={styles.fieldType}>{p.type}</span>
                       <span className={styles.in}>{p.in}</span>
-                      {p.required ? (
-                        <span className={styles.req}>required</span>
-                      ) : (
-                        <span className={styles.opt}>optional</span>
-                      )}
+                      <Need required={p.required} t={t} />
                       {p.constraint && <span className={styles.fieldMeta}>{p.constraint}</span>}
                     </div>
-                    {p.description && <p className={styles.fieldDesc}>{p.description}</p>}
+                    {p.description && <ApiText className={styles.fieldDesc} text={p.description} />}
                   </li>
                 ))}
               </ul>
@@ -145,19 +161,9 @@ function EndpointRow({ ep, t }: { ep: Endpoint; t: ReturnType<typeof useTranslat
                 {ep.bodySchemaName && <code className={styles.schemaName}>{ep.bodySchemaName}</code>}
                 {!ep.bodyRequired && <span className={styles.opt}>{t('optionalBody')}</span>}
               </h4>
-              <FieldList fields={ep.bodyFields} />
+              <FieldList fields={ep.bodyFields} t={t} />
             </section>
           )}
-
-          <section className={styles.block}>
-            <h4 className={styles.blockTitle}>{t('example')}</h4>
-            <div className={styles.code}>
-              <CopyButton text={ep.curl} label={t('copy')} />
-              <pre>
-                <code>{ep.curl}</code>
-              </pre>
-            </div>
-          </section>
 
           {ep.responses.length > 0 && (
             <section className={styles.block}>
@@ -167,17 +173,10 @@ function EndpointRow({ ep, t }: { ep: Endpoint; t: ReturnType<typeof useTranslat
                   <div key={r.status} className={styles.response}>
                     <div className={styles.responseHead}>
                       <span className={`${styles.status} ${statusClass(r.status)}`}>{r.status}</span>
-                      <span className={styles.responseDesc}>{r.description}</span>
+                      <span className={styles.responseDesc}>{r.description && <ApiLine text={r.description} />}</span>
                       {r.schemaName && <code className={styles.schemaName}>{r.schemaName}</code>}
                     </div>
-                    {r.example && (
-                      <div className={styles.code}>
-                        <CopyButton text={r.example} label={t('copy')} />
-                        <pre>
-                          <code>{r.example}</code>
-                        </pre>
-                      </div>
-                    )}
+                    {r.example && <Code text={r.example} label={t('copy')} />}
                   </div>
                 ))}
               </div>
@@ -192,23 +191,12 @@ function EndpointRow({ ep, t }: { ep: Endpoint; t: ReturnType<typeof useTranslat
 export function ApiReference() {
   const t = useTranslations('reference');
   const [query, setQuery] = useState('');
+  const { open, toggle } = useOpenRows(IDS, () => setQuery(''));
   const base = process.env.NEXT_PUBLIC_BASE_PATH ?? '';
 
   const groups = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return MODEL.groups;
-    return MODEL.groups
-      .map((g) => ({
-        ...g,
-        endpoints: g.endpoints.filter(
-          (e) =>
-            e.path.toLowerCase().includes(q) ||
-            e.title.toLowerCase().includes(q) ||
-            e.method.includes(q) ||
-            g.name.toLowerCase().includes(q),
-        ),
-      }))
-      .filter((g) => g.endpoints.length > 0);
+    const has = finder(query);
+    return MODEL.groups.map((g) => ({ ...g, endpoints: g.endpoints.filter((e) => has(TEXTS.get(e.id) ?? '')) })).filter((g) => g.endpoints.length > 0);
   }, [query]);
 
   return (
@@ -246,7 +234,7 @@ export function ApiReference() {
             </h3>
             <ul className={styles.rows}>
               {g.endpoints.map((ep) => (
-                <EndpointRow key={ep.id} ep={ep} t={t} />
+                <EndpointRow key={ep.id} ep={ep} t={t} open={open.has(ep.id)} onToggle={() => toggle(ep.id)} />
               ))}
             </ul>
           </div>

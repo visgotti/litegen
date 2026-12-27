@@ -14,6 +14,18 @@ pub struct OutboxDelivery {
     /// series was asked for, so it is sent even when an earlier attempt for
     /// its job was answered 2xx.
     pub redelivered: bool,
+    /// What it sends when it is a gateway alert and not a job's webhook. It
+    /// has no key then, and `generation_id` is its own id.
+    pub alert: Option<OutboxAlert>,
+}
+
+/// A gateway alert of the outbox (migration 050).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutboxAlert {
+    /// What it tells of, `budget.soft_limit_reached` say: `X-Litegen-Event`.
+    pub event: String,
+    /// Its body, as it was raised.
+    pub payload_json: String,
 }
 
 /// A delivery of the outbox as stored: where it stands and when its next

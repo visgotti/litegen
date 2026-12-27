@@ -19,7 +19,7 @@ pub use classes::{
 };
 pub use error::ConvertError;
 use names::{
-    BytesLikeArg, DaeMorphsArg, FbxColorSpaceArg, FormatArg, FpsArg, LightUnitsArg, ModelInputArg, PackagingArg, PyFormat, UnitArg, UpAxisArg,
+    BytesLikeArg, DaeMorphsArg, FbxColorSpaceArg, FbxEncodingArg, FormatArg, FpsArg, LightUnitsArg, ModelInputArg, PackagingArg, PyFormat, UnitArg, UpAxisArg,
     UsdClipsArg, UsdzRootArg,
 };
 
@@ -174,6 +174,7 @@ fn write_options(
     up: Option<&UpAxisArg>,
     fbx_color_space: Option<&FbxColorSpaceArg>,
     fbx_light_units: Option<&LightUnitsArg>,
+    fbx_encoding: Option<&FbxEncodingArg>,
     usd_light_units: Option<&LightUnitsArg>,
     dae_morphs: Option<&DaeMorphsArg>,
     usdz_root: Option<&UsdzRootArg>,
@@ -194,6 +195,7 @@ fn write_options(
         up: optional(py, up, "up", core::UpAxis::parse, &core::UpAxis::ALL.map(core::UpAxis::as_str))?,
         fbx_color_space: optional(py, fbx_color_space, "fbx_color_space", core::FbxColorSpace::parse, &core::FbxColorSpace::ALL.map(core::FbxColorSpace::as_str))?,
         fbx_light_units: light_units(py, fbx_light_units, "fbx_light_units")?,
+        fbx_encoding: optional(py, fbx_encoding, "fbx_encoding", core::FbxEncoding::parse, &core::FbxEncoding::ALL.map(core::FbxEncoding::as_str))?,
         usd_light_units: light_units(py, usd_light_units, "usd_light_units")?,
         dae_morphs: optional(py, dae_morphs, "dae_morphs", core::DaeMorphs::parse, &core::DaeMorphs::ALL.map(core::DaeMorphs::as_str))?,
         usdz_root: optional(py, usdz_root, "usdz_root", core::UsdzRoot::parse, &core::UsdzRoot::ALL.map(core::UsdzRoot::as_str))?,
@@ -212,7 +214,7 @@ fn write_options(
 /// Raises `ConvertError` with the API's error `code`.
 #[cfg_attr(feature = "stubgen", gen_stub_pyfunction)]
 #[pyfunction]
-#[pyo3(signature = (data, *, to_format, from_format = None, file_name = None, package = None, units = None, up = None, from_units = None, from_up = None, fbx_color_space = None, fbx_light_units = None, usd_light_units = None, dae_morphs = None, usdz_root = None, usd_clips = None, fps = None))]
+#[pyo3(signature = (data, *, to_format, from_format = None, file_name = None, package = None, units = None, up = None, from_units = None, from_up = None, fbx_color_space = None, fbx_light_units = None, fbx_encoding = None, usd_light_units = None, dae_morphs = None, usdz_root = None, usd_clips = None, fps = None))]
 #[allow(clippy::too_many_arguments)]
 pub fn convert(
     py: Python<'_>,
@@ -227,6 +229,7 @@ pub fn convert(
     from_up: Option<UpAxisArg>,
     fbx_color_space: Option<FbxColorSpaceArg>,
     fbx_light_units: Option<LightUnitsArg>,
+    fbx_encoding: Option<FbxEncodingArg>,
     usd_light_units: Option<LightUnitsArg>,
     dae_morphs: Option<DaeMorphsArg>,
     usdz_root: Option<UsdzRootArg>,
@@ -243,6 +246,7 @@ pub fn convert(
         up.as_ref(),
         fbx_color_space.as_ref(),
         fbx_units,
+        fbx_encoding.as_ref(),
         usd_units,
         dae_morphs.as_ref(),
         usdz_root.as_ref(),
@@ -362,7 +366,7 @@ impl Model {
     /// `"files"`. The GIL is released while the converter works.
     ///
     /// Raises `ConvertError` with the API's error `code`.
-    #[pyo3(signature = (*, to_format, package = None, units = None, up = None, fbx_color_space = None, fbx_light_units = None, usd_light_units = None, dae_morphs = None, usdz_root = None, usd_clips = None, fps = None))]
+    #[pyo3(signature = (*, to_format, package = None, units = None, up = None, fbx_color_space = None, fbx_light_units = None, fbx_encoding = None, usd_light_units = None, dae_morphs = None, usdz_root = None, usd_clips = None, fps = None))]
     #[allow(clippy::too_many_arguments)] // the keyword arguments are the API
     fn write(
         &self,
@@ -373,6 +377,7 @@ impl Model {
         up: Option<UpAxisArg>,
         fbx_color_space: Option<FbxColorSpaceArg>,
         fbx_light_units: Option<LightUnitsArg>,
+        fbx_encoding: Option<FbxEncodingArg>,
         usd_light_units: Option<LightUnitsArg>,
         dae_morphs: Option<DaeMorphsArg>,
         usdz_root: Option<UsdzRootArg>,
@@ -387,6 +392,7 @@ impl Model {
             up.as_ref(),
             fbx_color_space.as_ref(),
             fbx_light_units.as_ref(),
+            fbx_encoding.as_ref(),
             usd_light_units.as_ref(),
             dae_morphs.as_ref(),
             usdz_root.as_ref(),

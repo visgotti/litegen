@@ -274,10 +274,10 @@ pub fn spawn_upkeep(db: std::sync::Arc<dyn crate::db::DatabaseStore>) -> tokio::
         every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             every.tick().await;
-            if let Some(Err(e)) = crate::supervise::guarded("a renewal of the live requests' holds", renew_live(&*db)).await {
+            if let Some(Err(e)) = crate::supervise::Loop::RESERVATIONS.round(renew_live(&*db)).await {
                 tracing::warn!(error = %e, "could not renew the leases of this replica's requests in flight; each lapses 2 minutes after its last renewal");
             }
-            match crate::supervise::guarded("a sweep of lapsed reservations", sweep_lapsed(&*db)).await {
+            match crate::supervise::Loop::RESERVATIONS.round(sweep_lapsed(&*db)).await {
                 Some(Ok(0)) | None => {}
                 Some(Ok(given_back)) => tracing::info!(given_back, "gave back the reservations of requests that can no longer finish (their leases lapsed)"),
                 Some(Err(e)) => tracing::warn!(error = %e, "could not sweep the lapsed reservations; the next round tries again"),

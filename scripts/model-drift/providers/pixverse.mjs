@@ -11,9 +11,10 @@
 // descriptions too ("V5.5/V5.6: 5, 8, or 10 (10 seconds unavailable at
 // 1080p)"), so each snapshot keeps the request properties' descriptions beside
 // the pruned schema. The YAML is read by extract.mjs's strict block-YAML reader
-// (the drift core has no YAML dependency).
+// (the drift core has no YAML dependency). The pricing page is the `pricing`
+// snapshot: what a credit costs, and the credits each model carried charges.
 // Mapping mirrors litegen-core/src/providers/video/pixverse.rs (strip `pixverse/`).
-import { markdownExcerpt, openapiExcerpt, parseYaml } from '../extract.mjs';
+import { markdownExcerpt, openapiExcerpt, parseYaml, plainText } from '../extract.mjs';
 
 const DOCS = 'https://docs.platform.pixverse.ai';
 const UPLOAD = '/openapi/v2/image/upload';
@@ -80,6 +81,21 @@ const endpoint = (key, slug, path) => ({
   snapshot: (_md, body, { ours }) => `# model values\n${modelValues(body, path).join('\n')}\n\n` + typings(spec(body), path, ours),
 });
 
+/**
+ * The pricing page: the row that says what a credit costs, then every section
+ * named after a model or Multi-Transition, but not its worked examples. Each is
+ * a list of lines, its heading first.
+ */
+const priceSections = memo((md) => {
+  const lines = (text) => text.split('\n').map((l) => plainText(l.replace(/\*\*/g, ''))).filter((l) => l && !/^\|[\s:|-]+\|$/.test(l));
+  const credit = md.match(/^\| USD reference \|.*/m);
+  const priced = md.split(/^(?=#{2,3} )/m).filter((s) => /^#{2,3} (?!.*examples)(?:PixVerse |Multi-Transition|[A-Z]\d)/.test(s)).map(lines);
+  if (!credit || !priced.flat().some((l) => /^\|.*\$\d/.test(l))) throw new Error('no credit price and model tables — the pricing page was restructured');
+  return [lines(credit[0]), ...priced];
+});
+
+const OFF_THE_PAGE = 'PixVerse\'s pricing page lists no rate for it since 2026-12: the row keeps the 45 credits its 5 s clip cost before (known-gaps.md)';
+
 export default {
   provider: 'pixverse',
   models: {
@@ -98,6 +114,7 @@ export default {
   // v5-multi-transition sends pixverse/v5's id to another endpoint: its typings
   // are that endpoint's schema, which the id search alone would take from v5's.
   typingsFrom: { 'pixverse/v5-multi-transition': ['multi-transition'] },
+  unpublishedPrices: { 'pixverse/v4.5': OFF_THE_PAGE, 'pixverse/v3.5': OFF_THE_PAGE },
   sources: [
     // Page slugs as the docs index lists them (renamed 2026-10; img/ again 2026-12).
     endpoint('text-to-video', 'text-to-video-13016634e0', '/openapi/v2/video/text/generate'),
@@ -113,6 +130,15 @@ export default {
       expect: 'text',
       extract: (_md, body) => Object.keys(uploadSpec(body).paths),
       snapshot: (_md, body) => typings(uploadSpec(body), UPLOAD, []),
+    },
+    {
+      key: 'pricing',
+      index: true,
+      prices: ['pixverse/v5', 'pixverse/v5-multi-transition', 'pixverse/v5.5', 'pixverse/v5.6', 'pixverse/v6', 'pixverse/v6-max', 'pixverse/c1', 'pixverse/v7'],
+      url: `${DOCS}/pixverse-api-pricing-2394995m0.md`,
+      expect: 'text',
+      extract: (_md, body) => priceSections(body).slice(1).map(([heading]) => heading.replace(/^#+ /, '')),
+      snapshot: (_md, body) => priceSections(body).flat().join('\n') + '\n',
     },
     {
       // Generation endpoint pages: a new endpoint page shows up here.

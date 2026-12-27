@@ -1,4 +1,6 @@
 use super::*;
+use crate::proxy::delivery_lease::{claim_delivery, claim_file_delivery, Delivery, DeliveryClaim, DeliveryGate, GateState, Observer, OutOfTime};
+use crate::proxy::poller::{AnswerBudget, Asking};
 
 /// How a stored video was named, and what a generation row records about it.
 pub struct StoredVideo {
@@ -31,6 +33,13 @@ impl std::fmt::Display for RehostError {
     }
 }
 
+impl From<OutOfTime> for RehostError {
+    /// The next poll starts afresh, on a network or a store that may do better.
+    fn from(late: OutOfTime) -> Self {
+        RehostError::Transient(late.to_string())
+    }
+}
+
 /// A failed download of the vendor's video, classified.
 pub(super) fn download_failure(e: crate::util::ssrf::CappedDownloadError) -> RehostError {
     use crate::util::ssrf::CappedDownloadError;
@@ -57,15 +66,12 @@ fn video_format_of(url: &str, content_type: Option<&str>) -> &'static str {
     }
 }
 
-/// The client a vendor's video or file is downloaded with: one for the
-/// process (its resolver holds no state; its pool is keyed by host). Public
+/// The client a vendor's video or file is downloaded with: one for every
+/// vendor (its resolver holds no state; its pool is keyed by host). Public
 /// addresses only, no redirects, no proxy; a transfer may run 600 s, and one
 /// silent for 60 s is cut off.
 pub(crate) fn vendor_download_client() -> reqwest::Client {
-    static CLIENT: once_cell::sync::Lazy<reqwest::Client> = once_cell::sync::Lazy::new(|| {
-        crate::util::ssrf::public_only_download_client(std::time::Duration::from_secs(600), std::time::Duration::from_secs(60))
-    });
-    CLIENT.clone()
+    crate::util::ssrf::public_only_download_client(std::time::Duration::from_secs(600), std::time::Duration::from_secs(60))
 }
 
 /// What an observer without the claim reports for a finished video: still
@@ -78,68 +84,122 @@ fn stand_aside_video(poll: &mut crate::providers::VideoGenerationPollResult) {
     poll.error = None;
 }
 
+/// What an observer's poll of a job found, and its claim on the delivery of
+/// one that has finished.
+pub(crate) struct ClaimedPoll<P> {
+    pub poll: P,
+    pub claim: Option<DeliveryClaim>,
+    /// The job has finished, but this observer may not deliver it now: another
+    /// is at it, or no slot came free. `poll` says it is still processing.
+    pub stood_aside: bool,
+}
+
+/// A poll that failed, with the claim it had taken, for an observer that ends
+/// the job on it.
+pub(crate) type FailedPoll = (ProviderError, Option<DeliveryClaim>);
+
 /// Poll a video job as `observer` (the client's poll or the poller) and, for
 /// a finished video that is kept, claim the right to keep it before any of it
-/// is downloaded: an adapter that downloads in its poll (Veo, Bedrock, Sora)
+/// is downloaded: an adapter that downloads in its poll (Bedrock's)
 /// asks the gate; for one that names a link, the claim is taken here, after
 /// the poll and before [`rehost_video`] downloads it. An observer without the
 /// claim stands aside. Keeping nothing (`keep` false) claims nothing: the
 /// vendor's link is handed out and nothing is downloaded.
 ///
-/// A claim the poller waited [`REFRESH_LINKS_AFTER`](crate::providers::REFRESH_LINKS_AFTER)
-/// or more for reads the job again, since a vendor's link (Replicate's) can
-/// expire while it waits.
-///
-/// `budget` is how long the vendor has to answer each check (the poller's
-/// [`AnswerBudget`](crate::proxy::poller::AnswerBudget)); `None`, a client's
-/// poll, waits as long as the check takes.
+/// A claim that took [`REFRESH_LINKS_AFTER`](crate::providers::REFRESH_LINKS_AFTER)
+/// or more to come reads the job again, since a vendor's link (Replicate's)
+/// can expire while it waits.
 pub(crate) async fn poll_video_claimed(
     provider: &Arc<dyn crate::providers::VideoProvider>,
     handle: &VideoGenerationHandle,
     keep: bool,
-    db: &Arc<dyn crate::db::DatabaseStore>,
-    id: &str,
-    observer: crate::proxy::delivery_lease::Observer,
-    budget: Option<std::time::Duration>,
-) -> Result<(crate::providers::VideoGenerationPollResult, Option<crate::proxy::delivery_lease::DeliveryClaim>), ProviderError> {
-    use crate::proxy::delivery_lease::{claim_video_delivery, DeliveryGate, GateState};
-    use crate::proxy::poller::AnswerBudget;
+    job: Delivery<'_>,
+    observer: Observer,
+    asking: &Asking,
+) -> Result<ClaimedPoll<crate::providers::VideoGenerationPollResult>, FailedPoll> {
     if !keep {
-        // `poll_status` is the gated poll with a gate that always says go.
-        let check = AnswerBudget::gated(budget, &crate::providers::AlwaysFetch);
-        return Ok((check.answer(provider.poll_status_gated(handle, &check)).await?, None));
+        let check = AnswerBudget::whole(asking);
+        let poll = check.answer(provider.poll_status_gated(handle, &check)).await.map_err(|e| (e, None))?;
+        return Ok(ClaimedPoll { poll, claim: None, stood_aside: false });
     }
-    let gate = DeliveryGate::for_video(db, id, observer);
-    let check = AnswerBudget::gated(budget, &gate);
-    let mut poll = check.answer(provider.poll_status_gated(handle, &check)).await?;
-    let claim = match gate.into_outcome() {
-        GateState::Claimed(claim) => Some(claim),
-        GateState::Refused => None,
+    let gate = DeliveryGate::for_video(job, observer);
+    let check = AnswerBudget::gated(asking, &gate);
+    let mut poll = match check.answer(provider.poll_status_gated(handle, &check)).await {
+        Ok(poll) => poll,
+        Err(e) => return Err((e, gate.into_claim())),
+    };
+    let (claim, stood_aside) = match gate.into_outcome() {
+        GateState::Claimed(claim) => (Some(claim), false),
+        GateState::Refused => (None, true),
         GateState::NotAsked if poll.status == GenerationStatus::Completed => {
+            asking.answered();
             let started = tokio::time::Instant::now();
-            let claim = claim_video_delivery(db, id, observer).await;
+            let claim = claim_file_delivery(job, observer).await;
             if claim.is_some() && poll.video_data.is_none() && started.elapsed() >= crate::providers::REFRESH_LINKS_AFTER {
-                let check = AnswerBudget::gated(budget, &crate::providers::AlwaysFetch);
+                let check = AnswerBudget::whole(asking);
                 match check.answer(provider.poll_status_gated(handle, &check)).await {
                     Ok(again) if again.status == GenerationStatus::Completed => poll = again,
                     _ => {}
                 }
             }
-            claim
+            let stood_aside = claim.is_none();
+            (claim, stood_aside)
         }
-        GateState::NotAsked => None,
+        GateState::NotAsked => (None, false),
     };
-    if claim.is_none() && poll.status == GenerationStatus::Completed {
+    if stood_aside {
         stand_aside_video(&mut poll);
     }
-    Ok((poll, claim))
+    Ok(ClaimedPoll { poll, claim, stood_aside })
+}
+
+/// [`poll_video_claimed`] for a 3D job: its finished files are claimed before
+/// its adapter downloads them (an adapter that downloads nothing never asks,
+/// and is claimed for after the poll), and a job that keeps nothing
+/// (`links_only`) only has its links checked.
+pub(crate) async fn poll_model3d_claimed(
+    provider: &Arc<dyn crate::providers::Model3dProvider>,
+    handle: &Model3dGenerationHandle,
+    links_only: bool,
+    job: Delivery<'_>,
+    observer: Observer,
+    asking: &Asking,
+) -> Result<ClaimedPoll<crate::providers::Model3dGenerationPollResult>, FailedPoll> {
+    let gate = DeliveryGate::new(job, observer).links_only(links_only);
+    let check = AnswerBudget::gated(asking, &gate);
+    let mut poll = match check.answer(provider.poll_status_gated(handle, &check)).await {
+        Ok(poll) => poll,
+        Err(e) => return Err((e, gate.into_claim())),
+    };
+    let (claim, stood_aside) = match gate.into_outcome() {
+        GateState::Claimed(claim) => (Some(claim), false),
+        GateState::Refused => (None, true),
+        GateState::NotAsked if crate::proxy::model3d_deliver::needs_delivery(&poll) => {
+            asking.answered();
+            let claim = claim_delivery(job, observer).await;
+            let stood_aside = claim.is_none();
+            (claim, stood_aside)
+        }
+        GateState::NotAsked => (None, false),
+    };
+    if stood_aside {
+        crate::proxy::model3d_deliver::stand_aside(&mut poll);
+    }
+    Ok(ClaimedPoll { poll, claim, stood_aside })
+}
+
+/// What reading a finished clip stopped with. A panic's text names code: the
+/// log has it, not whoever reads the job.
+fn unread_video(e: tokio::task::JoinError) -> RehostError {
+    tracing::error!(error = %e, "reading a finished video stopped");
+    RehostError::Transient("could not read the video".into())
 }
 
 /// Keep a finished video on litegen storage (PixelGenie L3): the vendor's own
-/// URL may expire within the hour (Replicate), need the vendor's key (Veo),
-/// or vanish with the job. Uses the bytes the adapter already downloaded when
-/// it has them (moved into the store, hashed and probed on a blocking
-/// thread), else fetches `url`, which must be a public http(s) URL: streamed
+/// URL may expire within the hour (Replicate), need the vendor's key (Bedrock),
+/// or vanish with the job. Uses the file the adapter already downloaded when
+/// it has one, or the mock's bytes (moved into the store, hashed and probed on a
+/// blocking thread), else fetches `url`, which must be a public http(s) URL: streamed
 /// to a spool file (the store's [`spool_dir`](crate::proxy::storage::ImageStorage::spool_dir),
 /// else [`video_spool_dir`](crate::proxy::storage::video_spool_dir)), hashed
 /// as it arrives, probed from disk and handed to the store from there, so a
@@ -147,17 +207,15 @@ pub(crate) async fn poll_video_claimed(
 /// passing (the next poll tries again).
 ///
 /// With `keep` false (`keep_outputs: false`), hand out the vendor's own link
-/// and store nothing. A video that came back as bytes alone has no link to
-/// hand out, so keeping nothing fails it.
+/// and store nothing. A video that came back without a link has none to hand
+/// out, so keeping nothing fails it.
 ///
 /// `public_only` is false only where `storage_access.unchecked_vendor_hosts`
 /// says so (a test's vendor on loopback): the link is then not checked.
-#[allow(clippy::too_many_arguments)]
 pub async fn rehost_video(
     store: &Arc<dyn crate::proxy::storage::ImageStorage>,
-    path_prefix: Option<&str>,
-    generation_id: &str,
-    data: Option<Vec<u8>>,
+    names: &crate::store::FileNames,
+    data: Option<crate::providers::VideoData>,
     url: Option<&str>,
     content_type: Option<&str>,
     keep: bool,
@@ -194,10 +252,20 @@ pub async fn rehost_video(
         "video/quicktime" => "mov",
         _ => "mp4",
     };
-    let key_of = |format: &str| {
-        format!("{}/{generation_id}/video.{format}", path_prefix.unwrap_or(crate::proxy::storage::VIDEO_PATH_PREFIX).trim_matches('/'))
+    let key_of = |format: &str| names.key("video", format);
+    // From its file on disk: probed there, and handed to the store.
+    let from_disk = async |at: &std::path::Path, len: u64, sha256: String, ct: &str| {
+        let (format, path) = (format_of(ct), at.to_path_buf());
+        let media = tokio::task::spawn_blocking(move || crate::proxy::video_probe::probe_file(&path))
+            .await
+            .map_err(unread_video)?;
+        let url = store
+            .put_file(&key_of(format), at, crate::proxy::storage::model3d_content_type(format, ct))
+            .await
+            .map_err(|e| RehostError::Transient(format!("could not store the video: {e}")))?;
+        Ok(StoredVideo { asset: kept_video_asset(format, &url, len, sha256, media), url })
     };
-    let Some(bytes) = data else {
+    let Some(data) = data else {
         let url = url.ok_or_else(|| RehostError::Permanent("the vendor returned neither the video nor its URL".into()))?;
         if public_only {
             crate::util::ssrf::check_public_url(url).await.map_err(|e| match e {
@@ -216,18 +284,13 @@ pub async fn rehost_video(
             .map_err(download_failure)?;
         drop(file);
         let ct = got.content_type.or_else(|| content_type.map(str::to_string)).unwrap_or_else(|| "video/mp4".into());
-        let format = format_of(&ct);
-        let path = spool.path().to_path_buf();
-        let media = tokio::task::spawn_blocking(move || crate::proxy::video_probe::probe_file(&path))
-            .await
-            .map_err(|e| RehostError::Transient(format!("could not read the video: {e}")))?;
-        let url = store
-            .put_file(&key_of(format), spool.path(), crate::proxy::storage::model3d_content_type(format, &ct))
-            .await
-            .map_err(|e| RehostError::Transient(format!("could not store the video: {e}")))?;
-        return Ok(StoredVideo { asset: kept_video_asset(format, &url, got.len, got.sha256, media), url });
+        return from_disk(spool.path(), got.len, got.sha256, &ct).await;
     };
     let ct = content_type.unwrap_or("video/mp4").to_string();
+    let bytes = match data {
+        crate::providers::VideoData::File(clip) => return from_disk(clip.file.path(), clip.len, clip.sha256.clone(), &ct).await,
+        crate::providers::VideoData::Bytes(bytes) => bytes,
+    };
     let format = format_of(&ct);
     let key = key_of(format);
     // What came back, read from the bytes (PixelGenie L10), and its hash: on
@@ -239,7 +302,7 @@ pub async fn rehost_video(
         (bytes, sha256, media)
     })
     .await
-    .map_err(|e| RehostError::Transient(format!("could not read the video: {e}")))?;
+    .map_err(unread_video)?;
     let size = bytes.len() as u64;
     let url = store
         .put(&key, &bytes::Bytes::from(bytes), crate::proxy::storage::model3d_content_type(format, &ct))

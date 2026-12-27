@@ -40,7 +40,7 @@ describe("LiteGenClient.images.submit (late and async images)", () => {
       );
     });
     const client = new LiteGenClient({ apiKey: "lg-test", fetch: fetchImpl });
-    const req = { prompt: "a cat", model: "bfl/flux-pro-1.1", n: 1, strict: true, reference_images: [], response_format: "url" };
+    const req = { prompt: "a cat", model: "bfl/flux-pro-1.1", n: 1, strict: true, reference_images: [], response_format: "url" as const };
     const r = await client.images.submit(req, { waitSeconds: 5 });
     expect(captured.headers?.["prefer"]).toBe("respond-async, wait=5");
     expect(isAccepted(r)).toBe(true);

@@ -7,6 +7,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 
 use super::store::*;
+use crate::db::listed::page_of_rows;
 use crate::db::{PostgresDatabase, SqliteDatabase};
 use crate::management::sql::{identity_sql, pg_sql};
 use crate::mcp::Surface;
@@ -102,6 +103,18 @@ struct GrantRow {
     last_used_at: Option<DateTime<Utc>>,
     revoked_at: Option<DateTime<Utc>>,
     sign_in_epoch: i64,
+}
+
+/// A grant, with its client's name.
+#[derive(sqlx::FromRow)]
+struct NamedGrantRow {
+    #[sqlx(flatten)]
+    grant: GrantRow,
+    client_name: Option<String>,
+}
+
+fn named_grant(r: NamedGrantRow) -> Option<(Grant, Option<String>)> {
+    Some((grant_from_row(r.grant)?, r.client_name))
 }
 
 const GRANT_COLS: &str = "id, client_id, user_id, org_id, app_id, surface, scopes, created_at, last_used_at, revoked_at, sign_in_epoch";
@@ -383,12 +396,11 @@ macro_rules! impl_mcp_oauth_store {
                 Ok(())
             }
 
-            async fn list_grants_for_user(&self, user_id: &str) -> Result<Vec<Grant>, sqlx::Error> {
-                let sql = $sql(&format!(
-                    "SELECT {GRANT_COLS} FROM mcp_oauth_grants WHERE user_id = ? AND revoked_at IS NULL ORDER BY created_at DESC"
-                ));
-                let rows = sqlx::query_as::<_, GrantRow>(&sql).bind(user_id).fetch_all(self.pool()).await?;
-                Ok(rows.into_iter().filter_map(grant_from_row).collect())
+            async fn list_grants_for_user(&self, user_id: &str, org_id: Option<&str>, page: u32, per_page: u32) -> Result<(Vec<(Grant, Option<String>)>, u64), sqlx::Error> {
+                let columns = format!("{GRANT_COLS}, (SELECT client_name FROM mcp_oauth_clients c WHERE c.client_id = g.client_id) AS client_name");
+                let of = "FROM mcp_oauth_grants g WHERE user_id = $1 AND revoked_at IS NULL AND ($2 IS NULL OR org_id = $2)";
+                let (grants, total) = page_of_rows!(self.pool(), NamedGrantRow => named_grant, columns, of, "created_at DESC, id DESC", page, per_page, user_id, org_id);
+                Ok((grants.into_iter().flatten().collect(), total))
             }
 
             async fn revoke_grant(&self, id: &str, at: DateTime<Utc>) -> Result<bool, sqlx::Error> {

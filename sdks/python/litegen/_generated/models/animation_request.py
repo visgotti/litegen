@@ -10,7 +10,7 @@ T = TypeVar("T", bound="AnimationRequest")
 
 @_attrs_define
 class AnimationRequest:
-    """One clip an `animate` request asks for (3D doc §3C).
+    """One clip an `animate` request asks for.
 
     Attributes:
         duration_s (Union[None, Unset, float]): A prompt clip's length in seconds, within the model's

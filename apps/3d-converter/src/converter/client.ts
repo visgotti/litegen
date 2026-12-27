@@ -6,7 +6,7 @@ import type { ErrorCode, FormatInfo, ReadOptions, WriteOptions } from '@litegen/
 import type { ReadResult, Reply, Request, WriteResult } from './protocol';
 
 export interface ClientError {
-  code: ErrorCode | 'param_required' | 'worker_crashed';
+  code: ErrorCode | 'param_required' | 'worker_crashed' | 'sample_unavailable';
   message: string;
   param?: string;
   /** With `input_ambiguous`: the files that could be the model. */

@@ -62,7 +62,7 @@ server with no `headers`, then in Junie run `/mcp`, choose `litegen` and
 **Authorize**. LiteGen's sign-in page opens in your browser: pick the
 organization, the app and the scopes, and approve. To cut Junie off on
 LiteGen's side, revoke it under **Connected apps** on the dashboard's
-Connect AI tools page.
+Connect page.
 
 ## AI Assistant
 

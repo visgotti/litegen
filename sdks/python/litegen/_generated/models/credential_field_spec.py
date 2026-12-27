@@ -14,7 +14,8 @@ class CredentialFieldSpec:
     entry. Returned as part of [`ProviderCatalogEntry`].
 
         Attributes:
-            key (str): JSON key within each pool entry (e.g. "key", "key_id", "key_secret", "region").
+            key (str): Its JSON key: within each pool entry for one of `fields` (e.g. "key",
+                "key_id", "key_secret", "region"), beside the pool for one of `settings`.
             label (str): Human-readable label for the input.
             secret (bool): Whether the value is secret and should be rendered masked.
             optional (Union[Unset, bool]): Whether the field may be left empty.

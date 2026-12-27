@@ -22,7 +22,7 @@ def valid(data: bytes) -> None:
     info: ModelInfo = m.info
     triangles: int = info.triangles
     seconds: float | None = info.animations[0].duration_s if info.animations else None
-    w: Conversion = m.write(to_format="fbx", fbx_color_space="linear", fbx_light_units="blender", fps=24)
+    w: Conversion = m.write(to_format="fbx", fbx_color_space="linear", fbx_light_units="blender", fbx_encoding="ascii", fps=24)
     usd: Conversion = l3d.convert(data, to_format="usdz", usd_light_units="photometric")
     morphs: DaeMorphs = "keep"
     dae: Conversion = m.write(to_format="dae", dae_morphs=morphs)

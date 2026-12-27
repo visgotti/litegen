@@ -66,7 +66,7 @@ litegen-dev.db
 # Ad-hoc verification / browser-automation artifacts (screenshots, MCP session
 # snapshots). Save these under .artifacts/ (below) during manual verification,
 # never loose at repo root — a loose PNG here is almost always a leftover
-# screenshot, not a real asset (those live under public/ or src/assets/).
+# screenshot, not a real asset (those live under public/).
 /*.png
 /*.jpg
 /*.jpeg

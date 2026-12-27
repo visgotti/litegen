@@ -24,8 +24,19 @@ models:
   # not with the pixels alone. A wide or tall image costs OpenAI less than that
   # square, which no rule can say: at 16:9 it bills 1.7 times OpenAI's figure,
   # and no size bills under it.
+  # Each image a request sends is billed as well, at "$8 per million image input
+  # tokens". OpenAI doesn't say how many tokens one is: its calculator "estimates
+  # output costs only". fal's page for the same models does: "about $0.008" for
+  # one of "1024×1024 or smaller", "about $0.012" at 3840×2160. The quote can't
+  # see an image's size, so each is $0.012. Nobody names a mask's price, and none
+  # is charged. A prompt is text input: "gpt-image-2.6-sunburst | Text | $5.00"
+  # per 1M tokens, and the same for each model here. A short one is a hundredth of
+  # a cent; what a long one has past its first 1,000 tokens is charged.
   # @see https://developers.openai.com/api/docs/guides/image-generation.md (2026-12-23)
+  # @see https://developers.openai.com/api/docs/guides/images-vision.md (2026-12-23)
+  # @see https://fal.ai/models/openai/gpt-image-2.5/flare/edit (2026-12-23)
   # @see https://developers.openai.com/api/docs/models/gpt-image-2.5-sunburst (image tokens: $8 input, $30 output per 1M, 2026-12-23)
+  # @see https://developers.openai.com/api/docs/pricing.md (Text, 2026-12-26)
   - id: openai/gpt-image-2.5-sunburst
     provider: openai
     media_type: image
@@ -59,6 +70,11 @@ models:
         - { when: { size: "1024x1536", quality: low }, usd: 0.0047 }
         - { when: { size: "1536x1024", quality: xhigh }, usd: 0.0738 }
         - { when: { size: "1024x1536", quality: xhigh }, usd: 0.0738 }
+        # The images sent, on top of whatever the size and quality come to.
+        - { add_per_item_usd: 0.012, per_item: references.init }
+        - { add_per_item_usd: 0.012, per_item: references.reference }
+        # The prompt past its first 1,000 tokens, at $5 per 1M.
+        - { add_per_item_usd: 0.000005, per_item: prompt_tokens_over_1000 }
     # images/generations and images/edits "Supported"; inpainting is a
     # supported feature.
     # @see https://developers.openai.com/api/docs/models/gpt-image-2.5-sunburst
@@ -147,8 +163,9 @@ models:
     # Same token rates and table row as Sunburst ("GPT-Image-2.5", see above).
     pricing:
       base_cost_usd: 0.0132
-      # The size sets the medium price: 439 tokens = $0.01317 at 1024 × 1024, 343
-      # = $0.01029 at 1536 × 1024 and 1024 × 1536, else the calculator's square,
+      # The size sets the medium price: "GPT-Image-2.5 | medium | 439 tokens ·
+      # $0.01317 | 343 tokens · $0.01029", at 1024 × 1024 and at 1536 × 1024 or
+      # 1024 × 1536, else the calculator's square,
       # $0.00864 + $0.00432 a megapixel. The quality then scales it by its tokens
       # over medium's at 1024 × 1024. Low and xhigh scale a little differently at
       # the two oblong sizes, so those four are the table's own $0.00474 and
@@ -168,6 +185,11 @@ models:
         - { when: { size: "1024x1536", quality: low }, usd: 0.0047 }
         - { when: { size: "1536x1024", quality: xhigh }, usd: 0.0738 }
         - { when: { size: "1024x1536", quality: xhigh }, usd: 0.0738 }
+        # The images sent, on top of whatever the size and quality come to.
+        - { add_per_item_usd: 0.012, per_item: references.init }
+        - { add_per_item_usd: 0.012, per_item: references.reference }
+        # The prompt past its first 1,000 tokens, at $5 per 1M.
+        - { add_per_item_usd: 0.000005, per_item: prompt_tokens_over_1000 }
     # @see https://developers.openai.com/api/docs/models/gpt-image-2.5-flare
     capabilities: { text_to_image: true, image_to_image: true, inpainting: true }
     prompt: { required: true, max_length: 32000 }
@@ -278,6 +300,11 @@ models:
         - { when: { size: "1024x1536", quality: low }, usd: 0.0199 }
         - { when: { size: "1536x1024", quality: xhigh }, usd: 0.0738 }
         - { when: { size: "1024x1536", quality: xhigh }, usd: 0.0738 }
+        # The images sent, on top of whatever the size and quality come to.
+        - { add_per_item_usd: 0.012, per_item: references.init }
+        - { add_per_item_usd: 0.012, per_item: references.reference }
+        # The prompt past its first 1,000 tokens, at $5 per 1M.
+        - { add_per_item_usd: 0.000005, per_item: prompt_tokens_over_1000 }
     capabilities: { text_to_image: true, image_to_image: true }
     # "The maximum length is 32000 characters for the GPT image models"
     # (CreateImageRequest.prompt / CreateImageEditRequest.prompt).
@@ -355,9 +382,9 @@ models:
     # Same token rates and table row as Sunburst ("GPT-Image-2.6", see above).
     pricing:
       base_cost_usd: 0.0435
-      # As on 2.5: the size sets the medium price, 1,449 tokens = $0.04347 at
-      # 1024 × 1024, 1,132 = $0.03396 at 1536 × 1024 and 1024 × 1536, else the
-      # calculator's square ($0.028512 + $0.014256 a megapixel); the quality
+      # As on 2.5: the size sets the medium price, "GPT-Image-2.6 | medium |
+      # 1,449 tokens · $0.04347 | 1,132 tokens · $0.03396", at 1024 × 1024 and at
+      # 1536 × 1024 or 1024 × 1536, else the calculator's square ($0.028512 + $0.014256 a megapixel); the quality
       # scales it by its tokens over medium's; the four oblong low and xhigh
       # prices are the table's own $0.01992 and $0.07377. (See "Prices" above.)
       # @see https://developers.openai.com/api/docs/guides/image-generation.md (2026-12-23)
@@ -375,6 +402,11 @@ models:
         - { when: { size: "1024x1536", quality: low }, usd: 0.0199 }
         - { when: { size: "1536x1024", quality: xhigh }, usd: 0.0738 }
         - { when: { size: "1024x1536", quality: xhigh }, usd: 0.0738 }
+        # The images sent, on top of whatever the size and quality come to.
+        - { add_per_item_usd: 0.012, per_item: references.init }
+        - { add_per_item_usd: 0.012, per_item: references.reference }
+        # The prompt past its first 1,000 tokens, at $5 per 1M.
+        - { add_per_item_usd: 0.000005, per_item: prompt_tokens_over_1000 }
     capabilities: { text_to_image: true, image_to_image: true }
     prompt: { required: true, max_length: 32000 }
     params:
@@ -456,6 +488,11 @@ models:
         - { when: { size: "1024x1536", quality: low }, usd: 0.0047 }
         - { when: { size: "1536x1024", quality: high }, usd: 0.1646 }
         - { when: { size: "1024x1536", quality: high }, usd: 0.1646 }
+        # The images sent, on top of whatever the size and quality come to.
+        - { add_per_item_usd: 0.012, per_item: references.init }
+        - { add_per_item_usd: 0.012, per_item: references.reference }
+        # The prompt past its first 1,000 tokens, at $5 per 1M.
+        - { add_per_item_usd: 0.000005, per_item: prompt_tokens_over_1000 }
     # The model page lists images/edits as "Supported" and inpainting as a
     # supported feature; the adapter routes a reference image to images/edits.
     # @see https://developers.openai.com/api/docs/models/gpt-image-2

@@ -50,7 +50,7 @@
 //! | fbx | hierarchy, normals, 8 uv sets (those its textures sample first), vertex colour, Phong materials (Blender's PBR mapping) with embedded textures, skins, morph targets, every animation clip (one stack each) | none written | all, as `Light` attributes turned to FBX's −Y, colours in `FbxColorSpace`, strengths in `LightUnits` (`photometric`, the default: `Intensity` is 100 × the candela or lux; `blender`: 100 × the `energy` Blender's glTF import gives the light), a range as far attenuation | all, as `Camera` attributes turned to FBX's +X; an unset aspect ratio, an infinite far plane and a mirrored orthographic view become 16:9, 1000 m and unmirrored, each reported | texture filters, texture transforms (baked into the uvs), metallic-roughness maps (their mean folded into the factors), and what `fbx::losses` names: double-sided, alpha mask, unlit, mirrored wrap, a tint beside a texture | none (reported); no portable FBX point type | none (reported); `Line` geometry is read, not written |
 //! | usdz, usda, usdc | hierarchy, normals, uv sets (usdz 2, those its textures sample first; usda and usdc 8), vertex colour, PBR materials, unlit ones included (UsdPreviewSurface has none, so each is written as a recipe and a litegen marker, and reads back unlit), and textures (usda and usdc: sidecars, package only), skins, morph targets, animation (a usda or usdc: every clip, as the variant set `Animation`; a usdz: the first clip unless `usd_clips` is `all`) | clearcoat and ior; an unmapped clearcoat of 0 and an ior of 1.5 read back unset, so they go unreported | all, as `DistantLight` and `SphereLight` (with `ShapingAPI` for a spot), strengths in `LightUnits` (`photometric`, the default: the schema's units; `blender`: what Blender's USD exporter writes for the `energy` its glTF import gives the light); the exact values in litegen's `customData`, a range among them, which UsdLux has no form for, so it is reported for other readers | all, as `Camera`; an unset aspect ratio, an infinite far plane and a mirrored orthographic view become 16:9, 1000 m and unmirrored for other readers, each reported (`customData` keeps them) | the rigid motion of every clip but the first (under `usd_clips=all` each clip's skeletal and blend-shape motion is kept; under `first`, and for a scene whose clips are all rigid, every clip but the first is dropped), tangents, texture filters (transforms baked into the uvs); not unlit, which is kept as a recipe and a marker | yes, `Points` with `widths` | yes, linear `BasisCurves` (a cubic one is left out of a read with a warning), with `widths` |
 //! | dae | hierarchy, normals, 8 uv sets (those its textures sample first), vertex colour, Phong materials and textures (sidecars, package only), skins, every animation clip | ior, less one of 0, 1 or 1.45, each reported (1.5 goes unreported) | all, with `<color>` the colour × intensity; the exact values in litegen's `<extra>`, a range among them, which Collada has no form for, so it is reported for other readers | all; an infinite far plane becomes 1000 m for other readers, reported (the `<extra>` keeps it) | morph targets (applied at their weights unless written with `dae_morphs: keep`: three.js and assimp fail on any `<morph>`), texture filters and transforms | none (reported); Collada 1.4.1 has no point primitive | yes, `<lines>` (`<linestrips>` is read, never written) |
-//! | 3mf | placements (instancing), 1 uv set (the one its texture uses), vertex colour, base colour and base-colour texture | none | none (reported) | none (reported) | normals, skins, morph targets and animation (posed at rest), other material properties | none (reported) | none (reported) |
+//! | 3mf | named parts and their placements (instancing), 1 uv set (the one its texture uses), vertex colour, base colour and base-colour texture | none | none (reported) | none (reported) | normals, skins, morph targets and animation (posed at rest), other material properties | none (reported) | none (reported) |
 //! | obj | named parts, normals, 1 uv set (the one its textures use), vertex colour, Phong materials and textures through an MTL (package only) | package: clearcoat, sheen, ior and anisotropy, as factors; one file: none | none (reported) | none (reported) | hierarchy (flattened), skins, morphs and animation (posed at rest); as one file, materials become vertex colours and textures go | yes, `p` in an object of its own, with no normal or texture coordinate (a package draws them with an untextured copy of a textured material; both reported) | yes, one `l a b` per segment in an object of its own, with its texture coordinates but no normal (the normals reported) |
 //! | ply | one mesh, normals, 1 uv set (the first), vertex colour | none | none (reported) | none (reported) | textures (a flat colour becomes vertex colour), hierarchy, animation | only in a file with no faces or edges (beside them, dropped and reported) | yes, an `edge` element |
 //! | stl | one mesh of triangles | none | none (reported) | none (reported) | everything else (facet normals are derived) | none (reported) | none (reported) |
@@ -69,7 +69,8 @@
 //!
 //! litegen's converter and its 3D delivery ship one file by default, and the
 //! package as a zip on request. Readers resolve sidecars through
-//! `package::Sidecars`.
+//! `package::Sidecars`, and `read_package` reads such a zip, or one that
+//! somebody packed, as the model in it.
 //!
 //! # How it is verified
 //!
@@ -95,7 +96,8 @@
 //!
 //! - counts are checked against the data actually present before anything is
 //!   sized from them;
-//! - decoding and resampling work is budgeted;
+//! - decoding and resampling work is budgeted, and so is what a writer makes
+//!   again of a part, a clip or a name (`budget.rs`);
 //! - nesting is walked with explicit stacks;
 //! - a malformed file is an error, never a panic or a hang.
 //!
@@ -106,10 +108,14 @@
 //! enforces that mechanically so it stays directly unit-testable (and
 //! extractable into its own crate) as the codebase moves around it.
 
+mod ancestry;
+mod budget;
+mod corners;
 pub mod humanoid;
 pub mod inspect;
 pub mod ir;
 pub mod ktx2;
+mod names;
 pub mod normalize;
 pub mod math;
 pub mod polygon;
@@ -139,6 +145,9 @@ mod usda;
 mod usdc;
 mod meshopt;
 mod draco;
+mod memory;
+mod vp8l;
+pub mod webp;
 
 #[cfg(test)]
 mod tests;
@@ -147,12 +156,17 @@ mod matrix_tests;
 #[cfg(test)]
 mod scene_matrix_tests;
 #[cfg(test)]
+mod writer_tests;
+#[cfg(test)]
+mod fbx_layers_tests;
+#[cfg(test)]
 mod isolation_tests;
 
 pub use ir::Mesh;
 pub use package::{NoSidecars, Package, PackageFile, Sidecars};
 pub use scene::{Capabilities, Loss, LossKind, MaterialSupport, Scene};
 
+use budget::Budget;
 use std::fmt;
 
 /// A container this module can read and write.
@@ -172,8 +186,8 @@ pub enum MeshFormat {
     /// COLLADA 1.4.1. Textures travel as `textures/*` sidecars, so a
     /// self-contained document carries none (see `dae`).
     Dae,
-    /// Autodesk FBX: binary 7100–7700 and ASCII in, binary 7400 out, textures
-    /// embedded (see `fbx`).
+    /// Autodesk FBX: 7100–7700 in, binary or text, and 7400 out, binary unless
+    /// [`WriteOptions::fbx_encoding`] says text, textures embedded (see `fbx`).
     Fbx,
     /// USD packaged as a ZIP: one file, textures inside. Root layer written as
     /// USDA, or as a crate (`model.usdc`) when [`WriteOptions::usdz_root`] is
@@ -423,6 +437,10 @@ pub enum MeshError {
     Malformed(String),
     /// Valid, but uses a feature this module deliberately does not model.
     Unsupported(String),
+    /// It takes more memory than the caller gave ([`ReadOptions::memory`],
+    /// [`WriteOptions::memory`]): `needs` bytes at least, for `what`, of `most`.
+    /// With more it may succeed.
+    Memory { what: String, needs: usize, most: usize },
     /// The input draws nothing: no triangles, no lines and no points (the flat
     /// API, which holds triangles alone, counts triangles). Always an error:
     /// an empty mesh is never a useful deliverable, and passing it on turns a
@@ -438,12 +456,35 @@ impl fmt::Display for MeshError {
             }
             MeshError::Malformed(d) => write!(f, "malformed mesh: {d}"),
             MeshError::Unsupported(d) => write!(f, "unsupported mesh feature: {d}"),
+            MeshError::Memory { what, needs, most } => {
+                write!(f, "too large to work on here: it takes {} MB of memory ({what}), and there are {} MB for it", needs.div_ceil(1_000_000), most / 1_000_000)
+            }
             MeshError::Empty => f.write_str("mesh contains no triangles, lines or points"),
         }
     }
 }
 
 impl std::error::Error for MeshError {}
+
+impl MeshError {
+    /// The same, for work that had a share of the memory there is: what there is
+    /// for it is `all` of that, if it was said.
+    pub fn of_all(self, all: Option<u64>) -> Self {
+        match (self, all) {
+            (MeshError::Memory { what, needs, .. }, Some(all)) => MeshError::Memory { what, needs, most: usize::try_from(all).unwrap_or(usize::MAX) },
+            (other, _) => other,
+        }
+    }
+
+    /// How much memory the work would have taken, at least, of one that was
+    /// refused for that: for a caller that has more to give.
+    pub fn memory_needed(&self) -> Option<usize> {
+        match self {
+            MeshError::Memory { needs, .. } => Some(*needs),
+            _ => None,
+        }
+    }
+}
 
 /// Largest input this module will parse, in bytes.
 ///
@@ -458,10 +499,27 @@ impl std::error::Error for MeshError {}
 ///   and holding them: 12–31 times.
 ///
 /// At this cap that is about 1.7 GB for one conversion and 4 GB for all ten,
-/// so a caller bounds how many it runs at once. A compressed container's
-/// reader also stops at `MAX_EXPANDED_BYTES`, 1 GiB. Callers hitting this cap
-/// should decline the conversion, not retry.
+/// so a caller says how much memory each may take ([`ReadOptions::memory`],
+/// [`WriteOptions::memory`]). A file of a few MB may take more times its size,
+/// and far less in all: one of 3.7 MB with 76 animation clips took 39 times that
+/// to become an FBX, and 114 times (420 MB) for every container and package. A compressed container's reader
+/// also stops at `MAX_EXPANDED_BYTES`, 1 GiB. Callers hitting this cap should
+/// decline the conversion, not retry.
 pub const MAX_INPUT_BYTES: usize = 128 * 1024 * 1024;
+
+/// How many times the size of its input one conversion takes at its most, as
+/// measured on files of the size that matters ([`MAX_INPUT_BYTES`]).
+pub const CONVERSION_TIMES_INPUT: usize = 13;
+
+/// The most memory one conversion takes, as measured, with a Draco primitive
+/// read as `draco` says: for a caller that bounds how many run at once by the
+/// memory it has. That of the largest input, 1.7 GB, or what a decode at the
+/// Draco limits took on a closed mesh, where those are set so high that this is
+/// more.
+pub fn conversion_memory(draco: DracoOptions) -> usize {
+    let measured = DracoOptions { max_faces_per_point: draco.max_faces_per_point.min(2), ..draco };
+    (CONVERSION_TIMES_INPUT * MAX_INPUT_BYTES).max(if draco.enabled { measured.most_memory() } else { 0 })
+}
 
 /// The most a compressed container may expand to while it is read: FBX's
 /// zlib arrays, decoded, and a zip package's entries (3MF, USDZ), inflated.
@@ -517,6 +575,8 @@ pub struct WriteOptions {
     pub fbx_color_space: FbxColorSpace,
     /// The units an FBX file's lights are written in ([`LightUnits`]).
     pub fbx_light_units: LightUnits,
+    /// Whether an FBX file is written as binary or as text ([`FbxEncoding`]).
+    pub fbx_encoding: FbxEncoding,
     /// The units a USD file's lights are written in ([`LightUnits`]).
     pub usd_light_units: LightUnits,
     /// How a Collada file's morph targets are written ([`DaeMorphs`]).
@@ -532,6 +592,11 @@ pub struct WriteOptions {
     /// [`WriteOptions::clips_for`] resolves it for a container. `first` is
     /// the output a USD file always had; `all` is [`UsdClips::All`]'s layout.
     pub usd_clips: Option<UsdClips>,
+    /// The memory that the scene and writing it may take, in bytes: the file and
+    /// all that is made on the way to it. A scene that would take more is
+    /// refused before anything is made of it ([`MeshError::Memory`]). `None`
+    /// sets no bound but the writers' own.
+    pub memory: Option<usize>,
 }
 
 impl Default for WriteOptions {
@@ -541,10 +606,12 @@ impl Default for WriteOptions {
             fps: None,
             fbx_color_space: FbxColorSpace::Srgb,
             fbx_light_units: LightUnits::Photometric,
+            fbx_encoding: FbxEncoding::Binary,
             usd_light_units: LightUnits::Photometric,
             dae_morphs: DaeMorphs::Bake,
             usdz_root: UsdzRoot::Usda,
             usd_clips: None,
+            memory: None,
         }
     }
 }
@@ -562,6 +629,31 @@ pub enum FbxColorSpace {
     /// The scene's linear values, as Blender, Unity URP, ufbx and assimp read
     /// them.
     Linear,
+}
+
+/// How an FBX file is spelled. Either is FBX 7.4 with the same content and
+/// reads back as the same scene; a file is read whichever it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FbxEncoding {
+    /// The binary form, which everything that reads FBX reads.
+    #[default]
+    Binary,
+    /// The text form, for a person or a `diff` to read. The Autodesk SDK
+    /// (Maya, 3ds Max, MotionBuilder and what is built on it), ufbx (Godot, and
+    /// Blender's importer since 4.5), assimp and three.js read it; Blender's
+    /// older importer refuses it. Nothing in it is compressed, so it is mostly
+    /// one and a half to three times as large.
+    Ascii,
+}
+
+impl FbxEncoding {
+    /// The option's name, as a caller spells it: `"binary"` or `"ascii"`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FbxEncoding::Binary => "binary",
+            FbxEncoding::Ascii => "ascii",
+        }
+    }
 }
 
 /// The units a file's light strengths are stored in. glTF's are photometric by
@@ -682,6 +774,11 @@ pub struct ReadOptions {
     pub usd_light_units: LightUnits,
     /// How a glTF's Draco-compressed primitives are read.
     pub draco: DracoOptions,
+    /// The memory reading may take, in bytes, beside the file: the scene and
+    /// all that is made on the way to it. A file that takes more is refused
+    /// before the piece that would ([`MeshError::Memory`]). `None` sets no bound
+    /// but the readers' own.
+    pub memory: Option<usize>,
 }
 
 /// How a glTF reader takes a Draco-compressed primitive
@@ -694,9 +791,7 @@ pub struct ReadOptions {
 /// `max_faces` and `max_faces_per_point` before anything decodes; the decoder
 /// holds the attributes to `max_decoded_bytes`; and the decoded counts are
 /// held to the limits again. A primitive past one is
-/// [`MeshError::Unsupported`], naming the limit. A stream whose header
-/// carries metadata gives no counts at a place the header fixes, so it is
-/// held only by the decoder's limits and the decoded counts.
+/// [`MeshError::Unsupported`], naming the limit.
 ///
 /// [`Default`] is the reader's own: Draco on, the scene's vertex cap in
 /// points and its index cap's worth of faces (4,000,000 each), 24,000,000
@@ -722,8 +817,7 @@ pub struct DracoOptions {
     /// Bytes of decoded attribute values one primitive may hold, each value
     /// at the width the stream types it.
     pub max_decoded_bytes: usize,
-    /// Faces a point one primitive's header may declare (what it decodes to,
-    /// for a stream with metadata).
+    /// Faces a point one primitive's header may declare.
     pub max_faces_per_point: usize,
 }
 
@@ -741,6 +835,13 @@ impl Default for DracoOptions {
 }
 
 impl DracoOptions {
+    /// The most memory the decode of one primitive may take within these
+    /// limits, in bytes, by what decodes were measured to take (`draco.rs`):
+    /// for a caller that fits the limits to the memory it has.
+    pub fn most_memory(self) -> usize {
+        self.decode_limits().most_memory()
+    }
+
     /// The limits `draco.rs` holds one decode to.
     fn decode_limits(self) -> draco::Limits {
         draco::Limits {
@@ -844,55 +945,111 @@ pub fn read_scene(bytes: &[u8], from: MeshFormat, sidecars: &dyn Sidecars) -> Re
 /// [`read_scene`], taking what the file leaves unsaid as `opts` says.
 pub fn read_scene_with(bytes: &[u8], from: MeshFormat, sidecars: &dyn Sidecars, opts: ReadOptions) -> Result<SceneRead, MeshError> {
     check_size(bytes)?;
-    let (scene, warnings) = match from {
-        MeshFormat::Glb => {
-            let o = glb::read_scene_with(bytes, sidecars, opts.draco)?;
-            (o.scene, o.warnings)
+    read_scene_within(bytes, from, sidecars, opts, &Budget::for_input(bytes.len()).within(opts.memory, from))
+}
+
+/// Whether `bytes`, sent as a `from`, are a zip of the model and the files it
+/// names rather than the model itself. A USDZ and a 3MF are zips of their own
+/// parts: one of those is a package when it holds a file of that name.
+pub fn is_package(bytes: &[u8], from: MeshFormat) -> bool {
+    zip::looks_like_zip(bytes)
+        && (!matches!(from, MeshFormat::Usdz | MeshFormat::ThreeMf)
+            || zip::Archive::parse(bytes).is_ok_and(|a| a.entries.iter().any(|e| package::is_named(&e.name, from))))
+}
+
+/// Read a model as somebody sends it: its file, or a zip of that and the files
+/// it names (an OBJ's materials, a glTF's buffers, textures), which is what
+/// [`zip::write_package`] makes of a model written with sidecars.
+/// [`package::model_among`] says which file is the model, and
+/// [`package::FileNames`] how the others are found; `key` makes two spellings
+/// of one file name the same (Unicode has several of an accent, and this
+/// library no table of them).
+pub fn read_package(bytes: &[u8], from: MeshFormat, key: fn(&str) -> String, opts: ReadOptions) -> Result<SceneRead, MeshError> {
+    check_size(bytes)?;
+    if !is_package(bytes, from) {
+        let alone = package::Alone::default();
+        let mut read = read_scene_with(bytes, from, &alone, opts)?;
+        if alone.asked.get() {
+            read.warnings.push("a zip of the model and the files it names brings them along".into());
         }
-        MeshFormat::Gltf => {
-            let o = glb::read_gltf_scene_with(bytes, sidecars, opts.draco)?;
-            (o.scene, o.warnings)
-        }
-        MeshFormat::Obj => {
-            let r = obj::read_scene(bytes, sidecars)?;
-            (r.scene, r.warnings)
-        }
-        MeshFormat::Stl => stl::read_scene(bytes)?,
-        MeshFormat::Ply => ply::read_scene_warned(bytes)?,
-        MeshFormat::Usdz => {
-            let r = usd::read_usdz_with(bytes, sidecars, opts.usd_light_units)?;
-            (r.scene, r.warnings)
-        }
-        MeshFormat::Usda => {
-            let r = usd::read_usda_with(bytes, sidecars, opts.usd_light_units)?;
-            (r.scene, r.warnings)
-        }
-        MeshFormat::Usdc => {
-            let r = usd::read_usdc_with(bytes, sidecars, opts.usd_light_units)?;
-            (r.scene, r.warnings)
-        }
-        MeshFormat::ThreeMf => {
-            let r = threemf::read_scene(bytes, sidecars)?;
-            (r.scene, r.warnings)
-        }
-        MeshFormat::Dae => {
-            let r = dae::read_scene(bytes, sidecars)?;
-            (r.scene, r.warnings)
-        }
-        MeshFormat::Fbx => {
-            let r = fbx::read_scene_with(bytes, sidecars, opts.fbx_color_space, opts.fbx_light_units)?;
-            (r.scene, r.warnings)
-        }
-    };
+        return Ok(read);
+    }
+    let archive = zip::Archive::parse(bytes)?;
+    let model = package::model_among(archive.entries.iter().map(|e| e.name.as_str()), from)?;
+    // As much as a model of all that in one file would have.
+    let unpacked = archive.entries.iter().fold(0usize, |sum, e| sum.saturating_add(e.uncompressed_size()));
+    let budget = Budget::for_input(unpacked.min(MAX_INPUT_BYTES)).within(opts.memory, from);
+    let files = zip::PackedFiles::new(&archive, model, key, &budget)?;
+    let read = files.model_bytes().and_then(|model| read_scene_within(&model, from, &files, opts, &budget));
+    files.settle()?;
+    read
+}
+
+/// [`read_scene_with`], charged to `budget`.
+fn read_scene_within(bytes: &[u8], from: MeshFormat, sidecars: &dyn Sidecars, opts: ReadOptions, budget: &Budget) -> Result<SceneRead, MeshError> {
+    // The file as it is read: its text decoded, say, or its numbers.
+    budget.keep(bytes.len().saturating_mul(2), format_args!("reading the {from}"))?;
+    let read = read_container(bytes, from, sidecars, opts, budget);
+    // A reader that was refused memory may go on without what it was for, and
+    // fail for the want of it. Whoever has more to give should hear of the first.
+    budget.settle()?;
+    let (scene, warnings) = read?;
     scene.validate()?;
     require_drawable(&scene)?;
     Ok(SceneRead { scene, warnings })
 }
 
+/// What is in a `from`, and what its reader has to say of it.
+fn read_container(bytes: &[u8], from: MeshFormat, sidecars: &dyn Sidecars, opts: ReadOptions, budget: &Budget) -> Result<(Scene, Vec<String>), MeshError> {
+    Ok(match from {
+        MeshFormat::Glb => {
+            let o = glb::read_scene_within(bytes, sidecars, opts.draco, budget)?;
+            (o.scene, o.warnings)
+        }
+        MeshFormat::Gltf => {
+            let o = glb::read_gltf_scene_within(bytes, sidecars, opts.draco, budget)?;
+            (o.scene, o.warnings)
+        }
+        MeshFormat::Obj => {
+            let r = obj::read_scene_within(bytes, sidecars, budget)?;
+            (r.scene, r.warnings)
+        }
+        MeshFormat::Stl => stl::read_scene_within(bytes, budget)?,
+        MeshFormat::Ply => ply::read_scene_within(bytes, budget)?,
+        MeshFormat::Usdz => {
+            let r = usd::read_usdz_within(bytes, opts.usd_light_units, budget)?;
+            (r.scene, r.warnings)
+        }
+        MeshFormat::Usda | MeshFormat::Usdc => {
+            let r = usd::read_layer_within(bytes, sidecars, opts.usd_light_units, from, budget)?;
+            (r.scene, r.warnings)
+        }
+        MeshFormat::ThreeMf => {
+            let r = threemf::read_scene_within(bytes, budget)?;
+            (r.scene, r.warnings)
+        }
+        MeshFormat::Dae => {
+            let r = dae::read_scene_within(bytes, sidecars, budget)?;
+            (r.scene, r.warnings)
+        }
+        MeshFormat::Fbx => {
+            let r = fbx::read_scene_within(bytes, sidecars, opts.fbx_color_space, opts.fbx_light_units, budget)?;
+            (r.scene, r.warnings)
+        }
+    })
+}
+
 /// Write a scene as any supported container, reporting what it cannot hold.
 pub fn write_scene(scene: &Scene, to: MeshFormat, opts: WriteOptions) -> Result<SceneWrite, MeshError> {
+    write_scene_within(scene, to, opts, &Budget::default())
+}
+
+/// [`write_scene`]; what the writer will copy is charged to `budget`, before it
+/// copies anything.
+fn write_scene_within(scene: &Scene, to: MeshFormat, opts: WriteOptions, budget: &Budget) -> Result<SceneWrite, MeshError> {
     scene.validate()?;
     require_drawable(scene)?;
+    let keeps_morphs = matches!(to, MeshFormat::Dae) && opts.dae_morphs == DaeMorphs::Keep;
     if matches!(to, MeshFormat::Fbx | MeshFormat::Dae) {
         // These key every animated node of every clip on a 30 fps grid;
         // refused here, before `prepare` or the writer samples anything. USD
@@ -901,12 +1058,29 @@ pub fn write_scene(scene: &Scene, to: MeshFormat, opts: WriteOptions) -> Result<
         // A weight channel costs a value a target and time, except where
         // Collada keeps its morphs: there each primitive and target gets an
         // `<animation>` of a TIME, a WEIGHT and an INTERPOLATION array.
-        let keeps_morphs = matches!(to, MeshFormat::Dae) && opts.dae_morphs == DaeMorphs::Keep;
         pose::check_resample_budget(scene, opts.key_rate(), |m| {
             let per_target = if keeps_morphs { m.primitives.len().saturating_mul(3) } else { 1 };
             m.target_count().saturating_mul(per_target)
         })?;
     }
+    // Beside its keys a channel is records of the writer's own: in a glTF an
+    // accessor, its view, a sampler, the channel and its target; in an FBX a
+    // curve for each axis and a node for the three, or both for each blend
+    // shape; in Collada an `<animation>` with its three sources, one for each
+    // blend shape of each primitive where it keeps them. USD's writer pays for
+    // what it repeats as it writes it, and no other container holds a clip.
+    pose::check_written_channels(scene, budget, |c| {
+        let mesh = scene.nodes[c.node].mesh.map(|m| &scene.meshes[m]);
+        let (primitives, targets) = mesh.map_or((0, 0), |m| (m.primitives.len(), m.target_count()));
+        match (to, c.path == scene::AnimPath::Weights) {
+            (MeshFormat::Glb | MeshFormat::Gltf, _) => 3,
+            (MeshFormat::Fbx, false) => 7,
+            (MeshFormat::Fbx, true) => 4 * targets,
+            (MeshFormat::Dae, false) => 2,
+            (MeshFormat::Dae, true) if keeps_morphs => primitives.saturating_mul(targets).saturating_mul(3),
+            _ => 0,
+        }
+    })?;
     // Geometry counted as each writer copies it, before it copies anything:
     // USD writes every instance's mesh inline; FBX gives a skinned or morphed
     // node its own geometry; 3MF poses skins and morphs, and bakes a sheared
@@ -925,23 +1099,33 @@ pub fn write_scene(scene: &Scene, to: MeshFormat, opts: WriteOptions) -> Result<
         }
     };
     let baked = shear_baked(to);
+    use pose::Copied;
+    let either = |copied: bool, as_what: Copied, otherwise: Copied| if copied { as_what } else { otherwise };
+    let world = if to == MeshFormat::ThreeMf { scene.world_matrices() } else { Vec::new() };
+    let sheared = |n: usize| math::decompose(&world[n]).is_none() || math::det3(&math::upper3(&world[n])).abs() <= 1e-12;
+    let copied = |n: usize| match to {
+        MeshFormat::Glb | MeshFormat::Gltf => either(baked.contains(&n), Copied::Whole, Copied::No),
+        MeshFormat::Usdz | MeshFormat::Usda | MeshFormat::Usdc => Copied::Whole,
+        // A skin's clusters and a mesh's blend shapes hang off the geometry.
+        MeshFormat::Fbx => either(deformed(n) || baked.contains(&n), Copied::Bound, Copied::Listed),
+        MeshFormat::Dae if opts.dae_morphs == DaeMorphs::Bake => either(morphed(n), Copied::Posed, Copied::Listed),
+        // No instance is copied, but every mesh still counts once against the
+        // scene-wide vertex and index ceilings, which the base geometries
+        // `Keep` writes answer to.
+        MeshFormat::Dae => Copied::Listed,
+        MeshFormat::ThreeMf => either(deformed(n) || sheared(n), Copied::Posed, Copied::No),
+        MeshFormat::Obj | MeshFormat::Stl | MeshFormat::Ply => Copied::Posed,
+    };
     match to {
-        MeshFormat::Glb | MeshFormat::Gltf if !baked.is_empty() => pose::check_copied_geometry(scene, |n| baked.contains(&n))?,
-        MeshFormat::Usdz | MeshFormat::Usda | MeshFormat::Usdc => pose::check_copied_geometry(scene, |_| true)?,
-        MeshFormat::Fbx => pose::check_copied_geometry(scene, |n| deformed(n) || baked.contains(&n))?,
-        MeshFormat::Dae => match opts.dae_morphs {
-            DaeMorphs::Bake => pose::check_copied_geometry(scene, morphed)?,
-            // No instance is copied, but the call is not empty: it counts
-            // every mesh once against the scene-wide vertex and index
-            // ceilings, which the base geometries Keep writes still answer to.
-            DaeMorphs::Keep => pose::check_copied_geometry(scene, |_| false)?,
-        },
-        MeshFormat::ThreeMf => {
-            let world = scene.world_matrices();
-            let sheared = |n: usize| math::decompose(&world[n]).is_none() || math::det3(&math::upper3(&world[n])).abs() <= 1e-12;
-            pose::check_copied_geometry(scene, |n| deformed(n) || sheared(n))?
+        MeshFormat::Glb | MeshFormat::Gltf if baked.is_empty() => {}
+        MeshFormat::Obj | MeshFormat::Stl | MeshFormat::Ply => {}
+        _ => pose::check_copied_geometry(scene, budget, copied)?,
+    }
+    if let Some(most) = opts.memory {
+        let needs = memory::of(scene).saturating_add(memory::to_write(scene, to, opts, &copied));
+        if needs > most {
+            return Err(MeshError::Memory { what: format!("writing it as {to}"), needs, most });
         }
-        _ => {}
     }
     let caps = to.capabilities(opts);
     let mut losses = scene::losses(scene, &caps, to.as_str());
@@ -989,6 +1173,13 @@ pub fn write_scene(scene: &Scene, to: MeshFormat, opts: WriteOptions) -> Result<
         return Err(nothing_the_target_holds(scene, to, &caps));
     }
     let prepared = to.prepare(scene, opts)?;
+    // What the file holds and Blender leaves out of it, judged on the materials
+    // as they are written.
+    match to {
+        MeshFormat::Fbx => losses.extend(fbx::losses_in_blender(&prepared)),
+        MeshFormat::Obj if !opts.self_contained => losses.extend(obj::losses_in_blender(&prepared)),
+        _ => {}
+    }
     let package = match to {
         MeshFormat::Glb => Package::single("model.glb", glb::write_scene(&prepared)?),
         MeshFormat::Gltf => glb::write_gltf_scene(&prepared, opts.self_contained)?,
@@ -1006,7 +1197,7 @@ pub fn write_scene(scene: &Scene, to: MeshFormat, opts: WriteOptions) -> Result<
         MeshFormat::Dae => dae::write_scene(&prepared, opts)?,
         // Textures are always embedded: FBX's own convention, and the only
         // form every FBX reader resolves without the original directory.
-        MeshFormat::Fbx => Package::single("model.fbx", fbx::write_scene(&prepared, opts.key_rate(), opts.fbx_color_space, opts.fbx_light_units)?),
+        MeshFormat::Fbx => Package::single("model.fbx", fbx::write_scene(&prepared, opts)?),
     };
     Ok(SceneWrite { package, losses })
 }
@@ -1077,7 +1268,7 @@ pub fn write(mesh: &Mesh, to: MeshFormat) -> Result<Vec<u8>, MeshError> {
         }
         MeshFormat::ThreeMf => threemf::write(mesh),
         MeshFormat::Dae => dae::write(mesh),
-        MeshFormat::Fbx => fbx::write_scene(&fbx::prepare(&pose::from_flat(mesh), WriteOptions::default())?, 30.0, FbxColorSpace::default(), LightUnits::default()),
+        MeshFormat::Fbx => fbx::write_scene(&fbx::prepare(&pose::from_flat(mesh), WriteOptions::default())?, WriteOptions::default()),
     }
 }
 

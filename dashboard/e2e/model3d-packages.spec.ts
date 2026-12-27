@@ -61,7 +61,7 @@ test('a mock generation with output_packages shows a zip link per package', asyn
   for (const [i, p] of packages.entries()) {
     const link = links.nth(i);
     await expect(link).toHaveText(`Download ${p.format.toUpperCase()} package (.zip)`);
-    await expect(link).toHaveAttribute('download', '');
+    await expect(link).toHaveAttribute('download', `model.${p.format.toLowerCase()}.zip`);
     expect(await link.getAttribute('href')).toContain(new URL(p.url, API_BASE).pathname.split('/').pop()!);
   }
 

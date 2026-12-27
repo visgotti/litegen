@@ -2,8 +2,10 @@
 //! tracking, spend attribution and reports, and runtime model / provider /
 //! routing configuration. HTTP handlers live in `api::handlers::management`.
 
+pub(crate) mod alerts;
 pub mod budget;
 pub mod enforce;
+mod job_rows;
 pub mod key_import;
 pub mod reservations;
 mod reservations_sql;

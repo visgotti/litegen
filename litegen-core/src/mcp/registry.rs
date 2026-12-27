@@ -1,5 +1,5 @@
 //! The tools LiteGen offers, built once at startup: every catalog row turned
-//! into an MCP `Tool` (schema from the OpenAPI document, cleaned description,
+//! into an MCP `Tool` (schema from the OpenAPI document, its words made an agent's,
 //! title and annotations), plus `wait_for_generation`.
 
 use std::sync::Arc;
@@ -9,8 +9,8 @@ use serde_json::{json, Map, Value};
 
 use super::auth::Caller;
 use super::catalog::{Gate, Http, Surfaces, ToolDef, TOOLS};
-use super::gate;
-use super::schema::{self, ArgPlan};
+use super::{gate, replace, words};
+use super::schema::{self, ArgPlan, PREVIEW_TEXT};
 use super::Surface;
 use crate::api::middleware::{AppState, Scope};
 
@@ -54,9 +54,14 @@ pub static WAIT_FOR_GENERATION: ToolDef = ToolDef {
 pub const WAIT_DEFAULT_SECS: u64 = 45;
 pub const WAIT_MAX_SECS: u64 = 230;
 
-const READ_ONLY_EXTRA: [&str; 4] = ["estimate_image_cost", "estimate_video_cost", "estimate_3d_model_cost", "wait_for_generation"];
-const DESTRUCTIVE_PREFIXES: [&str; 8] = ["revoke_", "delete_", "block_", "remove_", "reset_", "rotate_", "transfer_", "clear_"];
-const OPEN_WORLD: [&str; 5] = ["generate_image", "segment_image", "generate_video", "generate_3d_model", "wait_for_generation"];
+/// Those that change nothing though their route takes a POST.
+const READ_ONLY_EXTRA: [&str; 6] =
+    ["estimate_image_cost", "estimate_video_cost", "estimate_3d_model_cost", "wait_for_generation", "check_gateway_provider", "check_org_provider_credential"];
+const DESTRUCTIVE_PREFIXES: [&str; 10] = ["revoke_", "delete_", "block_", "suspend_", "remove_", "reset_", "rotate_", "transfer_", "clear_", "cancel_"];
+/// Those that reach a vendor.
+const OPEN_WORLD: [&str; 7] = [
+    "generate_image", "segment_image", "generate_video", "generate_3d_model", "wait_for_generation", "check_gateway_provider", "check_org_provider_credential",
+];
 
 impl Registry {
     /// Every tool, or the name of the first one whose schema cannot be built.
@@ -64,11 +69,16 @@ impl Registry {
         let mut specs = Vec::with_capacity(TOOLS.len() + 1);
         for def in TOOLS {
             let (mut input, plan) = schema::build(doc, def).map_err(|e| format!("MCP tool {}: {e}", def.name))?;
-            clean_descriptions(&mut input);
-            let description = match def.description {
-                Some(d) => d.to_string(),
-                None => openapi_description(doc, def).unwrap_or_else(|| def.title.to_string()),
-            };
+            words::arguments(def, &mut input);
+            let text = def.description.map(str::to_string).or_else(|| openapi_description(doc, def)).unwrap_or_default();
+            let mut description = words::description(def, &text);
+            if description.is_empty() {
+                description = def.title.to_string();
+            }
+            if let Some(what) = replace::what(def.name) {
+                let rule = format!("Replaces all of {what}. A call that leaves out one that is set changes nothing and names it: send it to keep it, or null to clear it.");
+                description = format!("{}\n\n{rule}", words::truncate(&description, words::MAX_DESCRIPTION - rule.chars().count() - 2));
+            }
             specs.push(ToolSpec { def, kind: SpecKind::Http(plan), tool: tool(def, description, input) });
         }
         let wait = &WAIT_FOR_GENERATION;
@@ -96,7 +106,9 @@ impl Registry {
 
 fn tool(def: &ToolDef, description: String, input: Map<String, Value>) -> Tool {
     let read_only = def.method == Http::Get || READ_ONLY_EXTRA.contains(&def.name);
-    let destructive = !read_only && (def.method == Http::Delete || DESTRUCTIVE_PREFIXES.iter().any(|p| def.name.starts_with(p)));
+    // What a PUT replaces is gone, as what a DELETE removes is.
+    let replaces = matches!(def.method, Http::Delete | Http::Put);
+    let destructive = !read_only && (replaces || DESTRUCTIVE_PREFIXES.iter().any(|p| def.name.starts_with(p)));
     let idempotent = matches!(def.method, Http::Get | Http::Put | Http::Delete);
     let annotations = ToolAnnotations::with_title(def.title)
         .read_only(read_only)
@@ -120,128 +132,24 @@ fn wait_schema() -> Map<String, Value> {
                 "maximum": WAIT_MAX_SECS,
                 "default": WAIT_DEFAULT_SECS,
                 "description": "How long to wait before returning the job's current state."
-            }
+            },
+            "preview": { "type": "boolean", "default": true, "description": PREVIEW_TEXT }
         },
         "required": ["id"]
     });
     schema.as_object().cloned().unwrap_or_default()
 }
 
-/// The operation's OpenAPI summary and description, cleaned for clients.
+/// The operation's OpenAPI summary and description.
 fn openapi_description(doc: &Value, def: &ToolDef) -> Option<String> {
     let pointer = format!("/paths/{}/{}", def.path.replace('~', "~0").replace('/', "~1"), def.method.as_str().to_ascii_lowercase());
     let op = doc.pointer(&pointer)?;
     let summary = op.get("summary").and_then(Value::as_str).unwrap_or("").trim();
     let description = op.get("description").and_then(Value::as_str).unwrap_or("").trim();
-    let text = if description.is_empty() || summary.is_empty() || description.starts_with(summary) {
-        description.to_string()
-    } else {
-        format!("{summary}\n\n{description}")
-    };
-    let text = if text.is_empty() { summary.to_string() } else { text };
-    let cleaned = clean(&text);
-    (!cleaned.is_empty()).then_some(cleaned)
-}
-
-const MAX_DESCRIPTION: usize = 1_200;
-
-/// Strip what only LiteGen's own developers need: `Live:` curl examples,
-/// code fences, and references to internal plan documents such as `(L14)` or
-/// `(3D doc §4)`. Cut to 1,200 characters at a word boundary.
-pub fn clean(text: &str) -> String {
-    let mut lines: Vec<String> = Vec::new();
-    let mut in_fence = false;
-    for (i, line) in text.lines().enumerate() {
-        let trimmed = line.trim();
-        if trimmed.starts_with("```") {
-            in_fence = !in_fence;
-            continue;
-        }
-        if in_fence || trimmed.starts_with("Live:") {
-            continue;
-        }
-        // Handler doc comments open with "GET /v1/… — …"; clients see the
-        // operation elsewhere, so keep only the words after it.
-        let line = if i == 0 { strip_route_prefix(trimmed) } else { line.trim_end() };
-        lines.push(line.to_string());
+    if description.is_empty() || summary.is_empty() || description.starts_with(summary) {
+        return Some(if description.is_empty() { summary } else { description }.to_string());
     }
-    let text = strip_internal_refs(&lines.join("\n"));
-    truncate(&unwrap_paragraphs(&text), MAX_DESCRIPTION)
-}
-
-/// `GET /v1/x — Does y.` → `Does y.`; a line that is only a route → empty.
-fn strip_route_prefix(line: &str) -> &str {
-    let mut words = line.splitn(2, ' ');
-    let (Some(method), Some(rest)) = (words.next(), words.next()) else { return line };
-    if !["GET", "POST", "PUT", "PATCH", "DELETE"].contains(&method) || !rest.starts_with('/') {
-        return line;
-    }
-    for dash in [" — ", " - ", ": "] {
-        if let Some((_, after)) = rest.split_once(dash) {
-            return after.trim();
-        }
-    }
-    if rest.contains(' ') { line } else { "" }
-}
-
-/// Join hard-wrapped lines into paragraphs, keeping list items and blank-line
-/// breaks.
-fn unwrap_paragraphs(text: &str) -> String {
-    let mut paragraphs: Vec<String> = Vec::new();
-    for block in text.split("\n\n") {
-        let mut joined = String::new();
-        for line in block.lines().map(str::trim).filter(|l| !l.is_empty()) {
-            let item = line.starts_with("- ") || line.starts_with("* ") || line.split_once(". ").is_some_and(|(n, _)| n.chars().all(|c| c.is_ascii_digit()));
-            if !joined.is_empty() {
-                joined.push(if item { '\n' } else { ' ' });
-            }
-            joined.push_str(line);
-        }
-        if !joined.is_empty() {
-            paragraphs.push(joined);
-        }
-    }
-    paragraphs.join("\n\n")
-}
-
-/// Remove parenthesised references to internal documents: `(L14)`,
-/// `(PixelGenie L16)`, `(3D doc §4)`, `(3D doc §5.2)`.
-fn strip_internal_refs(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(open) = rest.find('(') {
-        let Some(close_rel) = rest[open..].find(')') else { break };
-        let inner = &rest[open + 1..open + close_rel];
-        if is_internal_ref(inner) {
-            out.push_str(rest[..open].trim_end_matches(' '));
-            rest = &rest[open + close_rel + 1..];
-        } else {
-            out.push_str(&rest[..open + 1]);
-            rest = &rest[open + 1..];
-        }
-    }
-    out.push_str(rest);
-    out
-}
-
-fn is_internal_ref(inner: &str) -> bool {
-    let words: Vec<&str> = inner.split_whitespace().collect();
-    let is_l_ref = |w: &str| w.len() > 1 && w.starts_with('L') && w[1..].chars().all(|c| c.is_ascii_digit());
-    match words.as_slice() {
-        [w] => is_l_ref(w),
-        [_, w] => is_l_ref(w),
-        [_, doc, section] => *doc == "doc" && section.starts_with('§'),
-        _ => false,
-    }
-}
-
-fn truncate(text: &str, max: usize) -> String {
-    if text.chars().count() <= max {
-        return text.to_string();
-    }
-    let cut: String = text.chars().take(max - 1).collect();
-    let cut = cut.rsplit_once(' ').map(|(head, _)| head.to_string()).unwrap_or(cut);
-    format!("{}…", cut.trim_end())
+    Some(format!("{summary}\n\n{description}"))
 }
 
 // ─── The tool reference (docs/mcp/tools.md) ───────────────────────────────────
@@ -303,6 +211,10 @@ pub fn render_reference(registry: &Registry) -> String {
             Surfaces::Both => "`/mcp` and `/admin/mcp`",
         };
         let _ = writeln!(out, "{} · on {endpoints} · needs {}\n", operation(def), gate_words(def));
+        if let Some(generates) = words::quotes(def.name) {
+            let _ = writeln!(out, "Its arguments are those of [`{generates}`](#{generates}).\n");
+            continue;
+        }
         let properties = spec.tool.input_schema.get("properties").and_then(Value::as_object);
         let required: Vec<&str> = spec
             .tool
@@ -329,7 +241,7 @@ pub fn render_reference(registry: &Registry) -> String {
                         "| `{name}` | {} | {} | {} |",
                         cell(&type_words(schema)),
                         if required.contains(&name.as_str()) { "yes" } else { "no" },
-                        cell(&first_sentence(schema.get("description").and_then(Value::as_str).unwrap_or(""))),
+                        cell(&beginning(schema.get("description").and_then(Value::as_str).unwrap_or(""))),
                     );
                 }
                 out.push('\n');
@@ -359,6 +271,8 @@ fn gate_words(def: &ToolDef) -> String {
         // holds no `generation:create`, whatever their credential's scopes.
         Gate::Scope(Scope::Generate) => "the `generate` scope (a signed-in person also needs `generation:create`)".to_string(),
         Gate::Scope(s) => format!("the {} scope", scope(&s)),
+        Gate::OrgScope(s) => format!("the {} scope in an org (hosted: not the master key, which acts in none)", scope(&s)),
+        Gate::ClearCache => "the platform admin (single-tenant: owners, admins and `admin` keys)".to_string(),
         Gate::AnyScope(scopes) => format!("the {} scope", scopes.iter().map(scope).collect::<Vec<_>>().join(" or ")),
         Gate::OrgRead(p) => format!("org read access (`read` or `admin` scope, or a member role with `{}`)", p.as_str()),
         Gate::OrgWrite(p) => format!("org write access (`admin` scope, or a member role with `{}`)", p.as_str()),
@@ -368,6 +282,7 @@ fn gate_words(def: &ToolDef) -> String {
         Gate::GatewayAdmin => "the platform admin (single-tenant: owners, admins and `admin` keys)".to_string(),
         Gate::Deployment(s) => format!("the platform admin (single-tenant: the {} scope in the deployment's org)", scope(&s)),
         Gate::User => "a signed-in user".to_string(),
+        Gate::Key => "an API key, or the master key".to_string(),
         Gate::Any => "any credential".to_string(),
     }
 }
@@ -390,34 +305,12 @@ fn type_words(schema: &Value) -> String {
     }
 }
 
-fn first_sentence(text: &str) -> String {
-    let line = text.trim().lines().next().unwrap_or("").trim();
-    let sentence = match line.find(". ") {
-        Some(i) => &line[..=i],
-        None => line,
-    };
-    truncate(sentence, 200)
+/// As much of an argument's text as a table has room for: all of it, mostly.
+fn beginning(text: &str) -> String {
+    words::truncate(text.trim().lines().next().unwrap_or(""), 400)
 }
 
 /// Text safe inside a Markdown table cell.
 fn cell(text: &str) -> String {
     text.replace('|', "\\|").replace('\n', " ")
-}
-
-/// Clean every `description` inside a schema, recursively.
-fn clean_descriptions(schema: &mut Map<String, Value>) {
-    for (key, value) in schema.iter_mut() {
-        match value {
-            Value::String(text) if key == "description" => *text = clean(text),
-            Value::Object(inner) => clean_descriptions(inner),
-            Value::Array(items) => {
-                for item in items {
-                    if let Value::Object(inner) = item {
-                        clean_descriptions(inner);
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
 }

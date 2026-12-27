@@ -4,19 +4,23 @@
   "license": "MIT",
   "description": "Convenience scripts for the LiteGen repo. The Rust proxy lives in litegen-core; JS/TS apps live under apps/ and dashboard/.",
   "scripts": {
+    "check": "node scripts/ci/check.mjs",
+    "ci": "node scripts/ci/run-job.mjs",
+    "docs": "node scripts/docs/providers.mjs && node --test 'scripts/docs/*.test.mjs'",
     "landing": "npm --prefix apps/landing run dev",
     "landing:build": "npm --prefix apps/landing run build",
-    "landing:start": "npm --prefix apps/landing run start",
     "landing:install": "npm --prefix apps/landing install",
     "deploy": "node deploy.js",
     "deploy:provision": "node deploy.js provision",
     "deploy:proxy": "node deploy.js proxy",
+    "deploy:web": "node deploy.js web",
     "deploy:landing": "node deploy.js landing",
     "mcp:smoke": "node scripts/mcp-smoke/smoke.mjs",
     "mcp:oauth-e2e": "node scripts/mcp-smoke/oauth-e2e.mjs",
     "model-drift": "node scripts/model-drift/check.mjs",
     "test:model-drift": "node --test 'scripts/model-drift/test/*.test.mjs'",
-    "test:deploy": "node --test 'deploy/test/*.test.mjs'"
+    "test:deploy": "node --test 'deploy/test/*.test.mjs'",
+    "test:caddy": "node --test 'deploy/test/caddy/*.test.mjs'"
   },
   "devDependencies": {
     "node-ssh": "^13.2.1",

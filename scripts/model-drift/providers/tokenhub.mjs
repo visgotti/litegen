@@ -393,6 +393,7 @@ export default {
     },
     {
       key: 'prices',
+      prices: true,
       index: true,
       url: `${DOCS}/130055`,
       expect: 'html',

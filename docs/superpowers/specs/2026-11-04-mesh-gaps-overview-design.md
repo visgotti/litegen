@@ -19,7 +19,7 @@ bar for "done".
 | 4 | Glass, clearcoat and other material layers | M | [design](2026-11-04-mesh-material-layers-design.md) | [plan](../plans/2026-11-04-mesh-material-layers.md) | — | **done** (litegen-b2), not committed |
 | 5 | Lights and cameras | M | [design](2026-11-04-mesh-lights-cameras-design.md) | [plan](../plans/2026-11-04-mesh-lights-cameras.md) | — | **done** (litegen-fc), not committed |
 | 6 | USD: USDC output, several clips, unlit | M | [design](2026-11-04-mesh-usd-usdc-clips-unlit-design.md) | [plan](../plans/2026-11-04-mesh-usd-usdc-clips-unlit.md) | D4: `usdc` public; `usdz_root`, `usd_clips` options | **done** (litegen-fc, 2026-11-10), not committed; the user skipped the AR Quick Look device check, so USDZ's `usd_clips` default stays `first` |
-| 7 | FBX: animation layers, ASCII output | S | [design](2026-11-04-mesh-fbx-layers-ascii-design.md) | [plan](../plans/2026-11-04-mesh-fbx-layers-ascii.md) | D5: ASCII opt-in | can start (all tasks) |
+| 7 | FBX: animation layers, ASCII output | S | [design](2026-11-04-mesh-fbx-layers-ascii-design.md) | [plan](../plans/2026-11-04-mesh-fbx-layers-ascii.md) | D5: ASCII opt-in | **done** |
 | 8 | Collada morph targets in output | S | [design](2026-11-04-mesh-dae-morph-output-design.md) | [plan](../plans/2026-11-04-mesh-dae-morph-output.md) | D6: `dae_morphs=keep` opt-in | **done** (litegen-fc), not committed; one follow-up open (DM4, a SceneKit clip-name opt-in, in its plan's status block) |
 | 9 | Big-endian PLY input | S | [design](2026-11-04-mesh-ply-big-endian-design.md) | [plan](../plans/2026-11-04-mesh-ply-big-endian.md) | — | **done** (litegen-5c), not committed |
 | 10 | Points and lines | M | [design](2026-11-04-mesh-points-lines-design.md) | [plan](../plans/2026-11-04-mesh-points-lines.md) | — | **done** (litegen-fc), not committed |
@@ -59,11 +59,8 @@ D3's "fully tested" bar wait on the user, as its plan's status block says: one M
 morph controllers in the form SceneKit was measured to play; the default still bakes them.
 Its plan's status block has the proof, the rulings DM1–DM23 and one follow-up (DM4).
 
-These can start every task:
-
-- **Item 6:** USDC output, clips and unlit. Item 4's Task 3 is in, so Task 0 changes by
-  hand the `Value::Str` matches it added (Ruling A17).
-- **Item 7:** FBX layer blending, the ufbx reference numbers, ASCII output.
+**Items 6 and 7 are done.** Their plans' status blocks have the proof and what differs from
+the plan.
 
 Item 10 is in the tree. A new fixture that holds lights or cameras together with points
 or lines would mismatch in the camlight judges (item 10's Ruling I10-R18).
@@ -316,4 +313,5 @@ Later options considered and left out of these twelve, each a follow-up of its o
   - the Khronos and third-party USD sets last passed on Oct 12;
   - the live fal run (`tests/live_model3d.rs`) needs a `FAL_KEY`;
   - nobody has opened litegen output in Unity, Blender, AR Quick Look or a slicer.
-- Uploading a package (zip) to the converter: the input side of item 1.
+- Uploading a package (zip) to the converter, the input side of item 1, is done
+  (`mesh::read_package`; §"Such a zip" of `3d-format-conversion.md`).

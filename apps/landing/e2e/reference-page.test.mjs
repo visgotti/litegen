@@ -57,7 +57,8 @@ test('a sub-cent price shows every digit, with its unit', () => {
     ['minimax/image-01', '$0.0035 / image'],
     ['bfl/flux-2-klein-9b', '$0.015 / image'],
     ['fal/flux-2-pro-outpaint', '$0.045 / image'],
-    ['bedrock/luma.ray-v2:0', '$7.50 / video · varies'],
+    ['bedrock/luma.ray-v2:0', '$7.50 / 5 s video · varies'],
+    ['kling/video-kling-v4-5-preview', '$7.38 / 30 s video · varies'],
   ];
   for (const [id, text] of want) {
     assert.ok(en.get(id)?.includes(text), `${id}: want "${text}" in the head, got "${en.get(id)}"`);

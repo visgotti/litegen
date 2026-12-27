@@ -12,13 +12,21 @@ T = TypeVar("T", bound="EndUserListResponse")
 
 @_attrs_define
 class EndUserListResponse:
-    """Response for `GET /v1/end-users`.
+    """Response for `GET /v1/end-users`: a page, newest first.
 
     Attributes:
         data (List['EndUserView']):
+        page (int):
+        per_page (int):
+        total (int): End users on every page together.
+        total_pages (int):
     """
 
     data: List["EndUserView"]
+    page: int
+    per_page: int
+    total: int
+    total_pages: int
     additional_properties: Dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
@@ -27,11 +35,23 @@ class EndUserListResponse:
             data_item = data_item_data.to_dict()
             data.append(data_item)
 
+        page = self.page
+
+        per_page = self.per_page
+
+        total = self.total
+
+        total_pages = self.total_pages
+
         field_dict: Dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
             {
                 "data": data,
+                "page": page,
+                "per_page": per_page,
+                "total": total,
+                "total_pages": total_pages,
             }
         )
 
@@ -49,8 +69,20 @@ class EndUserListResponse:
 
             data.append(data_item)
 
+        page = d.pop("page")
+
+        per_page = d.pop("per_page")
+
+        total = d.pop("total")
+
+        total_pages = d.pop("total_pages")
+
         end_user_list_response = cls(
             data=data,
+            page=page,
+            per_page=per_page,
+            total=total,
+            total_pages=total_pages,
         )
 
         end_user_list_response.additional_properties = d

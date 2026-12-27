@@ -5,7 +5,7 @@ build-backend = "maturin"
 [project]
 name = "litegen-3d-converter"
 dynamic = ["version"]
-description = "Convert 3D models between glb, gltf, obj, stl, ply, 3mf, dae, fbx, usdz and usda: litegen's converter as a native extension."
+description = "Convert 3D models between glb, gltf, obj, stl, ply, 3mf, dae, fbx, usdz, usda and usdc: litegen's converter as a native extension."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]

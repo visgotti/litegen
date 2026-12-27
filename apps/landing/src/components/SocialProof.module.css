@@ -29,6 +29,9 @@
   overflow: hidden;
   -webkit-mask-image: linear-gradient(to right, transparent, #000 10%, #000 90%, transparent);
   mask-image: linear-gradient(to right, transparent, #000 10%, #000 90%, transparent);
+  /* Out of view it isn't drawn, and the belt rests. */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 32px;
 }
 
 .track {

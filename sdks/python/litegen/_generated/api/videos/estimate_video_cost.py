@@ -42,6 +42,14 @@ def _parse_response(
         response_400 = ErrorResponse.from_dict(response.json())
 
         return response_400
+    if response.status_code == 401:
+        response_401 = ErrorResponse.from_dict(response.json())
+
+        return response_401
+    if response.status_code == 403:
+        response_403 = ErrorResponse.from_dict(response.json())
+
+        return response_403
     if response.status_code == 404:
         response_404 = ErrorResponse.from_dict(response.json())
 
@@ -54,6 +62,10 @@ def _parse_response(
         response_409 = ErrorResponse.from_dict(response.json())
 
         return response_409
+    if response.status_code == 410:
+        response_410 = ErrorResponse.from_dict(response.json())
+
+        return response_410
     if response.status_code == 413:
         response_413 = ErrorResponse.from_dict(response.json())
 
@@ -62,6 +74,10 @@ def _parse_response(
         response_422 = ErrorResponse.from_dict(response.json())
 
         return response_422
+    if response.status_code == 429:
+        response_429 = ErrorResponse.from_dict(response.json())
+
+        return response_429
     if response.status_code == 503:
         response_503 = ErrorResponse.from_dict(response.json())
 
@@ -91,9 +107,11 @@ def sync_detailed(
     """POST /v1/videos/cost — Estimate cost for video generation.
 
      Runs the same validation as the matching generation route and calls no
-    vendor: a body this refuses, the generation refuses too. A model whose
-    price follows its `source_video` (its rules read `source_seconds`) is
-    quoted by the clip itself, read as the generation reads it.
+    vendor: a body this refuses, the generation refuses too, and so it does a
+    model the caller may not use. It asks for no budget and no quota: anybody
+    may ask what something costs. A model whose price follows its
+    `source_video` (its rules read `source_seconds`) is quoted by the clip
+    itself, read as the generation reads it.
 
     Args:
         body (VideoGenerationRequest):
@@ -125,9 +143,11 @@ def sync(
     """POST /v1/videos/cost — Estimate cost for video generation.
 
      Runs the same validation as the matching generation route and calls no
-    vendor: a body this refuses, the generation refuses too. A model whose
-    price follows its `source_video` (its rules read `source_seconds`) is
-    quoted by the clip itself, read as the generation reads it.
+    vendor: a body this refuses, the generation refuses too, and so it does a
+    model the caller may not use. It asks for no budget and no quota: anybody
+    may ask what something costs. A model whose price follows its
+    `source_video` (its rules read `source_seconds`) is quoted by the clip
+    itself, read as the generation reads it.
 
     Args:
         body (VideoGenerationRequest):
@@ -154,9 +174,11 @@ async def asyncio_detailed(
     """POST /v1/videos/cost — Estimate cost for video generation.
 
      Runs the same validation as the matching generation route and calls no
-    vendor: a body this refuses, the generation refuses too. A model whose
-    price follows its `source_video` (its rules read `source_seconds`) is
-    quoted by the clip itself, read as the generation reads it.
+    vendor: a body this refuses, the generation refuses too, and so it does a
+    model the caller may not use. It asks for no budget and no quota: anybody
+    may ask what something costs. A model whose price follows its
+    `source_video` (its rules read `source_seconds`) is quoted by the clip
+    itself, read as the generation reads it.
 
     Args:
         body (VideoGenerationRequest):
@@ -186,9 +208,11 @@ async def asyncio(
     """POST /v1/videos/cost — Estimate cost for video generation.
 
      Runs the same validation as the matching generation route and calls no
-    vendor: a body this refuses, the generation refuses too. A model whose
-    price follows its `source_video` (its rules read `source_seconds`) is
-    quoted by the clip itself, read as the generation reads it.
+    vendor: a body this refuses, the generation refuses too, and so it does a
+    model the caller may not use. It asks for no budget and no quota: anybody
+    may ask what something costs. A model whose price follows its
+    `source_video` (its rules read `source_seconds`) is quoted by the clip
+    itself, read as the generation reads it.
 
     Args:
         body (VideoGenerationRequest):

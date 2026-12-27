@@ -4,7 +4,7 @@
 //! provider's key. Nothing here quotes a value: a refusal, a count and a name
 //! are all that leaves the file, besides the keys on their way to be encrypted.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use axum::http::StatusCode;
@@ -96,14 +96,18 @@ fn from_home(path: &str) -> PathBuf {
 /// would print the values.
 pub struct KeyFile {
     pub variables: Vec<(String, String)>,
-    /// Lines that are neither a variable, a comment nor blank.
+    /// Lines that hold something and can't be read as a variable.
     pub unreadable_lines: u32,
     pub warnings: Vec<String>,
 }
 
-/// Read `path`: variables as a `.env` file has them, or, from a `.yaml`,
-/// `.yml` or `.json` file, its top-level values and its `providers` section
-/// (litegen's own config file).
+/// How many of the lines that can't be read are named: enough to see what is
+/// wrong with a file.
+const MAX_FAULTS_NAMED: usize = 5;
+
+/// Read `path`: variables as a `.env` file has them, or, from a file in one
+/// of the formats litegen's own config file may have (`.yaml`, `.toml`,
+/// `.json`…), its top-level values, or its `providers` section.
 pub fn read(path: &Path) -> Result<KeyFile, Refusal> {
     let unreadable = |why: &str| bad("key_file_unreadable", format!("'{}' {why}", path.display()));
     let meta = std::fs::metadata(path).map_err(|_| unreadable("can't be read"))?;
@@ -117,48 +121,53 @@ pub fn read(path: &Path) -> Result<KeyFile, Refusal> {
     let text = String::from_utf8(bytes).map_err(|_| unreadable("is not a text file"))?;
 
     let mut file = KeyFile { variables: Vec::new(), unreadable_lines: 0, warnings: others_can_read(path, &meta) };
-    // A parser's own error quotes the text it stopped at, so it isn't passed on.
-    let extension = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-    match extension.as_str() {
-        "json" => file.variables = tree_variables(&serde_json::from_str(&text).map_err(|_| unreadable("is not valid JSON"))?),
-        "yaml" | "yml" => file.variables = tree_variables(&serde_yaml::from_str(&text).map_err(|_| unreadable("is not valid YAML"))?),
-        _ => {
-            for line in dotenvy::from_read_iter(text.as_bytes()) {
-                match line {
-                    Ok(variable) => file.variables.push(variable),
-                    Err(_) => file.unreadable_lines += 1,
-                }
-            }
+    let extension = path.extension().and_then(|e| e.to_str()).unwrap_or_default();
+    match crate::config::settings_in(extension, &text) {
+        Some(settings) => file.variables = tree_variables(&settings.map_err(|format| unreadable(&format!("is not valid {format}")))?),
+        // What it holds goes to a vendor, so a `$NAME` in it stands for
+        // another of its lines, never for a variable litegen runs with.
+        None => {
+            let (variables, faults) = crate::config::dot_env_settings(&text, |_| None);
+            // Others are counted, and not named (`other_variables`).
+            let ours = |name: &str| known_target(name).1.is_some() || names_a_provider(name);
+            let unread = faults.iter().filter(|fault| fault.name.is_some_and(ours)).map(|fault| format!("not read: {fault}"));
+            file.warnings.extend(unread.take(MAX_FAULTS_NAMED));
+            file.unreadable_lines = faults.len() as u32;
+            file.variables = variables;
         }
     }
     Ok(file)
 }
 
-/// The variables of a YAML or JSON document: its top-level values by name. One
-/// with a `providers` section is a litegen.yaml, so only that section counts,
-/// each field as `providers.<name>.<field>`: the rest is litegen's own.
-fn tree_variables(tree: &serde_json::Value) -> Vec<(String, String)> {
-    use serde_json::Value;
-    let text = |v: &Value| match v {
-        Value::String(s) => Some(s.clone()),
-        Value::Number(n) => Some(n.to_string()),
+/// The variables of a config file: its top-level values by name. One with a
+/// `providers` section is litegen's own, so only that section counts, each
+/// field as `providers.<name>.<field>`: the rest is litegen's own settings.
+fn tree_variables(tree: &config::Map<String, config::Value>) -> Vec<(String, String)> {
+    use config::ValueKind;
+    let text = |v: &config::Value| match &v.kind {
+        ValueKind::Nil | ValueKind::Boolean(_) | ValueKind::Table(_) | ValueKind::Array(_) => None,
+        _ => v.clone().into_string().ok(),
+    };
+    let table = |v: &config::Value| match &v.kind {
+        ValueKind::Table(entries) => Some(entries.clone()),
         _ => None,
     };
+    // INI writes a section's whole path as its name: `[providers.openai]`.
+    let spelled_out = tree.iter().filter_map(|(name, v)| Some((name.strip_prefix("providers.")?.to_string(), table(v)?)));
+    let mut sections: Vec<(String, _)> = spelled_out.collect();
+    let providers = tree.get("providers").and_then(table);
+    sections.extend(providers.iter().flatten().filter_map(|(name, v)| Some((name.clone(), table(v)?))));
     let mut out = Vec::new();
-    let Some(providers) = tree["providers"].as_object() else {
-        for (name, value) in tree.as_object().into_iter().flatten() {
-            out.extend(text(value).map(|text| (name.clone(), text)));
-        }
-        return out;
-    };
-    for (provider, fields) in providers {
-        let of = |under: &str, fields: &Value| -> Vec<(String, String)> {
-            let named = |(field, value): (&String, &Value)| Some((format!("providers.{provider}.{under}{field}"), text(value)?));
-            fields.as_object().into_iter().flatten().filter_map(named).collect()
-        };
-        out.extend(of("", fields));
-        out.extend(of(EXTRA, &fields["credentials_extra"]));
+    if sections.is_empty() && providers.is_none() {
+        out.extend(tree.iter().filter_map(|(name, v)| Some((name.clone(), text(v)?))));
     }
+    for (section, fields) in &sections {
+        let extra = fields.get("credentials_extra").and_then(table).unwrap_or_default();
+        out.extend(fields.iter().filter_map(|(field, v)| Some((format!("providers.{section}.{field}"), text(v)?))));
+        out.extend(extra.iter().filter_map(|(name, v)| Some((format!("providers.{section}.{EXTRA}{name}"), text(v)?))));
+    }
+    // A table has no order of its own.
+    out.sort();
     out
 }
 
@@ -201,6 +210,9 @@ pub struct Matched {
     pub unmatched: Vec<String>,
     /// How many others there are.
     pub other_variables: u32,
+    /// Those of which the first of two different values was taken, in words for
+    /// whoever imports them.
+    pub warnings: Vec<String>,
 }
 
 /// Match `variables` to the providers they configure. `mapped` says whose a
@@ -213,19 +225,18 @@ pub fn match_providers(variables: &[(String, String)], mapped: &HashMap<String, 
         if !variables.iter().any(|(name, _)| name == variable) {
             return Err(bad("variable_not_found", format!("the file has no variable '{variable}'")));
         }
-        // A mapped value is sent to its vendor as a key: never litegen's own
-        // master key, secrets key or database password.
-        let name = variable.to_lowercase();
-        if name.starts_with("litegen_") && !name.starts_with("litegen__providers__") {
+        // A mapped value is sent to its vendor as a key.
+        if is_litegens_own(variable) {
             return Err(bad("variable_not_importable", format!("'{variable}' is a setting of litegen's own, not a provider's key")));
         }
         targets.insert(variable, mapped_target(target)?);
     }
 
     // Each field takes the variable that ranks highest; of two that rank the
-    // same (one name set twice), the later.
+    // same (one name set twice), the first, as at startup.
     let mut chosen: BTreeMap<(String, String), (usize, &str, &str)> = BTreeMap::new();
-    let mut out = Matched { providers: BTreeMap::new(), unmatched: Vec::new(), other_variables: 0 };
+    let mut set_twice = BTreeSet::new();
+    let mut out = Matched { providers: BTreeMap::new(), unmatched: Vec::new(), other_variables: 0, warnings: Vec::new() };
     for (name, value) in variables {
         let (rank, target) = match targets.get(name.as_str()) {
             Some(target) => (usize::MAX, Some(target.clone())),
@@ -239,10 +250,22 @@ pub fn match_providers(variables: &[(String, String)], mapped: &HashMap<String, 
             }
             continue;
         };
-        if !value.trim().is_empty() && chosen.get(&target).is_none_or(|(best, ..)| rank >= *best) {
-            chosen.insert(target, (rank, name, value));
+        if value.trim().is_empty() {
+            continue;
+        }
+        match chosen.get(&target) {
+            Some((best, taken, first)) if rank <= *best => {
+                if *taken == name && *first != value {
+                    set_twice.insert(name.as_str());
+                }
+            }
+            _ => {
+                chosen.insert(target, (rank, name, value));
+            }
         }
     }
+    let used = |name: &&str| chosen.values().any(|(_, taken, _)| taken == name);
+    out.warnings.extend(set_twice.into_iter().filter(used).map(|name| format!("{name} stands there more than once: the first one counts")));
     out.unmatched.sort();
     out.unmatched.dedup();
 
@@ -276,6 +299,22 @@ pub fn match_providers(variables: &[(String, String)], mapped: &HashMap<String, 
         found.missing = missing(provider, &found.secrets, references.get(provider).copied());
     }
     Ok(out)
+}
+
+/// Whether `name` is a setting of litegen's own, its master key, its secrets
+/// key and its database's password among them: as a variable names one
+/// (`LITEGEN__MASTER_KEY`, `LITEGEN_DATABASE_URL`), or as its config file does
+/// (`master_key`), whatever file it stands in. A provider's settings are not.
+fn is_litegens_own(name: &str) -> bool {
+    let name = name.to_lowercase();
+    let first = |path: &str, separator| path.split(separator).next().unwrap_or_default().to_string();
+    match name.strip_prefix("litegen__") {
+        Some(path) => first(path, "__") != "providers",
+        None => {
+            let setting = first(&name, ".");
+            name.starts_with("litegen_") || (setting != "providers" && crate::config::setting_names().contains(&setting.as_str()))
+        }
+    }
 }
 
 /// Whether `provider` signs its requests with a key pair, not an API key.
@@ -390,6 +429,36 @@ mod tests {
         assert!(m.providers["kling"].missing.as_deref().unwrap().contains("takes an API key"));
     }
 
+    /// A provider's section reads the same from every format litegen's config
+    /// file may have, what stands beside its key included.
+    #[test]
+    fn a_providers_section_is_read_from_every_format() {
+        let wanted = vars(&[("providers.alibaba.api_key", "k-1"), ("providers.alibaba.credentials_extra.workspace_id", "llm-1")]);
+        for (extension, text) in [
+            ("yaml", "master_key: own\nproviders:\n  alibaba:\n    enabled: true\n    api_key: k-1\n    credentials_extra: { workspace_id: llm-1 }\n"),
+            ("json", r#"{ "master_key": "own", "providers": { "alibaba": { "api_key": "k-1", "credentials_extra": { "workspace_id": "llm-1" } } } }"#),
+            ("toml", "master_key = \"own\"\n[providers.alibaba]\napi_key = \"k-1\"\n[providers.alibaba.credentials_extra]\nworkspace_id = \"llm-1\"\n"),
+            ("ini", "master_key = own\n[providers.alibaba]\napi_key = k-1\n[providers.alibaba.credentials_extra]\nworkspace_id = llm-1\n"),
+            ("JSON5", "{ master_key: 'own', providers: { alibaba: { api_key: 'k-1', credentials_extra: { workspace_id: 'llm-1' } } } }"),
+            ("ron", r#"{ "master_key": "own", "providers": { "alibaba": { "api_key": "k-1", "credentials_extra": { "workspace_id": "llm-1" } } } }"#),
+        ] {
+            let settings = crate::config::settings_in(extension, text).expect(extension).unwrap_or_else(|format| panic!("not {format}"));
+            assert_eq!(tree_variables(&settings), wanted, "{extension}");
+        }
+        assert!(crate::config::settings_in("env", "A=1").is_none() && crate::config::settings_in("", "A=1").is_none());
+        assert_eq!(crate::config::settings_in("yaml", "a: [").unwrap().unwrap_err(), "YAML");
+    }
+
+    #[test]
+    fn litegens_own_settings_go_by_every_name_they_have() {
+        for own in ["LITEGEN__MASTER_KEY", "litegen__auth__allow_password", "LITEGEN_DATABASE_URL", "master_key", "Master_Key", "SECRETS_KEY", "database_url", "server.host"] {
+            assert!(is_litegens_own(own), "{own}");
+        }
+        for other in ["LITEGEN__PROVIDERS__FAL__API_KEY", "providers.fal.api_key", "MY_FAL_TOKEN", "master_key_2", "IMAGES"] {
+            assert!(!is_litegens_own(other), "{other}");
+        }
+    }
+
     #[test]
     fn a_name_is_offered_for_mapping_by_whole_words() {
         for name in ["MY_FAL_TOKEN", "openai-key-2", "RUNWAYML_KEY"] {
@@ -398,5 +467,13 @@ mod tests {
         for name in ["INDIVIDUAL_KEY", "DEFAULT_REGION", "DATABASE_URL"] {
             assert!(!names_a_provider(name), "{name}");
         }
+    }
+
+    /// Of two lines for one variable litegen starts from the first, so a file
+    /// that is imported gives the same key. It gave the last.
+    #[test]
+    fn of_one_name_set_twice_the_first_counts_as_at_startup() {
+        assert_eq!(api_key(&matched(&[("OPENAI_API_KEY", "sk-first"), ("OPENAI_API_KEY", "sk-second")]), "openai").as_deref(), Some("sk-first"));
+        assert_eq!(api_key(&matched(&[("OPENAI_API_KEY", " "), ("OPENAI_API_KEY", "sk-second")]), "openai").as_deref(), Some("sk-second"), "a blank one is none");
     }
 }

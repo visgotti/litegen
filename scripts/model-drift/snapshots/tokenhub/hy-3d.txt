@@ -8,7 +8,7 @@
 | generate_type | 否 | string | 生成任务类型，默认 Normal。 Normal：生成带纹理的几何模型。 Geometry：生成不带纹理的几何模型（白模）。 不支持其他取值，枚举值区分大小写。 Geometry 时 enable_pbr、seam_less、tex_res、tex_fmt、bake_lighting、ao_strength 均不生效，传入后忽略。 |
 | face_count | 否 | int | 生成的目标面数，默认：2000000，生成几何模型的目标面数，该参数为建议值，范围是 [1000, 2000000]。 |
 | style | 否 | string | 3D 模型纹理风格，默认为空字符串 ""（不带风格），支持 qinghuaci、china_style、sculpture、cartoon、cyberpunk。 仅文本输入支持，Normal、Geometry 均可用。 单图或多图输入不支持，传入时拒绝提交。 |
-| enable_pbr | 否 | bool | 是否生成 PBR 纹理结果，默认 false。 仅 generate_type=Normal 时支持，generate_type=Geometry 时不生效，传入后忽略。 false 不代表纯几何，纯几何由 generate_type=Geometry 指定。 |
+| enable_pbr | 否 | bool | 是否生成 PBR 纹理结果，默认 false。 仅 generate_type=Normal 时支持，generate_type=Geometry 时不生效，传入后忽略。 false 不代表纯几何，纯几何由 generate_type=Geometry 指定。 说明： 开启后生成的法线贴图采用 OpenGL 标准（+Y 向上）；金属度、粗糙度、法线贴图在渲染引擎中请按线性空间（Linear / 关闭 sRGB）采样。 |
 | seam_less | 否 | bool | 生成纹理贴图偏好，true：优先减少接缝，false：优先保留细节，默认 false。 仅 generate_type=Normal 时支持，generate_type=Geometry 时不生效，传入后忽略。 |
 | tex_res | 否 | string | 生成纹理贴图分辨率，支持 2k、4k、8k，默认 4k。 仅 generate_type=Normal 时支持，generate_type=Geometry 时不生效，传入后忽略。 |
 | tex_fmt | 否 | string | 生成纹理贴图格式，支持 png、jpeg、jpg、webp，默认 jpeg。 仅 generate_type=Normal 时支持，generate_type=Geometry 时不生效，传入后忽略。 |
@@ -24,7 +24,7 @@
 
 ## 接口文档 › 查询 Hy3D 生成任务
 | 参数名称 | 必选 | 类型 | 描述 |
-| model | 否 | string | 混元生3d 模型名称，默认为 hy-3d-3.6。 示例值：hy-3d-3.6 |
+| model | 是 | string | 混元生3d 模型名称，默认为 hy-3d-3.6。 示例值：hy-3d-3.6 |
 | id | 是 | string | 任务 id。 示例值：1357237233311637504 |
 | 参数名称 | 类型 | 描述 |
 | status | string | completed：任务成功，failed：任务失败，in_progress：执行中，queued：等待中。 示例值：completed |
@@ -44,5 +44,5 @@
 ## 数据结构 › data
 | 参数名称 | 类型 | 描述 |
 | type | string | 生成结果文件类型。 type 为 obj 时实际下载 .zip；解压含 .obj 网格、.mtl 材质和贴图。开启 enable_pbr=true 时，金属度、粗糙度、法线贴图包含在压缩包及 glb 文件中。 示例值：obj |
-| url | string | 生成结果文件下载地址。 |
-| preview_image_url | string | 生成结果预览图下载地址。 |
+| url | string | 对应文件的下载 URL，有效期为24小时，请及时下载并转存至自有存储。 |
+| preview_image_url | string | 生成结果预览图下载地址，有效期为24小时，请及时下载并转存至自有存储。 |

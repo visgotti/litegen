@@ -1,5 +1,5 @@
 use axum::{
-    extract::{Extension, Path, State},
+    extract::{Extension, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     Json,
@@ -9,44 +9,22 @@ use serde_json::json;
 use std::sync::Arc;
 use uuid::Uuid;
 
-use crate::api::middleware::{is_platform_admin, person_holds, AppState, KeyContext, DEFAULT_ORG_ID};
+use crate::api::audit::{audit, transfer, Change};
+use crate::api::errors::{error, internal, missing_permission};
+use crate::api::handlers::auth_password::{password_disabled_resp, password_error};
+use crate::api::handlers::orgs::{audit_revoked_invitations, changed_meanwhile, may_act_on, OrgSummary, Revoker, JUDGED_AT_MOST};
+use crate::api::middleware::address_limit::Visitor;
+use crate::api::middleware::{is_platform_admin, person_holds, person_required, AppState, KeyContext, DEFAULT_ORG_ID};
+use crate::auth::password_check::check_password;
 use crate::auth::permissions::Permission;
 use crate::auth::tokens::generate_session_token;
 use crate::config::Mode;
+use crate::db::{Accepted, AccountChange};
 use crate::types::{Invitation, Role, User};
+use crate::api::extract::{ApiJson, ApiPath, ApiQuery};
+use crate::api::pagination::{rows_of, RowsQuery, MOST_ROWS};
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
-
-fn err(code: StatusCode, error_code: &str, message: &str) -> Response {
-    (
-        code,
-        Json(json!({
-            "error": {
-                "code": error_code,
-                "message": message,
-                "type": "request_error"
-            }
-        })),
-    )
-        .into_response()
-}
-
-/// A 500 that keeps its class (`error_code`: `db_error`, `hash_error`, ...)
-/// but not its text (SEC-DBERR): the detail goes to the server log, the
-/// caller gets "internal server error". A database error names tables and
-/// constraints.
-fn internal(error_code: &str, detail: &dyn std::fmt::Display) -> Response {
-    tracing::error!(error = %detail, code = error_code, "internal error");
-    err(StatusCode::INTERNAL_SERVER_ERROR, error_code, "internal server error")
-}
-
-fn forbidden_perm(perm: &str) -> Response {
-    err(
-        StatusCode::FORBIDDEN,
-        "forbidden_permission",
-        &format!("Permission '{}' required", perm),
-    )
-}
 
 /// Authorize the global, NON-org-scoped user-management endpoints
 /// (`GET /v1/users`, `PATCH`/`DELETE /v1/users/{id}`,
@@ -74,8 +52,8 @@ fn authorize_global_user_admin(
         return Ok(());
     }
     match state.mode {
-        Mode::Hosted => Err(forbidden_perm("platform_admin")),
-        Mode::SingleTenant => Err(forbidden_perm(perm.as_str())),
+        Mode::Hosted => Err(missing_permission("platform_admin")),
+        Mode::SingleTenant => Err(missing_permission(perm.as_str())),
     }
 }
 
@@ -100,6 +78,16 @@ pub struct PublicUser {
     pub is_active: bool,
     pub created_at: String,
     pub last_login_at: Option<String>,
+    /// In a list, `email` when it has more than 256 characters and is cut here.
+    /// Absent otherwise.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub left_out: Vec<String>,
+}
+
+impl From<crate::db::Listed<User>> for PublicUser {
+    fn from(u: crate::db::Listed<User>) -> Self {
+        Self { left_out: u.left_out, ..u.row.into() }
+    }
 }
 
 impl From<User> for PublicUser {
@@ -111,62 +99,23 @@ impl From<User> for PublicUser {
             is_active: u.is_active,
             created_at: u.created_at.to_rfc3339(),
             last_login_at: u.last_login_at.map(|t| t.to_rfc3339()),
+            left_out: Vec::new(),
         }
     }
 }
 
-/// Spawn a fire-and-forget audit log insert, under the org the caller acts
-/// in. The hosted master key acts in none: its changes to accounts are filed
-/// under no org (`api::audit::audit_org`).
-fn log_audit_user(
-    state: &AppState,
-    ctx: &KeyContext,
-    action: &str,
-    target_type: &str,
-    target_id: &str,
-    after: Option<serde_json::Value>,
-) {
-    let db = state.db.clone();
-    let actor_key_id = ctx.key_id.map(|id| id.to_string());
-    let actor_label = ctx
-        .user
-        .as_ref()
-        .map(|u| u.email.clone())
-        .or_else(|| ctx.key_id.map(|id| id.to_string()))
-        .unwrap_or_else(|| "master-key".to_string());
-    let action = action.to_string();
-    let target_type = target_type.to_string();
-    let target_id = target_id.to_string();
-    let org_id = crate::api::audit::audit_org(state.mode, ctx.org_id.clone());
-    tokio::spawn(async move {
-        let entry = crate::types::AuditLogEntry {
-            id: format!("audit-{}", Uuid::new_v4()),
-            actor_key_id,
-            actor_label,
-            action,
-            target_type,
-            target_id,
-            before_json: None,
-            after_json: after.map(|v| v.to_string()),
-            created_at: chrono::Utc::now(),
-            org_id,
-        };
-        let _ = db.insert_audit_log(&entry).await;
-    });
-}
-
 /// An audit entry about the account `target_id`, filed under each org it
 /// belongs to, whose admins answer for it (as `audit_org` files an entry
-/// about an org's object), or, when it belongs to none, as
-/// [`log_audit_user`] files it (review A3).
-async fn log_audit_about_account(state: &AppState, ctx: &KeyContext, action: &str, target_id: &str, after: Option<serde_json::Value>) {
-    match state.db.list_orgs_for_user(target_id).await {
+/// about an org's object), or, when it belongs to none, where the caller acts.
+pub(super) async fn log_audit_about_account(state: &AppState, ctx: &KeyContext, action: &str, target_id: &str, change: impl Into<Change>) {
+    let change = change.into();
+    match state.db.memberships_of(target_id, MOST_ROWS).await {
         Ok(orgs) if !orgs.is_empty() => {
             for (org, _) in orgs {
-                crate::api::handlers::management::audit(state, ctx, Some(&org.id), action, "user", target_id, after.clone());
+                audit(state, ctx, Some(&org), action, "user", target_id, change.clone());
             }
         }
-        _ => log_audit_user(state, ctx, action, "user", target_id, after),
+        _ => audit(state, ctx, None, action, "user", target_id, change),
     }
 }
 
@@ -176,8 +125,9 @@ async fn log_audit_about_account(state: &AppState, ctx: &KeyContext, action: &st
 #[utoipa::path(
     get,
     path = "/v1/users",
+    params(RowsQuery),
     responses(
-        (status = 200, description = "List of users", body = Vec<PublicUser>),
+        (status = 200, description = "The accounts, the newest first", body = Vec<PublicUser>),
         (status = 403, description = "Forbidden", body = crate::types::ErrorResponse),
     ),
     tag = "Users"
@@ -185,16 +135,15 @@ async fn log_audit_about_account(state: &AppState, ctx: &KeyContext, action: &st
 pub async fn list_users(
     State(state): State<Arc<AppState>>,
     Extension(ctx): Extension<KeyContext>,
+    ApiQuery(rows): ApiQuery<RowsQuery>,
 ) -> Response {
     if let Err(resp) = authorize_global_user_admin(&state, &ctx, Permission::UserReadAny) {
         return resp;
     }
-    match state.db.list_users().await {
-        Ok(users) => {
-            let public: Vec<PublicUser> = users.into_iter().map(PublicUser::from).collect();
-            (StatusCode::OK, Json(public)).into_response()
-        }
-        Err(e) => internal("db_error", &e),
+    let (page, most) = rows.page();
+    match state.db.list_users(page, most).await {
+        Ok((users, total)) => rows_of(users.into_iter().map(PublicUser::from), total, (page, most)),
+        Err(e) => internal(&e),
     }
 }
 
@@ -202,7 +151,10 @@ pub async fn list_users(
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct InviteRequest {
+    /// Whom to invite, by e-mail address.
+    #[schema(max_length = 256)]
     pub email: String,
+    /// Their role in the organization, which must be below your own.
     pub role: Role,
 }
 
@@ -257,7 +209,7 @@ pub(crate) fn invitation_created(state: &AppState, inv: &Invitation) -> Response
     };
     let mut body = match serde_json::to_value(made) {
         Ok(body) => body,
-        Err(e) => return internal("serialize_error", &e),
+        Err(e) => return internal(&e),
     };
     if state.dev.expose_invite_tokens {
         body["_dev_token"] = json!(inv.token);
@@ -281,7 +233,7 @@ pub(crate) fn invitation_created(state: &AppState, inv: &Invitation) -> Response
 pub async fn invite_user(
     State(state): State<Arc<AppState>>,
     Extension(ctx): Extension<KeyContext>,
-    Json(body): Json<InviteRequest>,
+    ApiJson(body): ApiJson<InviteRequest>,
 ) -> Response {
     // The invitation is into the org the caller acts in, so the invitee joins
     // it on accept. With none, a single-tenant caller acts for the deployment,
@@ -296,10 +248,10 @@ pub async fn invite_user(
     // A person by their role where they act; the master key, which holds
     // none, as the superuser (single-tenant: in the default org).
     if !(is_platform_admin(&ctx) || ctx.permissions.contains(&Permission::InvitationSend)) {
-        return forbidden_perm("invitation:send");
+        return missing_permission("invitation:send");
     }
     if body.role == Role::Owner {
-        return err(
+        return error(
             StatusCode::BAD_REQUEST,
             "cannot_invite_owner",
             "Cannot invite an Owner directly. Use transfer-owner.",
@@ -308,15 +260,15 @@ pub async fn invite_user(
     // The invited role must be below the inviter's own there, as a role
     // change needs (review round 3b, S4): removing a Member and inviting them
     // back as an Admin promoted past the rule. The master key, any but Owner.
-    match crate::api::handlers::orgs::outranks_member(&state, &ctx, &org_id, body.role).await {
+    match may_act_on(&state, &ctx, &org_id, &[body.role]).await {
         Ok(true) => {}
-        Ok(false) => return err(StatusCode::FORBIDDEN, "forbidden_permission", "You may invite only to a role below your own"),
+        Ok(false) => return error(StatusCode::FORBIDDEN, "forbidden_permission", "You may invite only to a role below your own"),
         Err(resp) => return resp,
     }
 
     let email = match crate::auth::email::account_email(&body.email) {
         Ok(email) => email,
-        Err(why) => return err(StatusCode::BAD_REQUEST, "invalid_email", why),
+        Err(why) => return error(StatusCode::BAD_REQUEST, "invalid_email", why),
     };
     let inv = Invitation {
         id: Uuid::new_v4().to_string(),
@@ -339,12 +291,13 @@ pub async fn invite_user(
     match state.db.create_invitation_from(&inv, from).await {
         Ok(true) => {}
         Ok(false) => return crate::api::handlers::account::sign_in_ended(),
-        Err(e) => return internal("db_error", &e),
+        Err(e) => return internal(&e),
     }
 
-    log_audit_user(
+    audit(
         &state,
         &ctx,
+        None,
         "invitation.create",
         "invitation",
         &inv.id,
@@ -361,6 +314,13 @@ pub struct InvitationView {
     pub email: String,
     pub role: String,
     pub expires_at: String,
+    /// The organization it is to.
+    #[schema(required = true)]
+    pub org_name: Option<String>,
+    /// The address of whoever sent it. Null when it was made with the master
+    /// key.
+    #[schema(required = true)]
+    pub invited_by: Option<String>,
 }
 
 /// GET /v1/auth/invitations/{token} — Look up an invitation (no auth required).
@@ -377,29 +337,34 @@ pub struct InvitationView {
 )]
 pub async fn get_invitation(
     State(state): State<Arc<AppState>>,
-    Path(token): Path<String>,
+    ApiPath(token): ApiPath<String>,
 ) -> Response {
     match state.db.get_invitation(&token).await {
         Ok(Some(inv)) => {
             if inv.used_at.is_some() || inv.expires_at < chrono::Utc::now() {
-                return err(
+                return error(
                     StatusCode::BAD_REQUEST,
                     "invitation_expired",
                     "Invitation has expired or was already used",
                 );
             }
-            (
-                StatusCode::OK,
-                Json(json!({
-                    "email": inv.email,
-                    "role": inv.role.as_str(),
-                    "expires_at": inv.expires_at.to_rfc3339(),
-                })),
-            )
-                .into_response()
+            let named = async {
+                let org = state.db.get_organization(&inv.org_id).await?;
+                let sender = match &inv.invited_by {
+                    Some(id) => state.db.get_user_by_id(id).await?,
+                    None => None,
+                };
+                Ok::<_, sqlx::Error>((org.map(|org| org.name), sender.map(|user| user.email)))
+            };
+            let (org_name, invited_by) = match named.await {
+                Ok(named) => named,
+                Err(e) => return internal(&e),
+            };
+            let view = InvitationView { email: inv.email, role: inv.role.as_str().to_string(), expires_at: inv.expires_at.to_rfc3339(), org_name, invited_by };
+            (StatusCode::OK, Json(view)).into_response()
         }
-        Ok(None) => err(StatusCode::NOT_FOUND, "invitation_not_found", "Invitation not found"),
-        Err(e) => internal("db_error", &e),
+        Ok(None) => error(StatusCode::NOT_FOUND, "invitation_not_found", "Invitation not found"),
+        Err(e) => internal(&e),
     }
 }
 
@@ -407,7 +372,17 @@ pub async fn get_invitation(
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct AcceptInvitationRequest {
+    /// The password the invited address signs in with: its account's own, or
+    /// the one for a new account. (With GitHub or Google instead, start at
+    /// `GET /v1/auth/oauth/{provider}/start?invite=<token>`.)
+    #[schema(value_type = String, max_length = 1024)]
     pub password: Option<String>,
+}
+
+/// Who joined.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct AcceptedInvitation {
+    pub user: PublicUser,
 }
 
 /// POST /v1/auth/invitations/{token}/accept — Accept an invitation and create an account.
@@ -417,22 +392,27 @@ pub struct AcceptInvitationRequest {
     params(("token" = String, Path, description = "Invitation token")),
     request_body = AcceptInvitationRequest,
     responses(
-        (status = 200, description = "Account created and session set"),
-        (status = 400, description = "Invalid, expired or already used; `invitation_revoked` when whoever sent it may no longer invite to its role (demoted, removed or deactivated since it was sent: ask for a new invitation); or (an invitation made before addresses were checked) `invalid_email`", body = crate::types::ErrorResponse),
+        (status = 200, description = "Joined, with a new account or your own, and signed in: the session's cookies are set", body = AcceptedInvitation),
+        (status = 400, description = "Invalid, expired or already used; `invitation_revoked` when whoever sent it may no longer invite to its role (demoted, removed or deactivated since it was sent: ask for a new invitation); `account_inactive` when the invited email's account is deactivated; or (an invitation made before addresses were checked) `invalid_email`", body = crate::types::ErrorResponse),
+        (status = 401, description = "The invited email has an account: `invalid_credentials`, the password isn't its own; `password_login_unavailable`, it has none, so accept with GitHub or Google, or signed in (`POST /v1/account/invitations/{token}/accept`)", body = crate::types::ErrorResponse),
+        (status = 403, description = "`password_auth_disabled`: the invited email has an account and password sign-in is off, so accept with GitHub or Google", body = crate::types::ErrorResponse),
         (status = 404, description = "Invitation not found", body = crate::types::ErrorResponse),
+        (status = 429, description = "`locked_out`: too many wrong passwords for this account; `rate_limited`: too many sign-in requests from this address. `Retry-After` says when to try again", body = crate::types::ErrorResponse),
+        (status = 503, description = "`sign_in_busy`: too many passwords are being checked at once; `Retry-After` says when to try again", body = crate::types::ErrorResponse),
     ),
     tag = "Users"
 )]
 pub async fn accept_invitation(
     State(state): State<Arc<AppState>>,
-    Path(token): Path<String>,
-    Json(body): Json<AcceptInvitationRequest>,
+    ApiPath(token): ApiPath<String>,
+    visitor: Visitor,
+    ApiJson(body): ApiJson<AcceptInvitationRequest>,
 ) -> Response {
     // Validate password is present (OAuth-flow accept is a future follow-up)
     let password = match body.password {
         Some(p) => p,
         None => {
-            return err(
+            return error(
                 StatusCode::BAD_REQUEST,
                 "password_or_oauth_required",
                 "A password is required to accept this invitation",
@@ -440,93 +420,62 @@ pub async fn accept_invitation(
         }
     };
 
-    // Fetch and validate invitation
-    let inv = match state.db.get_invitation(&token).await {
-        Ok(Some(i)) => i,
-        Ok(None) => return err(StatusCode::NOT_FOUND, "invitation_not_found", "Invitation not found"),
-        Err(e) => return internal("db_error", &e),
+    let inv = match usable_invitation(&state, &token).await {
+        Ok(invitation) => invitation,
+        Err(resp) => return resp,
     };
-
-    if inv.used_at.is_some() {
-        return err(
-            StatusCode::BAD_REQUEST,
-            "invitation_already_used",
-            "This invitation has already been used",
-        );
-    }
-    if inv.expires_at < chrono::Utc::now() {
-        return err(
-            StatusCode::BAD_REQUEST,
-            "invitation_expired",
-            "This invitation has expired",
-        );
-    }
-    // Whoever sent it may still send it (review round 7, finding 6).
-    match crate::api::handlers::orgs::sender_may_still_invite(state.db.as_ref(), &inv).await {
-        Ok(true) => {}
-        Ok(false) => return err(StatusCode::BAD_REQUEST, "invitation_revoked", crate::api::handlers::orgs::INVITATION_SENDER_REVOKED),
-        Err(e) => return internal("db_error", &e),
-    }
-
     // The account to join with: the existing one (its password proven), which
     // simply gains the membership, or a new one, made below in the same
     // transaction as the acceptance. Only a new one pays for hashing.
-    let (user, is_new, begun) = match state.db.get_user_by_email(&inv.email).await {
+    let (mut user, is_new, begun) = match state.db.get_user_by_email(&inv.email).await {
         Ok(Some(existing)) => {
-            // Its sign-in epoch, from the row whose hash is checked below
-            // (review round 5, finding 2).
-            let begun = existing.sign_in_epoch;
             // SECURITY: a valid invitation token is NOT proof of control over a
             // pre-existing account. The invited email is chosen freely by an org
             // admin, so without authenticating the caller as the existing user we
             // would let anyone holding the token mint a session AS that account
             // (account takeover / privilege escalation). Require the existing
-            // account's password — the same check `login` performs.
-            match existing.password_hash.as_deref() {
-                Some(hash) => {
-                    // Off the runtime's threads, as login checks it (sweep of 2026-11-16).
-                    if !crate::auth::password::verify_password_async(password.clone(), hash.to_string()).await.unwrap_or(false) {
-                        // Do NOT consume the invitation, create a session, or add
-                        // membership on a failed authentication.
-                        return err(
-                            StatusCode::UNAUTHORIZED,
-                            "invalid_credentials",
-                            "Incorrect password for the existing account associated with this invitation",
-                        );
-                    }
-                }
-                None => {
-                    // OAuth-only account (no password set): the password path
-                    // cannot authenticate them. They must accept while signed in
-                    // via their OAuth identity, not with a password.
-                    return err(
+            // account's password, checked and counted as `login` does it, and
+            // only where passwords sign people in at all.
+            if !state.allow_password {
+                return password_disabled_resp();
+            }
+            let Some(hash) = existing.password_hash.clone() else {
+                // An account with no password: it signs in with GitHub or
+                // Google, and accepts through that, or once signed in.
+                return error(
+                    StatusCode::UNAUTHORIZED,
+                    "password_login_unavailable",
+                    "This account has no password; sign in with your OAuth provider to accept this invitation",
+                );
+            };
+            // A refusal leaves the invitation unused, and makes no session and
+            // no membership.
+            match check_password(state.db.as_ref(), &existing.email, visitor.counted_as(), password, Some(hash)).await {
+                Ok(true) => {}
+                Ok(false) => {
+                    return error(
                         StatusCode::UNAUTHORIZED,
-                        "password_login_unavailable",
-                        "This account has no password; sign in with your OAuth provider to accept this invitation",
+                        "invalid_credentials",
+                        "Incorrect password for the existing account associated with this invitation",
                     );
                 }
+                Err(e) => return password_error(e),
             }
-            // Its sign-in epoch was read before the password check (round 4,
-            // finding 2): a reset that committed meanwhile refuses the session.
+            // Its sign-in epoch comes from the row whose hash was checked: a
+            // reset that committed meanwhile refuses the session.
+            let begun = existing.sign_in_epoch;
             (existing, false, begun)
         }
         Ok(None) => {
             // The account is made under the invited email, which an
             // invitation from before addresses were checked may not be.
             if let Err(why) = crate::auth::email::account_email(&inv.email) {
-                return err(StatusCode::BAD_REQUEST, "invalid_email", why);
+                return error(StatusCode::BAD_REQUEST, "invalid_email", why);
             }
             // Hash password only when a new account must be created.
-            let hash = match crate::auth::password::hash_password_async(password.clone()).await {
+            let hash = match crate::auth::password::hash_password_async(password).await {
                 Ok(h) => h,
-                Err(crate::auth::password::PasswordError::TooShort) => {
-                    return err(
-                        StatusCode::BAD_REQUEST,
-                        "password_too_short",
-                        &crate::auth::password::too_short_message(),
-                    );
-                }
-                Err(e) => return internal("hash_error", &e),
+                Err(e) => return password_error(e.into()),
             };
             let user = User {
                 id: Uuid::new_v4().to_string(),
@@ -537,75 +486,154 @@ pub async fn accept_invitation(
                 oauth_google_id: None,
                 created_at: chrono::Utc::now(),
                 updated_at: chrono::Utc::now(),
-                last_login_at: None,
+                last_login_at: Some(chrono::Utc::now()),
                 is_active: true,
                 sign_in_epoch: 0,
             };
             (user, true, 0)
         }
-        Err(e) => return internal("db_error", &e),
+        Err(e) => return internal(&e),
     };
 
-    // One transaction (review A6): the invitation consumed while it is
-    // neither accepted nor revoked, with the new account and the membership.
-    // An acceptance or revoke that came first leaves nothing written here; a
-    // failure part way leaves the invitation unused, to try again.
-    match state.db.accept_invitation(&token, is_new.then_some(&user), &user.id, &inv.org_id, inv.role).await {
-        Ok(true) => {}
-        Ok(false) => {
-            return err(
-                StatusCode::BAD_REQUEST,
-                "invitation_already_used",
-                "This invitation was used or revoked meanwhile",
-            )
-        }
-        Err(e) => return internal("db_error", &e),
+    if let Err(resp) = use_up(&state, &token, is_new.then_some(&user), &user.id).await {
+        return resp;
+    }
+    if !is_new {
+        let _ = state.db.touch_last_login(&user.id).await;
+        user.last_login_at = Some(chrono::Utc::now());
     }
 
     // Create session
     let (_, _, session_cookie, csrf_cookie) =
-        match crate::api::middleware::create_session_cookies_at(&state.db, &user.id, None, None, begun).await {
+        match crate::api::middleware::create_session_cookies(&state.db, &user.id, &visitor, Some(begun), crate::api::middleware::cookies_are_secure(&state.router.config, &visitor)).await {
             Ok(v) => v,
-            Err(e) => return internal("session_error", &e),
+            Err(e) => return internal(&e),
         };
 
     let public = PublicUser::from(user);
-    let mut resp = (StatusCode::OK, Json(json!({ "user": public }))).into_response();
+    let mut resp = (StatusCode::OK, Json(AcceptedInvitation { user: public })).into_response();
     resp.headers_mut().append("set-cookie", session_cookie);
     resp.headers_mut().append("set-cookie", csrf_cookie);
     resp
+}
+
+/// The invitation with this token, or why it can't be accepted any more.
+async fn usable_invitation(state: &AppState, token: &str) -> Result<Invitation, Response> {
+    let invitation = match state.db.get_invitation(token).await {
+        Ok(Some(invitation)) => invitation,
+        Ok(None) => return Err(error(StatusCode::NOT_FOUND, "invitation_not_found", "Invitation not found")),
+        Err(e) => return Err(internal(&e)),
+    };
+    if invitation.used_at.is_some() {
+        return Err(error(StatusCode::BAD_REQUEST, "invitation_already_used", "This invitation has already been used"));
+    }
+    if invitation.expires_at < chrono::Utc::now() {
+        return Err(error(StatusCode::BAD_REQUEST, "invitation_expired", "This invitation has expired"));
+    }
+    Ok(invitation)
+}
+
+/// Use the invitation up for the account `user_id`, which is `new_user` when it is made with it, all in one transaction. A
+/// refusal, or a failure part way, leaves nothing written and the invitation as it was.
+async fn use_up(state: &AppState, token: &str, new_user: Option<&User>, user_id: &str) -> Result<(), Response> {
+    let refuse = |code: &str, message: &str| Err(error(StatusCode::BAD_REQUEST, code, message));
+    match state.db.accept_invitation(token, new_user, user_id).await {
+        Ok(Accepted::Joined) => Ok(()),
+        Ok(Accepted::Unusable) => refuse("invitation_already_used", "This invitation was used or revoked meanwhile"),
+        Ok(Accepted::Expired) => refuse("invitation_expired", "This invitation has expired"),
+        Ok(Accepted::SenderRevoked) => {
+            refuse("invitation_revoked", "Whoever sent this invitation may no longer invite to this role. Ask for a new invitation.")
+        }
+        Ok(Accepted::AccountInactive) => {
+            refuse("account_inactive", "This account is deactivated, so it can't join. Ask an administrator to reactivate it.")
+        }
+        Err(e) => Err(internal(&e)),
+    }
+}
+
+/// POST /v1/account/invitations/{token}/accept — Join the organization an invitation is for, with the account you are signed in to.
+///
+/// No password and no new sign-in: the session you have shows that the account is yours. The invitation must be for its address.
+#[utoipa::path(
+    post,
+    path = "/v1/account/invitations/{token}/accept",
+    params(("token" = String, Path, description = "Invitation token")),
+    responses(
+        (status = 200, description = "Joined: the organization and your role there, as `GET /v1/orgs` lists it", body = OrgSummary),
+        (status = 400, description = "`invitation_already_used`, `invitation_expired`, or `invitation_revoked`: whoever sent it may no longer invite to its role, so ask for a new one", body = crate::types::ErrorResponse),
+        (status = 401, description = "Not authenticated", body = crate::types::ErrorResponse),
+        (status = 403, description = "`email_mismatch`: the invitation is for another address than your account's. `session_required`: only a person signed in to the dashboard accepts one", body = crate::types::ErrorResponse),
+        (status = 404, description = "`invitation_not_found`", body = crate::types::ErrorResponse),
+    ),
+    tag = "Account"
+)]
+pub async fn accept_invitation_signed_in(State(state): State<Arc<AppState>>, Extension(ctx): Extension<KeyContext>, ApiPath(token): ApiPath<String>) -> Response {
+    let (Some(_), Some(person)) = (&ctx.session_id, &ctx.user) else {
+        return person_required(&state, &ctx);
+    };
+    let invitation = match usable_invitation(&state, &token).await {
+        Ok(invitation) => invitation,
+        Err(resp) => return resp,
+    };
+    if invitation.email.to_lowercase() != person.email.to_lowercase() {
+        return error(StatusCode::FORBIDDEN, "email_mismatch", "This invitation is for another address than your account's");
+    }
+    if let Err(resp) = use_up(&state, &token, None, &person.user_id).await {
+        return resp;
+    }
+    match state.db.list_orgs_for_user(&person.user_id, Some(&invitation.org_id), 1, 1).await {
+        Ok((orgs, _)) => match orgs.into_iter().next() {
+            Some(joined) => match state.db.suspensions_of(std::slice::from_ref(&invitation.org_id)).await {
+                Ok(mut suspended) => Json(OrgSummary::of(joined, &mut suspended)).into_response(),
+                Err(e) => internal(&e),
+            },
+            None => internal("an invitation was accepted, and its organization is not among the account's"),
+        },
+        Err(e) => internal(&e),
+    }
 }
 
 // ─── PATCH /v1/users/{id} ────────────────────────────────────────────────────
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct PatchUserRequest {
+    /// Their new role, which must be below your own.
     pub role: Option<Role>,
+    /// `false` deactivates the account: it is signed out everywhere, and can't
+    /// sign in until `true` activates it again.
     pub is_active: Option<bool>,
+    /// The address they sign in with from now on: another one signs the account
+    /// out everywhere. Not your own, which takes your password.
+    #[schema(max_length = 256)]
+    pub email: Option<String>,
 }
 
-/// Whether `target` is the deployment's Owner, for this page's PATCH and
-/// DELETE. In single-tenant mode the Owner is recorded twice: in
-/// `users.role`, and in the default org's membership, where permissions come
-/// from. Transfers keep the two together (`transfer_deployment_owner`). A pair
-/// left apart by a transfer before that counts as Owner wherever either
-/// place says so, so this page never demotes, deactivates or deletes the
-/// account that holds the Owner's permissions (`split_owner_records` reports
-/// such a pair at startup).
-async fn is_owner(state: &AppState, target: &User) -> Result<bool, Response> {
-    // Hosted: ownership lives in each org's membership, and every self-signup
-    // holds the Owner account role, so no account is the deployment's Owner
-    // (review round 4, finding 1): the master key may deactivate any of them.
-    if state.mode != Mode::SingleTenant {
-        return Ok(false);
-    }
-    if target.role == Role::Owner {
-        return Ok(true);
-    }
-    match state.db.get_membership(DEFAULT_ORG_ID, &target.id).await {
-        Ok(role) => Ok(role == Some(Role::Owner)),
-        Err(e) => Err(internal("db_error", &e)),
-    }
+/// The account `id`, and its role in the deployment's org: what a change to it is judged by. In single-tenant mode that
+/// role is the one its permissions come from, and the one a person must outrank. In hosted mode there is none (only the
+/// master key reaches the routes that ask).
+async fn account_and_role(state: &AppState, id: &str) -> Result<(User, Option<Role>), Response> {
+    let account = match state.db.get_user_by_id(id).await {
+        Ok(Some(account)) => account,
+        Ok(None) => return Err(error(StatusCode::NOT_FOUND, "user_not_found", "User not found")),
+        Err(e) => return Err(internal(&e)),
+    };
+    let role = match state.mode {
+        Mode::SingleTenant => state.db.get_membership(DEFAULT_ORG_ID, id).await.map_err(|e| internal(&e))?,
+        Mode::Hosted => None,
+    };
+    Ok((account, role))
+}
+
+/// Whether `account`, whose role in the deployment's org is `role`, is the deployment's Owner, for this page's PATCH and
+/// DELETE. In single-tenant mode the Owner is recorded twice: in `users.role`, and in the default org's membership, where
+/// permissions come from. Transfers keep the two together (`transfer_deployment_owner`). A pair left apart by a transfer
+/// before that counts as Owner wherever either place says so, so this page never demotes, deactivates or deletes the
+/// account that holds the Owner's permissions (`split_owner_records` reports such a pair at startup).
+///
+/// Hosted: ownership lives in each org's membership, and every self-signup holds the Owner account role, so no account is
+/// the deployment's Owner, and the master key may deactivate any of them.
+fn is_deployment_owner(mode: Mode, account: &User, role: Option<Role>) -> bool {
+    mode == Mode::SingleTenant && (account.role == Role::Owner || role == Some(Role::Owner))
 }
 
 /// Single-tenant: the accounts each Owner record names, `(by membership, by
@@ -618,20 +646,15 @@ async fn is_owner(state: &AppState, target: &User) -> Result<bool, Response> {
 /// an Owner. `None` while there's no account at all (before the first
 /// signup).
 pub async fn split_owner_records(db: &dyn crate::db::DatabaseStore) -> Result<Option<(Vec<String>, Vec<String>)>, sqlx::Error> {
-    let users = db.list_users().await?;
-    if users.is_empty() {
+    if db.count_users().await? == 0 {
         return Ok(None);
     }
-    let mut by_membership: Vec<String> =
-        db.list_org_members(DEFAULT_ORG_ID).await?.into_iter().filter(|m| m.role == Role::Owner).map(|m| m.user_id).collect();
-    let mut by_account: Vec<String> = users.into_iter().filter(|u| u.role == Role::Owner).map(|u| u.id).collect();
-    by_membership.sort();
-    by_account.sort();
+    let (by_membership, by_account) = db.owners_of(DEFAULT_ORG_ID).await?;
     let agree = by_membership.len() == 1 && by_membership == by_account;
     Ok((!agree).then_some((by_membership, by_account)))
 }
 
-/// PATCH /v1/users/{id} — Update user role or active status (requires user:write:any).
+/// PATCH /v1/users/{id} — Change a person's role, their address, or whether their account is active (requires user:write:any).
 #[utoipa::path(
     patch,
     path = "/v1/users/{id}",
@@ -640,147 +663,106 @@ pub async fn split_owner_records(db: &dyn crate::db::DatabaseStore) -> Result<Op
     responses(
         (status = 200, description = "Updated user", body = PublicUser),
         (status = 400, description = "Bad request", body = crate::types::ErrorResponse),
-        (status = 403, description = "Forbidden (a role change needs a role above the user's own, and never grants one at or above yours; deactivating or reactivating needs a role above the user's own, so never your own)", body = crate::types::ErrorResponse),
+        (status = 403, description = "Forbidden (a role change needs a role above the user's own, and never grants one at or above yours; deactivating or reactivating, and changing the address, need a role above the user's own, so never your own)", body = crate::types::ErrorResponse),
         (status = 404, description = "User not found", body = crate::types::ErrorResponse),
+        (status = 409, description = "`email_taken`: another account has this address. `changed_meanwhile`: somebody else keeps changing the user's role at the same moment", body = crate::types::ErrorResponse),
     ),
     tag = "Users"
 )]
 pub async fn patch_user(
     State(state): State<Arc<AppState>>,
     Extension(ctx): Extension<KeyContext>,
-    Path(id): Path<String>,
-    Json(body): Json<PatchUserRequest>,
+    ApiPath(id): ApiPath<String>,
+    ApiJson(body): ApiJson<PatchUserRequest>,
 ) -> Response {
     if let Err(resp) = authorize_global_user_admin(&state, &ctx, Permission::UserWriteAny) {
         return resp;
     }
 
-    // Load target user
-    let target = match state.db.get_user_by_id(&id).await {
-        Ok(Some(u)) => u,
-        Ok(None) => return err(StatusCode::NOT_FOUND, "user_not_found", "User not found"),
-        Err(e) => return internal("db_error", &e),
-    };
-
     // Ownership moves only through transfer-owner, as invitations and org
-    // members have it: never by PATCH, whoever the target is. (A former
-    // Owner whose account role a Members-page transfer left behind could
-    // otherwise write Owner back into their membership: two Owners.)
+    // members have it: never by PATCH, whoever the target is.
     if body.role == Some(Role::Owner) {
-        return err(
-            StatusCode::BAD_REQUEST,
-            "cannot_assign_owner",
-            "Cannot assign the Owner role via PATCH. Use transfer-owner.",
-        );
+        return error(StatusCode::BAD_REQUEST, "cannot_assign_owner", "Cannot assign the Owner role via PATCH. Use transfer-owner.");
     }
-
-    // Block changing Owner's role via this endpoint
-    let target_is_owner = match is_owner(&state, &target).await {
-        Ok(owner) => owner,
-        Err(resp) => return resp,
+    let email = match body.email.as_deref().map(crate::auth::email::account_email).transpose() {
+        Ok(email) => email,
+        Err(why) => return error(StatusCode::BAD_REQUEST, "invalid_email", why),
     };
-    if target_is_owner {
-        if body.role.is_some() {
-            return err(
-                StatusCode::BAD_REQUEST,
-                "cannot_change_owner_role",
-                "Cannot change the Owner's role via PATCH. Use transfer-owner.",
-            );
-        }
-        if body.is_active == Some(false) {
-            return err(
-                StatusCode::BAD_REQUEST,
-                "cannot_deactivate_owner",
-                "Cannot deactivate the deployment's Owner. Transfer ownership first (POST /v1/orgs/{default org}/transfer-owner, or the Users page).",
-            );
-        }
-    }
-
-    // Every check comes before the first write, so a refusal changes
-    // nothing. Single-tenant: the account's role in the default org is the
-    // one its permissions come from (a role set here is set there too), and
-    // the one a person must outrank to change or deactivate it.
-    let membership = match deployment_role(&state, &id).await {
-        Ok(membership) => membership,
-        Err(resp) => return resp,
-    };
-    // Deactivating or reactivating (round 3b, S1: a peer Admin could undo
-    // the Owner's deactivation of an Admin).
-    if body.is_active.is_some() {
-        if let Err(resp) = may_change_active(&state, &ctx, membership).await {
-            return resp;
-        }
-    }
-    if let (Some(role), Mode::SingleTenant) = (body.role, state.mode) {
-        // An account with no role in the default org takes the rule with its
-        // own account role as the current one (round 3b, S4): its `users.role`
-        // is what `/v1/auth/me`, `/v1/users` and hooks report.
-        let current = membership.unwrap_or(target.role);
-        // The org's Owner keeps theirs, as on the members page.
-        if membership == Some(Role::Owner) {
-            return err(
-                StatusCode::BAD_REQUEST,
-                "cannot_change_owner_role",
-                "Cannot change the Owner's role via PATCH. Use transfer-owner.",
-            );
-        }
-        // Review A2: a person moves only a role below their own, to one
-        // below their own (the master key, any).
-        match crate::api::handlers::orgs::may_change_role(&state, &ctx, DEFAULT_ORG_ID, current, role).await {
-            Ok(true) => {}
-            Ok(false) => {
-                return err(
-                    StatusCode::FORBIDDEN,
-                    "forbidden_permission",
-                    "A role change needs a role above the user's own, and never grants one at or above yours",
+    for _ in 0..JUDGED_AT_MOST {
+        let (account, membership) = match account_and_role(&state, &id).await {
+            Ok(found) => found,
+            Err(resp) => return resp,
+        };
+        // An account with no role in the default org is judged by its own
+        // account role, which `/v1/auth/me`, `/v1/users` and hooks report.
+        let current = membership.unwrap_or(account.role);
+        if is_deployment_owner(state.mode, &account, membership) {
+            if body.role.is_some() {
+                return error(StatusCode::BAD_REQUEST, "cannot_change_owner_role", "Cannot change the Owner's role via PATCH. Use transfer-owner.");
+            }
+            if body.is_active == Some(false) {
+                return error(
+                    StatusCode::BAD_REQUEST,
+                    "cannot_deactivate_owner",
+                    "Cannot deactivate the deployment's Owner. Transfer ownership first (POST /v1/orgs/{default org}/transfer-owner, or the Users page).",
                 );
             }
-            Err(resp) => return resp,
         }
-    }
-
-    let mut previous_role = None;
-    if let (Some(role), Some(current)) = (body.role, membership) {
-        previous_role = Some(current);
-        // Moved to a role that can't invite: the invitations they sent in
-        // the org go first (SEC-INVITES).
-        if crate::api::handlers::orgs::role_may_invite(current) && !crate::api::handlers::orgs::role_may_invite(role) {
-            if let Err(resp) = crate::api::handlers::orgs::revoke_invitations(&state, &ctx, Some(DEFAULT_ORG_ID), None, Some(&id), "inviter_role_changed").await {
+        if body.is_active.is_some() {
+            if let Err(resp) = may_change_active(&state, &ctx, membership).await {
                 return resp;
             }
         }
-    }
-    // Every role change is audited with the old role (review A2): the
-    // default org's above, else the account's own (hosted mode).
-    if body.role.is_some() && previous_role.is_none() {
-        previous_role = Some(target.role);
-    }
+        let email = email.as_deref().filter(|new| *new != account.email);
+        if email.is_some() {
+            if ctx.user.as_ref().is_some_and(|who| who.user_id == account.id) {
+                return error(StatusCode::FORBIDDEN, "forbidden_permission", "Not for your own address: change it with PATCH /v1/account, which asks for your password");
+            }
+            let theirs = if is_deployment_owner(state.mode, &account, membership) { Some(Role::Owner) } else { membership };
+            if let Err(resp) = outranks(&state, &ctx, theirs, "Changing somebody's address").await {
+                return resp;
+            }
+        }
+        // A person moves only a role below their own, to one below their own.
+        if let (Some(role), Mode::SingleTenant) = (body.role, state.mode) {
+            match may_act_on(&state, &ctx, DEFAULT_ORG_ID, &[current, role]).await {
+                Ok(true) => {}
+                Ok(false) => {
+                    return error(
+                        StatusCode::FORBIDDEN,
+                        "forbidden_permission",
+                        "A role change needs a role above the user's own, and never grants one at or above yours",
+                    );
+                }
+                Err(resp) => return resp,
+            }
+        }
 
-    // One transaction (review round 7, finding 3): the account's row, its
-    // role in the deployment's org (single-tenant, where the permissions come
-    // from), and a deactivation's revoke of the invitations the account sent,
-    // in every org (SEC-INVITES, review round 6, finding 2). A failure (a
-    // 500) changes none of it, so the PATCH can be sent again whole; only a
-    // role change's revoke above has run, and it is audited.
-    let member_org = membership.is_some().then_some(DEFAULT_ORG_ID);
-    let (updated, revoked) = match state.db.update_user_with_revoked(&id, body.role, body.is_active, None, member_org).await {
-        Ok(Some(done)) => done,
-        Ok(None) => return err(StatusCode::NOT_FOUND, "user_not_found", "User not found"),
-        Err(e) => return internal("db_error", &e),
-    };
-    audit_sent_invitations_revoked(&state, &ctx, &revoked).await;
-    log_audit_user(
-        &state,
-        &ctx,
-        "user.update",
-        "user",
-        &id,
-        Some(match previous_role {
-            Some(before) => json!({ "role": updated.role.as_str(), "previous_role": before.as_str(), "is_active": updated.is_active }),
-            None => json!({ "role": updated.role.as_str(), "is_active": updated.is_active }),
-        }),
-    );
-    (StatusCode::OK, Json(PublicUser::from(updated))).into_response()
+        // One transaction: the account's row, its role in the deployment's
+        // org, and the invitations either takes with it. A failure changes
+        // none of it, so the PATCH can be sent again whole.
+        let judged = (state.mode == Mode::SingleTenant).then_some((DEFAULT_ORG_ID, membership));
+        let change = AccountChange { role: body.role, is_active: body.is_active, password_hash: None, email };
+        let (updated, revoked) = match state.db.update_account(&id, change, judged).await {
+            Ok(Some(done)) => done,
+            Ok(None) => return error(StatusCode::NOT_FOUND, "user_not_found", "User not found"),
+            Err(sqlx::Error::RowNotFound) => continue,
+            Err(e) if email.is_some() && e.as_database_error().is_some_and(|e| e.is_unique_violation()) => return super::account::email_taken(),
+            Err(e) => return internal(&e),
+        };
+        let why = if body.is_active == Some(false) { "inviter_deactivated" } else { "inviter_role_changed" };
+        audit_revoked_invitations(&state, Revoker::Principal(&ctx), &revoked, Some(why)).await;
+        let mut after = json!({ "role": updated.role.as_str(), "is_active": updated.is_active });
+        if body.role.is_some() {
+            after["previous_role"] = json!(current.as_str());
+        }
+        if email.is_some() {
+            after["email"] = json!(updated.email);
+        }
+        audit(&state, &ctx, None, "user.update", "user", &id, Change { before: Some(json!({ "email": account.email })), after: Some(after) });
+        return (StatusCode::OK, Json(PublicUser::from(updated))).into_response();
+    }
+    changed_meanwhile()
 }
 
 // ─── DELETE /v1/users/{id} ────────────────────────────────────────────────────
@@ -795,69 +777,57 @@ pub async fn patch_user(
         (status = 400, description = "Cannot delete owner", body = crate::types::ErrorResponse),
         (status = 403, description = "Forbidden (deactivating needs a role above the user's own, so never your own)", body = crate::types::ErrorResponse),
         (status = 404, description = "User not found", body = crate::types::ErrorResponse),
+        (status = 409, description = "`changed_meanwhile`: somebody else keeps changing the user's role at the same moment", body = crate::types::ErrorResponse),
     ),
     tag = "Users"
 )]
 pub async fn delete_user(
     State(state): State<Arc<AppState>>,
     Extension(ctx): Extension<KeyContext>,
-    Path(id): Path<String>,
+    ApiPath(id): ApiPath<String>,
 ) -> Response {
     if let Err(resp) = authorize_global_user_admin(&state, &ctx, Permission::UserDeleteAny) {
         return resp;
     }
 
-    // Load target user
-    let target = match state.db.get_user_by_id(&id).await {
-        Ok(Some(u)) => u,
-        Ok(None) => return err(StatusCode::NOT_FOUND, "user_not_found", "User not found"),
-        Err(e) => return internal("db_error", &e),
-    };
-
-    match is_owner(&state, &target).await {
-        Ok(true) => {
-            return err(
+    for _ in 0..JUDGED_AT_MOST {
+        let (account, membership) = match account_and_role(&state, &id).await {
+            Ok(found) => found,
+            Err(resp) => return resp,
+        };
+        if is_deployment_owner(state.mode, &account, membership) {
+            return error(
                 StatusCode::BAD_REQUEST,
                 "cannot_delete_owner",
                 "Cannot delete the deployment's Owner. Transfer ownership first (POST /v1/orgs/{default org}/transfer-owner, or the Users page).",
             );
         }
-        Ok(false) => {}
-        Err(resp) => return resp,
-    }
-    let membership = match deployment_role(&state, &id).await {
-        Ok(membership) => membership,
-        Err(resp) => return resp,
-    };
-    if let Err(resp) = may_change_active(&state, &ctx, membership).await {
-        return resp;
-    }
-    // The invitations they sent, in every org, go with the account
-    // (SEC-INVITES), in the deactivation's transaction (review round 6,
-    // finding 2): a deactivated Admin's invitation would let them back in.
-    match state.db.update_user_with_revoked(&id, None, Some(false), None, None).await {
-        Ok(deactivated) => {
-            if let Some((_, revoked)) = deactivated {
-                audit_sent_invitations_revoked(&state, &ctx, &revoked).await;
-            }
-            log_audit_user(
-                &state,
-                &ctx,
-                "user.delete",
-                "user",
-                &id,
-                None,
-            );
-            StatusCode::NO_CONTENT.into_response()
+        if let Err(resp) = may_change_active(&state, &ctx, membership).await {
+            return resp;
         }
-        Err(e) => internal("db_error", &e),
+        let judged = (state.mode == Mode::SingleTenant).then_some((DEFAULT_ORG_ID, membership));
+        let revoked = match state.db.update_user_with_revoked(&id, None, Some(false), None, judged).await {
+            Ok(Some((_, revoked))) => revoked,
+            Ok(None) => return error(StatusCode::NOT_FOUND, "user_not_found", "User not found"),
+            Err(sqlx::Error::RowNotFound) => continue,
+            Err(e) => return internal(&e),
+        };
+        audit_revoked_invitations(&state, Revoker::Principal(&ctx), &revoked, Some("inviter_deactivated")).await;
+        let who = json!({ "email": account.email, "role": membership.unwrap_or(account.role).as_str() });
+        audit(&state, &ctx, None, "user.delete", "user", &id, Change::of(who));
+        return StatusCode::NO_CONTENT.into_response();
     }
+    changed_meanwhile()
 }
 
 // ─── POST /v1/users/transfer-owner ───────────────────────────────────────────
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct TransferOwnerRequest {
+    /// The account that takes over. (`new_owner_user_id`, as `POST
+    /// /v1/orgs/{id}/transfer-owner` calls it, works too.)
+    #[serde(alias = "new_owner_user_id")]
+    #[schema(max_length = 256)]
     pub new_owner_id: String,
 }
 
@@ -868,7 +838,7 @@ pub struct TransferOwnerRequest {
     request_body = TransferOwnerRequest,
     responses(
         (status = 204, description = "Ownership transferred"),
-        (status = 400, description = "`transfer_owner_per_org`: in hosted mode each organization has its own Owner; transfer one with `POST /v1/orgs/{id}/transfer-owner`.", body = crate::types::ErrorResponse),
+        (status = 400, description = "`transfer_owner_per_org`: in hosted mode each organization has its own Owner; transfer one with `POST /v1/orgs/{id}/transfer-owner`. `user_inactive`: the new Owner's account is deactivated.", body = crate::types::ErrorResponse),
         (status = 403, description = "Forbidden (not owner)", body = crate::types::ErrorResponse),
         (status = 404, description = "Target user not found", body = crate::types::ErrorResponse),
     ),
@@ -877,7 +847,7 @@ pub struct TransferOwnerRequest {
 pub async fn transfer_owner(
     State(state): State<Arc<AppState>>,
     Extension(ctx): Extension<KeyContext>,
-    Json(body): Json<TransferOwnerRequest>,
+    ApiJson(body): ApiJson<TransferOwnerRequest>,
 ) -> Response {
     if let Err(resp) = authorize_global_user_admin(&state, &ctx, Permission::SystemTransferOwner) {
         return resp;
@@ -887,54 +857,33 @@ pub async fn transfer_owner(
     // 'owner'`), and delete their unused reset links with it (migration
     // 042). Each org has its own Owner there (review round 4, finding 1).
     if state.mode == Mode::Hosted {
-        return err(
+        return error(
             StatusCode::BAD_REQUEST,
             "transfer_owner_per_org",
             "In hosted mode each organization has its own Owner: transfer one with POST /v1/orgs/{id}/transfer-owner",
         );
     }
 
-    // Verify target exists and is active
     match state.db.get_user_by_id(&body.new_owner_id).await {
-        Ok(Some(u)) if !u.is_active => {
-            return err(
-                StatusCode::BAD_REQUEST,
-                "user_inactive",
-                "Cannot transfer ownership to an inactive user",
-            );
-        }
-        Ok(None) => {
-            return err(StatusCode::NOT_FOUND, "user_not_found", "Target user not found");
-        }
-        Err(e) => return internal("db_error", &e),
         Ok(Some(_)) => {}
+        Ok(None) => return error(StatusCode::NOT_FOUND, "user_not_found", "Target user not found"),
+        Err(e) => return internal(&e),
     }
 
-    // Single-tenant: the Owner is the account role and the default org's
-    // membership (where permissions come from); both move together, and only
-    // to a member of that org.
-    let moved = match state.mode {
-        Mode::SingleTenant => state.db.transfer_deployment_owner(DEFAULT_ORG_ID, &body.new_owner_id).await,
-        Mode::Hosted => state.db.transfer_owner(&body.new_owner_id).await,
-    };
-    match moved {
-        Ok(()) => {
-            log_audit_user(
-                &state,
-                &ctx,
-                "system.transfer_owner",
-                "user",
-                &body.new_owner_id,
-                None,
-            );
+    // The Owner is the account role and the default org's membership (where
+    // permissions come from); both move together, and only to an active member
+    // of that org.
+    let change = transfer(&state, &ctx, DEFAULT_ORG_ID, &body.new_owner_id).await;
+    match state.db.transfer_deployment_owner(DEFAULT_ORG_ID, &body.new_owner_id).await {
+        Ok(true) => {
+            audit(&state, &ctx, None, "system.transfer_owner", "user", &body.new_owner_id, change);
             StatusCode::NO_CONTENT.into_response()
         }
-        Err(sqlx::Error::RowNotFound) => err(
-            StatusCode::NOT_FOUND,
-            "not_a_member",
-            "The new Owner must be a member of the default organization",
-        ),
-        Err(e) => internal("db_error", &e),
+        Ok(false) => error(StatusCode::BAD_REQUEST, "user_inactive", "Cannot transfer ownership to an inactive user"),
+        Err(sqlx::Error::RowNotFound) => {
+            error(StatusCode::NOT_FOUND, "not_a_member", "The new Owner must be a member of the default organization")
+        }
+        Err(e) => internal(&e),
     }
 }
 
@@ -959,36 +908,21 @@ pub struct PasswordResetLink {
     pub expires_at: String,
 }
 
-/// Audit the pending invitations a deactivation revoked (SEC-INVITES), each
-/// under its org (review round 5, finding 3; round 6, finding 6).
-async fn audit_sent_invitations_revoked(state: &AppState, ctx: &KeyContext, revoked: &[Invitation]) {
-    crate::api::handlers::orgs::audit_revoked_invitations(state, crate::api::handlers::orgs::Revoker::Principal(ctx), revoked, Some("inviter_deactivated")).await;
-}
-
-/// The account's role in the deployment's org: in single-tenant mode the one
-/// its permissions come from, and the one a person must outrank to change or
-/// deactivate it. Hosted mode has none (only the master key reaches the
-/// routes that ask).
-async fn deployment_role(state: &AppState, id: &str) -> Result<Option<Role>, Response> {
-    match state.mode {
-        Mode::SingleTenant => state.db.get_membership(DEFAULT_ORG_ID, id).await.map_err(|e| internal("db_error", &e)),
-        Mode::Hosted => Ok(None),
-    }
-}
-
-/// The outrank rule (review A2) for deactivating (PATCH `is_active: false`,
-/// DELETE) and reactivating (PATCH `is_active: true`, round 3b S1):
-/// deactivating someone and inviting them back lower is a demotion by
-/// another door, so a person acts only on an account whose role in the
-/// deployment's org (`theirs`) is below their own, never their own. One with
-/// no role there holds nothing. The master key passes.
+/// Whether `ctx` may deactivate (PATCH `is_active: false`, DELETE) or reactivate (PATCH `is_active: true`) an account
+/// whose role in the deployment's org is `theirs`: a person, only one below their own, so never their own account, since
+/// deactivating someone and inviting them back lower is a demotion by another door. An account with no role there holds
+/// nothing. The master key may, always.
 async fn may_change_active(state: &AppState, ctx: &KeyContext, theirs: Option<Role>) -> Result<(), Response> {
+    outranks(state, ctx, theirs, "Deactivating or reactivating an account").await
+}
+
+/// Whether `ctx` may do `what` to an account whose role in the deployment's org is `theirs`, as [`may_change_active`] has it.
+async fn outranks(state: &AppState, ctx: &KeyContext, theirs: Option<Role>, what: &str) -> Result<(), Response> {
     let Some(theirs) = theirs else { return Ok(()) };
-    match crate::api::handlers::orgs::outranks_member(state, ctx, DEFAULT_ORG_ID, theirs).await {
-        Ok(true) => Ok(()),
-        Ok(false) => Err(err(StatusCode::FORBIDDEN, "forbidden_permission", "Deactivating or reactivating an account needs a role above the user's own")),
-        Err(resp) => Err(resp),
+    if may_act_on(state, ctx, DEFAULT_ORG_ID, &[theirs]).await? {
+        return Ok(());
     }
+    Err(error(StatusCode::FORBIDDEN, "forbidden_permission", &format!("{what} needs a role above the user's own")))
 }
 
 /// How long an issued reset link works: as long as a self-service one.
@@ -1007,16 +941,17 @@ async fn may_issue_reset_link(state: &AppState, ctx: &KeyContext, target: &User)
         return Ok(true);
     }
     let Some(caller) = ctx.user.as_ref() else { return Ok(false) };
-    let orgs = state.db.list_orgs_for_user(&target.id).await.map_err(|e| internal("db_error", &e))?;
-    if orgs.is_empty() {
+    let orgs = state.db.memberships_of(&target.id, MOST_ROWS).await.map_err(|e| internal(&e))?;
+    // Of one in more orgs than that, not all have been looked at.
+    if orgs.is_empty() || orgs.len() >= MOST_ROWS as usize {
         return Ok(false);
     }
     for (org, theirs) in orgs {
-        if !crate::api::middleware::within_grant(ctx, &org.id) {
+        if !crate::api::middleware::within_grant(ctx, &org) {
             return Ok(false);
         }
-        match state.db.get_membership(&org.id, &caller.user_id).await.map_err(|e| internal("db_error", &e))? {
-            Some(mine) if crate::auth::permissions::role_has(mine, Permission::MemberWrite) && crate::auth::permissions::outranks(mine, theirs) => {}
+        match state.db.get_membership(&org, &caller.user_id).await.map_err(|e| internal(&e))? {
+            Some(mine) if crate::auth::permissions::may_act_on(mine, theirs) => {}
             _ => return Ok(false),
         }
     }
@@ -1039,20 +974,19 @@ async fn may_issue_reset_link(state: &AppState, ctx: &KeyContext, target: &User)
 pub async fn issue_password_reset(
     State(state): State<Arc<AppState>>,
     Extension(ctx): Extension<KeyContext>,
-    Path(id): Path<String>,
+    ApiPath(id): ApiPath<String>,
 ) -> Response {
     // Only the master key and signed-in people can hold the right; a key
     // never does.
     if !is_platform_admin(&ctx) && ctx.user.is_none() {
-        return forbidden_perm("user:write:any");
+        return missing_permission("user:write:any");
     }
-    let target = match state.db.get_user_by_id(&id).await {
-        Ok(Some(u)) => u,
-        Ok(None) => return err(StatusCode::NOT_FOUND, "user_not_found", "User not found"),
-        Err(e) => return internal("db_error", &e),
+    let (target, membership) = match account_and_role(&state, &id).await {
+        Ok(found) => found,
+        Err(resp) => return resp,
     };
     if !is_platform_admin(&ctx) && ctx.user.as_ref().is_some_and(|u| u.user_id == target.id) {
-        return err(
+        return error(
             StatusCode::FORBIDDEN,
             "forbidden_permission",
             "Not for your own account: change your password with PATCH /v1/account, which asks for the current one",
@@ -1061,7 +995,7 @@ pub async fn issue_password_reset(
     match may_issue_reset_link(&state, &ctx, &target).await {
         Ok(true) => {}
         Ok(false) => {
-            return err(
+            return error(
                 StatusCode::FORBIDDEN,
                 "forbidden_permission",
                 "A reset link takes the account over: only the master key, or a person who outranks the account in every organization it belongs to, may issue one",
@@ -1074,12 +1008,9 @@ pub async fn issue_password_reset(
     // single-tenant mode a person with `user:write:any` who outranks it in
     // the deployment's org. Its deactivation deleted the earlier links.
     if !target.is_active {
-        let may_reactivate = match deployment_role(&state, &target.id).await {
-            Ok(theirs) => may_manage_users(&state, &ctx, Permission::UserWriteAny) && may_change_active(&state, &ctx, theirs).await.is_ok(),
-            Err(resp) => return resp,
-        };
+        let may_reactivate = may_manage_users(&state, &ctx, Permission::UserWriteAny) && may_change_active(&state, &ctx, membership).await.is_ok();
         if !may_reactivate {
-            return err(
+            return error(
                 StatusCode::FORBIDDEN,
                 "forbidden_permission",
                 "The account is deactivated: only someone who may reactivate it may issue it a reset link",
@@ -1106,7 +1037,7 @@ pub async fn issue_password_reset(
     match state.db.create_password_reset_from(&reset, from).await {
         Ok(true) => {}
         Ok(false) => return crate::api::handlers::account::sign_in_ended(),
-        Err(e) => return internal("db_error", &e),
+        Err(e) => return internal(&e),
     }
     log_audit_about_account(&state, &ctx, "user.password_reset_link", &target.id, Some(json!({ "email": target.email }))).await;
     let link = PasswordResetLink {
@@ -1141,23 +1072,10 @@ mod tests {
     use crate::db::sqlite::SqliteDatabase;
     use crate::db::DatabaseStore;
     use crate::proxy::cache::GenerationCache;
-    use crate::proxy::materializer::{Materializer, MaterializeError, TempStorage};
+    use crate::proxy::materializer::Materializer;
     use crate::proxy::registry::ProviderRegistry;
     use crate::proxy::router::ProxyRouter;
-    use crate::proxy::storage::LocalStore;
     use crate::types::{Role, Session, User};
-    use bytes::Bytes;
-
-    struct NoopStorage;
-    #[async_trait::async_trait]
-    impl TempStorage for NoopStorage {
-        async fn put(&self, key: &str, _bytes: Bytes, _ct: &str) -> Result<String, MaterializeError> {
-            Ok(format!("local://{}", key))
-        }
-        async fn delete(&self, _key: &str) -> Result<(), MaterializeError> {
-            Ok(())
-        }
-    }
 
     async fn build_db() -> Arc<SqliteDatabase> {
         Arc::new(SqliteDatabase::connect("sqlite::memory:").await.expect("in-memory db"))
@@ -1167,13 +1085,9 @@ mod tests {
         let registry = Arc::new(ProviderRegistry::new());
         let config = Arc::new(AppConfig::default());
         let cache = Arc::new(GenerationCache::new(&CacheGlobalConfig::default()));
-        let image_store = Arc::new(LocalStore);
-        let router = Arc::new(ProxyRouter::new(registry, cache, config, image_store));
-        let materializer = Arc::new(Materializer::new(Arc::new(NoopStorage), reqwest::Client::new()));
-        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        p.pop();
-        p.push("models");
-        let cap_registry = Arc::new(CapabilityRegistry::from_dir(&p).expect("models"));
+        let router = Arc::new(ProxyRouter::new(registry, cache, config));
+        let materializer = Arc::new(Materializer::new());
+        let cap_registry = Arc::new(CapabilityRegistry::shipped());
         Arc::new(AppState {
             router,
             db,
@@ -1264,7 +1178,7 @@ mod tests {
         let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
         let text = String::from_utf8_lossy(&body).to_string();
         let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(json["error"]["code"], "db_error", "{text}");
+        assert_eq!(json["error"]["code"], "internal_error", "{text}");
         assert!(!text.contains("no such table") && !text.contains("invitations"), "{text}");
     }
 
@@ -1413,7 +1327,7 @@ mod tests {
 
         let resp = app.clone().oneshot(master("POST", "/v1/users".into(), Some(json!({ "email": "new@example.com", "role": "member" })))).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK, "invite");
-        let invited = db.list_invitations().await.unwrap();
+        let invited = db.list_unused_invitations(DEFAULT_ORG_ID, chrono::Utc::now(), 1, 100).await.unwrap().0;
         assert_eq!(invited.iter().map(|i| (i.email.as_str(), i.org_id.as_str())).collect::<Vec<_>>(), [("new@example.com", DEFAULT_ORG_ID)]);
 
         let resp = app.clone().oneshot(master("DELETE", format!("/v1/users/{}", member.id), None)).await.unwrap();
@@ -1447,7 +1361,7 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
 
         // Verify invitation was created
-        let invs = db.list_invitations().await.unwrap();
+        let invs = db.list_unused_invitations(DEFAULT_ORG_ID, chrono::Utc::now(), 1, 100).await.unwrap().0;
         assert_eq!(invs.len(), 1);
         assert_eq!(invs[0].email, "new@example.com");
     }
@@ -1495,7 +1409,7 @@ mod tests {
             let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
             assert_eq!(json["error"]["code"], "invalid_email", "{email}: {json}");
         }
-        assert!(db.list_invitations().await.unwrap().is_empty(), "no invitation stored");
+        assert!(db.list_unused_invitations(DEFAULT_ORG_ID, chrono::Utc::now(), 1, 100).await.unwrap().0.is_empty(), "no invitation stored");
     }
 
     /// An invitation made before addresses were checked makes no account
@@ -1529,7 +1443,7 @@ mod tests {
         let mut config = AppConfig::default();
         config.server.public_base_url = Some(public_base_url.to_string());
         let cache = Arc::new(GenerationCache::new(&CacheGlobalConfig::default()));
-        let router = ProxyRouter::new(Arc::new(ProviderRegistry::new()), cache, Arc::new(config), Arc::new(LocalStore));
+        let router = ProxyRouter::new(Arc::new(ProviderRegistry::new()), cache, Arc::new(config));
         let mut state = build_state(db).await;
         Arc::get_mut(&mut state).expect("unique Arc").router = Arc::new(router);
         state
@@ -1717,15 +1631,7 @@ mod tests {
         let resp = app.clone().oneshot(reset_link_req(&member.id, admin)).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK, "an admin, for a deactivated member it may reactivate");
 
-        let filter = crate::types::AuditLogFilter { action: Some("user.password_reset_link".into()), ..Default::default() };
-        let mut entries = Vec::new();
-        for _ in 0..200 {
-            entries = db.list_audit_log(&filter, 1, 10).await.unwrap().0;
-            if entries.len() >= 3 {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
+        let entries = db.audited(DEFAULT_ORG_ID, "user.password_reset_link", 3).await;
         let mut targets: Vec<(&str, &str)> = entries.iter().map(|e| (e.target_id.as_str(), e.actor_label.as_str())).collect();
         targets.sort();
         let mut expected = vec![(member.id.as_str(), "admin@test.com"), (member.id.as_str(), "admin@test.com"), (owner.id.as_str(), "master-key")];
@@ -1840,15 +1746,7 @@ mod tests {
             assert_eq!(app.clone().oneshot(req).await.unwrap().status(), expected, "{who}");
         }
         assert_eq!(db.get_membership(DEFAULT_ORG_ID, &peer.id).await.unwrap(), Some(Role::Member));
-        let filter = crate::types::AuditLogFilter { action: Some("user.update".into()), ..Default::default() };
-        let mut entries = Vec::new();
-        for _ in 0..200 {
-            entries = db.list_audit_log(&filter, 1, 10).await.unwrap().0;
-            if entries.len() >= 2 {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
+        let entries = db.audited(DEFAULT_ORG_ID, "user.update", 2).await;
         let demoted = entries.iter().find(|e| e.target_id == peer.id).unwrap_or_else(|| panic!("{entries:?}"));
         let after: serde_json::Value = serde_json::from_str(demoted.after_json.as_deref().unwrap_or("null")).unwrap();
         assert_eq!((after["previous_role"].as_str(), after["role"].as_str()), (Some("admin"), Some("member")), "{after}");
@@ -1900,7 +1798,7 @@ mod tests {
         for still in [&peer.id, &admin.id] {
             assert!(db.get_user_by_id(still).await.unwrap().unwrap().is_active, "refused: {still} stays active");
         }
-        assert_eq!(db.list_invitations().await.unwrap().len(), 1, "a refusal revokes none of their invitations");
+        assert_eq!(db.list_unused_invitations(DEFAULT_ORG_ID, chrono::Utc::now(), 1, 100).await.unwrap().0.len(), 1, "a refusal revokes none of their invitations");
         for (who, req, expected) in [
             ("an admin deactivating a member", call("PATCH", &member.id, off(), as_admin), StatusCode::OK),
             ("an admin deleting a viewer", call("DELETE", &viewer.id, None, as_admin), StatusCode::NO_CONTENT),
@@ -1934,7 +1832,7 @@ mod tests {
             .body(Body::from(serde_json::to_vec(&json!({ "role": "admin", "is_active": false })).unwrap()))
             .unwrap();
         assert_eq!(app.oneshot(req).await.unwrap().status(), StatusCode::FORBIDDEN, "an admin can't grant admin");
-        assert_eq!(db.list_invitations().await.unwrap().len(), 1, "the member's invitation stays");
+        assert_eq!(db.list_unused_invitations(DEFAULT_ORG_ID, chrono::Utc::now(), 1, 100).await.unwrap().0.len(), 1, "the member's invitation stays");
         let after = db.get_user_by_id(&member.id).await.unwrap().unwrap();
         assert!(after.is_active, "still active");
         assert_eq!(db.get_membership(DEFAULT_ORG_ID, &member.id).await.unwrap(), Some(Role::Member), "still a member");
@@ -2091,7 +1989,7 @@ mod tests {
         ] {
             assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::OK, "{who}");
         }
-        let mut invited: Vec<String> = db.list_invitations().await.unwrap().into_iter().map(|i| i.email).collect();
+        let mut invited: Vec<String> = db.list_unused_invitations(DEFAULT_ORG_ID, chrono::Utc::now(), 1, 100).await.unwrap().0.into_iter().map(|i| i.row.email).collect();
         invited.sort();
         assert_eq!(invited, ["new-admin@test.com", "new-member@test.com", "new-viewer@test.com"]);
     }
@@ -2114,11 +2012,11 @@ mod tests {
             .body(Body::empty())
             .unwrap();
         assert_eq!(app.oneshot(req).await.unwrap().status(), StatusCode::NO_CONTENT);
-        assert!(db.list_invitations().await.unwrap().is_empty(), "revoked");
+        assert!(db.list_unused_invitations(DEFAULT_ORG_ID, chrono::Utc::now(), 1, 100).await.unwrap().0.is_empty(), "revoked");
         // Written before the answer went out (review round 7, cleanup): one
         // read, no polling.
-        let filter = crate::types::AuditLogFilter { action: Some("invitation.revoke".into()), ..Default::default() };
-        let entries = db.list_audit_log(&filter, 1, 10).await.unwrap().0;
+        let mut entries = db.audit_log(DEFAULT_ORG_ID).await;
+        entries.retain(|e| e.action == "invitation.revoke");
         assert_eq!(entries.iter().map(|e| e.target_id.as_str()).collect::<Vec<_>>(), [sent.id.as_str()], "{entries:?}");
         assert!(entries[0].after_json.as_deref().is_some_and(|a| a.contains(r#""reason":"inviter_deactivated""#)), "{entries:?}");
     }
@@ -2142,9 +2040,9 @@ mod tests {
             .body(Body::from(serde_json::to_vec(&json!({ "role": "member" })).unwrap()))
             .unwrap();
         assert_eq!(app.oneshot(req).await.unwrap().status(), StatusCode::OK);
-        assert!(db.list_invitations().await.unwrap().is_empty(), "revoked");
-        let filter = crate::types::AuditLogFilter { action: Some("invitation.revoke".into()), ..Default::default() };
-        let entries = db.list_audit_log(&filter, 1, 10).await.unwrap().0;
+        assert!(db.list_unused_invitations(DEFAULT_ORG_ID, chrono::Utc::now(), 1, 100).await.unwrap().0.is_empty(), "revoked");
+        let mut entries = db.audit_log(DEFAULT_ORG_ID).await;
+        entries.retain(|e| e.action == "invitation.revoke");
         assert_eq!(entries.iter().map(|e| e.target_id.as_str()).collect::<Vec<_>>(), [sent.id.as_str()], "{entries:?}");
         assert!(entries[0].after_json.as_deref().is_some_and(|a| a.contains(r#""reason":"inviter_role_changed""#)), "{entries:?}");
         assert_eq!(entries[0].actor_label, "owner@test.com");
@@ -2196,10 +2094,10 @@ mod tests {
             // The Admin sends a Member invitation; the Owner, an Admin one.
             let (sender, role) = if change == "outranked" { (&owner, Role::Admin) } else { (&admin, Role::Member) };
             match change {
-                "demoted" => db.update_member_role(DEFAULT_ORG_ID, &admin.id, Role::Member).await.unwrap(),
+                "demoted" => assert!(db.change_member_role(DEFAULT_ORG_ID, &admin.id, Role::Admin, Role::Member).await.unwrap().is_some()),
                 // Now an Admin, the former Owner can't invite an Admin.
-                "outranked" => db.update_member_role(DEFAULT_ORG_ID, &owner.id, Role::Admin).await.unwrap(),
-                "removed" => db.remove_org_member(DEFAULT_ORG_ID, &admin.id).await.unwrap(),
+                "outranked" => assert!(db.transfer_org_owner(DEFAULT_ORG_ID, &admin.id).await.unwrap()),
+                "removed" => assert!(db.remove_org_member(DEFAULT_ORG_ID, &admin.id, Role::Admin).await.unwrap().is_some()),
                 "deactivated" => assert!(db.update_user(&admin.id, None, Some(false), None).await.unwrap().is_some()),
                 _ => {}
             }
@@ -2299,7 +2197,7 @@ mod tests {
                     }
                 }
             }
-            let invitations = db.list_invitations().await.unwrap().len();
+            let invitations = db.list_unused_invitations(DEFAULT_ORG_ID, chrono::Utc::now(), 1, 100).await.unwrap().0.len();
             let links: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM password_resets WHERE user_id = ?").bind(&member.id).fetch_one(db.pool()).await.unwrap();
             assert_eq!((invitations, links), if ending.is_some() { (0, 0) } else { (2, 1) }, "{ending:?}: what was stored");
         }
@@ -2376,15 +2274,7 @@ mod tests {
             .body(Body::from(serde_json::to_vec(&json!({ "role": "viewer" })).unwrap()))
             .unwrap();
         assert_eq!(app.oneshot(req).await.unwrap().status(), StatusCode::OK);
-        let filter = crate::types::AuditLogFilter { action: Some("user.update".into()), ..Default::default() };
-        let mut entries = Vec::new();
-        for _ in 0..200 {
-            entries = db.list_audit_log(&filter, 1, 10).await.unwrap().0;
-            if !entries.is_empty() {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
+        let entries = db.audited(DEFAULT_ORG_ID, "user.update", 1).await;
         let changed = entries.iter().find(|e| e.target_id == user.id).unwrap_or_else(|| panic!("{entries:?}"));
         let after: serde_json::Value = serde_json::from_str(changed.after_json.as_deref().unwrap_or("null")).unwrap();
         assert_eq!((after["previous_role"].as_str(), after["role"].as_str()), (Some("member"), Some("viewer")), "{after}");
@@ -2401,15 +2291,7 @@ mod tests {
         db.add_org_member(&org, &member.id, Role::Member).await.unwrap();
         let app = crate::api::handlers::create_router(build_state_hosted(db.clone()).await);
         assert_eq!(app.oneshot(reset_link_req(&member.id, None)).await.unwrap().status(), StatusCode::OK);
-        let filter = crate::types::AuditLogFilter { action: Some("user.password_reset_link".into()), ..Default::default() };
-        let mut entries = Vec::new();
-        for _ in 0..200 {
-            entries = db.list_audit_log(&filter, 1, 10).await.unwrap().0;
-            if !entries.is_empty() {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
+        let entries = db.audited(&org, "user.password_reset_link", 1).await;
         assert_eq!(entries.iter().map(|e| e.org_id.as_deref()).collect::<Vec<_>>(), [Some(org.as_str())], "{entries:?}");
     }
 
@@ -2458,6 +2340,7 @@ mod tests {
             org_id: Some(org_a.clone()),
             app_id: None,
             oauth_grant_id: Some("grant-acme".into()),
+            owner_user_id: None,
         };
         let app = crate::api::handlers::create_router(build_state_hosted(db.clone()).await).layer(middleware::from_fn(
             move |mut req: axum::extract::Request, next: middleware::Next| {
@@ -2942,7 +2825,7 @@ mod tests {
         db.transfer_deployment_owner(DEFAULT_ORG_ID, &admin.id).await.unwrap();
         assert_eq!(split_owner_records(&*db).await.unwrap(), None, "one transfer repairs it");
         // Accounts, but no Owner in either record, needs the same transfer.
-        db.update_member_role(DEFAULT_ORG_ID, &admin.id, Role::Admin).await.unwrap();
+        sqlx::query("UPDATE organization_members SET role = 'admin' WHERE org_id = ? AND user_id = ?").bind(DEFAULT_ORG_ID).bind(&admin.id).execute(db.pool()).await.unwrap();
         db.update_user(&admin.id, Some(Role::Admin), None, None).await.unwrap();
         assert_eq!(split_owner_records(&*db).await.unwrap(), Some((vec![], vec![])), "no Owner at all");
     }

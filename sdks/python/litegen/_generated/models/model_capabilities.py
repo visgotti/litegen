@@ -53,52 +53,61 @@ class ModelCapabilities:
         directions (Union[Unset, List[int]]): The `directions` counts it takes; empty when none.
         duration_values (Union[Unset, List[float]]): The only `duration_seconds` values the model takes; empty when it
             takes its range.
-        extend_output (Union[ExtendOutput, None, Unset]):
-        keyframe_timing (Union[KeyframeTiming, None, Unset]):
+        extend_output (Union[ExtendOutput, None, Unset]): An `extend` model's answer: the whole clip or only the added
+            part.
+        keyframe_timing (Union[KeyframeTiming, None, Unset]): `any`: each keyframe at its own time; `even`: evenly
+            spaced over the
+            clip, start and end included.
         layout_kinds (Union[Unset, List[LayoutKind]]): What its layout boxes may hold; empty when it takes no layout.
         lossy_only (Union[Unset, bool]): Returns only lossy containers (no PNG).
-        mask_convention (Union[MaskConvention, None, Unset]):
+        mask_convention (Union[MaskConvention, None, Unset]): The mask convention a caller sends: `white_edits` on every
+            model that
+            takes a mask, whatever its vendor reads — litegen converts.
         max_duration_seconds (Union[None, Unset, float]): The longest clip the model makes, from its `duration_seconds`
             param.
         max_images (Union[Unset, int]):
         max_keyframes (Union[None, Unset, int]): The most `keyframe` references one request may carry.
         max_polycount (Union[None, Unset, int]): Upper bound of the model's `target_polycount` param, when it takes one.
-        max_reference_images (Union[Unset, int]): The most reference images one request may carry. Kept under its old
-            name too: `max_images` is this same number (L14).
-        native_pixel_art (Union[Unset, bool]): Draws native pixel art (PixelGenie L16).
+        max_reference_images (Union[Unset, int]): The most reference images one request may carry: 0 on a model that
+            takes none, which refuses a request with one. Kept under its old name
+            too: `max_images` is this same number.
+        native_pixel_art (Union[Unset, bool]): Draws native pixel art.
         output_formats (Union[Unset, List[str]]): Every mesh container a caller may request, including those litegen
             derives locally — the same list, in the same order, as
             `GET /v1/models/{id}` serves under `params.output_formats.enum_values`.
             Empty for image and video models.
-        pixel_size (Union['PixelSize', None, Unset]):
-        preserves_unmasked (Union[None, PreservesUnmasked, Unset]):
-        region_input (Union[None, RegionInput, Unset]):
+        pixel_size (Union['PixelSize', None, Unset]): A native pixel-art model's output edge, in pixels.
+        preserves_unmasked (Union[None, PreservesUnmasked, Unset]): What the vendor promises about pixels outside the
+            edit, in its own
+            words: `exact`, `similar` or `unspecified`.
+        region_input (Union[None, RegionInput, Unset]): How the model receives a `region`: `box` (its own box) or `mask`
+            (drawn as its mask).
         segmentation_prompts (Union[Unset, List[SegmentationPromptType]]): The prompt types it segments by: `point`,
             `box`, `text`. Empty when it
             does not segment.
         supported_sizes (Union[Unset, List[str]]):
-        supports_animation (Union[Unset, bool]): Takes `animations`: one clip per entry, whatever the task (3D doc
-            §3C) — a rig or generate model that returns clips in the same call
-            as well as an `animate` one.
+        supports_animation (Union[Unset, bool]): Takes `animations`: one clip per entry, whatever the task — a rig or
+            generate model that returns clips in the same call as well as an
+            `animate` one.
         supports_audio_toggle (Union[Unset, bool]): Takes `audio: false` (or `true`) to leave audio out (or in).
         supports_background_removal (Union[Unset, bool]): Takes one `init` image and returns it as an RGBA PNG with its
-            background removed (PixelGenie L8).
-        supports_expand (Union[Unset, bool]): Takes `expand` (3D doc §4).
+            background removed.
+        supports_expand (Union[Unset, bool]): Takes `expand`.
         supports_first_frame (Union[Unset, bool]):
-        supports_fixed_camera (Union[Unset, bool]): Takes `camera: fixed` (PixelGenie L10).
+        supports_fixed_camera (Union[Unset, bool]): Takes `camera: fixed`.
         supports_forced_palette (Union[Unset, bool]): Every pixel of its output is one of the palette's colours.
         supports_image_to_3d (Union[Unset, bool]): Accepts one `init` reference image (image-to-3D).
         supports_image_to_video (Union[Unset, bool]):
         supports_inpainting (Union[Unset, bool]):
-        supports_joint_naming (Union[Unset, bool]): Takes `joint_naming` (3D doc §3B).
+        supports_joint_naming (Union[Unset, bool]): Takes `joint_naming`.
         supports_keep_uvs (Union[Unset, bool]): Takes `keep_uvs`.
-        supports_keyframes (Union[Unset, bool]): Takes `keyframe` references, each pinned at its `time_s` (3D doc §5).
+        supports_keyframes (Union[Unset, bool]): Takes `keyframe` references, each pinned at its `time_s`.
         supports_last_frame (Union[Unset, bool]):
-        supports_layout (Union[Unset, bool]): Takes `layout` (3D doc §4).
+        supports_layout (Union[Unset, bool]): Takes `layout`.
         supports_loop (Union[Unset, bool]): Takes `loop: true`.
         supports_mask_grow (Union[Unset, bool]): Takes `mask_grow_px`: litegen widens the mask or region of any model
-            taking one, or asks a vendor that grows its own (3D doc §4).
-        supports_mask_prompt (Union[Unset, bool]): Takes `mask_prompt` (3D doc §4).
+            taking one, or asks a vendor that grows its own.
+        supports_mask_prompt (Union[Unset, bool]): Takes `mask_prompt`.
         supports_multiview_to_3d (Union[Unset, bool]): Accepts several `view-*` reference images (multiview-to-3D).
         supports_palette (Union[Unset, bool]): Takes `palette`, as a hint or forced.
         supports_pbr (Union[Unset, bool]): Takes the `pbr` param.
@@ -106,19 +115,18 @@ class ModelCapabilities:
             mesh it delivers: true on every 3D model.
         supports_preserve_unmasked (Union[Unset, bool]): Takes `preserve_unmasked`, which litegen applies to any model
             taking a
-            mask or a region (3D doc §4).
-        supports_region_edit (Union[Unset, bool]): Takes `region` (3D doc §4).
+            mask or a region.
+        supports_region_edit (Union[Unset, bool]): Takes `region`.
         supports_rig (Union[Unset, bool]): Takes the `rig` param.
-        supports_segmentation (Union[Unset, bool]): Serves `POST /v1/images/segmentations` (PixelGenie L7).
-        supports_skeleton (Union[Unset, bool]): Takes `skeleton`; `params.skeleton.enum_values` lists what it rigs
-            (3D doc §3B).
+        supports_segmentation (Union[Unset, bool]): Serves `POST /v1/images/segmentations`.
+        supports_skeleton (Union[Unset, bool]): Takes `skeleton`; `params.skeleton.enum_values` lists what it rigs.
         supports_source_model (Union[Unset, bool]): Takes `source_model`: an operation on an existing mesh.
-        supports_source_video (Union[Unset, bool]): Works on a `source_video` (3D doc §5).
+        supports_source_video (Union[Unset, bool]): Works on a `source_video`.
         supports_text_to_3d (Union[Unset, bool]): Accepts a prompt with no reference images (text-to-3D).
         supports_text_to_video (Union[Unset, bool]):
         supports_texture (Union[Unset, bool]): Takes the `texture` param.
         supports_time_range (Union[Unset, bool]): Takes `time_range`.
-        supports_transparent_background (Union[Unset, bool]): Takes `background: transparent` (PixelGenie L9).
+        supports_transparent_background (Union[Unset, bool]): Takes `background: transparent`.
         texture_resolutions (Union[Unset, List[int]]): The map sizes a `texture` model paints at (`texture_resolution`);
             empty when it takes none.
     """

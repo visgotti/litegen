@@ -2,9 +2,10 @@
 
 /**
  * Browsable per-model capability reference. Renders the build-generated
- * `MODELS` catalog (from models/*.yaml) grouped by provider, with a search box
- * and expandable rows. A row's head says what the model does and its exact
- * price per unit; its details give the full spec — the vendor's lifecycle,
+ * `MODELS` catalog (from models/*.yaml) grouped by provider, with a search by
+ * words, a filter by what a model makes, and expandable rows, each with an
+ * address of its own (`…#fal/flux-schnell`). A row's head says what the model
+ * does and its exact price per unit; its details give the full spec — the vendor's lifecycle,
  * sizes (listed, or freeform bounds), aspect ratios (and the frame images
  * that set the shape instead), reference-image roles (those never sent
  * together, and a last frame that needs a first), prompt limits, parameters
@@ -14,9 +15,22 @@
 import { useMemo, useState } from 'react';
 import { useLocale, useTranslations } from 'next-intl';
 import { MODELS, type ModelEntry } from '@/config/models.generated';
+import providerBrands from '@/config/providers.json';
+import { finder, modelText } from '@/lib/search';
 import { formatUsd, priceDefaultText, priceText, ruleText } from '@/lib/price-format.mjs';
 import { aspectRatioFramesText, lifecycleText, needsFirstFrameText, notWithText, paramLimitsText, presetText, sizeRangeText } from '@/lib/model-format.mjs';
+import { ApiText } from './ApiText';
+import { RowLink } from './RowLink';
+import { useOpenRows } from './useOpenRows';
 import styles from './ModelsReference.module.css';
+
+const BRANDS = new Map(providerBrands.map((p) => [p.id, p.name]));
+const brandOf = (provider: string) => BRANDS.get(provider) ?? provider;
+const IDS: ReadonlySet<string> = new Set(MODELS.map((m) => m.id));
+
+/** What a model makes, as the filter has it. */
+const KINDS = ['image', 'video', 'model3d'] as const;
+type Kind = 'all' | (typeof KINDS)[number];
 
 /** The prompt line of a model that takes none, by what it works on instead. */
 const NO_PROMPT: Record<NonNullable<ModelEntry['worksOn']> | 'image', string> = {
@@ -30,36 +44,28 @@ export function ModelsReference() {
   const t = useTranslations('reference');
   const locale = useLocale();
   const [query, setQuery] = useState('');
-  const [open, setOpen] = useState<Set<string>>(new Set());
+  const [kind, setKind] = useState<Kind>('all');
+  const { open, toggle } = useOpenRows(IDS, () => {
+    setQuery('');
+    setKind('all');
+  });
+
+  const texts = useMemo(() => MODELS.map((m) => modelText(m, brandOf(m.provider), t)), [t]);
+  const found = useMemo(() => {
+    const has = finder(query);
+    return MODELS.filter((_, i) => has(texts[i]));
+  }, [query, texts]);
+  const counts: Record<Kind, number> = { all: found.length, image: 0, video: 0, model3d: 0 };
+  for (const m of found) counts[m.output] += 1;
 
   const groups = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    const filtered = q
-      ? MODELS.filter(
-          (m) =>
-            m.id.toLowerCase().includes(q) ||
-            m.provider.toLowerCase().includes(q) ||
-            m.displayName.toLowerCase().includes(q) ||
-            m.tags.some((tag) => tag.toLowerCase().includes(q)) ||
-            m.task.toLowerCase().includes(q),
-        )
-      : MODELS;
     const byProvider = new Map<string, ModelEntry[]>();
-    for (const m of filtered) {
-      const arr = byProvider.get(m.provider) ?? [];
-      arr.push(m);
-      byProvider.set(m.provider, arr);
+    for (const m of found) {
+      if (kind !== 'all' && m.output !== kind) continue;
+      byProvider.set(m.provider, [...(byProvider.get(m.provider) ?? []), m]);
     }
-    return [...byProvider.entries()].sort((a, b) => a[0].localeCompare(b[0]));
-  }, [query]);
-
-  const toggle = (id: string) =>
-    setOpen((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
+    return [...byProvider].map(([provider, models]) => ({ provider, brand: brandOf(provider), models })).sort((a, b) => a.brand.localeCompare(b.brand));
+  }, [found, kind]);
 
   return (
     <section id="models" className={styles.section}>
@@ -69,39 +75,52 @@ export function ModelsReference() {
           <p className={styles.sub}>{t('modelsSub')}</p>
         </header>
 
-        <input
-          type="search"
-          className={styles.search}
-          placeholder={t('searchPlaceholder')}
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          aria-label={t('searchPlaceholder')}
-        />
-        <p className={styles.note}>{t('priceNote')}</p>
+        <div className={styles.tools}>
+          <input
+            type="search"
+            className={styles.search}
+            placeholder={t('searchPlaceholder')}
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            aria-label={t('searchPlaceholder')}
+          />
+          <div className={styles.kinds} role="group" aria-label={t('kindsLabel')}>
+            {(['all', ...KINDS] as const).map((k) => (
+              <button key={k} type="button" className={styles.kindChip} aria-pressed={kind === k} onClick={() => setKind(k)}>
+                {t(`kinds.${k}`)} <span className={styles.kindCount}>{counts[k]}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className={styles.note}>
+          <p>{t('priceNote')}</p>
+          <details>
+            <summary>{t('priceNoteMore')}</summary>
+            <p>{t('priceNoteRules')}</p>
+          </details>
+        </div>
 
         {groups.length === 0 ? (
           <p className={styles.empty}>{t('noResults')}</p>
         ) : (
-          groups.map(([provider, models]) => (
+          groups.map(({ provider, brand, models }) => (
             <div key={provider} className={styles.group}>
               <h3 className={styles.provider}>
-                {provider}
+                {brand}
                 <span className={styles.count}>{models.length}</span>
               </h3>
               <ul className={styles.rows}>
                 {models.map((m) => {
                   const isOpen = open.has(m.id);
                   return (
-                    <li key={m.id} className={styles.row}>
+                    <li key={m.id} id={m.id} className={styles.row}>
                       <button
                         type="button"
                         className={styles.rowHead}
                         aria-expanded={isOpen}
                         onClick={() => toggle(m.id)}
                       >
-                        <span className={styles.chevron} aria-hidden="true">
-                          {isOpen ? '▾' : '▸'}
-                        </span>
+                        <span className={styles.chevron} aria-hidden="true" />
                         <code className={styles.id}>{m.id}</code>
                         <span className={styles.badges}>
                           {m.modalities.map((mod) => (
@@ -109,7 +128,7 @@ export function ModelsReference() {
                               {t(`modality.${mod}`)}
                             </span>
                           ))}
-                          <span className={`${styles.badge} ${styles[m.output]}`}>{m.output}</span>
+                          <span className={`${styles.badge} ${styles[m.output]}`}>{t(`kinds.${m.output}`)}</span>
                           {m.task !== 'generate' && (
                             <span className={`${styles.badge} ${styles.task}`} data-task={m.task}>
                               {m.task}
@@ -129,7 +148,7 @@ export function ModelsReference() {
                           )}
                           {m.pricing && (
                             <span className={styles.price}>
-                              {priceText(m.pricing, t, locale)}
+                              {priceText(m, t, locale)}
                               {m.pricing.rules.length > 0 && (
                                 <span className={styles.varies}> · {t('priceVaries')}</span>
                               )}
@@ -140,7 +159,11 @@ export function ModelsReference() {
 
                       {isOpen && (
                         <div className={styles.detail}>
-                          {m.description && <p className={styles.desc}>{m.description}</p>}
+                          <div className={styles.detailHead}>
+                            <p className={styles.name}>{m.displayName}</p>
+                            <RowLink id={m.id} />
+                          </div>
+                          {m.description && <ApiText className={styles.desc} text={m.description} />}
                           <dl className={styles.specs}>
                             {m.referenceUrl && (
                               <>
@@ -168,7 +191,7 @@ export function ModelsReference() {
                                 <dt title={m.sizeLabel}>{t('sizes')}</dt>
                                 <dd>
                                   {m.sizeRange ? sizeRangeText(m.sizeRange, t, locale) : m.sizes.join(' · ')}
-                                  {m.sizeDescription && <p className={styles.paramDesc}>{m.sizeDescription}</p>}
+                                  {m.sizeDescription && <ApiText className={styles.paramDesc} text={m.sizeDescription} />}
                                 </dd>
                               </>
                             )}
@@ -181,9 +204,7 @@ export function ModelsReference() {
                                   {m.aspectRatioFrames && (
                                     <p className={styles.paramDesc}>{aspectRatioFramesText(m.aspectRatioFrames, t, locale)}</p>
                                   )}
-                                  {m.aspectRatioDescription && (
-                                    <p className={styles.paramDesc}>{m.aspectRatioDescription}</p>
-                                  )}
+                                  {m.aspectRatioDescription && <ApiText className={styles.paramDesc} text={m.aspectRatioDescription} />}
                                 </dd>
                               </>
                             )}
@@ -256,11 +277,11 @@ export function ModelsReference() {
                                           {limits.length > 0 && (
                                             <span className={styles.default}> · {limits.join(' · ')}</span>
                                           )}
-                                          {p.description && <p className={styles.paramDesc}>{p.description}</p>}
+                                          {p.description && <ApiText className={styles.paramDesc} text={p.description} />}
                                           {p.presets && p.presets.length > 0 && (
                                             <>
                                               <p className={styles.paramDesc}>{t('presets', { n: p.presets.length })}</p>
-                                              <ul className={styles.presets}>
+                                              <ul className={styles.presets} tabIndex={0} aria-label={p.name}>
                                                 {p.presets.map((preset) => (
                                                   <li key={preset.id}>{presetText(preset)}</li>
                                                 ))}
@@ -284,7 +305,7 @@ export function ModelsReference() {
                                       <p className={styles.priceLine}>
                                         {t('priceRulesIntro', { zero: formatUsd(0, locale) })}
                                       </p>
-                                      <ol className={styles.priceRules}>
+                                      <ol className={styles.priceRules} tabIndex={0} aria-label={t('priceRules')}>
                                         {m.pricing.rules.map((rule, i) => (
                                           <li key={i}>{ruleText(rule, t, locale)}</li>
                                         ))}

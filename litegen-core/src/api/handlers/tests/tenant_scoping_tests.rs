@@ -9,21 +9,10 @@ use crate::config::{AppConfig, CacheGlobalConfig, Mode};
 use crate::db::sqlite::SqliteDatabase;
 use crate::db::prelude::*;
 use crate::proxy::cache::GenerationCache;
-use crate::proxy::materializer::{Materializer, MaterializeError, TempStorage};
+use crate::proxy::materializer::Materializer;
 use crate::proxy::registry::ProviderRegistry;
 use crate::proxy::router::ProxyRouter;
-use crate::proxy::storage::LocalStore;
 use crate::types::{Application, Organization};
-use bytes::Bytes;
-
-struct NoopStorageT;
-#[async_trait::async_trait]
-impl TempStorage for NoopStorageT {
-    async fn put(&self, key: &str, _b: Bytes, _ct: &str) -> Result<String, MaterializeError> {
-        Ok(format!("local://{}", key))
-    }
-    async fn delete(&self, _k: &str) -> Result<(), MaterializeError> { Ok(()) }
-}
 
 async fn build_db() -> Arc<SqliteDatabase> {
     Arc::new(SqliteDatabase::connect("sqlite::memory:").await.expect("db"))
@@ -50,12 +39,9 @@ pub(in crate::api::handlers) async fn build_state(db: Arc<SqliteDatabase>, mode:
     let registry = Arc::new(ProviderRegistry::new());
     let config = Arc::new(AppConfig::default());
     let cache = Arc::new(GenerationCache::new(&CacheGlobalConfig::default()));
-    let image_store = Arc::new(LocalStore);
-    let router = Arc::new(ProxyRouter::new(registry, cache, config, image_store));
-    let mat = Arc::new(Materializer::new(Arc::new(NoopStorageT), reqwest::Client::new()));
-    let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    p.pop(); p.push("models");
-    let cap_registry = Arc::new(CapabilityRegistry::from_dir(&p).expect("models"));
+    let router = Arc::new(ProxyRouter::new(registry, cache, config));
+    let mat = Arc::new(Materializer::new());
+    let cap_registry = Arc::new(CapabilityRegistry::shipped());
     Arc::new(AppState {
         router, db, master_key, registry: cap_registry, materializer: mat,
         rate_limiter: Arc::new(crate::api::middleware::rate_limit::RateLimiter::new()),
@@ -224,7 +210,7 @@ async fn hosted_rejects_private_webhook_url_on_key_create() {
 
 // In single-tenant mode the deployment's own keys may point a webhook
 // inside: here the dev bypass makes the key, so it has no owner. A
-// Member's key may not (SEC-STWEBHOOK, tests/key_scopes_api.rs).
+// Member's key may not (SEC-STWEBHOOK, tests/api/key_scopes_api.rs).
 #[tokio::test]
 async fn single_tenant_allows_private_webhook_url() {
     let db = build_db().await;

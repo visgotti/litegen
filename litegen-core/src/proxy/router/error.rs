@@ -1,4 +1,5 @@
 use super::*;
+use crate::providers::{KeyTrouble, Made};
 
 // ─── Proxy Error ────────────────────────────────────────────────────────────
 
@@ -13,9 +14,6 @@ pub enum ProxyError {
     #[error("Provider not configured: {provider}{}", detail.as_ref().map(|d| format!(" ({d})")).unwrap_or_default())]
     ProviderNotConfigured { provider: String, detail: Option<String> },
 
-    #[error("No deployments configured for model: {model}")]
-    NoDeployments { model: String },
-
     /// No vendor of a route was called, and the request may work later: its
     /// deployments were skipped for different reasons (a breaker open, a
     /// provider missing), or one refused it after another was skipped.
@@ -26,14 +24,15 @@ pub enum ProxyError {
         last_error: Option<String>,
     },
 
-    /// Every deployment of a route was skipped by its open circuit breaker,
-    /// so nothing was asked (handlers review #5). The same request may work
-    /// once the first of them closes, `retry_after_secs` from now.
-    #[error("Every deployment of model {model} is cooling down after failures ({skipped}); retry in {retry_after_secs} s")]
+    /// Every vendor the request may go to is being left alone for now, so
+    /// nothing was asked (handlers review #5). The same request may work once
+    /// the first of them may be asked again, `retry_after_secs` from now.
+    #[error("Model {model} can't be served right now ({skipped}); retry in {retry_after_secs} s")]
     CoolingDown {
         model: String,
         retry_after_secs: u64,
         skipped: String,
+        why: LeftAlone,
     },
 
     /// The adapter refused the request before calling its vendor (E9): a
@@ -48,6 +47,8 @@ pub enum ProxyError {
         provider: String,
         error: String,
         retryable: bool,
+        /// What it made of the work, and bills ([`ProxyError::made`]).
+        made: Made,
     },
 
     /// The vendor's free preflight (3D doc §3B) failed: nothing was
@@ -59,14 +60,18 @@ pub enum ProxyError {
         retryable: bool,
     },
 
-    /// The vendor refused the request (its 4xx, PixelGenie L15): sending it
-    /// unchanged again will not help.
+    /// The vendor refused the request (its 4xx, PixelGenie L15), or the account
+    /// it came on: sending it unchanged again will not help.
     #[error("{provider} rejected the request for model {model}: {}{}", vendor.message, vendor_job_id.as_ref().map(|j| format!(" (vendor job {j})")).unwrap_or_default())]
     VendorRejected {
         model: String,
         provider: String,
         vendor: VendorError,
         vendor_job_id: Option<String>,
+        /// What it made of the work, and bills ([`ProxyError::made`]).
+        made: Made,
+        /// The account, when that is what it refused.
+        account: Option<Account>,
     },
 
     /// The vendor failed (a 5xx, a 429, or no answer at all): the same
@@ -81,6 +86,12 @@ pub enum ProxyError {
         /// or, with none, by the adapter's verdict; never once the vendor
         /// accepted the job.
         retryable: bool,
+        /// What it made of the work, and bills ([`ProxyError::made`]).
+        made: Made,
+        /// The account, when that was sent all it takes for now.
+        account: Option<Account>,
+        /// How long the vendor asked to be left alone.
+        retry_after_secs: Option<u64>,
     },
 
     #[error("Internal error: {0}")]
@@ -97,6 +108,47 @@ pub enum ProxyError {
         provider: String,
         vendor_job_id: Option<String>,
     },
+}
+
+/// The account at a vendor that a call went out on, and what is wrong with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Account {
+    pub trouble: KeyTrouble,
+    /// Whether it is the gateway's own, and not the caller's organization's.
+    pub gateways: bool,
+}
+
+/// Why every vendor a request may go to is being left alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeftAlone {
+    /// They kept failing: a circuit breaker is open.
+    Failing,
+    /// Each was sent as many requests as the route allows a minute.
+    AtTheirLimits,
+    /// Redis, which counts those requests, doesn't answer, and this gateway
+    /// refuses what it can't count.
+    Uncounted,
+    /// The row a deployment runs needs a copy of the request's images of its
+    /// own, and litegen holds as much as it can.
+    NoRoom,
+    /// The same, and the store that has them, or is to keep one for its
+    /// vendor, doesn't answer.
+    Unreadable,
+    /// The same, and a hook that has to allow one of them failed.
+    HookFailed,
+}
+
+impl LeftAlone {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Failing => "circuit_open",
+            Self::AtTheirLimits => "route_rate_limited",
+            Self::Uncounted => "rate_limit_unverifiable",
+            Self::NoRoom => "server_at_capacity",
+            Self::Unreadable => "source_unavailable",
+            Self::HookFailed => "hook_failed",
+        }
+    }
 }
 
 impl ProxyError {
@@ -134,6 +186,33 @@ impl ProxyError {
         }
     }
 
+    /// The level the log says it at, by whose matter it is: its caller's own (they asked for what can't be had, or what the
+    /// vendor won't make), a vendor's or that of the gateway's account there, or a fault of litegen's.
+    pub fn log_level(&self) -> tracing::Level {
+        match self {
+            Self::ModelNotFound { .. } | Self::Refused { .. } | Self::NotFound(_) => tracing::Level::INFO,
+            Self::VendorRejected { vendor, account: None, .. } if !matches!(vendor.status, Some(401..=403)) => tracing::Level::INFO,
+            Self::Internal(_) => tracing::Level::ERROR,
+            _ => tracing::Level::WARN,
+        }
+    }
+
+    /// What an answer calls it (`docs/errors.md`).
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::ModelNotFound { .. } => "model_not_found",
+            Self::ProviderNotConfigured { .. } => "provider_not_configured",
+            Self::Refused { .. } => "request_unsupported",
+            Self::CoolingDown { why, .. } => why.code(),
+            Self::AllDeploymentsFailed { .. } | Self::ProviderError { .. } | Self::PreflightFailed { .. } => "provider_error",
+            Self::VendorRejected { .. } => "vendor_rejected",
+            Self::VendorFailed { .. } => "vendor_error",
+            Self::VendorTimeout { .. } => "vendor_timeout",
+            Self::NotFound(_) => "generation_not_found",
+            Self::Internal(_) => "internal_error",
+        }
+    }
+
     pub fn status_code(&self) -> u16 {
         match self {
             Self::ModelNotFound { .. } => 404,
@@ -142,7 +221,7 @@ impl ProxyError {
             // so not retryable. The documented BYO answer (README), the same 400
             // the handlers give when they notice it first (E8).
             Self::ProviderNotConfigured { .. } | Self::Refused { .. } => 400,
-            Self::NoDeployments { .. } | Self::CoolingDown { .. } => 503,
+            Self::CoolingDown { .. } => 503,
             Self::AllDeploymentsFailed { .. } => 502,
             Self::ProviderError { retryable, .. } | Self::PreflightFailed { retryable, .. } => {
                 if *retryable { 502 } else { 400 }
@@ -150,43 +229,131 @@ impl ProxyError {
             Self::Internal(_) => 500,
             Self::NotFound(_) => 404,
             Self::VendorTimeout { .. } => 504,
-            // Its refusal of litegen's own credential is not the caller's to fix.
+            // Its refusal of the account it was called on is not the caller's to fix.
+            Self::VendorRejected { account: Some(_), .. } => 424,
             Self::VendorRejected { vendor, .. } if matches!(vendor.status, Some(401 | 403)) => 424,
             Self::VendorRejected { .. } => 400,
+            Self::VendorFailed { account: Some(_), .. } => 429,
             Self::VendorFailed { vendor, .. } if vendor.status == Some(429) => 429,
             Self::VendorFailed { .. } => 502,
         }
     }
 
-    /// Whether the same request may work if sent again (PixelGenie L15) —
-    /// never once the vendor accepted a job, which may still run and bill.
+    /// Whether the same request may work if it is sent again (PixelGenie L15).
+    /// Never where the vendor may have made, or be making, what was asked for:
+    /// it bills that, and would bill it twice. After a timeout nobody knows, with
+    /// a job's id or without one.
     pub fn retryable(&self) -> bool {
         match self {
-            Self::VendorTimeout { vendor_job_id, .. } => vendor_job_id.is_none(),
+            Self::VendorTimeout { .. } | Self::Internal(_) => false,
             Self::VendorFailed { retryable, .. } => *retryable,
             Self::VendorRejected { .. } => false,
             Self::ProviderError { retryable, .. } | Self::PreflightFailed { retryable, .. } => *retryable,
-            Self::NoDeployments { .. } | Self::AllDeploymentsFailed { .. } | Self::CoolingDown { .. } | Self::Internal(_) => true,
+            Self::AllDeploymentsFailed { .. } | Self::CoolingDown { .. } => true,
             Self::ModelNotFound { .. } | Self::ProviderNotConfigured { .. } | Self::Refused { .. } | Self::NotFound(_) => false,
         }
     }
 
     /// How many seconds until the same request may work, when litegen knows
-    /// (`Retry-After`): a route whose every breaker is open.
+    /// (`Retry-After`): every vendor it may go to is being left alone, or the
+    /// last one asked for that.
     pub fn retry_after_secs(&self) -> Option<u64> {
         match self {
             Self::CoolingDown { retry_after_secs, .. } => Some(*retry_after_secs),
+            Self::VendorFailed { retry_after_secs, .. } => *retry_after_secs,
             _ => None,
         }
     }
 
+    /// The account at the vendor whose trouble this is, if it is one's.
+    pub fn account(&self) -> Option<Account> {
+        match self {
+            Self::VendorRejected { account, .. } | Self::VendorFailed { account, .. } => *account,
+            _ => None,
+        }
+    }
+
+    /// This, of a call that went out on one of the `gateways` own keys, or of
+    /// the caller's organization's.
+    pub(super) fn on(mut self, gateways: bool) -> Self {
+        if let Self::VendorRejected { account: Some(account), .. } | Self::VendorFailed { account: Some(account), .. } = &mut self {
+            account.gateways = gateways;
+        }
+        self
+    }
+
+    /// This as one of the gateway's customers may read it, where it is about the
+    /// gateway's own account at a vendor: whose that is, what it has left and
+    /// what it may do is its operator's to know. `None`: as it is.
+    pub fn for_a_customer(&self) -> Option<Self> {
+        let trouble = self.account().filter(|account| account.gateways)?.trouble;
+        let told = |provider: &str, vendor: &VendorError| VendorError {
+            status: vendor.status,
+            code: None,
+            message: match trouble {
+                KeyTrouble::Busy => format!("the gateway's account at {provider} takes no more requests for now"),
+                KeyTrouble::NotAllowed => format!("the gateway's account at {provider} can't use this model; its operator has to see to it"),
+                KeyTrouble::Refused | KeyTrouble::NoCredit => format!("the gateway's account at {provider} can't be used now; its operator has to see to it"),
+            },
+        };
+        match self {
+            Self::VendorRejected { model, provider, vendor, vendor_job_id, made, account } => Some(Self::VendorRejected {
+                model: model.clone(),
+                provider: provider.clone(),
+                vendor: told(provider, vendor),
+                vendor_job_id: vendor_job_id.clone(),
+                made: *made,
+                account: *account,
+            }),
+            Self::VendorFailed { model, provider, vendor, vendor_job_id, retryable, made, account, retry_after_secs } => Some(Self::VendorFailed {
+                model: model.clone(),
+                provider: provider.clone(),
+                vendor: told(provider, vendor),
+                vendor_job_id: vendor_job_id.clone(),
+                retryable: *retryable,
+                made: *made,
+                account: *account,
+                retry_after_secs: *retry_after_secs,
+            }),
+            _ => None,
+        }
+    }
+
+    /// What a vendor made of the request this ended, though nobody got it: it
+    /// bills what it made, and the caller isn't charged.
+    pub fn made(&self) -> Made {
+        match self {
+            Self::VendorTimeout { .. } => Made::Maybe,
+            Self::ProviderError { made, .. } | Self::VendorRejected { made, .. } | Self::VendorFailed { made, .. } => *made,
+            // litegen stopped at what a vendor had handed over.
+            Self::Internal(_) => Made::Maybe,
+            // No vendor was asked, or only what is free.
+            Self::ModelNotFound { .. }
+            | Self::ProviderNotConfigured { .. }
+            | Self::AllDeploymentsFailed { .. }
+            | Self::CoolingDown { .. }
+            | Self::Refused { .. }
+            | Self::PreflightFailed { .. }
+            | Self::NotFound(_) => Made::Nothing,
+        }
+    }
+
+    /// Whether an `Idempotency-Key` keeps this answer and plays it back: the
+    /// vendor said no to the request itself, or may have made something of it. A
+    /// refusal before any vendor was called doesn't spend the key, and neither does
+    /// a failure that may pass and of which the vendor made nothing: whoever sends
+    /// the request again with its key, as they are told to, gets another try. So
+    /// does one that was refused for its account, once that is put right.
+    pub fn is_the_last_word(&self) -> bool {
+        let may_be_sent_again = self.retryable() || self.account().is_some();
+        self.reached_vendor() && !(may_be_sent_again && self.made() == Made::Nothing)
+    }
+
     /// Whether this failure happened after a vendor was called — i.e. whether
-    /// the vendor may have done (and billed) work. An `Idempotency-Key`
-    /// records such an outcome; a refusal before any vendor call does not
-    /// spend the key.
+    /// the vendor may have done (and billed) work.
     pub fn reached_vendor(&self) -> bool {
         match self {
-            Self::ModelNotFound { .. } | Self::ProviderNotConfigured { .. } | Self::NoDeployments { .. } => false,
+            Self::ModelNotFound { .. } | Self::ProviderNotConfigured { .. } => false,
             // The adapter's own verdict, before anything was sent (E9).
             Self::Refused { .. } => false,
             // Built only when no vendor was called: deployments skipped (a
@@ -196,7 +363,9 @@ impl ProxyError {
             | Self::VendorTimeout { .. }
             | Self::VendorRejected { .. }
             | Self::VendorFailed { .. } => true,
-            Self::Internal(_) | Self::NotFound(_) => false,
+            // litegen stopped at what a vendor had handed over.
+            Self::Internal(_) => true,
+            Self::NotFound(_) => false,
         }
     }
 }
@@ -206,6 +375,8 @@ impl VendorError {
         let (status, body, fallback) = match err {
             ProviderError::RequestFailed { status_code, provider_error, message, .. } => (*status_code, provider_error.clone(), message.clone()),
             ProviderError::RateLimited { provider_error, message, .. } => (Some(429), provider_error.clone(), message.clone()),
+            ProviderError::Verdict { status_code, provider_error, message } => (*status_code, provider_error.clone(), message.clone()),
+            ProviderError::Lost { provider_error, message, .. } => (None, provider_error.clone(), message.clone()),
             other => (None, None, other.to_string()),
         };
         let body = body.unwrap_or(serde_json::Value::Null);
@@ -234,45 +405,61 @@ impl VendorError {
 
 /// The error a caller sees once every attempt has failed (PixelGenie L15): a
 /// vendor's 4xx is its refusal, a 5xx or a dropped connection its failure, a
-/// timeout a timeout. The adapter's own refusal before any call (E9) is the
+/// timeout a timeout. What it says of the account that it was called on
+/// ([`KeyTrouble`]) is its refusal too, whatever the status, unless that passes
+/// by itself. The adapter's own refusal before any call (E9) is the
 /// caller's to fix, [`ProxyError::Refused`], or the provider's missing
 /// credential, [`ProxyError::ProviderNotConfigured`] with the adapter's
-/// advice: neither reached a vendor. Once the vendor took a job, though, any
-/// error is a vendor attempt that names it: the job may still bill.
-pub(super) fn failure(model: &str, provider: &str, last: Option<ProviderError>, vendor_job_id: Option<String>) -> ProxyError {
+/// advice: neither reached a vendor. Once the vendor had `taken` the work,
+/// though, any error is a vendor attempt, which names the job when there is one
+/// (`vendor_job_id`): it may still bill.
+pub(super) fn failure(model: &str, provider: &str, last: Option<ProviderError>, vendor_job_id: Option<String>, taken: bool) -> ProxyError {
     let Some(err) = last else {
         return ProxyError::AllDeploymentsFailed { model: model.to_string(), last_error: None };
     };
     let (model, provider) = (model.to_string(), provider.to_string());
-    if err.before_any_call() && vendor_job_id.is_none() {
+    let taken = taken || vendor_job_id.is_some();
+    if err.before_any_call() && !taken {
         return match err {
             ProviderError::NotConfigured(detail) => ProxyError::ProviderNotConfigured { provider, detail: Some(detail) },
             ProviderError::InvalidRequest(message) => ProxyError::Refused { model, provider, message },
             other => ProxyError::Refused { model, provider, message: other.to_string() },
         };
     }
+    let made = err.made(taken);
+    let account = KeyTrouble::of(&provider, &err).filter(|_| !taken).map(|trouble| Account { trouble, gateways: false });
     match &err {
         ProviderError::Timeout { .. } => ProxyError::VendorTimeout { model, provider, vendor_job_id },
-        ProviderError::RequestFailed { status_code: Some(s), .. } if (400..500).contains(s) && !matches!(s, 408 | 429) => {
-            ProxyError::VendorRejected { model, provider, vendor: VendorError::from_provider(&err), vendor_job_id }
+        _ if account.is_some_and(|account| !account.trouble.passes()) => {
+            ProxyError::VendorRejected { model, provider, vendor: VendorError::from_provider(&err), vendor_job_id, made, account }
         }
-        ProviderError::RequestFailed { .. } | ProviderError::RateLimited { .. } => {
+        ProviderError::RequestFailed { status_code: Some(s), .. } | ProviderError::Verdict { status_code: Some(s), .. }
+            if account.is_none() && (400..500).contains(s) && !matches!(s, 408 | 429) =>
+        {
+            ProxyError::VendorRejected { model, provider, vendor: VendorError::from_provider(&err), vendor_job_id, made, account }
+        }
+        ProviderError::RequestFailed { .. } | ProviderError::RateLimited { .. } | ProviderError::Verdict { .. } | ProviderError::Lost { .. } => {
             let vendor = VendorError::from_provider(&err);
             // A status says; with none (a moderation verdict, a task that
-            // failed) the adapter's own verdict does. A job the vendor took
+            // failed) the adapter's own verdict does. Work the vendor took
             // may still run and bill, so it is never one to send again.
-            let retryable = vendor_job_id.is_none() && if vendor.status.is_some() { vendor.retryable() } else { err.is_retryable() };
-            ProxyError::VendorFailed { model, provider, vendor, vendor_job_id, retryable }
+            let passes = account.is_some() || if vendor.status.is_some() { vendor.retryable() } else { err.is_retryable() };
+            let retryable = !taken && passes;
+            let retry_after_secs = match &err {
+                ProviderError::RateLimited { retry_after_ms, .. } if retryable => Some(retry_after_ms.div_ceil(1000).max(1)),
+                _ => None,
+            };
+            ProxyError::VendorFailed { model, provider, vendor, vendor_job_id, retryable, made, account, retry_after_secs }
         }
-        _ => ProxyError::ProviderError { provider, error: with_vendor_job(err.to_string(), vendor_job_id), retryable: false },
+        _ => ProxyError::ProviderError { provider, error: with_vendor_job(err.to_string(), vendor_job_id), retryable: false, made },
     }
 }
 
 /// Whether a failed vendor attempt may be sent again, to the same deployment
 /// or the next one (PixelGenie L1).
 ///
-/// Never after a timeout: dropping the future withdraws nothing, and the
-/// vendor may still run and bill the job. Never once the vendor accepted the
+/// Never after a timeout or a lost answer: dropping the future withdraws
+/// nothing, and the vendor may still run and bill the job. Never once the vendor accepted the
 /// job, which an adapter that polls says by recording its id
 /// ([`crate::providers::VendorJobSink`]): a failure from then on is a broken
 /// poll, not a rejected submit. Otherwise, whatever the provider error says.
@@ -299,37 +486,62 @@ pub(super) fn retry_delay(retry: u32, err: &ProviderError, settings: &crate::man
     }
 }
 
-/// What a route's deployments did, for the error a caller sees when none
-/// made the result (E9): which were passed over and why, the last failure
-/// that reached a vendor, and the last refusal before any call.
+/// What the deployments a request may go to did, for the error its caller sees
+/// when none made the result (E9): which were passed over and why, the last
+/// failure that reached a vendor, and the last refusal before any call.
 #[derive(Default)]
 pub(super) struct Attempts {
     skipped: Vec<(String, Skip)>,
-    last_reached: Option<(String, ProviderError)>,
+    /// With the job its vendor had taken, if it had one, and whether it went
+    /// out on a key of the gateway's.
+    last_reached: Option<(String, ProviderError, Option<String>, bool)>,
     last_refused: Option<(String, ProviderError)>,
 }
 
-/// Why a route's deployment was passed over without a vendor call.
+/// Why a deployment was passed over without a vendor call.
 pub(super) enum Skip {
     /// Its breaker is open, for this much longer.
     Open(std::time::Duration),
+    /// It was sent as many requests as its route allows a minute. The next may
+    /// go in this long.
+    AtItsLimit(std::time::Duration),
+    /// It has such a limit, and nobody can say how much of it is left.
+    Uncounted,
     /// Its provider has no instance this request can use, or its adapter
     /// found the credential unusable, with the adapter's advice (E9).
     NotConfigured(Option<String>),
+    /// The row it runs can't make what was asked for, and why. No wait and no
+    /// credential changes that.
+    CannotRun(String),
+    /// What the row it runs needs of the request isn't to be had just now, and
+    /// why: a moment later it may be.
+    NotReadyNow(LeftAlone, String),
+}
+
+impl From<NotReady> for Skip {
+    fn from(why: NotReady) -> Self {
+        match why {
+            NotReady::Ever(why) => Skip::CannotRun(why),
+            NotReady::Now(what, why) => Skip::NotReadyNow(what, why),
+        }
+    }
 }
 
 impl Attempts {
-    /// `provider`'s breaker is open, for `left` more.
-    pub(super) fn skipped_open(&mut self, provider: &str, left: std::time::Duration) {
-        self.skipped.push((provider.to_string(), Skip::Open(left)));
+    /// `provider`'s deployment was passed over.
+    pub(super) fn passed_over(&mut self, provider: &str, why: Skip) {
+        self.skipped.push((provider.to_string(), why));
     }
 
-    /// `provider` has no instance this request can use.
-    pub(super) fn skipped_unconfigured(&mut self, provider: &str) {
-        self.skipped.push((provider.to_string(), Skip::NotConfigured(None)));
+    /// `provider`'s deployment failed with `err`: its adapter's own refusal, or
+    /// its vendor's word, on `job` if it had taken one, that nothing was made.
+    pub(super) fn failed(&mut self, provider: &str, err: ProviderError, job: Option<String>) {
+        self.failed_on(false, provider, err, job);
     }
 
-    pub(super) fn failed(&mut self, provider: &str, err: ProviderError) {
+    /// [`failed`](Self::failed), of a call on one of the `gateways` own keys, or
+    /// on the caller's organization's.
+    pub(super) fn failed_on(&mut self, gateways: bool, provider: &str, err: ProviderError, job: Option<String>) {
         // An adapter that finds no usable credential says what the registry
         // says when it has no instance: the deployment is not configured
         // (E8: one condition, one answer).
@@ -337,33 +549,34 @@ impl Attempts {
             self.skipped.push((provider.to_string(), Skip::NotConfigured(Some(advice))));
             return;
         }
-        let slot = if err.before_any_call() { &mut self.last_refused } else { &mut self.last_reached };
-        *slot = Some((provider.to_string(), err));
+        if err.before_any_call() {
+            self.last_refused = Some((provider.to_string(), err));
+        } else {
+            self.last_reached = Some((provider.to_string(), err, job, gateways));
+        }
     }
 
     /// The answer when no deployment made the result (E9, handlers review
     /// #4 and #5):
     /// - a vendor attempt wins: it may have billed, so the caller's key must
     ///   record it;
-    /// - with nothing passed over, the last refusal: the caller's to fix;
-    /// - every deployment not configured: what a direct request to its
-    ///   provider answers, the 400 `provider_not_configured`;
-    /// - every deployment's breaker open: a retryable 503 for when the first
-    ///   one closes (`Retry-After`);
-    /// - any other mix (both kinds of skip, or a refusal after a skip, which
-    ///   the skipped deployment may serve once its breaker closes): a
+    /// - a deployment whose row can't make what was asked for never will, so
+    ///   the others decide. With none left, that or the last refusal is the
+    ///   caller's to fix;
+    /// - the others not configured: what a direct request to its provider
+    ///   answers, the 400 `provider_not_configured`;
+    /// - the others left alone for now ([`LeftAlone`]): a retryable 503 for when
+    ///   the first may be asked again (`Retry-After`);
+    /// - a refusal, and the others not configured: that refusal, which names
+    ///   them, since no wait changes either;
+    /// - any other mix (one left alone and one not configured, or a refusal
+    ///   after one was left alone, which may serve the request later): a
     ///   retryable 502 that names why each deployment did not serve it.
     ///
     /// None of these but the first reached a vendor.
     pub(super) fn into_error(self, model: &str) -> ProxyError {
-        if let Some((provider, err)) = self.last_reached {
-            return failure(model, &provider, Some(err), None);
-        }
-        if self.skipped.is_empty() {
-            return match self.last_refused {
-                Some((provider, err)) => failure(model, &provider, Some(err), None),
-                None => ProxyError::AllDeploymentsFailed { model: model.to_string(), last_error: None },
-            };
+        if let Some((provider, err, job, gateways)) = self.last_reached {
+            return failure(model, &provider, Some(err), job, false).on(gateways);
         }
         let named = self
             .skipped
@@ -372,16 +585,36 @@ impl Attempts {
             .chain(self.last_refused.iter().map(|(provider, err)| format!("{provider}: {err}")))
             .collect::<Vec<_>>()
             .join("; ");
+        let could_run: Vec<&Skip> = self.skipped.iter().map(|(_, skip)| skip).filter(|skip| !matches!(skip, Skip::CannotRun(_))).collect();
+        if could_run.is_empty() {
+            return match (self.last_refused, self.skipped.into_iter().next()) {
+                (Some((provider, err)), _) => failure(model, &provider, Some(err), None, false),
+                (None, Some((provider, _))) => ProxyError::Refused { model: model.to_string(), provider, message: format!("no vendor of model {model} can make this: {named}") },
+                (None, None) => ProxyError::AllDeploymentsFailed { model: model.to_string(), last_error: None },
+            };
+        }
         if self.last_refused.is_none() {
-            if self.skipped.iter().all(|(_, skip)| matches!(skip, Skip::NotConfigured(_))) {
-                return not_configured_route(model, self.skipped);
+            if could_run.iter().all(|skip| matches!(skip, Skip::NotConfigured(_))) {
+                let missing = self.skipped.into_iter().filter(|(_, skip)| matches!(skip, Skip::NotConfigured(_))).collect();
+                return not_configured_route(model, missing);
             }
-            let open: Option<Vec<std::time::Duration>> =
-                self.skipped.iter().map(|(_, skip)| if let Skip::Open(left) = skip { Some(*left) } else { None }).collect();
-            if let Some(shortest) = open.and_then(|lefts| lefts.into_iter().min()) {
+            let waits: Option<Vec<std::time::Duration>> = could_run.iter().map(|skip| skip.wait()).collect();
+            if let Some(shortest) = waits.and_then(|lefts| lefts.into_iter().min()) {
                 let retry_after_secs = u64::try_from(shortest.as_millis()).unwrap_or(u64::MAX).div_ceil(1000).max(1);
-                return ProxyError::CoolingDown { model: model.to_string(), retry_after_secs, skipped: named };
+                // One that isn't ready may be asked first of all.
+                let not_ready = could_run.iter().find_map(|skip| if let Skip::NotReadyNow(what, _) = skip { Some(*what) } else { None });
+                let limits_only = could_run.iter().all(|skip| matches!(skip, Skip::AtItsLimit(_) | Skip::Uncounted));
+                let uncounted = could_run.iter().any(|skip| matches!(skip, Skip::Uncounted));
+                let why = not_ready.unwrap_or(match (limits_only, uncounted) {
+                    (true, true) => LeftAlone::Uncounted,
+                    (true, false) => LeftAlone::AtTheirLimits,
+                    (false, _) => LeftAlone::Failing,
+                });
+                return ProxyError::CoolingDown { model: model.to_string(), retry_after_secs, skipped: named, why };
             }
+        }
+        if let Some((provider, _)) = self.last_refused.filter(|_| could_run.iter().all(|skip| skip.wait().is_none())) {
+            return ProxyError::Refused { model: model.to_string(), provider, message: format!("no vendor of model {model} can make this: {named}") };
         }
         ProxyError::AllDeploymentsFailed { model: model.to_string(), last_error: Some(named) }
     }
@@ -389,39 +622,58 @@ impl Attempts {
 
 impl Skip {
     /// `provider: why`, as an error names a passed-over deployment.
-    fn named(&self, provider: &str) -> String {
+    pub(super) fn named(&self, provider: &str) -> String {
         match self {
             Skip::Open(_) => format!("{provider}: circuit open"),
+            Skip::AtItsLimit(_) => format!("{provider}: at its route's requests a minute"),
+            Skip::Uncounted => format!("{provider}: its route's requests a minute can't be counted just now"),
+            Skip::CannotRun(why) | Skip::NotReadyNow(_, why) => format!("{provider}: {why}"),
             Skip::NotConfigured(Some(advice)) if advice != provider => format!("{provider}: not configured ({advice})"),
             Skip::NotConfigured(_) => format!("{provider}: not configured"),
+        }
+    }
+
+    /// How long until the deployment may be asked, when only that is wrong.
+    fn wait(&self) -> Option<std::time::Duration> {
+        match self {
+            Skip::Open(left) | Skip::AtItsLimit(left) => Some(*left),
+            Skip::NotReadyNow(..) | Skip::Uncounted => Some(std::time::Duration::from_secs(1)),
+            Skip::NotConfigured(_) | Skip::CannotRun(_) => None,
         }
     }
 }
 
 /// A route none of whose deployments is configured answers as a direct
 /// request to its provider would (handlers review #5): 400
-/// `provider_not_configured`, naming the first deployment's provider and its
-/// adapter's advice when it is the only one, and every provider when there
-/// are several. `skipped` holds only [`Skip::NotConfigured`], at least one.
+/// `provider_not_configured`, naming the first deployment's provider and why
+/// it can't be used when it is the only one, and every provider, each with
+/// its reason when it has one, when there are several. `skipped` holds only
+/// [`Skip::NotConfigured`], at least one.
 pub(super) fn not_configured_route(model: &str, skipped: Vec<(String, Skip)>) -> ProxyError {
-    let mut providers: Vec<String> = Vec::new();
-    let mut advice = None;
+    let mut providers: Vec<(String, Option<String>)> = Vec::new();
     for (provider, skip) in skipped {
-        if let Skip::NotConfigured(Some(a)) = skip {
-            advice.get_or_insert(a);
-        }
-        if !providers.contains(&provider) {
-            providers.push(provider);
+        // An adapter's "advice" that is only its provider's name is none.
+        let why = match skip {
+            Skip::NotConfigured(why) => why.filter(|w| *w != provider),
+            Skip::Open(_) | Skip::AtItsLimit(_) | Skip::Uncounted | Skip::CannotRun(_) | Skip::NotReadyNow(..) => None,
+        };
+        match providers.iter_mut().find(|(known, _)| *known == provider) {
+            Some((_, known)) => *known = known.take().or(why),
+            None => providers.push((provider, why)),
         }
     }
-    let detail = match providers.len() {
-        0 | 1 => advice,
-        _ => Some(format!(
-            "no deployment of model {model}'s route is configured ({}); add a provider credential in the dashboard",
-            providers.join(", ")
-        )),
+    let detail = match providers.as_slice() {
+        [] => None,
+        [(_, why)] => why.clone(),
+        several => {
+            let named: Vec<String> = several.iter().map(|(p, why)| why.as_ref().map_or(p.clone(), |w| format!("{p}: {w}"))).collect();
+            Some(format!(
+                "no deployment of model {model}'s route is configured ({}); add a provider credential in the dashboard",
+                named.join(", ")
+            ))
+        }
     };
-    ProxyError::ProviderNotConfigured { provider: providers.into_iter().next().unwrap_or_default(), detail }
+    ProxyError::ProviderNotConfigured { provider: providers.into_iter().next().map(|(p, _)| p).unwrap_or_default(), detail }
 }
 
 /// `last_error`'s text, naming the vendor job when one was accepted.

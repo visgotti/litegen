@@ -362,17 +362,17 @@ impl Params {
 #[derive(Debug)]
 struct TokenError {
     status: StatusCode,
-    error: &'static str,
+    code: &'static str,
     description: String,
 }
 
 impl TokenError {
-    fn new(status: StatusCode, error: &'static str, description: &str) -> Self {
-        TokenError { status, error, description: description.to_string() }
+    fn new(status: StatusCode, code: &'static str, description: &str) -> Self {
+        TokenError { status, code, description: description.to_string() }
     }
 
-    fn bad(error: &'static str, description: &str) -> Self {
-        Self::new(StatusCode::BAD_REQUEST, error, description)
+    fn bad(code: &'static str, description: &str) -> Self {
+        Self::new(StatusCode::BAD_REQUEST, code, description)
     }
 
     fn request(description: &str) -> Self {
@@ -402,7 +402,7 @@ impl From<sqlx::Error> for TokenError {
 
 impl IntoResponse for TokenError {
     fn into_response(self) -> Response {
-        let body = json!({ "error": self.error, "error_description": self.description });
+        let body = json!({ "error": self.code, "error_description": self.description });
         (self.status, [(header::CACHE_CONTROL, "no-store"), (header::PRAGMA, "no-cache")], Json(body)).into_response()
     }
 }

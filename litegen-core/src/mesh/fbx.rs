@@ -1,4 +1,5 @@
-//! Autodesk FBX — binary 7100–7700 and ASCII in, binary 7400 out.
+//! Autodesk FBX — binary 7100–7700 and ASCII in, 7400 out, binary or, on
+//! request, ASCII.
 //!
 //! # Why FBX is here at all
 //!
@@ -15,7 +16,7 @@
 //! file it was measured in.
 //!
 //! The files are split by layer: [`super::fbx_dom`] is the container (records
-//! and typed properties, binary and ASCII, plus the binary record writer),
+//! and typed properties, read and written in either encoding),
 //! [`super::fbx_read`] turns a document into a [`Scene`], [`super::fbx_write`]
 //! turns a scene into a document. This file holds what they share and the
 //! format's lossiness rules.
@@ -101,6 +102,7 @@
 //! FBX 6.x and older (a different object model: string names, `Properties60`),
 //! encrypted files, and the bytes of any other container.
 
+use super::budget::Budget;
 use super::ir::Mesh;
 use super::math::{self, Mat4};
 use super::package::Sidecars;
@@ -211,10 +213,10 @@ pub(super) fn decode_color(stored: f64, space: FbxColorSpace) -> f32 {
 // ─── API ────────────────────────────────────────────────────────────────────
 
 /// Parse the container (binary or ASCII) into a document.
-pub(super) fn parse(bytes: &[u8]) -> Result<super::fbx_dom::Dom<'_>, MeshError> {
+pub(super) fn parse<'a>(bytes: &'a [u8], budget: &'a Budget) -> Result<super::fbx_dom::Dom<'a>, MeshError> {
     use super::fbx_dom;
     let dom = if bytes.starts_with(fbx_dom::BINARY_MAGIC) {
-        fbx_dom::parse_binary(bytes)?
+        fbx_dom::parse_binary(bytes, budget)?
     } else if bytes.starts_with(&fbx_dom::BINARY_MAGIC[..18]) {
         // "Kaydara FBX Binary" followed by something other than two spaces and
         // a NUL: seen when a binary FBX went through a text-mode transfer that
@@ -224,7 +226,7 @@ pub(super) fn parse(bytes: &[u8]) -> Result<super::fbx_dom::Dom<'_>, MeshError> 
             "binary header magic is damaged (its NUL byte was replaced); the file was corrupted in transfer",
         ));
     } else if fbx_dom::looks_like_ascii(bytes) {
-        fbx_dom::parse_ascii(bytes)?
+        fbx_dom::parse_ascii(bytes, budget)?
     } else {
         return Err(not_fbx(
             "neither the binary magic `Kaydara FBX Binary` nor an ASCII FBX header (`; FBX` / `FBXHeaderExtension:`)",
@@ -249,6 +251,17 @@ pub fn read_scene(bytes: &[u8], sidecars: &dyn Sidecars) -> Result<SceneRead, Me
 /// [`read_scene`], with its material and light colours stored in `colors`
 /// and its light strengths in `light_units`.
 pub fn read_scene_with(bytes: &[u8], sidecars: &dyn Sidecars, colors: FbxColorSpace, light_units: LightUnits) -> Result<SceneRead, MeshError> {
+    read_scene_within(bytes, sidecars, colors, light_units, &Budget::for_input(bytes.len()))
+}
+
+/// [`read_scene_with`], charged to `budget`.
+pub(super) fn read_scene_within(
+    bytes: &[u8],
+    sidecars: &dyn Sidecars,
+    colors: FbxColorSpace,
+    light_units: LightUnits,
+    budget: &Budget,
+) -> Result<SceneRead, MeshError> {
     // An ASCII document holding bytes that are not UTF-8 (a name or comment
     // in a legacy code page, from an older tool) is read with U+FFFD for
     // each, as binary FBX strings are, rather than refused.
@@ -262,8 +275,12 @@ pub fn read_scene_with(bytes: &[u8], sidecars: &dyn Sidecars, colors: FbxColorSp
     } else {
         (bytes, false)
     };
-    let dom = parse(bytes)?;
-    let mut read = super::fbx_read::read(&dom, sidecars, colors, light_units)?;
+    let dom = parse(bytes, budget)?;
+    let read = super::fbx_read::read(&dom, sidecars, colors, light_units);
+    // What was not looked through for a cap can look like a fault of the
+    // file's: the cap is what is said, then.
+    budget.settle()?;
+    let mut read = read?;
     if lossy {
         read.warnings.push("the ASCII document is not UTF-8; each byte that is not was read as U+FFFD".into());
     }
@@ -280,13 +297,13 @@ pub fn read(bytes: &[u8]) -> Result<Mesh, MeshError> {
     Ok(mesh)
 }
 
-/// Write a scene as a binary FBX 7400 file. The scene should already be
-/// [`prepare`]d (`super::write_scene` does that).
-/// `fps` is the rate clips are keyed at and declared at (`TimeMode`);
-/// `colors`, how material and light colours are stored; `light_units`, the
-/// units of the light strengths.
-pub fn write_scene(scene: &Scene, fps: f32, colors: FbxColorSpace, light_units: LightUnits) -> Result<Vec<u8>, MeshError> {
-    super::fbx_write::write(scene, fps, colors, light_units)
+/// Write a scene as an FBX 7400 file. The scene should already be
+/// [`prepare`]d (`super::write_scene` does that). Of `opts`, `fps` is the rate
+/// clips are keyed at and declared at (`TimeMode`), `fbx_color_space` how
+/// material and light colours are stored, `fbx_light_units` the units of the
+/// light strengths, and `fbx_encoding` whether it is binary or text.
+pub fn write_scene(scene: &Scene, opts: WriteOptions) -> Result<Vec<u8>, MeshError> {
+    super::fbx_write::write(scene, opts)
 }
 
 /// What an FBX file holds, as this module writes and reads it.
@@ -353,7 +370,7 @@ pub fn prepare(scene: &Scene, opts: WriteOptions) -> Result<Scene, MeshError> {
     // under a shear is baked with the rest; then FBX's TRS transforms: a
     // sheared one is baked or approximated (`pose::bake_shear`), and
     // `losses` says which.
-    let mut s = super::glb::hoist_skinned_meshes(&super::pose::degrade(scene, &capabilities())?);
+    let mut s = super::fbx_write::skinned_meshes_apart(&super::pose::degrade(scene, &capabilities())?);
     super::pose::bake_shear(&mut s);
     // The node scale only: three.js decomposes node transforms, but applies
     // scale keys directly.
@@ -405,9 +422,10 @@ pub fn prepare(scene: &Scene, opts: WriteOptions) -> Result<Scene, MeshError> {
     super::pose::order_sampled_sets_first(&mut s, TEXTURED_SLOTS);
     // One FBX geometry holds every primitive of a mesh, and its layer
     // elements cover all of its polygons: where primitives disagree about an
-    // attribute, the writer fills the gaps the way the flat view does
-    // (derived normals, zero UVs, white colours, zero normal offsets) and
-    // drops tangents unless every primitive has them.
+    // attribute, the writer fills the gaps (flat normals, zero UVs, white
+    // colours, zero normal offsets) and drops tangents unless every primitive
+    // has them.
+    super::pose::flat_beside_lit(&mut s, false);
     for mesh in s.meshes.iter_mut() {
         let any_normals = mesh.primitives.iter().any(|p| p.normals.is_some());
         let all_tangents = any_normals && mesh.primitives.iter().all(|p| p.tangents.is_some());
@@ -459,6 +477,25 @@ pub fn prepare(scene: &Scene, opts: WriteOptions) -> Result<Scene, MeshError> {
     }
     s.validate()?;
     Ok(s)
+}
+
+/// What Blender's current importer leaves out of the file made of `prepared`
+/// ([`prepare`]). It reads through ufbx, which takes metalness and opacity from
+/// these materials only when Blender wrote them (`fbx_write::material_record`).
+pub fn losses_in_blender(prepared: &Scene) -> Vec<Loss> {
+    let mut drawn = vec![false; prepared.materials.len()];
+    prepared.meshes.iter().flat_map(|m| &m.primitives).filter_map(|p| p.material).for_each(|m| drawn[m] = true);
+    let n = prepared.materials.iter().zip(drawn).filter(|(m, drawn)| *drawn && (m.metallic > 0.0 || m.alpha_mode == AlphaMode::Blend)).count();
+    if n == 0 {
+        return Vec::new();
+    }
+    vec![Loss::new(
+        LossKind::Materials,
+        format!("the metalness or transparency of {n} material(s) in Blender"),
+        "fbx keeps them as Blender's own exporter does, but Blender's current importer reads them only from files that Blender wrote and shows these \
+         as opaque and not metal; its legacy importer reads both"
+            .to_string(),
+    )]
 }
 
 /// What FBX loses beyond the generic table (`scene::losses`), named.
@@ -729,6 +766,11 @@ pub(super) fn reframe(scene: &mut Scene, post: &[Option<Turn>]) {
 /// stand where their nodes do.
 pub(super) fn separate_lights_and_cameras(s: &mut Scene) {
     let joints = s.joint_nodes();
+    separate_from(s, &joints);
+}
+
+/// [`separate_lights_and_cameras`], with the joints given.
+pub(super) fn separate_from(s: &mut Scene, joints: &[bool]) {
     for n in 0..s.nodes.len() {
         let node = &s.nodes[n];
         let crowded = node.mesh.is_some() || joints.get(n).copied().unwrap_or(false);
@@ -796,6 +838,7 @@ pub(super) fn held_projection(p: Projection) -> Projection {
 
 #[cfg(test)]
 mod tests {
+    use super::super::budget::Cost;
     use super::super::fbx_dom::{split_object_name, Dom, RecId};
     use super::super::fixtures;
     use super::super::fixtures::lightcam;
@@ -941,7 +984,7 @@ mod tests {
         // The footer: fixed tail magic, version at 16-byte-aligned offset + 4.
         assert!(bytes.ends_with(&[0xF8, 0x5A, 0x8C, 0x6A, 0xDE, 0xF5, 0xD9, 0x7E, 0xEC, 0xE9, 0x0C, 0xE3, 0x75, 0x8F, 0x29, 0x0B]));
         assert_eq!(bytes.len() % 16, 0);
-        let dom = parse(&bytes).unwrap();
+        let dom = parse(&bytes, Budget::leaked()).unwrap();
         use super::super::fbx_dom::ROOT;
         for top in ["FBXHeaderExtension", "FileId", "CreationTime", "Creator", "GlobalSettings", "Documents", "References", "Definitions", "Objects", "Connections", "Takes"] {
             assert!(dom.child(ROOT, top).is_some(), "missing {top}");
@@ -1021,7 +1064,7 @@ mod tests {
     #[test]
     fn colours_are_written_srgb_and_read_back_linear() {
         let bytes = write_prepared(&quad_scene());
-        let dom = parse(&bytes).unwrap();
+        let dom = parse(&bytes, Budget::leaked()).unwrap();
         use super::super::fbx_dom::ROOT;
         let objects = dom.child(ROOT, "Objects").unwrap();
         let mat = dom.child(objects, "Material").unwrap();
@@ -1049,7 +1092,7 @@ mod tests {
         flat.tangents = Some(vec![[1.0, 0.0, 0.0, -1.0]; 4]);
         let corners = flat.indices.len();
         let bytes = write_prepared(&s);
-        let dom = parse(&bytes).unwrap();
+        let dom = parse(&bytes, Budget::leaked()).unwrap();
         use super::super::fbx_dom::ROOT;
         let objects = dom.child(ROOT, "Objects").unwrap();
         let geo = dom.child(objects, "Geometry").unwrap();
@@ -1083,7 +1126,7 @@ mod tests {
             s.materials[0].metallic = metallic;
             s.materials[0].roughness = roughness;
             let bytes = write_prepared(&s);
-            let dom = parse(&bytes).unwrap();
+            let dom = parse(&bytes, Budget::leaked()).unwrap();
             use super::super::fbx_dom::ROOT;
             let objects = dom.child(ROOT, "Objects").unwrap();
             let p70 = dom.child(dom.child(objects, "Material").unwrap(), "Properties70").unwrap();
@@ -1104,7 +1147,7 @@ mod tests {
     #[test]
     fn uv_v_is_flipped_in_the_file() {
         let bytes = write_prepared(&quad_scene());
-        let dom = parse(&bytes).unwrap();
+        let dom = parse(&bytes, Budget::leaked()).unwrap();
         use super::super::fbx_dom::ROOT;
         let objects = dom.child(ROOT, "Objects").unwrap();
         let geo = dom.child(objects, "Geometry").unwrap();
@@ -1135,7 +1178,7 @@ mod tests {
         assert!((hip_t.values[3] - 0.4).abs() < 1e-6);
         // In the file, the key just before the step holds the old value, so a
         // reader that ignores the constant flag (three.js) still steps.
-        let dom = parse(&bytes).unwrap();
+        let dom = parse(&bytes, Budget::leaked()).unwrap();
         use super::super::fbx_dom::ROOT;
         let objects = dom.child(ROOT, "Objects").unwrap();
         let mut found = false;
@@ -1168,7 +1211,7 @@ mod tests {
             channels: vec![Channel { node: 0, path: AnimPath::Rotation, interpolation: Interpolation::Linear, times: vec![0.0, 1.0, 2.0, 3.0], values }],
         });
         let bytes = write_prepared(&s);
-        let dom = parse(&bytes).unwrap();
+        let dom = parse(&bytes, Budget::leaked()).unwrap();
         use super::super::fbx_dom::ROOT;
         let objects = dom.child(ROOT, "Objects").unwrap();
         let curves: Vec<_> = dom.children_named(objects, "AnimationCurve").collect();
@@ -1482,7 +1525,7 @@ Connections:  {
         assert_eq!(back.images[0].data, s.images[0].data);
         // The same file with the Content stripped must find the image by its
         // RelativeFilename among the sidecars.
-        let dom = parse(&bytes).unwrap();
+        let dom = parse(&bytes, Budget::leaked()).unwrap();
         use super::super::fbx_dom::ROOT;
         let objects = dom.child(ROOT, "Objects").unwrap();
         let video = dom.child(objects, "Video").unwrap();
@@ -1578,7 +1621,7 @@ Connections:  {
         use super::super::{read_scene_with, FbxColorSpace, ReadOptions};
         // A stored classic colour, as the file holds it.
         fn stored(bytes: &[u8], name: &str) -> Vec<f64> {
-            let dom = super::parse(bytes).unwrap();
+            let dom = super::parse(bytes, Budget::leaked()).unwrap();
             let objects = dom.child(super::super::fbx_dom::ROOT, "Objects").unwrap();
             let material = dom.children_named(objects, "Material").next().unwrap();
             let p70 = dom.child(material, "Properties70").unwrap();
@@ -1704,6 +1747,32 @@ Connections:  {
         for uv in &got.uvs[0] {
             assert!(src.iter().any(|w| (w[0] - uv[0]).abs() < 1e-5 && (w[1] - uv[1]).abs() < 1e-5), "{uv:?}");
         }
+    }
+
+    /// Triangles with no normals beside lit ones are drawn flat, a vertex to a
+    /// corner, unless the scene would then hold more than its reader takes. A
+    /// corner repeats every blend shape's offsets: 3 vertices and 16,002
+    /// corners, times 1,024 shapes, are 49 million numbers.
+    #[test]
+    fn corners_stay_shared_where_their_blend_shapes_would_not_fit() {
+        use super::super::scene::{MorphTarget, Node, SceneMesh};
+        let part = |corners: usize, targets: usize, lit: bool| Primitive {
+            positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            normals: lit.then(|| vec![[0.0, 0.0, 1.0]; 3]),
+            indices: (0..corners as u32).map(|i| i % 3).collect(),
+            targets: vec![MorphTarget { positions: vec![[0.0, 0.0, 0.1]; 3], normals: None }; targets],
+            ..Default::default()
+        };
+        let unlit_after = |targets: usize| {
+            let mut s = Scene::default();
+            s.meshes.push(SceneMesh { primitives: vec![part(3, targets, true), part(16_002, targets, false)], ..Default::default() });
+            s.add_root(Node { mesh: Some(0), ..Default::default() });
+            let p = prepare(&s, WriteOptions::default()).unwrap().meshes[0].primitives[1].clone();
+            assert_eq!(p.normals.map(|n| n.len()), Some(p.positions.len()), "it has its normals either way");
+            p.positions.len()
+        };
+        assert_eq!(unlit_after(1), 16_002, "one shape fits: every corner is a vertex, and flat");
+        assert_eq!(unlit_after(1_024), 3, "these would not: the corners stay shared, and smooth");
     }
 
     #[test]
@@ -2332,18 +2401,24 @@ Connections:  {
     /// 2026-10-12 review, finding 17: deciding whether an InheritType 0/2
     /// node sits under a scale-animated one walked to the root for every
     /// animated node — quadratic in a deep chain (a 12 MB FBX chain took 45 s).
+    /// One quick read of several shows that it isn't: whatever else the machine
+    /// does makes the others slow.
     #[test]
     fn scale_animated_ancestors_are_found_once_per_chain() {
         let doc = animated_inherit_chain(8000);
-        let parsed = std::time::Instant::now();
-        let dom = parse(doc.as_bytes()).unwrap();
-        let parse_time = parsed.elapsed();
-        drop(dom);
-        let started = std::time::Instant::now();
-        let s = read_scene(doc.as_bytes(), &NoSidecars).unwrap().scene;
-        assert_eq!(s.animations.len(), 1);
-        let read_time = started.elapsed();
-        assert!(read_time < parse_time * 4 + std::time::Duration::from_millis(500), "read {read_time:?} against a parse of {parse_time:?}");
+        let timed = |work: &dyn Fn()| {
+            let started = std::time::Instant::now();
+            work();
+            started.elapsed()
+        };
+        let mut slow = Vec::new();
+        let quick = (0..10).any(|_| {
+            let parse_time = timed(&|| drop(parse(doc.as_bytes(), Budget::leaked()).unwrap()));
+            let read_time = timed(&|| assert_eq!(read_scene(doc.as_bytes(), &NoSidecars).unwrap().scene.animations.len(), 1));
+            slow.push((read_time, parse_time));
+            read_time < parse_time * 4 + std::time::Duration::from_millis(500)
+        });
+        assert!(quick, "reads against parses: {slow:?}");
     }
 
     /// The 2026-10-31 audit: the writer keeps every clip as its own
@@ -2368,6 +2443,77 @@ Connections:  {
         let (_, hi0) = back.scene.animations[0].time_range().unwrap();
         let (_, hi1) = back.scene.animations[1].time_range().unwrap();
         assert!((hi1 - hi0 * 0.5).abs() < 1e-3, "each clip keeps its own keys: {hi0} {hi1}");
+    }
+
+    // ── FBX as text ─────────────────────────────────────────────────────────
+
+    /// `s` written in both encodings.
+    fn both(s: &Scene) -> [super::super::SceneWrite; 2] {
+        use super::super::FbxEncoding::{Ascii, Binary};
+        [Binary, Ascii]
+            .map(|fbx_encoding| super::super::write_scene(s, MeshFormat::Fbx, WriteOptions { fbx_encoding, ..Default::default() }).unwrap_or_else(|e| panic!("{fbx_encoding:?}: {e}")))
+    }
+
+    /// The two encodings are one document: whatever is written, each reads back
+    /// as the same scene, to the bit, textures and curves among it.
+    #[test]
+    fn a_text_fbx_reads_back_as_the_binary_one() {
+        for (name, s) in fixtures::all() {
+            let [binary, text] = both(&s);
+            assert_eq!(binary.losses, text.losses, "{name}");
+            let [binary, text] = [binary, text].map(|w| w.package.files.into_iter().next().unwrap());
+            assert_eq!((binary.path.as_str(), text.path.as_str()), ("model.fbx", "model.fbx"));
+            assert!(binary.bytes.starts_with(b"Kaydara FBX Binary") && text.bytes.starts_with(b"; FBX 7.4.0 project file\n"), "{name}");
+            assert!(std::str::from_utf8(&text.bytes).is_ok_and(|t| !t.contains('\0')), "{name}: text");
+            let [a, b] = [binary, text].map(|f| read_back(&f.bytes));
+            assert!(a.scene == b.scene, "{name}: the same scene");
+            assert_eq!(a.warnings, b.warnings, "{name}");
+        }
+    }
+
+    /// Asked for nothing, the writer writes what it always wrote.
+    #[test]
+    fn an_fbx_is_binary_unless_text_is_asked_for() {
+        let s = fixtures::skinned();
+        let unasked = super::super::write_scene(&s, MeshFormat::Fbx, WriteOptions::default()).unwrap().package.files.remove(0).bytes;
+        assert!(unasked == both(&s)[0].package.files[0].bytes);
+    }
+
+    /// A name with what would end its string, or its class, comes back whole.
+    #[test]
+    fn a_name_with_quotes_survives_as_text() {
+        let mut s = fixtures::cube();
+        s.nodes[0].name = Some("a \"box\" of::two".into());
+        let back = read_back(&both(&s)[1].package.files[0].bytes).scene;
+        assert_eq!(back.nodes.iter().filter_map(|n| n.name.as_deref()).find(|n| n.starts_with("a ")), Some("a \"box\" of::two"));
+    }
+
+    /// The SDK writes an embedded file of some length as several strings, each
+    /// base64 to its own end: only the first was read, a picture cut short.
+    #[test]
+    fn a_texture_embedded_in_several_strings_is_read_whole() {
+        let s = fixtures::textured();
+        let text = String::from_utf8(both(&s)[1].package.files[0].bytes.clone()).unwrap();
+        let at = text.find("Content: ,").unwrap();
+        let start = at + text[at..].find('"').unwrap() + 1;
+        let mut parts = text.clone();
+        for n in [400, 100] {
+            // A multiple of four, so each part is base64 by itself.
+            parts.insert_str(start + n, "\",\n\t\t\t\"");
+        }
+        let (whole, parts) = (read_back(text.as_bytes()).scene, read_back(parts.as_bytes()).scene);
+        assert!(whole.images[0].data == s.images[0].data && parts.images == whole.images);
+    }
+
+    /// `*0` with nothing in its braces is an array of nothing.
+    #[test]
+    fn an_empty_array_needs_no_list() {
+        let src = super::super::fbx_write::tests_support::ascii_cube();
+        let with = src.replacen("\t\tPolygonVertexIndex:", "\t\tEdges: *0 {\n\t\t}\n\t\tPolygonVertexIndex:", 1);
+        assert_ne!(with, src);
+        assert!(read_back(with.as_bytes()).scene == read_back(src.as_bytes()).scene);
+        let wrong = with.replacen("*0 {", "*2 {", 1);
+        assert!(matches!(read_scene(wrong.as_bytes(), &NoSidecars), Err(MeshError::Malformed(_))));
     }
 
     // ── lights and cameras (mesh-gaps item 5) ───────────────────────────────
@@ -2547,7 +2693,7 @@ Connections:  {
                     let got = back.scene.lights.iter().find(|g| g.name == l.name).map(|g| g.color.map(f64::from));
                     assert_close3(got.unwrap_or([f64::NAN; 3]), l.color.map(f64::from), 1e-6, &format!("{ctx}: {:?}'s colour", l.name));
                 }
-                let dom = parse(bytes).unwrap();
+                let dom = parse(bytes, Budget::leaked()).unwrap();
                 let sun = fbx_objects(&dom, "NodeAttribute").into_iter().find(|o| o.2 == "sun");
                 assert!(sun.is_some(), "{ctx}: the sun has an attribute of its own");
                 let stored = match colors {
@@ -2598,7 +2744,7 @@ Connections:  {
     #[test]
     fn lights_and_cameras_are_written_in_fbxs_own_units() {
         let bytes = write_prepared(&fixtures::staged());
-        let dom = parse(&bytes).unwrap();
+        let dom = parse(&bytes, Budget::leaked()).unwrap();
         let attributes = fbx_objects(&dom, "NodeAttribute");
         let classes: Vec<(&str, &str)> = attributes.iter().map(|a| (a.2.as_str(), a.3.as_str())).collect();
         for (name, class) in [("sun", "Light"), ("bulb", "Light"), ("spot", "Light"), ("persp_camera", "Camera"), ("ortho_camera", "Camera")] {
@@ -2665,7 +2811,7 @@ Connections:  {
     #[test]
     fn fbx_cameras_look_along_plus_x_on_the_wire() {
         let bytes = write_prepared(&fixtures::staged());
-        let dom = parse(&bytes).unwrap();
+        let dom = parse(&bytes, Budget::leaked()).unwrap();
         let (s17, s22, s11) = (17f64.sqrt(), 22f64.sqrt(), 11f64.sqrt());
         let cases = [
             ("persp_camera_node", [0.0, -1.0 / s17, -4.0 / s17], [0.0, 4.0 / s17, -1.0 / s17]),
@@ -2691,7 +2837,7 @@ Connections:  {
     #[test]
     fn fbx_lights_point_along_minus_y_on_the_wire() {
         let bytes = write_prepared(&fixtures::staged());
-        let dom = parse(&bytes).unwrap();
+        let dom = parse(&bytes, Budget::leaked()).unwrap();
         let (s34, s101) = (34f64.sqrt(), 101f64.sqrt());
         for (name, along) in [("spot_node", [-3.0 / s34, -4.0 / s34, -3.0 / s34]), ("sun_node", [-4.0 / s101, -7.0 / s101, -6.0 / s101])] {
             let (rec, class, attribute) = fbx_model(&dom, name);
@@ -3037,7 +3183,7 @@ Connections:  {
         }
         s.validate().unwrap();
         let bytes = write_prepared(&s);
-        let dom = parse(&bytes).unwrap();
+        let dom = parse(&bytes, Budget::leaked()).unwrap();
         let world = s.world_matrices();
         for (holder, child) in [("persp_camera_node", "camera_marker"), ("spot_node", "spot_marker")] {
             let chain = ["rig", holder, child].map(|name| wire_local(&dom, fbx_model(&dom, name).0));
@@ -3080,7 +3226,7 @@ Connections:  {
         channels.push(Channel { node: cam, path: AnimPath::Translation, interpolation: Interpolation::Linear, times: vec![0.0, 2.0], values: slide });
         s.validate().unwrap();
         let bytes = write_prepared(&s);
-        let curves = wire_curves(&parse(&bytes).unwrap(), "persp_camera_node", "Lcl Rotation");
+        let curves = wire_curves(&parse(&bytes, Budget::leaked()).unwrap(), "persp_camera_node", "Lcl Rotation");
         for (seconds, yaw) in [(0.0f64, -60.0f64), (1.0, 0.0), (2.0, 60.0)] {
             let tick = (seconds * TICKS_PER_SECOND).round() as i64;
             for (axis, want) in [(0, 0.0), (1, yaw), (2, 0.0)] {
@@ -3320,7 +3466,7 @@ Connections:  {
             "FarAttenuationStart",
             "FarAttenuationEnd",
         ];
-        let dom = parse(bytes).unwrap();
+        let dom = parse(bytes, Budget::leaked()).unwrap();
         fbx_objects(&dom, "NodeAttribute")
             .into_iter()
             .filter(|a| a.3 == "Light")
@@ -3362,7 +3508,7 @@ Connections:  {
 
     /// Each light attribute's name and `Intensity`, as the file holds them.
     fn light_intensities(bytes: &[u8]) -> Vec<(String, f64)> {
-        let dom = parse(bytes).unwrap();
+        let dom = parse(bytes, Budget::leaked()).unwrap();
         fbx_objects(&dom, "NodeAttribute")
             .into_iter()
             .filter(|a| a.3 == "Light")
@@ -3580,5 +3726,256 @@ Connections:  {
             assert_close_rel(f64::from(got.intensity), 40.0, 1e-6, &format!("{:?}", want.name));
             assert_eq!(std::mem::discriminant(&got.kind), std::mem::discriminant(&want.kind));
         }
+    }
+
+    /// An index of -1 marks a corner with no value in that layer, as
+    /// exporters write for a face without texture coordinates. It refused the
+    /// whole file; Blender's importer skips such corners.
+    #[test]
+    fn a_corner_with_no_layer_value_reads_as_the_neutral_one() {
+        let direct = "ReferenceInformationType: \"Direct\"\n\t\t\tUV: *6 {\n\t\t\t\ta: 0,0,1,0,0,1\n\t\t\t}\n";
+        let indexed = "ReferenceInformationType: \"IndexToDirect\"\n\t\t\tUV: *4 {\n\t\t\t\ta: 0.25,0.5,1,0.75\n\t\t\t}\n\t\t\tUVIndex: *3 {\n\t\t\t\ta: 0,-1,1\n\t\t\t}\n";
+        let src = phong_doc(1.0, false);
+        assert_eq!(src.matches(direct).count(), 1);
+        let r = super::super::read_scene(src.replace(direct, indexed).as_bytes(), MeshFormat::Fbx, &NoSidecars).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(r.scene.meshes[0].primitives[0].uvs[0], [[0.25, 0.5], [0.0, 1.0], [1.0, 0.25]], "V down: a coordinate of zero is (0, 1)");
+        assert_eq!(r.warnings, ["geometry \"tri\" UV set 0 index has 1 negative entry(s), for no value; each was read as zero"]);
+    }
+
+    /// Vertices are charged as they are numbered, and a
+    /// cluster as it is read. Each refused below what the file has, at a
+    /// lowered cap; the same file reads under the real one.
+    #[test]
+    fn vertices_and_joints_are_charged_as_they_are_read() {
+        let skinned = super::super::write_scene(&fixtures::skinned(), MeshFormat::Fbx, WriteOptions::default()).unwrap().package.files.remove(0).bytes;
+        let read = |bytes: &[u8], budget: &Budget| read_scene_within(bytes, &NoSidecars, FbxColorSpace::default(), LightUnits::default(), budget).map(|r| r.scene);
+        let budget = Budget::default();
+        let s = read(&skinned, &budget).unwrap();
+        assert_eq!((budget.spent(Cost::Vertices), budget.spent(Cost::SkinEntries)), (s.vertex_count(), s.skins[0].joints.len()));
+        for (cost, n, unit) in [(Cost::Vertices, s.vertex_count(), "vertices"), (Cost::SkinEntries, s.skins[0].joints.len(), "skin joints")] {
+            assert!(read(&skinned, &Budget::default().capped(cost, n)).is_ok(), "{unit} at the cap");
+            let e = read(&skinned, &Budget::default().capped(cost, n - 1)).unwrap_err();
+            assert!(matches!(&e, MeshError::Unsupported(m) if m.contains(unit)), "{e:?}");
+        }
+    }
+
+    fn read_within(src: &str, budget: &Budget) -> Result<SceneRead, MeshError> {
+        read_scene_within(src.as_bytes(), &NoSidecars, FbxColorSpace::default(), LightUnits::default(), budget)
+    }
+
+    /// What reading `src` spends of `cost`.
+    fn spent(src: &str, cost: Cost) -> usize {
+        let budget = Budget::default();
+        read_within(src, &budget).unwrap_or_else(|e| panic!("{e}"));
+        budget.spent(cost)
+    }
+
+    /// An ASCII FBX of these objects and links, a line of each to an entry.
+    fn doc_of(objects: &[String], links: &[String]) -> String {
+        format!("; FBX 7.4.0 project file\nFBXHeaderExtension:  {{\n\tFBXVersion: 7400\n}}\nObjects:  {{\n{}}}\nConnections:  {{\n{}}}\n", objects.concat(), links.concat())
+    }
+
+    /// A triangle: geometry `id`, called `name`.
+    fn triangle(id: i64, name: &str) -> String {
+        format!("\tGeometry: {id}, \"Geometry::{name}\", \"Mesh\" {{\n\t\tVertices: *9 {{\n\t\t\ta: 0,0,0,1,0,0,0,1,0\n\t\t}}\n\t\tPolygonVertexIndex: *3 {{\n\t\t\ta: 0,1,-3\n\t\t}}\n\t}}\n")
+    }
+
+    /// Model `id` with these `Properties70` lines, and the link that places it.
+    fn model(id: i64, props: &str) -> (String, String) {
+        (format!("\tModel: {id}, \"Model::m{id}\", \"Mesh\" {{\n\t\tProperties70:  {{\n{props}\n\t\t}}\n\t}}\n"), format!("\tC: \"OO\",{id},0\n"))
+    }
+
+    /// Animation curve `id`, held from key to key (`flags` 2) or cubic between
+    /// them (1032), a key a second.
+    fn curve(id: i64, flags: i32, values: &[f64]) -> String {
+        let n = values.len();
+        let times: Vec<String> = (0..n as i64).map(|k| (k * 46_186_158_000).to_string()).collect();
+        let values: Vec<String> = values.iter().map(f64::to_string).collect();
+        format!("\tAnimationCurve: {id}, \"AnimCurve::\", \"\" {{\n\t\tKeyTime: *{n} {{\n\t\t\ta: {}\n\t\t}}\n\t\tKeyValueFloat: *{n} {{\n\t\t\ta: {}\n\t\t}}\n\t\tKeyAttrFlags: *1 {{\n\t\t\ta: {flags}\n\t\t}}\n\t\tKeyAttrDataFloat: *4 {{\n\t\t\ta: 0,0,0,0\n\t\t}}\n\t\tKeyAttrRefCount: *1 {{\n\t\t\ta: {n}\n\t\t}}\n\t}}\n", times.join(","), values.join(","))
+    }
+
+    /// A geometry is built again for every model that places it by
+    /// a geometric transform of its own, and each mesh has its name and those
+    /// of its blend shapes; a skin is one more for each geometry it hangs from.
+    /// A name may be as long as the file, so every copy is paid for.
+    #[test]
+    fn every_mesh_pays_for_the_names_it_takes_from_its_geometry() {
+        let crowd = |geometry: &str, shape: &str, skin: &str| {
+            let mut objects = vec![triangle(99, geometry), triangle(98, "other")];
+            let mut links = vec!["\tC: \"OO\",20,99\n\tC: \"OO\",21,20\n\tC: \"OO\",30,21\n\tC: \"OO\",31,21\n".to_string()];
+            for i in 0..6 {
+                let (m, placed) = model(10 + i, &format!("\t\t\tP: \"GeometricTranslation\", \"Vector3D\", \"Vector\", \"\",{i},0,0"));
+                objects.push(m);
+                links.push(format!("{placed}\tC: \"OO\",{},{}\n", if i < 5 { 99 } else { 98 }, 10 + i));
+            }
+            // A channel with a shape at 50% and one at 100%, both called after it.
+            objects.push(format!("\tDeformer: 20, \"Deformer::bs\", \"BlendShape\" {{\n\t}}\n\tDeformer: 21, \"SubDeformer::{shape}\", \"BlendShapeChannel\" {{\n\t\tFullWeights: *2 {{\n\t\t\ta: 50,100\n\t\t}}\n\t}}\n"));
+            for id in [30, 31] {
+                objects.push(format!("\tGeometry: {id}, \"Geometry::s\", \"Shape\" {{\n\t\tIndexes: *1 {{\n\t\t\ta: 2\n\t\t}}\n\t\tVertices: *3 {{\n\t\t\ta: 0,0,1\n\t\t}}\n\t}}\n"));
+            }
+            // One skin under both geometries, bound to the first model.
+            objects.push(format!("\tDeformer: 40, \"Deformer::{skin}\", \"Skin\" {{\n\t}}\n\tDeformer: 41, \"SubDeformer::c\", \"Cluster\" {{\n\t}}\n"));
+            links.push("\tC: \"OO\",40,99\n\tC: \"OO\",40,98\n\tC: \"OO\",41,40\n\tC: \"OO\",10,41\n".to_string());
+            doc_of(&objects, &links)
+        };
+        let paid = |body: &dyn Fn(&str) -> String| {
+            let of = |length: usize| spent(&body(&"n".repeat(length)), Cost::Memory);
+            (of(1_100) - of(100)) / 1_000
+        };
+        let s = read_within(&crowd("geometry", "shape", "skin"), &Budget::default()).unwrap().scene;
+        assert_eq!((s.meshes.len(), s.skins.len()), (6, 2));
+        assert_eq!(s.meshes.iter().filter(|m| m.name.as_deref() == Some("geometry")).count(), 5);
+        assert_eq!(s.meshes[0].target_names, ["shape@50", "shape"]);
+        assert!(s.skins.iter().all(|k| k.name.as_deref() == Some("skin")));
+        assert_eq!(paid(&|name| crowd(name, "s", "k")), 5, "a geometry's");
+        assert_eq!(paid(&|name| crowd("g", name, "k")), 2 + 5 * 2, "a blend shape's, once as it is read and once a mesh");
+        assert_eq!(paid(&|name| crowd("g", "s", name)), 2, "a skin's");
+        let whole = spent(&crowd("geometry", "shape", "skin"), Cost::Memory);
+        let e = read_within(&crowd("geometry", "shape", "skin"), &Budget::default().capped(Cost::Memory, whole - 1)).map(|_| ()).unwrap_err();
+        assert!(matches!(&e, MeshError::Unsupported(m) if m.contains("bytes of memory")), "{e:?}");
+    }
+
+    /// A geometry is read again for every model that moves it in its own way,
+    /// and every record in it is looked at again: each look is paid for, and
+    /// past the cap that is what the file is refused for.
+    #[test]
+    fn every_mesh_pays_for_the_records_its_geometry_is_looked_through_for() {
+        let crowd = |models: i64| {
+            let mut objects = vec![triangle(99, "tri").replacen("{\n", &format!("{{\n{}", "\t\tNote: 1\n".repeat(3_000)), 1)];
+            let mut links = Vec::new();
+            for i in 0..models {
+                let (m, placed) = model(10 + i, &format!("\t\t\tP: \"GeometricTranslation\", \"Vector3D\", \"Vector\", \"\",{i},0,0"));
+                objects.push(m);
+                links.push(format!("{placed}\tC: \"OO\",99,{}\n", 10 + i));
+            }
+            doc_of(&objects, &links)
+        };
+        assert_eq!(read_within(&crowd(6), &Budget::default()).unwrap().scene.meshes.len(), 6);
+        let (few, many) = (spent(&crowd(2), Cost::Visits), spent(&crowd(6), Cost::Visits));
+        assert!(many - few >= 4 * 3_000, "{few}, then {many}");
+        let e = read_within(&crowd(6), &Budget::default().capped(Cost::Visits, many - 1)).map(|_| ()).unwrap_err();
+        assert!(matches!(&e, MeshError::Unsupported(m) if m.contains("the records looked through")), "{e:?}");
+    }
+
+    /// The links of an object are looked through for each that is linked to it:
+    /// a skin's clusters, which here move nothing, by every geometry it is on.
+    #[test]
+    fn every_look_through_an_objects_links_is_paid_for() {
+        let crowd = |geometries: i64| {
+            let mut objects = vec!["\tDeformer: 40, \"Deformer::skin\", \"Skin\" {\n\t}\n".to_string()];
+            let mut links = Vec::new();
+            for i in 0..geometries {
+                let (m, placed) = model(10 + i, "");
+                objects.extend([triangle(100 + i, "tri"), m]);
+                links.push(format!("{placed}\tC: \"OO\",{},{}\n\tC: \"OO\",40,{}\n", 100 + i, 10 + i, 100 + i));
+            }
+            for c in 1000..1500 {
+                objects.push(format!("\tDeformer: {c}, \"SubDeformer::c\", \"Cluster\" {{\n\t}}\n"));
+                links.push(format!("\tC: \"OO\",{c},40\n"));
+            }
+            doc_of(&objects, &links)
+        };
+        let (few, many) = (spent(&crowd(2), Cost::Visits), spent(&crowd(6), Cost::Visits));
+        assert!((many - few) / 4 >= 500, "{few} for two geometries, {many} for six");
+    }
+
+    /// A texture is read once for all the links materials have to it, however
+    /// much its record says.
+    #[test]
+    fn a_texture_is_read_once_for_all_its_links() {
+        let files = [PackageFile { path: "t.png".into(), bytes: fixtures::quadrant_png() }];
+        let looked = |links: usize| {
+            let says = "\t\t\tP: \"Note\", \"int\", \"Integer\", \"\",1\n".repeat(500);
+            let texture = format!("\tTexture: 60, \"Texture::t\", \"\" {{\n\t\tFileName: \"t.png\"\n\t\tRelativeFilename: \"t.png\"\n\t\tProperties70:  {{\n{says}\t\t}}\n\t}}\n");
+            let (m, placed) = model(10, "");
+            let objects = [triangle(99, "tri"), m, "\tMaterial: 50, \"Material::m\", \"\" {\n\t}\n".into(), texture];
+            let drawn = format!("{placed}\tC: \"OO\",99,10\n\tC: \"OO\",50,10\n");
+            let src = doc_of(&objects, &[drawn, "\tC: \"OP\",60,50,\"DiffuseColor\"\n".repeat(links)]);
+            let budget = Budget::default();
+            let s = read_scene_within(src.as_bytes(), &MemorySidecars { files: &files }, FbxColorSpace::default(), LightUnits::default(), &budget).unwrap().scene;
+            assert!(s.materials[0].base_color_texture.is_some());
+            budget.spent(Cost::Visits)
+        };
+        let (one, many) = (looked(1), looked(20));
+        assert!(one > 500 && many < one + 500, "{one} for one link, {many} for 20");
+    }
+
+    /// Between two keys a cubic curve is looked at as often as its bend asks,
+    /// and each look is paid for: ten seconds take ten times one second's.
+    #[test]
+    fn every_look_at_a_curve_between_its_keys_is_paid_for() {
+        let looks = |seconds: u64| spent(&many_channel_morph(1, 2, seconds), Cost::Visits);
+        let more = looks(10) - looks(1);
+        assert!(more >= 9 * 30 * 3, "{more} for nine seconds more at 30 a second");
+    }
+
+    /// `models` models, each moved along X, Y and Z by one curve, of `keys`
+    /// keys, that all of them share; read by `stacks` stacks that share its layer.
+    fn one_curve_for_all(models: usize, stacks: usize, flags: i32, keys: usize) -> String {
+        let (mut objects, mut links) = (vec![triangle(99, "tri")], vec!["\tC: \"OO\",99,1000\n".to_string()]);
+        objects.push(curve(43, flags, &(0..keys).map(|k| (k * k) as f64).collect::<Vec<_>>()));
+        objects.push("\tAnimationLayer: 41, \"AnimLayer::base\", \"\" {\n\t}\n".into());
+        for i in 0..stacks {
+            objects.push(format!("\tAnimationStack: {}, \"AnimStack::take{i}\", \"\" {{\n\t}}\n", 500 + i));
+            links.push(format!("\tC: \"OO\",41,{}\n", 500 + i));
+        }
+        for i in 0..models as i64 {
+            let (m, placed) = model(1000 + i, "");
+            objects.push(format!("{m}\tAnimationCurveNode: {}, \"AnimCurveNode::T\", \"\" {{\n\t}}\n", 2000 + i));
+            links.push(format!("{placed}\tC: \"OO\",{},41\n\tC: \"OP\",{},{},\"Lcl Translation\"\n", 2000 + i, 2000 + i, 1000 + i));
+            links.extend(["X", "Y", "Z"].map(|axis| format!("\tC: \"OP\",43,{},\"d|{axis}\"\n", 2000 + i)));
+        }
+        doc_of(&objects, &links)
+    }
+
+    /// One curve may move any number of nodes along every axis. It
+    /// was copied for each; now it is shared, and as every channel's times are
+    /// gathered from its curves', its keys count for each that holds them.
+    #[test]
+    fn a_curves_keys_count_for_every_channel_that_holds_them() {
+        let src = one_curve_for_all(4, 1, 1032, 3);
+        let s = read_within(&src, &Budget::default()).unwrap().scene;
+        let channels = &s.animations[0].channels;
+        assert_eq!(channels.len(), 4);
+        let sampled: usize = channels.iter().map(|c| c.times.len()).sum();
+        assert_eq!(spent(&src, Cost::Keys), 4 * 3 * 3 + sampled, "three axes of four nodes, three keys each, and what they are sampled at");
+        let e = read_within(&src, &Budget::default().capped(Cost::Keys, 4 * 3 * 3 - 1)).map(|_| ()).unwrap_err();
+        assert!(matches!(&e, MeshError::Unsupported(m) if m.contains("animation keys")), "{e:?}");
+    }
+
+    /// Held and one-key curves make channels that are as large as
+    /// any beside their keys, and any number of stacks may play one layer: every
+    /// channel of every stack is paid for, and so are its times.
+    #[test]
+    fn every_stack_pays_for_the_channels_of_the_layer_it_plays() {
+        for (keys, what) in [(1, "a key"), (3, "three held keys")] {
+            let of = |stacks: usize| one_curve_for_all(4, stacks, 2, keys);
+            let s = read_within(&of(5), &Budget::default()).unwrap().scene;
+            assert_eq!(s.animations.iter().map(|a| a.channels.len()).sum::<usize>(), 5 * 4, "{what}");
+            assert!(s.animations.iter().flat_map(|a| &a.channels).all(|c| c.times.len() == keys), "{what}");
+            let more = |cost: Cost| spent(&of(5), cost) - spent(&of(1), cost);
+            assert_eq!(more(Cost::Keys), 4 * 4 * (3 * keys + keys), "{what}: three curves and a channel for each of four nodes, in four stacks more");
+            assert!(more(Cost::Memory) >= 4 * 4 * Channel::RECORD, "{what}");
+        }
+        let whole = spent(&one_curve_for_all(4, 5, 2, 1), Cost::Memory);
+        let e = read_within(&one_curve_for_all(4, 5, 2, 1), &Budget::default().capped(Cost::Memory, whole - 1)).map(|_| ()).unwrap_err();
+        assert!(matches!(&e, MeshError::Unsupported(m) if m.contains("channels") && m.contains("bytes of memory")), "{e:?}");
+    }
+
+    /// A clip whose blend-shape weights would not fit is refused
+    /// as soon as its times are too many, not once every curve has been looked
+    /// at between all of them.
+    #[test]
+    fn weights_that_do_not_fit_are_refused_while_they_are_sampled() {
+        let src = many_channel_morph(8, 2, 1);
+        let s = read_within(&src, &Budget::default()).unwrap().scene;
+        let times = s.animations[0].channels[0].times.len();
+        assert!(times > 30, "{times} times over a second");
+        let all = spent(&src, Cost::MorphValues);
+        assert_eq!(spent(&src, Cost::Keys), 2 + times, "two keys, and the times they are sampled at");
+        let budget = Budget::default().capped(Cost::MorphValues, all - 8 * times / 2);
+        let e = read_within(&src, &budget).map(|_| ()).unwrap_err();
+        assert!(matches!(&e, MeshError::Unsupported(m) if m.contains("weight") && m.contains("morph target values")), "{e:?}");
+        assert_eq!(budget.spent(Cost::Keys), 2, "refused with none of its times made");
     }
 }

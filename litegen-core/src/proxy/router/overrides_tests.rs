@@ -1,13 +1,11 @@
 use super::*;
 use crate::config::{AppConfig, CacheGlobalConfig};
-use crate::proxy::storage::LocalStore;
 
 fn router() -> ProxyRouter {
     ProxyRouter::new(
         Arc::new(ProviderRegistry::new()),
         Arc::new(GenerationCache::new(&CacheGlobalConfig::default())),
         Arc::new(AppConfig::default()),
-        Arc::new(LocalStore),
     )
 }
 

@@ -25,6 +25,15 @@ export async function feature(name: string): Promise<void> {
   await test.step(`§ ${name}`, async () => {});
 }
 
+/** Choose the Playground's model as a person does: type into the field, press the one that is left. */
+export async function chooseModel(page: Page, id: string): Promise<void> {
+  const field = page.getByTestId('playground-model');
+  await field.click();
+  await field.fill(id);
+  await page.getByTestId(`playground-model-option-${id}`).click();
+  await expect(field).toHaveValue(id);
+}
+
 const pathOf = (r: Response) => new URL(r.url()).pathname;
 
 /** The next `method` call to a path matching `route`, and its answer: arm it
@@ -54,7 +63,7 @@ export function terminalPoll(page: Page, route: RegExp, timeout = 120_000): Prom
 
 /** The Playground's pre-submit check of a body `matches` accepts: the quote
  *  (`POST /v1/{family}/cost`) it asks with exactly the body Generate would
- *  send. Arm it BEFORE the edit that makes that body (E11b). */
+ *  send. Arm it BEFORE the edit that makes that body. */
 export function checkOf(
   page: Page,
   family: 'images' | 'videos' | 'models3d',
@@ -151,10 +160,9 @@ export const rgb = (hex: string) => [1, 3, 5].map(i => parseInt(hex.slice(i, i +
 export async function gifFrames(page: Page, gifBase64: string, indices: number[]) {
   return page.evaluate(async ({ gifBase64, indices }) => {
     const bytes = Uint8Array.from(atob(gifBase64), ch => ch.charCodeAt(0));
-    // @ts-expect-error ImageDecoder is WebCodecs, in Chromium.
     const decoder = new ImageDecoder({ data: bytes, type: 'image/gif' });
     await decoder.tracks.ready;
-    const count = decoder.tracks.selectedTrack.frameCount as number;
+    const count = decoder.tracks.selectedTrack!.frameCount;
     const prints: string[] = [];
     for (const index of indices) {
       const { image } = await decoder.decode({ frameIndex: index < 0 ? count + index : index });

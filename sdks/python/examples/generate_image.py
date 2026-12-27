@@ -1,5 +1,6 @@
-"""Example: generate an image with the LiteGen Python SDK."""
+"""Example: generate an image and save it."""
 import os
+from pathlib import Path
 
 from litegen import LiteGenClient
 
@@ -11,14 +12,18 @@ def main() -> None:
     )
     result = client.images.generate(
         prompt="a serene mountain landscape at sunset, oil painting",
-        model="openai/gpt-image-2",
+        model="openai/gpt-image-2.6-flare",
         size="1024x1024",
-        quality="hd",
+        quality="high",
     )
     print("Image URL:", result["data"][0].get("url"))
     print("Provider:", result["provider"])
-    if result.get("usage"):
-        print("Cost USD:", result["usage"]["cost_usd"])
+    usage = result.get("usage")
+    if usage:
+        print("Cost USD:", usage["cost_usd"])
+
+    # The file itself. The key is enough, also where its link is private.
+    Path("landscape.png").write_bytes(client.generations.download_asset(result["id"], 0))
 
 
 if __name__ == "__main__":

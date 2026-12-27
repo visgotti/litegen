@@ -14,7 +14,9 @@ cd "${SDKS_DIR}/typescript"
 if [[ ! -d node_modules ]]; then
   npm install --silent --no-audit --no-fund
 fi
-npx --yes openapi-typescript "${SDKS_DIR}/openapi.json" \
+# A field with a default may be left out of a request; the generator takes it
+# for one that is always there unless told otherwise.
+npx --yes openapi-typescript "${SDKS_DIR}/openapi.json" --default-non-nullable=false \
   -o "${SDKS_DIR}/typescript/src/generated/schema.d.ts"
 
 echo "==> Regenerating Python SDK"
@@ -57,9 +59,10 @@ export RUFF_VERSION="${RUFF_VERSION:-0.7.4}"
 # if generation fails, this script fails.
 python3 -m venv "${PYGEN_TMP}/venv"
 "${PYGEN_TMP}/venv/bin/pip" install --quiet "${PYGEN_SPEC}" "click==8.1.8" "ruff==${RUFF_VERSION}"
+python3 "${SCRIPT_DIR}/python-codegen-spec.py" "${SDKS_DIR}/openapi.json" "${PYGEN_TMP}/openapi.json"
 # The venv's bin goes first on PATH so the codegen.yml post_hooks find its ruff.
 PATH="${PYGEN_TMP}/venv/bin:${PATH}" "${PYGEN_TMP}/venv/bin/openapi-python-client" generate \
-  --path "${SDKS_DIR}/openapi.json" \
+  --path "${PYGEN_TMP}/openapi.json" \
   --config "${SDKS_DIR}/python/codegen.yml" \
   --meta none \
   --output-path "${PYGEN_TMP}/_generated"
@@ -72,5 +75,9 @@ else
   echo "ERROR: openapi-python-client did not produce expected output at ${PYGEN_TMP}/_generated" >&2
   exit 1
 fi
+
+echo "==> Writing the Python SDK's types from the document, and its sync client from the async one"
+python3 "${SCRIPT_DIR}/python-types.py"
+python3 "${SCRIPT_DIR}/python-sync-client.py"
 
 echo "==> Done. Review changes under sdks/ and commit."

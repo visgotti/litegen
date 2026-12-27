@@ -67,6 +67,7 @@ pub async fn resolve_access_token(state: &AppState, token: &str, surface: Surfac
         org_id: Some(grant.org_id),
         app_id: Some(app_id),
         oauth_grant_id: Some(grant.id),
+        owner_user_id: None,
     })
 }
 
@@ -82,14 +83,7 @@ pub(super) async fn grant_app(state: &AppState, grant: &Grant) -> Result<String,
     if grant.org_id == DEFAULT_ORG_ID {
         return Ok(DEFAULT_APP_ID.to_string());
     }
-    state
-        .db
-        .list_apps_for_org(&grant.org_id)
-        .await?
-        .into_iter()
-        .next()
-        .map(|app| app.id)
-        .ok_or(AccessError::Invalid("the organization has no app to act in"))
+    state.db.first_app_of(&grant.org_id).await?.ok_or(AccessError::Invalid("the organization has no app to act in"))
 }
 
 /// A grant's OAuth scopes as key scopes: `ai:generate` → `generate`,

@@ -5,11 +5,12 @@
 //! read.
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use super::{resolve_policy, AccessMode, AccessPolicy, OwnerScope};
+use super::{resolve_policy, AccessMode, AccessPolicy, OwnerScope, SignedLinks};
 use crate::access::signing::LinkSigner;
 use crate::api::middleware::{AppState, KeyContext};
 use crate::db::DatabaseStore;
@@ -69,6 +70,12 @@ pub enum Viewer<'a> {
     Owner,
 }
 
+/// How long a page of rows waits, for all of its apps together, until their own
+/// buckets can sign the links to their files: AWS may take its time to hand out
+/// a role, and a list has one of the few turns there are meanwhile
+/// (`middleware::turns`).
+const WAIT_FOR_BUCKETS: Duration = Duration::from_secs(2);
+
 /// What presenting needs. Built from the request state, or handed to the
 /// poller, which has none.
 #[derive(Clone)]
@@ -117,10 +124,12 @@ impl Presenting {
             Viewer::Owner => true,
             Viewer::Caller(ctx) => in_owner_scope(policy.owner_scope, ctx, owner),
         };
-        // Only a signed link needs the store that holds the file.
-        let stores = if policy.mode == AccessMode::Signed && in_scope {
+        // Only a link that the store signs needs the one that holds the file.
+        let stores = if policy.mode == AccessMode::Signed && policy.signed_links == SignedLinks::Store && in_scope {
             if entry.stores.is_none() {
-                entry.stores = Some(self.stores(owner.app_id.as_deref()).await);
+                let began = Instant::now();
+                entry.stores = Some(self.stores(owner.app_id.as_deref(), WAIT_FOR_BUCKETS.saturating_sub(cache.waited)).await);
+                cache.waited += began.elapsed();
             }
             entry.stores.clone().unwrap_or_default()
         } else {
@@ -130,21 +139,34 @@ impl Presenting {
             policy,
             in_scope,
             stores,
+            own: self.router.model3d_store.clone(),
             signer: self.router.link_signer.clone(),
             base_url: self.router.config.server.public_base_url(),
             generation_id: owner.generation_id.clone(),
         }
     }
 
-    /// The stores a file of this app can be in: its own bucket first, then litegen's.
-    async fn stores(&self, app_id: Option<&str>) -> Vec<Arc<dyn ImageStorage>> {
-        let mut stores = vec![self.router.model3d_store.clone()];
-        if let Some(app) = app_id {
-            if let Some((store, _)) = crate::api::handlers::resolve_app_model3d_store(&self.db, self.secrets_key, &self.router.config.aws, self.tenant_bucket(), app).await {
-                stores.insert(0, store);
-            }
-        }
-        stores
+    /// The stores that sign links to this app's files: its own bucket first,
+    /// then litegen's. A bucket that can't be used now signs none, nor does one
+    /// that isn't there within `wait`: litegen does ([`Presenter::litegen_link`]).
+    async fn stores(&self, app_id: Option<&str>, wait: Duration) -> Vec<Arc<dyn ImageStorage>> {
+        let ours = self.router.model3d_store.clone();
+        let Some(app) = app_id else { return vec![ours] };
+        // On a task of its own: what AWS answers too late for this page is there
+        // for the next.
+        let (this, app_id) = (self.clone(), app.to_string());
+        let opening = tokio::spawn(async move {
+            crate::api::handlers::app_store_for_links(&this.db, this.secrets_key, &this.router.config.aws, this.tenant_bucket(), &app_id).await
+        });
+        let reason = match tokio::time::timeout(wait, opening).await {
+            Ok(Ok(Ok(Some(own)))) => return vec![own, ours],
+            Ok(Ok(Ok(None))) => return vec![ours],
+            Ok(Ok(Err(why))) => why,
+            Ok(Err(e)) => e.to_string(),
+            Err(_) => format!("it isn't there within the {} seconds that an answer waits for the buckets of its files", WAIT_FOR_BUCKETS.as_secs()),
+        };
+        tracing::warn!(app_id = app, reason = %reason, "the app's bucket can't be used now, so it signs no links to its files");
+        vec![ours]
     }
 }
 
@@ -152,6 +174,15 @@ impl Presenting {
 #[derive(Default)]
 pub struct PresenterCache {
     apps: std::collections::HashMap<Option<String>, AppPresenting>,
+    /// How long it has waited for their buckets ([`WAIT_FOR_BUCKETS`]).
+    waited: Duration,
+}
+
+impl PresenterCache {
+    /// One that knows what `app_id` says of its files, which its request has read.
+    pub fn knowing(app_id: Option<String>, policy: AccessPolicy) -> Self {
+        Self { apps: [(app_id, AppPresenting { policy, stores: None })].into(), waited: Duration::ZERO }
+    }
 }
 
 struct AppPresenting {
@@ -164,6 +195,8 @@ pub struct Presenter {
     policy: AccessPolicy,
     in_scope: bool,
     stores: Vec<Arc<dyn ImageStorage>>,
+    /// litegen's own store.
+    own: Arc<dyn ImageStorage>,
     signer: Arc<LinkSigner>,
     base_url: String,
     generation_id: String,
@@ -182,17 +215,25 @@ impl Presenter {
     /// litegen's own signed link to the file at `index`, which works without
     /// credentials until it expires and can be revoked.
     pub fn litegen_link(&self, index: usize) -> (String, DateTime<Utc>) {
-        let now = Utc::now();
+        let now = self.signer.now();
         let expires = now + chrono::Duration::from_std(self.policy.ttl).unwrap_or_else(|_| chrono::Duration::hours(1));
         let query = self.signer.file_route_query(&self.generation_id, index, now.timestamp_millis(), expires.timestamp());
         (format!("{}/v1/generations/{}/assets/{index}/signed?{query}", self.base_url, self.generation_id), expires)
+    }
+
+    /// The address the file stored at `stored` has now, when it is in
+    /// litegen's own store: `server.public_base_url`, or the bucket's CDN, may
+    /// have changed since.
+    fn todays(&self, stored: &str) -> String {
+        self.own.key_of(stored).and_then(|key| self.own.url_of(&key)).unwrap_or_else(|| stored.to_string())
     }
 
     /// The URL to hand out for the file stored at `stored`, which
     /// `GET /v1/generations/{id}/assets/{index}` streams, and when it stops
     /// working (signed links only).
     ///
-    /// - `public`: the stored URL.
+    /// - `public`: the stored URL, or in litegen's own store the one the file
+    ///   has today.
     /// - `private`, or `signed` for a caller outside the owner scope: the file
     ///   route, which checks who is asking.
     /// - `signed`: a link signed by the store that holds the file, or by
@@ -205,11 +246,11 @@ impl Presenter {
     pub async fn url(&self, index: Option<usize>, stored: &str) -> (String, Option<DateTime<Utc>>) {
         let route = || index.map_or_else(|| stored.to_string(), |i| self.file_route(i));
         match self.policy.mode {
-            AccessMode::Public => (stored.to_string(), None),
+            AccessMode::Public => (self.todays(stored), None),
             AccessMode::Private => (route(), None),
             AccessMode::Signed if !self.in_scope => (route(), None),
             AccessMode::Signed => {
-                if self.policy.signed_links == super::SignedLinks::Store {
+                if self.policy.signed_links == SignedLinks::Store {
                     for store in &self.stores {
                         if let Some(key) = store.key_of(stored) {
                             if let Some((url, expires)) = store.signed_url(&key, self.policy.ttl, &*self.signer).await {
@@ -233,9 +274,6 @@ impl Presenter {
     /// `expires_at` on signed links) and `result_url`. Each file's index is
     /// its position in what `GET /v1/generations/{id}/assets` lists.
     pub async fn present_row(&self, gen: &mut Generation) {
-        if self.policy.mode == AccessMode::Public {
-            return;
-        }
         let served = crate::api::handlers::generation_assets(gen);
         let index_of = |url: &str| served.iter().position(|a| a.url == url);
         if let Some(assets) = gen.metadata.as_mut().and_then(|m| m.get_mut("assets")).and_then(|a| a.as_array_mut()) {
@@ -304,6 +342,7 @@ mod tests {
             org_id: org.map(str::to_string),
             app_id: app.map(str::to_string),
             oauth_grant_id: None,
+            owner_user_id: None,
         }
     }
 
@@ -351,11 +390,12 @@ mod tests {
                 owner_scope: OwnerScope::Key,
                 ttl: std::time::Duration::from_secs(60),
                 keep_outputs: true,
-                retention_days: 0,
+                retention_days: None,
                 signed_links: crate::access::SignedLinks::Store,
             },
             in_scope: true,
             stores: Vec::new(),
+            own: Arc::new(crate::proxy::storage::LocalModel3dStorage::new("unused", "https://now.example".into())),
             signer: Arc::new(LinkSigner::from_secrets_key(None)),
             base_url: "https://gw.example".into(),
             generation_id: "g1".into(),
@@ -389,6 +429,8 @@ mod tests {
             app_id: None,
             files_deleted_at: None,
             files_deleted_reason: None,
+            files_left: None,
+            left_out: Vec::new(),
         };
         presenter(AccessMode::Private).present_row(&mut gen).await;
         let assets = gen.metadata.as_ref().unwrap()["assets"].as_array().unwrap();
@@ -405,7 +447,6 @@ mod tests {
             Arc::new(crate::proxy::registry::ProviderRegistry::new()),
             Arc::new(crate::proxy::cache::GenerationCache::new(&Default::default())),
             config,
-            Arc::new(crate::proxy::storage::LocalStore),
         ));
         let presenting = Presenting { router, db, secrets_key: None, mode: crate::config::Mode::default() };
         let rows: Vec<FileOwner> = (0..10)
@@ -417,6 +458,14 @@ mod tests {
             presenting.presenter_cached(owner, Viewer::Owner, &mut cache).await;
         }
         assert_eq!(super::super::policy_lookups() - before, 1, "one app, one read of its policy");
+    }
+
+    /// Once litegen's address has changed, the URL a public file was stored at is a dead link.
+    #[tokio::test]
+    async fn a_public_file_goes_out_at_the_address_it_has_now() {
+        let key = "v1/models3d/assets/litegen/3d/g1/model.glb";
+        let (url, _) = presenter(AccessMode::Public).url(Some(0), &format!("http://127.0.0.1:4000/{key}")).await;
+        assert_eq!(url, format!("https://now.example/{key}"));
     }
 
     #[tokio::test]
@@ -431,5 +480,137 @@ mod tests {
         assert_eq!((url.as_str(), expires), ("https://vendor.example/x.glb", None), "no index: as stored");
         let (url, _) = presenter(AccessMode::Public).url(Some(3), "https://vendor.example/x.glb").await;
         assert_eq!(url, "https://vendor.example/x.glb");
+    }
+
+    const KEY: [u8; 32] = [7; 32];
+
+    /// The bucket `b` of an app: with keys of its own, or a role to take.
+    fn bucket_of(app: &str, endpoint: Option<&str>, role: Option<&str>) -> crate::types::AppStorageUpsert {
+        let (secret_ciphertext, secret_nonce) = crate::auth::secrets::encrypt(&KEY, br#"{"access_key_id":"AKIATEST","secret_access_key":"secret"}"#).unwrap();
+        crate::types::AppStorageUpsert {
+            app_id: app.into(),
+            backend: "s3".into(),
+            bucket_name: "b".into(),
+            region: "us-east-1".into(),
+            endpoint_url: endpoint.map(str::to_string),
+            custom_public_url: None,
+            path_prefix: None,
+            access_key_id_hint: None,
+            secret_ciphertext,
+            secret_nonce,
+            credential_mode: role.map(|_| "assume_role".to_string()),
+            role_arn: role.map(str::to_string),
+            fallback_to_litegen_store: None,
+        }
+    }
+
+    /// A hosted gateway of these apps, each with a bucket of its own, whose files
+    /// go out by signed links.
+    async fn hosted(buckets: &[crate::types::AppStorageUpsert], sts: Option<String>) -> Presenting {
+        let db: Arc<dyn DatabaseStore> = Arc::new(crate::db::sqlite::SqliteDatabase::connect("sqlite::memory:").await.unwrap());
+        for bucket in buckets {
+            let now = Utc::now();
+            let app = crate::types::Application {
+                id: bucket.app_id.clone(),
+                org_id: crate::api::middleware::DEFAULT_ORG_ID.into(),
+                name: bucket.app_id.clone(),
+                slug: bucket.app_id.clone(),
+                status: "active".into(),
+                created_at: now,
+                updated_at: now,
+            };
+            db.create_application(&app).await.unwrap();
+            db.upsert_app_storage(bucket).await.unwrap();
+        }
+        let mut config = crate::config::AppConfig::default();
+        config.storage_access.mode = AccessMode::Signed;
+        config.aws.access_key_id = Some("AKIDLITEGEN".into());
+        config.aws.secret_access_key = Some("secret".into());
+        config.aws.sts_endpoint = sts;
+        let router = Arc::new(ProxyRouter::new(
+            Arc::new(crate::proxy::registry::ProviderRegistry::new()),
+            Arc::new(crate::proxy::cache::GenerationCache::new(&Default::default())),
+            Arc::new(config),
+        ));
+        Presenting { router, db, secrets_key: Some(KEY), mode: crate::config::Mode::Hosted }
+    }
+
+    /// The links to a file of each app that a page of them has: of the file `x.png`
+    /// in its bucket at `at`.
+    async fn links(presenting: &Presenting, files: &[(&str, &str)]) -> Vec<String> {
+        let (mut cache, mut links) = (PresenterCache::default(), Vec::new());
+        for (app, at) in files {
+            let owner = FileOwner { generation_id: "g1".into(), key_id: None, app_id: Some(app.to_string()), org_id: None };
+            let presenter = presenting.presenter_cached(&owner, Viewer::Owner, &mut cache).await;
+            links.push(presenter.url(Some(0), &format!("{at}/x.png")).await.0);
+        }
+        links
+    }
+
+    /// A signed link sends nothing, so making one looks no name up: whoever runs a
+    /// name's DNS says how long that takes, and a list would wait for it. A name
+    /// that is inside the deployment is refused where a request would go to it.
+    /// What can be told of a bucket without asking anybody still holds.
+    #[tokio::test]
+    async fn a_link_is_signed_without_looking_up_where_its_bucket_is() {
+        let presenting = hosted(&[bucket_of("app-1", Some("https://localhost:9000"), None)], None).await;
+        let [link] = &links(&presenting, &[("app-1", "https://localhost:9000/b")]).await[..] else { panic!() };
+        assert!(link.starts_with("https://localhost:9000/b/x.png?") && link.contains("X-Amz-Signature="), "{link}");
+        let reads = crate::proxy::retention::stores_for(&presenting, Some("app-1")).await;
+        assert!(reads.unavailable.is_some_and(|why| why.contains("may not be used")), "a request is sent there never");
+
+        for endpoint in ["http://169.254.169.254", "https://[::1]:9000", "https://ann:pw@files.example"] {
+            let presenting = hosted(&[bucket_of("app-1", Some(endpoint), None)], None).await;
+            let [link] = &links(&presenting, &[("app-1", &format!("{endpoint}/b"))]).await[..] else { panic!() };
+            assert!(link.contains("/v1/generations/g1/assets/0/signed?"), "{endpoint}: {link}");
+        }
+    }
+
+    /// AWS may take its time to hand out the role an app's bucket is reached with.
+    /// A page waits two seconds for that, for all of its apps together, and litegen
+    /// signs the links that aren't there by then, as those of a bucket that is
+    /// down. What AWS answers later is there for the next page.
+    #[tokio::test]
+    async fn a_page_waits_two_seconds_in_all_for_the_buckets_that_sign_its_links() {
+        use wiremock::{matchers::method, Mock, MockServer, ResponseTemplate};
+        let sts = MockServer::start().await;
+        let session = format!(
+            "<R><AccessKeyId>ASIA1</AccessKeyId><SecretAccessKey>s</SecretAccessKey><SessionToken>t</SessionToken><Expiration>{}</Expiration></R>",
+            (Utc::now() + chrono::Duration::hours(12)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+        );
+        let slow = std::time::Duration::from_secs(4);
+        Mock::given(method("POST")).respond_with(ResponseTemplate::new(200).set_body_string(session).set_delay(slow)).mount(&sts).await;
+        let role = Some("arn:aws:iam::123456789012:role/files");
+        let presenting = hosted(&[bucket_of("app-1", None, role), bucket_of("app-2", None, role)], Some(sts.uri())).await;
+        let files = [("app-1", "https://b.s3.us-east-1.amazonaws.com"), ("app-2", "https://b.s3.us-east-1.amazonaws.com")];
+
+        let began = std::time::Instant::now();
+        let page = links(&presenting, &files).await;
+        // For each of them it would be four, and AWS answers after as many.
+        assert!(began.elapsed() < std::time::Duration::from_millis(3500), "it took {:?}", began.elapsed());
+        assert!(page.iter().all(|link| link.contains("/v1/generations/g1/assets/0/signed?")), "{page:?}");
+        tokio::time::sleep(slow).await;
+        let page = links(&presenting, &files).await;
+        assert!(page.iter().all(|link| link.contains("X-Amz-Signature=")), "{page:?}");
+        assert_eq!(sts.received_requests().await.unwrap().len(), 2, "each role was asked for once");
+    }
+
+    /// A role that AWS doesn't let litegen take is asked for once a minute, not by
+    /// every page of rows. Whoever reads or writes a file, or saves the role again,
+    /// has AWS asked at once.
+    #[tokio::test]
+    async fn a_role_that_aws_refused_is_not_asked_for_by_every_page() {
+        use wiremock::{matchers::method, Mock, MockServer, ResponseTemplate};
+        let sts = MockServer::start().await;
+        Mock::given(method("POST")).respond_with(ResponseTemplate::new(403)).mount(&sts).await;
+        let role = "arn:aws:iam::123456789012:role/refused";
+        let presenting = hosted(&[bucket_of("app-1", None, Some(role))], Some(sts.uri())).await;
+        for _ in 0..3 {
+            let page = links(&presenting, &[("app-1", "https://b.s3.us-east-1.amazonaws.com")]).await;
+            assert!(page[0].contains("/v1/generations/g1/assets/0/signed?"), "{page:?}");
+        }
+        assert_eq!(sts.received_requests().await.unwrap().len(), 1);
+        assert!(crate::proxy::retention::stores_for(&presenting, Some("app-1")).await.unavailable.is_some());
+        assert_eq!(sts.received_requests().await.unwrap().len(), 2);
     }
 }

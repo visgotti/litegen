@@ -56,29 +56,6 @@
   white-space: nowrap;
 }
 
-.connect-tabs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-bottom: 16px;
-}
-
-.connect-tab {
-  padding: 6px 12px;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  background: transparent;
-  color: var(--text-soft);
-  cursor: pointer;
-  font-size: 13px;
-}
-
-.connect-tab.active {
-  background: var(--accent-glow);
-  border-color: var(--accent);
-  color: var(--text-strong);
-}
-
 .connect-snippet {
   margin-bottom: 14px;
 }
@@ -153,4 +130,9 @@
 .connect-small {
   color: var(--muted);
   font-size: 12px;
+}
+
+.connect-tools {
+  margin: 32px 0 20px;
+  font-size: 20px;
 }

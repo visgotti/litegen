@@ -276,7 +276,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "at least one credential")]
+    #[should_panic(expected = "at least one key")]
     fn test_credential_pool_empty_panics() {
         CredentialPool::new(vec![]);
     }
@@ -376,12 +376,6 @@ mod tests {
         let status = GenerationStatus::Completed;
         let json = serde_json::to_string(&status).unwrap();
         assert_eq!(json, "\"completed\"");
-    }
-
-    #[test]
-    fn test_routing_strategy_default() {
-        let strategy = RoutingStrategy::default();
-        assert_eq!(strategy, RoutingStrategy::Fallback);
     }
 
     // ─── Configuration Tests ────────────────────────────────────────────

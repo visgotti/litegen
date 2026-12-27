@@ -45,10 +45,34 @@ def _parse_response(
         response_400 = ErrorResponse.from_dict(response.json())
 
         return response_400
+    if response.status_code == 401:
+        response_401 = ErrorResponse.from_dict(response.json())
+
+        return response_401
     if response.status_code == 404:
         response_404 = ErrorResponse.from_dict(response.json())
 
         return response_404
+    if response.status_code == 408:
+        response_408 = ErrorResponse.from_dict(response.json())
+
+        return response_408
+    if response.status_code == 413:
+        response_413 = ErrorResponse.from_dict(response.json())
+
+        return response_413
+    if response.status_code == 415:
+        response_415 = ErrorResponse.from_dict(response.json())
+
+        return response_415
+    if response.status_code == 422:
+        response_422 = ErrorResponse.from_dict(response.json())
+
+        return response_422
+    if response.status_code == 503:
+        response_503 = ErrorResponse.from_dict(response.json())
+
+        return response_503
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
     else:
@@ -76,7 +100,8 @@ def sync_detailed(
     config and keep the rest. A field sent is set, `null` clears it (it
     falls back to env/YAML), and a field left out keeps its stored value.
     A key left out or `null` keeps its stored value, and one sent as `\"\"`
-    removes it (the env/YAML key applies again). A map (`model_mapping`,
+    removes it (the env/YAML key applies again). `api_key` and `api_keys` are
+    one setting: either one sent replaces both. A map (`model_mapping`,
     `extra_headers`, `credentials_extra`) or `options` sent replaces the stored
     one whole.
     In-flight jobs finish on the instance they started with.
@@ -120,7 +145,8 @@ def sync(
     config and keep the rest. A field sent is set, `null` clears it (it
     falls back to env/YAML), and a field left out keeps its stored value.
     A key left out or `null` keeps its stored value, and one sent as `\"\"`
-    removes it (the env/YAML key applies again). A map (`model_mapping`,
+    removes it (the env/YAML key applies again). `api_key` and `api_keys` are
+    one setting: either one sent replaces both. A map (`model_mapping`,
     `extra_headers`, `credentials_extra`) or `options` sent replaces the stored
     one whole.
     In-flight jobs finish on the instance they started with.
@@ -159,7 +185,8 @@ async def asyncio_detailed(
     config and keep the rest. A field sent is set, `null` clears it (it
     falls back to env/YAML), and a field left out keeps its stored value.
     A key left out or `null` keeps its stored value, and one sent as `\"\"`
-    removes it (the env/YAML key applies again). A map (`model_mapping`,
+    removes it (the env/YAML key applies again). `api_key` and `api_keys` are
+    one setting: either one sent replaces both. A map (`model_mapping`,
     `extra_headers`, `credentials_extra`) or `options` sent replaces the stored
     one whole.
     In-flight jobs finish on the instance they started with.
@@ -201,7 +228,8 @@ async def asyncio(
     config and keep the rest. A field sent is set, `null` clears it (it
     falls back to env/YAML), and a field left out keeps its stored value.
     A key left out or `null` keeps its stored value, and one sent as `\"\"`
-    removes it (the env/YAML key applies again). A map (`model_mapping`,
+    removes it (the env/YAML key applies again). `api_key` and `api_keys` are
+    one setting: either one sent replaces both. A map (`model_mapping`,
     `extra_headers`, `credentials_extra`) or `options` sent replaces the stored
     one whole.
     In-flight jobs finish on the instance they started with.

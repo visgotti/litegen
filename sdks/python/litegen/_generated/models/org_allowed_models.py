@@ -8,21 +8,28 @@ T = TypeVar("T", bound="OrgAllowedModels")
 
 @_attrs_define
 class OrgAllowedModels:
-    """
+    """The models an organization allows: its pool.
+
     Attributes:
-        models (List[str]):
+        mode (str): `all`: every model, those added later included. `select`: only
+            `models`, so none at all while that is empty.
+        models (List[str]): The ids of the models that `select` allows.
     """
 
+    mode: str
     models: List[str]
     additional_properties: Dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
+        mode = self.mode
+
         models = self.models
 
         field_dict: Dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
             {
+                "mode": mode,
                 "models": models,
             }
         )
@@ -32,9 +39,12 @@ class OrgAllowedModels:
     @classmethod
     def from_dict(cls: Type[T], src_dict: Dict[str, Any]) -> T:
         d = src_dict.copy()
+        mode = d.pop("mode")
+
         models = cast(List[str], d.pop("models"))
 
         org_allowed_models = cls(
+            mode=mode,
             models=models,
         )
 

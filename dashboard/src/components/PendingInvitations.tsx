@@ -1,82 +1,60 @@
-import { useEffect, useState } from 'react';
 import type { PendingInvitation } from '@litegen/sdk';
-import { LiteGenAPIError } from '@litegen/sdk';
+import { useAction } from '../hooks/useAction';
+import { useLoad } from '../hooks/useLoad';
 import { client } from '../sdk-client';
-import { showToast } from './toast-store';
+import ErrorBanner from './ErrorBanner';
+import RoleBadge from './RoleBadge';
+import { useConfirm } from './confirm';
+import { useCan } from './useCan';
 
 /**
- * An org's invitations not yet accepted or expired, as
- * `GET /v1/orgs/{id}/invitations` serves them (it takes `member:invite`), with
- * a Revoke button where the session holds `invitation:revoke`. A revoked
- * invitation's link opens nothing. `version` changes to load the list again
- * (after an invite).
+ * An organization's invitations not yet accepted or expired. A revoked one's
+ * link opens nothing. `version` changes to read them again (after an invite).
  */
-export default function PendingInvitations({ orgId, canRevoke, version }: { orgId: string; canRevoke: boolean; version: number }) {
-  const [invitations, setInvitations] = useState<PendingInvitation[] | null>(null);
-  // Bumped after a revoke, so the list loads again.
-  const [reloads, setReloads] = useState(0);
-
-  useEffect(() => {
-    let cancelled = false;
-    client.orgs.invitations.list(orgId)
-      .then(list => { if (!cancelled) setInvitations(list); })
-      .catch(() => { /* a refusal is toasted by the client */ });
-    return () => { cancelled = true; };
-  }, [orgId, version, reloads]);
+export default function PendingInvitations({ orgId, version }: { orgId: string; version: number }) {
+  const canRevoke = useCan()('invitation:revoke');
+  const list = useLoad(`invitations:${version}`, signal => client.orgs.invitations.list(orgId, signal));
+  const change = useAction();
+  const confirm = useConfirm();
 
   const revoke = async (inv: PendingInvitation) => {
-    try {
-      await client.orgs.invitations.revoke(orgId, inv.id);
-      showToast(`Invitation for ${inv.email} revoked`, 'info');
-      setReloads(r => r + 1);
-    } catch (err) {
-      if (err instanceof LiteGenAPIError) showToast(err.message ?? 'Revoke failed', 'error');
-    }
+    const yes = await confirm({
+      title: `Revoke the invitation for ${inv.email}?`,
+      body: 'Its link opens nothing from then on. To let them in after all, invite them again.',
+      action: 'Revoke invitation',
+    });
+    if (yes && await change.run(() => client.orgs.invitations.revoke(orgId, inv.id), { done: `Invitation for ${inv.email} revoked` })) list.reload();
   };
 
-  if (invitations === null) return null;
   return (
-    <div style={{ marginTop: 24 }}>
-      <h3 style={{ margin: '0 0 12px', color: '#e6edf3', fontSize: 16 }}>Pending invitations</h3>
-      <div data-testid="invitations-table" style={{ background: '#161b22', border: '1px solid #30363d', borderRadius: 10, overflow: 'hidden' }}>
-        {invitations.length === 0 ? (
-          <div data-testid="invitations-empty" style={{ padding: 24, textAlign: 'center', color: '#8b949e' }}>No pending invitations.</div>
-        ) : (
-          <table style={{ width: '100%', borderCollapse: 'collapse' }}>
-            <thead>
-              <tr style={{ borderBottom: '1px solid #30363d' }}>
-                {['Email', 'Role', 'Invited', 'Expires', 'Actions'].map(h => (
-                  <th key={h} style={{ padding: '12px 16px', textAlign: 'left', color: '#8b949e', fontSize: 12, fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-                    {h}
-                  </th>
-                ))}
-              </tr>
-            </thead>
+    <section className="page-section">
+      <h3>Pending invitations</h3>
+      <ErrorBanner error={list.error} testid="invitations-error" onRetry={list.reload} />
+      <ErrorBanner error={change.error} testid="invitation-error" />
+      {list.loading && <div className="mg-muted">Loading…</div>}
+      {list.data && (
+        <div className="table-container" data-testid="invitations-table">
+          <table>
+            <thead><tr><th>Email</th><th>Role</th><th>Invited</th><th>Expires</th>{canRevoke && <th>Actions</th>}</tr></thead>
             <tbody>
-              {invitations.map(inv => (
-                <tr key={inv.id} data-testid={`invitation-row-${inv.email}`} style={{ borderBottom: '1px solid #21262d' }}>
-                  <td style={{ padding: '12px 16px', color: '#e6edf3', fontSize: 14 }}>{inv.email}</td>
-                  <td style={{ padding: '12px 16px', color: '#e6edf3', fontSize: 13, textTransform: 'capitalize' }}>{inv.role}</td>
-                  <td style={{ padding: '12px 16px', color: '#8b949e', fontSize: 12 }}>{new Date(inv.created_at).toLocaleString()}</td>
-                  <td style={{ padding: '12px 16px', color: '#8b949e', fontSize: 12 }}>{new Date(inv.expires_at).toLocaleString()}</td>
-                  <td style={{ padding: '12px 16px' }}>
-                    {canRevoke && (
-                      <button
-                        className="btn btn-secondary"
-                        data-testid={`invitation-revoke-${inv.email}`}
-                        onClick={() => void revoke(inv)}
-                        style={{ fontSize: 12, padding: '4px 10px', color: '#f85149', borderColor: '#f85149' }}
-                      >
-                        Revoke
-                      </button>
-                    )}
-                  </td>
+              {list.data.map(inv => (
+                <tr key={inv.id} data-testid={`invitation-row-${inv.email}`}>
+                  <td>{inv.email}</td>
+                  <td><RoleBadge role={inv.role} /></td>
+                  <td>{new Date(inv.created_at).toLocaleString()}</td>
+                  <td>{new Date(inv.expires_at).toLocaleString()}</td>
+                  {canRevoke && (
+                    <td>
+                      <button type="button" className="btn btn-danger btn-small" data-testid={`invitation-revoke-${inv.email}`} disabled={change.busy} onClick={() => void revoke(inv)}>Revoke</button>
+                    </td>
+                  )}
                 </tr>
               ))}
+              {list.data.length === 0 && <tr><td colSpan={5} className="empty-row" data-testid="invitations-empty">No pending invitations.</td></tr>}
             </tbody>
           </table>
-        )}
-      </div>
-    </div>
+        </div>
+      )}
+    </section>
   );
 }

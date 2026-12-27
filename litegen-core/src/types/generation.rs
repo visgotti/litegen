@@ -82,11 +82,8 @@ pub(crate) fn model3d_response_from_row(gen: &crate::types::Generation) -> Model
         created: gen.created_at.timestamp(),
         metadata: gen.request_metadata(),
     };
-    // Third and last observer of completion. The mesh guard above answers "is
-    // there a mesh at all"; this answers "is every mesh the caller was promised
-    // there" — the row-answered path must reach the same verdict the poller and
-    // `get_3d_status` did, or which observer won the race would decide whether
-    // the generation succeeded.
+    // The mesh guard above answers "is there a mesh at all"; this answers "is
+    // every mesh the caller was promised there".
     enforce_requested_formats(&mut resp, &row_requested_formats(gen));
     resp
 }
@@ -158,11 +155,10 @@ pub(crate) fn generation_assets(gen: &crate::types::Generation) -> Vec<crate::ty
 /// for the same reason the mesh guard clears them — a failed generation must not
 /// look half-usable.
 ///
-/// This runs at EVERY observer of completion. There are three
-/// (the router's `get_model3d_status`, the poller, and `model3d_response_from_row`), and
-/// a check in fewer than all of them means the observer that wins the race
-/// decides whether the generation succeeded.
-pub fn enforce_requested_formats(resp: &mut Model3dGenerationResponse, requested: &[String]) {
+/// A job that ends now is held to the same before anything of it is stored
+/// (`model3d_deliver::deliver_poll`), so only a row completed before that has
+/// anything missing.
+fn enforce_requested_formats(resp: &mut Model3dGenerationResponse, requested: &[String]) {
     if resp.status != GenerationStatus::Completed {
         return;
     }

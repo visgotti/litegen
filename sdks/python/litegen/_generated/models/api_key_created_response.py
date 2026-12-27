@@ -18,13 +18,14 @@ class ApiKeyCreatedResponse:
     Attributes:
         created_at (datetime.datetime):
         id (UUID):
-        key (str):
+        key (str): The secret, such as `sk_live_…`. Shown this once: litegen keeps only a hash
+            of it.
         name (str):
-        prefix (str):
-        public_id (str):
-        scopes (str):
-        rpm_limit (Union[None, Unset, int]):
-        token_quota (Union[None, Unset, float]):
+        prefix (str): How the secret begins, to tell the key by.
+        public_id (str): Its public id, such as `pk_live_…`: no secret.
+        scopes (str): What it may do, separated by commas, such as `generate,read`.
+        rpm_limit (Union[None, Unset, int]): How many requests a minute it may make. Null: no limit.
+        token_quota (Union[None, Unset, float]): The most it may spend, in USD. Null: no limit.
     """
 
     created_at: datetime.datetime

@@ -19,7 +19,8 @@ class CostEstimate:
         markup_usd (float): Markup applied (configurable, default 0%).
         tokens_required (int): Equivalent token cost.
         total_cost_usd (float): Total cost including markup.
-        breakdown (Union[Unset, Any]): Breakdown details.
+        breakdown (Union[Unset, Any]): `model`: the model the price is of. On a model route it is the one that
+            the deployment a request would go to first runs.
     """
 
     base_cost_usd: float

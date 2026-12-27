@@ -9,7 +9,7 @@
 | dreamina-seedance-2-0-fast-260128 | $5.60 | $5.60 | Not supported | Not supported | Not supported |
 | dreamina-seedance-2-0-mini-260615 | $3.50 | $3.50 | Not supported | Not supported | Not supported |
 | seedance-1-0-pro-250528 | $2.50 | $2.50 | Not supported | Not supported | $1.25 |
-| seedance-1-0-pro-fast-251015 | $1 | $1 | Not supported | Not supported | $0.50 |
+| seedance-1-0-pro-fast-251015 | $1.00 | $1.00 | Not supported | Not supported | $0.50 |
 
 # Video generation models · Input with video
 | Model | Online inference |  |  |  | Offline inference |
@@ -24,12 +24,12 @@
 
 # Image generation models · Pricing
 | Model ID | Input image | Output image |
-| dola-seedream-5-5-261028 | $0.008 | 921,600 ≤ P ≤ 1536² × 1.05² (2,601,123.84): $0.020 1536² × 1.05² (2,601,123.84) < P ≤ 2048² × 1.05² (4,624,220.16): $0.035 2048² × 1.05² (4,624,220.16) < P ≤ 2880² (8,294,400): $0.079 |
-| dola-seedream-5-0-pro-260628 | First image: Free From the second image: $0.003 > Pricing varies by image generation scenario. | Single-image generation: * P ≤ 2.61 million (1.5K or lower): $0.045 * P > 2.61 million (higher than 1.5K): $0.09 Layer decomposition: * P ≤ 2.61 million (1.5K or lower): $0.0225 * P > 2.61 million (higher than 1.5K): $0.045 |
-| dola-seedream-5-0-flash-260915 | Free | $0.018 |
-| seedream-5-0-lite-260128 | Free | $0.035 |
-| seedream-4-5-251128 | Free | $0.04 |
-| seedream-4-0-250828 | Free | $0.03 |
+| dola-seedream-5-5-261028 | $0.008 | 921,600 ≤ P ≤ 1536² × 1.05² (2,601,123.84): $0.0200 1536² × 1.05² (2,601,123.84) < P ≤ 2048² × 1.05² (4,624,220.16): $0.0350 2048² × 1.05² (4,624,220.16) < P ≤ 2880² (8,294,400): $0.0790 |
+| dola-seedream-5-0-pro-260628 | First image: Free From the second image: $0.003 > Pricing varies by image generation scenario. | Single-image generation: * P ≤ 2.61 million (1.5K or lower): $0.0450 * P > 2.61 million (higher than 1.5K): $0.0900 Layer decomposition: * P ≤ 2.61 million (1.5K or lower): $0.0225 * P > 2.61 million (higher than 1.5K): $0.0450 |
+| dola-seedream-5-0-flash-260915 | Free | $0.0180 |
+| seedream-5-0-lite-260128 | Free | $0.0350 |
+| seedream-4-5-251128 | Free | $0.0400 |
+| seedream-4-0-250828 | Free | $0.0300 |
 
 # billing example · Dreamina-Seedance-2.6 series · Input without video
 | Resolution | 480p | 720p | 1080p | 4K |
@@ -51,7 +51,7 @@
 | Aspect ratio | 16:9 | 16:9 | 16:9 | 16:9 |
 | Output video duration (seconds) | 5 | 5 | 5 | 5 |
 | Dreamina-Seedance-2.5 | $0.514 per video $0.103 per second | $1.156 per video $0.231 per second | $2.843 per video $0.569 per second | $4.568 per video $0.914 per second |
-| Dreamina-Seedance-2.5-flash | $0.34 per video $0.07 per second | $0.76 per video $0.15 per second | Not supported | Not supported |
+| Dreamina-Seedance-2.5-flash | $0.340 per video $0.070 per second | $0.760 per video $0.150 per second | Not supported | Not supported |
 
 # billing example · Dreamina-Seedance-2.5 series · Input with video
 | Resolution | 480p | 720p | 1080p | 4K |
@@ -59,7 +59,7 @@
 | Input duration (seconds) | 2-30 | 2-30 | 2-30 | 2-30 |
 | Output duration (seconds) | 5 | 5 | 5 | 5 |
 | Dreamina-Seedance-2.5 | $0.553-$2.152 Lowest price: 2-4 seconds input Highest price: 30 seconds input | $1.244-$4.838 Lowest price: 2-4 seconds input Highest price: 30 seconds input | $3.062-$11.907 Lowest price: 2-4 seconds input Highest price: 30 seconds input | $5.074-$19.732 Lowest price: 2-4 seconds input Highest price: 30 seconds input |
-| Dreamina-Seedance-2.5-flash | $0.37-$1.45 Lowest price: 2-4 seconds input Highest price: 30 seconds input | $0.84-$3.25 Lowest price: 2-4 seconds input Highest price: 30 seconds input | Not supported | Not supported |
+| Dreamina-Seedance-2.5-flash | $0.370-$1.450 Lowest price: 2-4 seconds input Highest price: 30 seconds input | $0.840-$3.250 Lowest price: 2-4 seconds input Highest price: 30 seconds input | Not supported | Not supported |
 
 # billing example · Dreamina-Seedance-2.0 series · Input without video
 | Resolution | 480p | 720p | 1080p | 4K |

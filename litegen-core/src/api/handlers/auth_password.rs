@@ -8,57 +8,43 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::sync::Arc;
 
+use crate::api::audit::{self, Actor};
+use crate::api::errors::{error, internal, retry_later};
+use crate::api::handlers::orgs::OrgView;
+use crate::api::middleware::address_limit::Visitor;
 use crate::api::middleware::{
-    create_session_cookies, make_clear_session_cookies, within_grant, AppState, KeyContext, DEFAULT_ORG_ID,
+    cookies_are_secure, create_session_cookies, make_clear_session_cookies, person_required, granted_org, AppState, KeyContext, DEFAULT_ORG_ID,
 };
-use crate::auth::lockout::{is_locked_out, retry_after_seconds};
-use crate::auth::password::{
-    hash_password_async, verify_dummy_async, verify_password_async, PasswordError,
-};
+use crate::auth::password::{hash_password_async, too_short_message, PasswordError};
+use crate::auth::password_check::{check_password, NotChecked};
 use crate::config::Mode;
 use crate::db::{OrgOwner, ResetConfirm};
-use crate::types::{Application, Organization, PasswordReset, Role, User};
-use crate::management::slug::{default_org_name_from_email, slugify, unique_org_slug};
+use crate::types::{Organization, PasswordReset, Role, User};
+use crate::management::slug::{self, default_org_name_from_email};
+use crate::api::extract::ApiJson;
+use crate::api::pagination::{MOST_ROWS, ORGS_NAMED};
 
 // ─── Shared helpers ──────────────────────────────────────────────────────────
 
-/// Build a 500 without leaking the underlying error to the (often
-/// unauthenticated) caller. The detail — usually a raw sqlx/DB error naming
-/// tables/columns/constraints — is logged server-side only; the client gets a
-/// generic message under `error_code`.
-fn sanitized_500(error_code: &str, detail: impl std::fmt::Display) -> Response {
-    tracing::error!(error = %detail, code = error_code, "auth handler internal error");
-    error_resp(StatusCode::INTERNAL_SERVER_ERROR, error_code, "internal server error")
+/// The 403 of the password endpoints while password sign-in is off (`auth.allow_password: false`).
+pub(crate) fn password_disabled_resp() -> Response {
+    error(StatusCode::FORBIDDEN, "password_auth_disabled", "Password authentication is disabled; use Google or GitHub.")
 }
 
-fn error_resp(code: StatusCode, error_code: &str, message: &str) -> Response {
-    (
-        code,
-        Json(json!({
-            "error": {
-                "code": error_code,
-                "message": message,
-                "type": "auth_error"
-            }
-        })),
-    )
-        .into_response()
-}
-
-/// 403 response returned by `signup`/`login` when password auth is disabled
-/// (`AppState.allow_password == false`). Numeric `code` per the OAuth-only spec.
-fn password_disabled_resp() -> Response {
-    (
-        StatusCode::FORBIDDEN,
-        Json(json!({
-            "error": {
-                "type": "password_auth_disabled",
-                "code": "password_auth_disabled",
-                "message": "Password authentication is disabled; use Google or GitHub."
-            }
-        })),
-    )
-        .into_response()
+/// The answer to a password that wasn't checked, or a new one that wasn't taken.
+pub(crate) fn password_error(e: NotChecked) -> Response {
+    match e {
+        NotChecked::LockedOut { retry_after } => {
+            let secs = retry_after.num_milliseconds().max(1).unsigned_abs().div_ceil(1000);
+            retry_later(StatusCode::TOO_MANY_REQUESTS, "locked_out", "Too many wrong passwords. Try again later.", secs)
+        }
+        NotChecked::Password(PasswordError::TooShort) => error(StatusCode::BAD_REQUEST, "password_too_short", &too_short_message()),
+        NotChecked::Password(PasswordError::Busy) => {
+            retry_later(StatusCode::SERVICE_UNAVAILABLE, "sign_in_busy", "Too many people are signing in right now. Try again in a few seconds.", 5)
+        }
+        NotChecked::Password(e) => internal(e),
+        NotChecked::Store(e) => internal(e),
+    }
 }
 
 /// Provision a hosted user with an Organization, an owner membership, and a
@@ -66,41 +52,20 @@ fn password_disabled_resp() -> Response {
 /// [`OrgOwner::New`]. Shared by password signup and OAuth auto-create so both
 /// go through one code path.
 ///
-/// `org_name` defaults to the email local-part when `None`/empty. Returns a
-/// JSON view of the created org (`{id,name,slug}`). Everything is made
-/// together (`create_org_with_owner`), so a failure leaves no part of it.
+/// `org_name` defaults to the email local-part when `None`/empty. Returns the
+/// org made. Everything is made together (`create_org_with_owner`), so a
+/// failure leaves no part of it.
 pub async fn create_org_for_user(
     db: &Arc<dyn crate::db::DatabaseStore>,
     owner: OrgOwner<'_>,
     email: &str,
     org_name: Option<String>,
-) -> Result<serde_json::Value, sqlx::Error> {
-    let now = chrono::Utc::now();
+) -> Result<Organization, sqlx::Error> {
     let org_name = org_name
         .map(|n| n.trim().to_string())
         .filter(|n| !n.is_empty())
         .unwrap_or_else(|| default_org_name_from_email(email));
-    let slug = unique_org_slug(db.as_ref(), &slugify(&org_name)).await?;
-    let org = Organization {
-        id: uuid::Uuid::new_v4().to_string(),
-        name: org_name,
-        slug,
-        plan: "free".into(),
-        status: "active".into(),
-        created_at: now,
-        updated_at: now,
-    };
-    let app = Application {
-        id: uuid::Uuid::new_v4().to_string(),
-        org_id: org.id.clone(),
-        name: "Default".into(),
-        slug: "default".into(),
-        status: "active".into(),
-        created_at: now,
-        updated_at: now,
-    };
-    db.create_org_with_owner(&org, &app, owner).await?;
-    Ok(json!({ "id": org.id, "name": org.name, "slug": org.slug }))
+    slug::new_org(db.as_ref(), &org_name, owner, None).await
 }
 
 /// Public view of a user (no password_hash).
@@ -132,14 +97,25 @@ pub struct AuthResponse {
     pub user: PublicUser,
 }
 
+/// Who signed up, and the organization they own.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct SignupResponse {
+    pub user: PublicUser,
+    /// A new one in hosted mode, the deployment's own in single-tenant mode.
+    pub org: OrgView,
+}
+
 // ─── POST /v1/auth/signup ─────────────────────────────────────────────────────
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct SignupRequest {
+    #[schema(max_length = 256)]
     pub email: String,
+    #[schema(max_length = 1024)]
     pub password: String,
     /// Optional organization name (hosted mode). Defaults to the email local-part.
     #[serde(default)]
+    #[schema(max_length = 256)]
     pub org_name: Option<String>,
 }
 
@@ -149,16 +125,19 @@ pub struct SignupRequest {
     path = "/v1/auth/signup",
     request_body = SignupRequest,
     responses(
-        (status = 200, description = "Signed up and session created", body = AuthResponse),
+        (status = 200, description = "Signed up and signed in: the session's cookies are set", body = SignupResponse),
         (status = 400, description = "Bad request (`password_too_short`, `invalid_email`)", body = crate::types::ErrorResponse),
-        (status = 403, description = "Owner email mismatch", body = crate::types::ErrorResponse),
+        (status = 403, description = "`owner_email_required`: single-tenant, and `LITEGEN__OWNER_EMAIL` names somebody else as the first Owner. `password_auth_disabled`: password sign-in is off (`auth.allow_password: false`)", body = crate::types::ErrorResponse),
         (status = 409, description = "Signup closed (users already exist)", body = crate::types::ErrorResponse),
+        (status = 429, description = "`rate_limited`: too many sign-in requests from this address (`auth.rate_limit_per_minute`); `Retry-After` says when to try again", body = crate::types::ErrorResponse),
+        (status = 503, description = "`sign_in_busy`: too many passwords are being checked at once; `Retry-After` says when to try again", body = crate::types::ErrorResponse),
     ),
     tag = "Auth"
 )]
 pub async fn signup(
     State(state): State<Arc<AppState>>,
-    Json(body): Json<SignupRequest>,
+    visitor: Visitor,
+    ApiJson(body): ApiJson<SignupRequest>,
 ) -> Response {
     if !state.allow_password {
         return password_disabled_resp();
@@ -166,7 +145,7 @@ pub async fn signup(
 
     let email = match crate::auth::email::account_email(&body.email) {
         Ok(email) => email,
-        Err(why) => return error_resp(StatusCode::BAD_REQUEST, "invalid_email", why),
+        Err(why) => return error(StatusCode::BAD_REQUEST, "invalid_email", why),
     };
 
     // single_tenant: the first user claims the (single) owner account.
@@ -175,10 +154,10 @@ pub async fn signup(
         // Only allow when users table is empty
         match state.db.count_users().await {
             Ok(count) if count > 0 => {
-                return error_resp(StatusCode::CONFLICT, "signup_closed", "Signup is closed: users already exist");
+                return error(StatusCode::CONFLICT, "signup_closed", "Signup is closed: users already exist");
             }
             Err(e) => {
-                return sanitized_500("db_error", e);
+                return internal(e);
             }
             _ => {}
         }
@@ -191,7 +170,7 @@ pub async fn signup(
             if required.to_lowercase() != email {
                 // Generic (review A5): naming the address told a scanner whom
                 // to impersonate.
-                return error_resp(StatusCode::FORBIDDEN, "owner_email_required", "Only the deployment's designated owner can claim the owner account");
+                return error(StatusCode::FORBIDDEN, "owner_email_required", "Only the deployment's designated owner can claim the owner account");
             }
         }
     }
@@ -200,23 +179,18 @@ pub async fn signup(
     if state.mode == Mode::Hosted {
         match state.db.get_user_by_email(&email).await {
             Ok(Some(_)) => {
-                return error_resp(StatusCode::CONFLICT, "email_taken", "An account with that email already exists");
+                return error(StatusCode::CONFLICT, "email_taken", "An account with that email already exists");
             }
             Err(e) => {
-                return sanitized_500("db_error", e);
+                return internal(e);
             }
             Ok(None) => {}
         }
     }
 
-    let hash = match hash_password_async(body.password.clone()).await {
+    let hash = match hash_password_async(body.password).await {
         Ok(h) => h,
-        Err(PasswordError::TooShort) => {
-            return error_resp(StatusCode::BAD_REQUEST, "password_too_short", &crate::auth::password::too_short_message());
-        }
-        Err(e) => {
-            return sanitized_500("hash_error", e);
-        }
+        Err(e) => return password_error(e.into()),
     };
 
     let now = chrono::Utc::now();
@@ -229,12 +203,13 @@ pub async fn signup(
         oauth_google_id: None,
         created_at: now,
         updated_at: now,
-        last_login_at: None,
+        // The session below is their first sign-in.
+        last_login_at: Some(now),
         is_active: true,
         sign_in_epoch: 0,
     };
 
-    let org_view = match state.mode {
+    let org = match state.mode {
         // The deployment's first Owner: the account and its Owner membership
         // of the pre-existing default org (migration 0008), made together
         // and only while no account exists (`create_first_owner`), so two
@@ -245,45 +220,41 @@ pub async fn signup(
             match state.db.create_first_owner(&user, DEFAULT_ORG_ID).await {
                 Ok(true) => {}
                 Ok(false) => {
-                    return error_resp(StatusCode::CONFLICT, "signup_closed", "Signup is closed: users already exist");
+                    return error(StatusCode::CONFLICT, "signup_closed", "Signup is closed: users already exist");
                 }
-                Err(e) => return sanitized_500("db_error", e),
+                Err(e) => return internal(e),
             }
-            // Reflect the default org in the response for forward-compat.
             match state.db.get_organization(DEFAULT_ORG_ID).await {
-                Ok(Some(org)) => json!({ "id": org.id, "name": org.name, "slug": org.slug }),
-                _ => json!({ "id": DEFAULT_ORG_ID, "name": "Default", "slug": "default" }),
+                Ok(Some(org)) => org,
+                Ok(None) => return internal("the deployment's own organization is missing"),
+                Err(e) => return internal(e),
             }
         }
         // The account, its own org, the Owner membership and the first app,
         // made together: a failure part way leaves none of them.
         Mode::Hosted => match create_org_for_user(&state.db, OrgOwner::New(&user), &email, body.org_name.clone()).await {
-            Ok(view) => view,
+            Ok(org) => org,
             Err(e) => {
                 // Backstop: if a concurrent request raced past the pre-flight check and
                 // hit the UNIQUE constraint, return 409 instead of leaking the constraint name.
                 let msg = e.to_string().to_lowercase();
                 if msg.contains("unique") && msg.contains("email") {
-                    return error_resp(StatusCode::CONFLICT, "email_taken", "An account with that email already exists");
+                    return error(StatusCode::CONFLICT, "email_taken", "An account with that email already exists");
                 }
-                return sanitized_500("db_error", e);
+                return internal(e);
             }
         },
     };
 
-    match create_session_cookies(&state.db, &user.id, None, None).await {
+    match create_session_cookies(&state.db, &user.id, &visitor, None, cookies_are_secure(&state.router.config, &visitor)).await {
         Ok((_st, _ct, sc, cc)) => {
             let public: PublicUser = user.into();
-            let mut resp = (
-                StatusCode::OK,
-                Json(json!({ "user": public, "org": org_view })),
-            )
-                .into_response();
+            let mut resp = Json(SignupResponse { user: public, org: org.into() }).into_response();
             resp.headers_mut().append("set-cookie", sc);
             resp.headers_mut().append("set-cookie", cc);
             resp
         }
-        Err(e) => sanitized_500("session_error", e),
+        Err(e) => internal(e),
     }
 }
 
@@ -291,7 +262,9 @@ pub async fn signup(
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct LoginRequest {
+    #[schema(max_length = 256)]
     pub email: String,
+    #[schema(max_length = 1024)]
     pub password: String,
 }
 
@@ -303,87 +276,50 @@ pub struct LoginRequest {
     responses(
         (status = 200, description = "Logged in, session cookie set", body = AuthResponse),
         (status = 401, description = "Invalid credentials", body = crate::types::ErrorResponse),
-        (status = 429, description = "Too many failed attempts (locked out)", body = crate::types::ErrorResponse),
+        (status = 403, description = "`password_auth_disabled`: password sign-in is off (`auth.allow_password: false`)", body = crate::types::ErrorResponse),
+        (status = 429, description = "`locked_out`: five wrong passwords for this email from this address within 15 minutes, or a hundred from anywhere; `rate_limited`: too many sign-in requests from this address (`auth.rate_limit_per_minute`). `Retry-After` says when to try again", body = crate::types::ErrorResponse),
+        (status = 503, description = "`sign_in_busy`: too many passwords are being checked at once; `Retry-After` says when to try again", body = crate::types::ErrorResponse),
     ),
     tag = "Auth"
 )]
 pub async fn login(
     State(state): State<Arc<AppState>>,
-    Json(body): Json<LoginRequest>,
+    visitor: Visitor,
+    ApiJson(body): ApiJson<LoginRequest>,
 ) -> Response {
     if !state.allow_password {
         return password_disabled_resp();
     }
+    // One answer for every reason, so it tells no one which emails have an account.
+    let refused = || error(StatusCode::UNAUTHORIZED, "invalid_credentials", "Invalid email or password");
 
     let email = body.email.trim().to_lowercase();
-
-    // Lockout check
-    let since = chrono::Utc::now() - chrono::Duration::minutes(15);
-    let fails = state
-        .db
-        .recent_failed_login_attempts(&email, since)
-        .await
-        .unwrap_or_default();
-
-    if is_locked_out(&fails, chrono::Utc::now()) {
-        let ra = retry_after_seconds(&fails, chrono::Utc::now());
-        let mut resp = error_resp(
-            StatusCode::TOO_MANY_REQUESTS,
-            "locked_out",
-            "Too many failed login attempts. Try again later.",
-        );
-        if let Ok(v) = axum::http::HeaderValue::from_str(&ra.to_string()) {
-            resp.headers_mut().insert("retry-after", v);
-        }
-        return resp;
+    // No account can have such an email, so there is nothing to check, and nothing worth keeping a count of.
+    if email.len() > crate::auth::email::MAX_LEN || email.contains('\0') {
+        return refused();
     }
-
-    // Look up user (always run dummy verify for constant-time even when not found)
-    let user_opt = state.db.get_user_by_email(&email).await.unwrap_or(None);
-    // The account's sign-in epoch, read in the same row as the hash the
-    // password is checked against (review round 5, finding 2): a reset, a
-    // deactivation or a password change that commits after this read moves
-    // it on, and the session this login inserts is refused.
-    let begun = user_opt.as_ref().map(|u| u.sign_in_epoch);
-    let phc = user_opt.as_ref().and_then(|u| u.password_hash.clone());
-
-    let verified = match phc {
-        Some(ref h) => verify_password_async(body.password.clone(), h.clone()).await.unwrap_or(false),
-        None => {
-            verify_dummy_async(body.password.clone()).await;
-            false
-        }
+    let account = match state.db.get_user_by_email(&email).await {
+        Ok(account) => account.filter(|u| u.is_active),
+        Err(e) => return internal(e),
     };
-
-    if !verified || user_opt.is_none() {
-        let _ = state.db.record_login_attempt(&email, false).await;
-        return error_resp(StatusCode::UNAUTHORIZED, "invalid_credentials", "Invalid email or password");
+    let hash = account.as_ref().and_then(|u| u.password_hash.clone());
+    match check_password(state.db.as_ref(), &email, visitor.counted_as(), body.password, hash).await {
+        Ok(true) => {}
+        Ok(false) => return refused(),
+        Err(e) => return password_error(e),
     }
-
-    let user = user_opt.unwrap();
-
-    // Treat inactive accounts identically to bad credentials to prevent user enumeration.
-    // Still record the attempt so lockout-based enumeration is also blocked.
-    if !user.is_active {
-        let _ = state.db.record_login_attempt(&email, false).await;
-        return error_resp(StatusCode::UNAUTHORIZED, "invalid_credentials", "Invalid email or password");
-    }
-
-    let _ = state.db.record_login_attempt(&email, true).await;
+    let Some(user) = account else { return refused() };
     let _ = state.db.touch_last_login(&user.id).await;
 
-    match crate::api::middleware::create_session_cookies_at(&state.db, &user.id, None, None, begun.unwrap_or(-1)).await {
+    // The epoch comes from the row whose hash the password was checked against.
+    match create_session_cookies(&state.db, &user.id, &visitor, Some(user.sign_in_epoch), cookies_are_secure(&state.router.config, &visitor)).await {
         Ok((_st, _ct, sc, cc)) => {
-            let mut resp = (
-                StatusCode::OK,
-                Json(AuthResponse { user: user.into() }),
-            )
-                .into_response();
+            let mut resp = (StatusCode::OK, Json(AuthResponse { user: user.into() })).into_response();
             resp.headers_mut().append("set-cookie", sc);
             resp.headers_mut().append("set-cookie", cc);
             resp
         }
-        Err(e) => sanitized_500("session_error", e),
+        Err(e) => internal(e),
     }
 }
 
@@ -417,6 +353,9 @@ pub async fn logout(
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct AuthConfigResponse {
+    /// `single_tenant`: one organization runs the deployment. `hosted`: every
+    /// signup makes an organization of its own.
+    pub mode: Mode,
     /// Whether email/password signup + login is enabled.
     pub password_enabled: bool,
     /// OAuth providers with both CLIENT_ID and CLIENT_SECRET configured
@@ -429,6 +368,9 @@ pub struct AuthConfigResponse {
     /// The shortest password signup, invitations, password changes and
     /// resets accept.
     pub password_min_length: u32,
+    /// The address programs reach the API at: `server.public_base_url`. The
+    /// routes follow it: `{api_url}/v1/images/generations`.
+    pub api_url: String,
     /// Where MCP clients connect, when this deployment serves MCP.
     pub mcp: Option<McpEndpoints>,
 }
@@ -469,10 +411,12 @@ pub async fn auth_config(State(state): State<Arc<AppState>>) -> Response {
         Mode::SingleTenant => state.allow_password && matches!(state.db.count_users().await, Ok(0)),
     };
     let body = AuthConfigResponse {
+        mode: state.mode,
         password_enabled: state.allow_password,
         providers_enabled,
         signup_open,
         password_min_length: crate::auth::password::MIN_PASSWORD_LEN as u32,
+        api_url: state.router.config.server.public_base_url(),
         mcp: mcp.enabled.then(|| {
             use crate::mcp::{oauth, Surface};
             McpEndpoints {
@@ -492,8 +436,9 @@ pub async fn auth_config(State(state): State<Arc<AppState>>) -> Response {
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct MeResponse {
     pub user: MeUser,
-    /// The organizations the person belongs to. A sign-in through OAuth lists
-    /// only the one its grant is for.
+    /// The organizations the person belongs to, the oldest first: 1,000 of them
+    /// at most, and `GET /v1/orgs` lists the others. A sign-in through OAuth
+    /// lists only the one its grant is for.
     pub orgs: Vec<MeOrg>,
     /// The organization this request acts in (`X-Litegen-Org-Id`, else the
     /// person's first; an OAuth sign-in's own). Null when there is none.
@@ -532,6 +477,15 @@ pub struct MeOrg {
     /// single-tenant deployment, and in hosted mode never. A sign-in through
     /// OAuth is also held to its scopes.
     pub permissions: Vec<String>,
+    /// The roles this person may act on here: change a member who has one,
+    /// give one, remove a member who has one, or invite to one. An Owner:
+    /// `admin`, `member` and `viewer`. An Admin: `member` and `viewer`.
+    /// Anyone else, none.
+    pub outranks: Vec<String>,
+    /// Null unless the gateway's operator suspended this organization: then it
+    /// reads what it has, and what would make or change something is refused
+    /// (403 `org_suspended`), whatever `permissions` says.
+    pub suspended: Option<crate::types::Suspension>,
 }
 
 /// GET /v1/auth/me — Return the currently authenticated user.
@@ -541,6 +495,8 @@ pub struct MeOrg {
     responses(
         (status = 200, description = "The signed-in person, each organization they belong to with their role and permissions there, and the organization and app this request acts in.", body = MeResponse),
         (status = 401, description = "Not authenticated", body = crate::types::ErrorResponse),
+        (status = 403, description = "`session_required`: an API key asked, and this answers a signed-in person", body = crate::types::ErrorResponse),
+        (status = 503, description = "`server_at_capacity`: this person has asked many times at once, is answered two at a time, and this one had no turn within 30 s", body = crate::types::ErrorResponse),
     ),
     tag = "Auth"
 )]
@@ -548,28 +504,36 @@ pub async fn me(
     State(state): State<Arc<AppState>>,
     Extension(ctx): Extension<KeyContext>,
 ) -> Response {
-    let Some(u) = ctx.user.clone() else {
-        return error_resp(StatusCode::UNAUTHORIZED, "not_authenticated", "Not logged in");
-    };
+    let Some(u) = ctx.user.clone() else { return person_required(&state, &ctx) };
 
     // An app signed in through OAuth sees only the org its grant is for.
     // Each org's permissions are what the person holds acting there, by the
     // rule the checks themselves use (`permissions_held_in`): the role
     // there, the deployment's own permissions only from the default org.
-    let orgs: Vec<MeOrg> = state
-        .db
-        .list_orgs_for_user(&u.user_id)
-        .await
-        .unwrap_or_default()
+    let orgs = match state.db.list_orgs_for_user(&u.user_id, granted_org(&ctx), 1, ORGS_NAMED).await {
+        Ok((orgs, _)) => orgs,
+        Err(e) => return internal(&e),
+    };
+    let ids: Vec<String> = orgs.iter().map(|(org, _)| org.row.id.clone()).collect();
+    let mut suspended = match state.db.suspensions_of(&ids).await {
+        Ok(suspended) => suspended,
+        Err(e) => return internal(&e),
+    };
+    let orgs: Vec<MeOrg> = orgs
         .into_iter()
-        .filter(|(org, _)| within_grant(&ctx, &org.id))
         .map(|(org, role)| MeOrg {
             permissions: crate::api::middleware::permissions_held_in(state.mode, &ctx, &org.id, role)
                 .iter()
                 .map(|p| p.as_str().to_string())
                 .collect(),
-            id: org.id,
-            name: org.name,
+            outranks: [Role::Admin, Role::Member, Role::Viewer]
+                .into_iter()
+                .filter(|theirs| crate::auth::permissions::may_act_on(role, *theirs))
+                .map(|theirs| theirs.as_str().to_string())
+                .collect(),
+            suspended: suspended.remove(&org.row.id),
+            id: org.row.id,
+            name: org.row.name,
             role: role.as_str().to_string(),
         })
         .collect();
@@ -596,7 +560,8 @@ pub struct CsrfResponse {
     path = "/v1/auth/csrf",
     responses(
         (status = 200, description = "CSRF token", body = CsrfResponse),
-        (status = 401, description = "Not authenticated", body = crate::types::ErrorResponse),
+        (status = 401, description = "Not authenticated, or `sign_in_ended`: your sign-in ended while this request ran", body = crate::types::ErrorResponse),
+        (status = 403, description = "`session_required`: an API key asked, and this answers a signed-in person", body = crate::types::ErrorResponse),
     ),
     tag = "Auth"
 )]
@@ -604,16 +569,15 @@ pub async fn csrf_token(
     State(state): State<Arc<AppState>>,
     Extension(ctx): Extension<KeyContext>,
 ) -> Response {
-    let Some(sid) = ctx.session_id else {
-        return error_resp(StatusCode::UNAUTHORIZED, "not_authenticated", "Not logged in");
-    };
-    match state.db.get_session(&sid).await {
+    let Some(sid) = ctx.session_id.as_deref() else { return person_required(&state, &ctx) };
+    match state.db.get_session(sid).await {
         Ok(Some(sess)) => (
             StatusCode::OK,
             Json(json!({ "csrf_token": sess.csrf_token })),
         )
             .into_response(),
-        _ => error_resp(StatusCode::UNAUTHORIZED, "session_not_found", "Session not found"),
+        Ok(None) => super::account::sign_in_ended(),
+        Err(e) => internal(&e),
     }
 }
 
@@ -621,22 +585,28 @@ pub async fn csrf_token(
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct PasswordResetRequestBody {
+    #[schema(max_length = 256)]
     pub email: String,
 }
 
-/// POST /v1/auth/password-reset/request — Request a password reset email.
+/// POST /v1/auth/password-reset/request — Ask for a password reset. LiteGen sends no email, so this does nothing.
+///
+/// It answers the same for every address, and tells nobody which have an account. Don't tell people to check their
+/// inbox: a reset link comes from someone who may issue one (`POST /v1/users/{id}/password-reset`), who hands it on.
 #[utoipa::path(
     post,
     path = "/v1/auth/password-reset/request",
     request_body = PasswordResetRequestBody,
     responses(
-        (status = 200, description = "Request received (no enumeration; always 200)"),
+        (status = 200, description = "Received, and nothing done: no link is made and no email is sent. The same for every address"),
+        (status = 403, description = "`password_auth_disabled`: password sign-in is off (`auth.allow_password: false`)", body = crate::types::ErrorResponse),
+        (status = 429, description = "`rate_limited`: too many sign-in requests from this address (`auth.rate_limit_per_minute`); `Retry-After` says when to try again", body = crate::types::ErrorResponse),
     ),
     tag = "Auth"
 )]
 pub async fn password_reset_request(
     State(state): State<Arc<AppState>>,
-    Json(body): Json<PasswordResetRequestBody>,
+    ApiJson(body): ApiJson<PasswordResetRequestBody>,
 ) -> Response {
     if !state.allow_password {
         return password_disabled_resp();
@@ -682,7 +652,9 @@ pub async fn password_reset_request(
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct PasswordResetConfirmBody {
+    #[schema(max_length = 256)]
     pub token: String,
+    #[schema(max_length = 1024)]
     pub new_password: String,
 }
 
@@ -694,12 +666,15 @@ pub struct PasswordResetConfirmBody {
     responses(
         (status = 204, description = "Password updated, and a deactivated account reactivated. In the same step the account's sessions end and its apps' OAuth sign-ins and unredeemed codes are revoked; its API keys keep working."),
         (status = 400, description = "Invalid, expired or already used token (`invalid_token`, `token_expired`), a link whose issuer may no longer issue it (`invalid_token`: no longer active, no longer above the account in every organization, or no longer allowed to reactivate it), or a short password (`password_too_short`).", body = crate::types::ErrorResponse),
+        (status = 403, description = "`password_auth_disabled`: password sign-in is off (`auth.allow_password: false`)", body = crate::types::ErrorResponse),
+        (status = 429, description = "`rate_limited`: too many sign-in requests from this address (`auth.rate_limit_per_minute`); `Retry-After` says when to try again", body = crate::types::ErrorResponse),
+        (status = 503, description = "`sign_in_busy`: too many passwords are being checked at once; `Retry-After` says when to try again", body = crate::types::ErrorResponse),
     ),
     tag = "Auth"
 )]
 pub async fn password_reset_confirm(
     State(state): State<Arc<AppState>>,
-    Json(body): Json<PasswordResetConfirmBody>,
+    ApiJson(body): ApiJson<PasswordResetConfirmBody>,
 ) -> Response {
     if !state.allow_password {
         return password_disabled_resp();
@@ -707,21 +682,17 @@ pub async fn password_reset_confirm(
 
     let reset = match state.db.get_password_reset(&body.token).await {
         Ok(Some(r)) => r,
-        _ => return error_resp(StatusCode::BAD_REQUEST, "invalid_token", "Token not found or invalid"),
+        Ok(None) => return error(StatusCode::BAD_REQUEST, "invalid_token", "Token not found or invalid"),
+        Err(e) => return internal(&e),
     };
 
     if reset.used_at.is_some() || reset.expires_at < chrono::Utc::now() {
-        return error_resp(StatusCode::BAD_REQUEST, "token_expired", "Token already used or expired");
+        return error(StatusCode::BAD_REQUEST, "token_expired", "Token already used or expired");
     }
 
-    let hash = match hash_password_async(body.new_password.clone()).await {
+    let hash = match hash_password_async(body.new_password).await {
         Ok(h) => h,
-        Err(PasswordError::TooShort) => {
-            return error_resp(StatusCode::BAD_REQUEST, "password_too_short", &crate::auth::password::too_short_message());
-        }
-        Err(e) => {
-            return sanitized_500("hash_error", e);
-        }
+        Err(e) => return password_error(e.into()),
     };
 
     // One transaction (review A4, round 3b S1 and S2): the token consumed
@@ -731,9 +702,9 @@ pub async fn password_reset_confirm(
     // it was, so the link can be used again, and no 204 leaves a sign-in.
     let (user_id, reactivated, revoked_invitations) = match state.db.confirm_password_reset(&body.token, &hash, state.mode).await {
         Ok(ResetConfirm::Done { user_id, reactivated, revoked_invitations }) => (user_id, reactivated, revoked_invitations),
-        Ok(ResetConfirm::Unusable) => return error_resp(StatusCode::BAD_REQUEST, "token_expired", "Token already used or expired"),
-        Ok(ResetConfirm::IssuerRevoked) => return error_resp(StatusCode::BAD_REQUEST, "invalid_token", "The link's issuer may no longer issue it"),
-        Err(e) => return sanitized_500("db_error", e),
+        Ok(ResetConfirm::Unusable) => return error(StatusCode::BAD_REQUEST, "token_expired", "Token already used or expired"),
+        Ok(ResetConfirm::IssuerRevoked) => return error(StatusCode::BAD_REQUEST, "invalid_token", "The link's issuer may no longer issue it"),
+        Err(e) => return internal(e),
     };
     // API keys keep working; the Keys page (or DELETE /v1/keys/{id}) revokes
     // them.
@@ -753,29 +724,15 @@ async fn audit_reset_confirmed(state: &AppState, user_id: &str, reactivated: boo
         Ok(Some(u)) => u.email,
         _ => user_id.to_string(),
     };
-    let orgs: Vec<Option<String>> = match state.db.list_orgs_for_user(user_id).await {
-        Ok(orgs) if !orgs.is_empty() => orgs.into_iter().map(|(org, _)| Some(org.id)).collect(),
+    let orgs: Vec<Option<String>> = match state.db.memberships_of(user_id, MOST_ROWS).await {
+        Ok(orgs) if !orgs.is_empty() => orgs.into_iter().map(|(org, _)| Some(org)).collect(),
         _ => vec![crate::api::audit::audit_org(state.mode, None)],
     };
-    for org_id in orgs {
-        let entry = crate::types::AuditLogEntry {
-            id: format!("audit-{}", uuid::Uuid::new_v4()),
-            actor_key_id: None,
-            actor_label: email.clone(),
-            action: "user.password_reset".into(),
-            target_type: "user".into(),
-            target_id: user_id.to_string(),
-            before_json: None,
-            after_json: Some(serde_json::json!({ "reactivated": reactivated }).to_string()),
-            created_at: chrono::Utc::now(),
-            org_id,
-        };
-        if let Err(e) = state.db.insert_audit_log(&entry).await {
-            tracing::warn!(error = %e, "could not audit a confirmed password reset");
-        }
-    }
+    let after = json!({ "reactivated": reactivated });
+    let entries = orgs.into_iter().map(|org_id| audit::entry(Actor::account(user_id, &email), org_id, "user.password_reset", "user", user_id, Some(after.clone()))).collect();
+    let _ = audit::record(state.db.clone(), entries).await;
     use crate::api::handlers::orgs::{audit_revoked_invitations, Revoker};
-    audit_revoked_invitations(state, Revoker::ResetLink { account_email: &email }, revoked, Some("inviter_reset")).await;
+    audit_revoked_invitations(state, Revoker::ResetLink { account_id: user_id, account_email: &email }, revoked, Some("inviter_reset")).await;
 }
 
 // ─── Tests ────────────────────────────────────────────────────────────────────
@@ -798,20 +755,9 @@ mod tests {
     use crate::config::{AppConfig, CacheGlobalConfig};
     use crate::db::sqlite::SqliteDatabase;
     use crate::proxy::cache::GenerationCache;
-    use crate::proxy::materializer::{Materializer, MaterializeError, TempStorage};
+    use crate::proxy::materializer::Materializer;
     use crate::proxy::registry::ProviderRegistry;
     use crate::proxy::router::ProxyRouter;
-    use crate::proxy::storage::LocalStore;
-    use bytes::Bytes;
-
-    struct NoopStorage;
-    #[async_trait::async_trait]
-    impl TempStorage for NoopStorage {
-        async fn put(&self, key: &str, _bytes: Bytes, _ct: &str) -> Result<String, MaterializeError> {
-            Ok(format!("local://{}", key))
-        }
-        async fn delete(&self, _key: &str) -> Result<(), MaterializeError> { Ok(()) }
-    }
 
     async fn build_state() -> Arc<AppState> {
         let db = Arc::new(SqliteDatabase::connect("sqlite::memory:").await.expect("in-memory db"));
@@ -840,7 +786,7 @@ mod tests {
     async fn build_state_owned_by(owner_email: &str) -> Arc<AppState> {
         let config = AppConfig { owner_email: Some(owner_email.to_string()), ..AppConfig::default() };
         let cache = Arc::new(GenerationCache::new(&CacheGlobalConfig::default()));
-        let router = ProxyRouter::new(Arc::new(ProviderRegistry::new()), cache, Arc::new(config), Arc::new(LocalStore));
+        let router = ProxyRouter::new(Arc::new(ProviderRegistry::new()), cache, Arc::new(config));
         let mut state = build_state().await;
         Arc::get_mut(&mut state).expect("unique Arc").router = Arc::new(router);
         state
@@ -860,13 +806,9 @@ mod tests {
         let registry = Arc::new(ProviderRegistry::new());
         let config = Arc::new(AppConfig::default());
         let cache = Arc::new(GenerationCache::new(&CacheGlobalConfig::default()));
-        let image_store = Arc::new(LocalStore);
-        let router = Arc::new(ProxyRouter::new(registry, cache, config, image_store));
-        let materializer = Arc::new(Materializer::new(Arc::new(NoopStorage), reqwest::Client::new()));
-        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        p.pop();
-        p.push("models");
-        let cap_registry = Arc::new(CapabilityRegistry::from_dir(&p).expect("models"));
+        let router = Arc::new(ProxyRouter::new(registry, cache, config));
+        let materializer = Arc::new(Materializer::new());
+        let cap_registry = Arc::new(CapabilityRegistry::shipped());
         Arc::new(AppState {
             router,
             db,
@@ -1003,7 +945,7 @@ mod tests {
         statuses.sort();
         assert_eq!(statuses, [200, 409, 409, 409]);
         assert_eq!(state.db.count_users().await.unwrap(), 1, "one account");
-        let owners = state.db.list_org_members(DEFAULT_ORG_ID).await.unwrap().into_iter().filter(|m| m.role == Role::Owner).count();
+        let owners = state.db.list_org_members(DEFAULT_ORG_ID, 1, 100).await.unwrap().0.into_iter().filter(|m| m.role == Role::Owner).count();
         assert_eq!(owners, 1, "one Owner");
     }
 
@@ -1125,8 +1067,7 @@ mod tests {
         let back = state.db.get_user_by_id(&user.id).await.unwrap().unwrap();
         assert!(back.is_active, "reactivated");
         assert_ne!(back.password_hash, user.password_hash, "with the new password");
-        let filter = crate::types::AuditLogFilter { action: Some("user.password_reset".into()), ..Default::default() };
-        let entries = state.db.list_audit_log(&filter, 1, 10).await.unwrap().0;
+        let entries = state.db.audited(DEFAULT_ORG_ID, "user.password_reset", 1).await;
         let after_json: serde_json::Value = serde_json::from_str(entries.first().and_then(|e| e.after_json.as_deref()).unwrap_or("null")).unwrap();
         assert_eq!(after_json["reactivated"], true, "{entries:?}");
     }
@@ -1157,15 +1098,7 @@ mod tests {
         let app = build_auth_router(state.clone());
         assert_eq!(app.oneshot(confirm_req("recovery", "newstrongpassword123")).await.unwrap().status(), StatusCode::NO_CONTENT);
         assert!(state.db.get_invitation("stand-in-token").await.unwrap().is_none(), "the stand-in's invitation is revoked");
-        let filter = crate::types::AuditLogFilter { action: Some("invitation.revoke".into()), ..Default::default() };
-        let mut entries = Vec::new();
-        for _ in 0..200 {
-            entries = state.db.list_audit_log(&filter, 1, 10).await.unwrap().0;
-            if !entries.is_empty() {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
+        let entries = state.db.audited(DEFAULT_ORG_ID, "invitation.revoke", 1).await;
         assert_eq!(entries.iter().map(|e| e.target_id.as_str()).collect::<Vec<_>>(), ["inv-stand-in"], "{entries:?}");
     }
 
@@ -1256,21 +1189,13 @@ mod tests {
         let token = dev_reset_token(&app, "reset@test.com").await;
         assert_eq!(app.oneshot(confirm_req(&token, "newstrongpassword123")).await.unwrap().status(), StatusCode::NO_CONTENT);
 
-        assert!(oauth.list_grants_for_user(&user.id).await.unwrap().is_empty(), "its OAuth sign-ins end");
+        assert!(oauth.list_grants_for_user(&user.id, None, 1, 100).await.unwrap().0.is_empty(), "its OAuth sign-ins end");
         assert!(
             matches!(oauth.consume_code("code-pending", chrono::Utc::now()).await.unwrap(), crate::mcp::oauth::store::ConsumeOutcome::Missing),
             "its unredeemed code can't be redeemed"
         );
         assert!(state.db.get_api_key(&key.id).await.unwrap().is_some_and(|k| k.is_active), "its API keys keep working");
-        let filter = crate::types::AuditLogFilter { action: Some("user.password_reset".into()), ..Default::default() };
-        let mut entries = Vec::new();
-        for _ in 0..200 {
-            entries = state.db.list_audit_log(&filter, 1, 10).await.unwrap().0;
-            if !entries.is_empty() {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
+        let entries = state.db.audited(DEFAULT_ORG_ID, "user.password_reset", 1).await;
         assert_eq!(entries.iter().map(|e| e.target_id.as_str()).collect::<Vec<_>>(), [user.id.as_str()], "{entries:?}");
     }
 
@@ -1357,7 +1282,7 @@ mod tests {
                 assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{mode:?} {email:?}");
                 let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
                 let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-                assert_eq!(body["error"]["code"], "invalid_email", "{mode:?} {email:?}: {body}");
+        assert_eq!(body["error"]["code"], "invalid_email", "{mode:?} {email:?}: {body}");
             }
             assert_eq!(state.db.count_users().await.unwrap(), 0, "{mode:?}: no account made");
             let resp = app.oneshot(signup(" Owner@Example.com ")).await.unwrap();
@@ -1401,7 +1326,7 @@ mod tests {
         assert_eq!(role, Some(Role::Owner), "Signer should be the org owner");
 
         // Exactly one application created for the org.
-        let apps = state.db.list_apps_for_org(&org_id).await.unwrap();
+        let apps = state.db.list_apps_for_org(&org_id, 1, 100).await.unwrap().0;
         assert_eq!(apps.len(), 1, "Should create exactly one default application");
         assert_eq!(apps[0].slug, "default");
     }
@@ -1554,24 +1479,12 @@ mod tests {
             self.inner.update_generation_metadata(id, metadata).await
         }
 
-        async fn list_generations(&self, key_id: Option<&uuid::Uuid>, page: u32, per_page: u32) -> Result<Vec<crate::types::Generation>, sqlx::Error> {
-            self.inner.list_generations(key_id, page, per_page).await
-        }
-
         async fn get_generation(&self, id: &str) -> Result<Option<crate::types::Generation>, sqlx::Error> {
             self.inner.get_generation(id).await
         }
 
         async fn list_active_generations(&self, limit: u32) -> Result<Vec<crate::types::Generation>, sqlx::Error> {
             self.inner.list_active_generations(limit).await
-        }
-
-        async fn count_generations(&self, key_id: Option<&uuid::Uuid>) -> Result<i64, sqlx::Error> {
-            self.inner.count_generations(key_id).await
-        }
-
-        async fn cancel_generation(&self, id: &str) -> Result<Option<crate::types::Generation>, sqlx::Error> {
-            self.inner.cancel_generation(id).await
         }
     }
 
@@ -1581,31 +1494,17 @@ mod tests {
 
     #[async_trait::async_trait]
     impl crate::db::RequestLogStore for ResetAfterTheRead {
-        async fn log_request(
-            &self, id: &str, model: &str, provider: &str, status: &str, media_type: &str, cost_usd: f64, latency_ms: i64,
-            error: Option<&str>, metadata: Option<&serde_json::Value>, org_id: Option<&str>, app_id: Option<&str>,
-        ) -> Result<(), sqlx::Error> {
-            self.inner.log_request(id, model, provider, status, media_type, cost_usd, latency_ms, error, metadata, org_id, app_id).await
+        async fn log(&self, request: &crate::db::LoggedRequest<'_>) -> Result<(), sqlx::Error> {
+            self.inner.log(request).await
         }
 
         async fn update_request_log_status(&self, id: &str, status: &str, error: Option<&str>) -> Result<(), sqlx::Error> {
             self.inner.update_request_log_status(id, status, error).await
         }
-
-        async fn get_request_logs(&self, page: u32, per_page: u32) -> Result<(Vec<crate::types::RequestLog>, u64), sqlx::Error> {
-            self.inner.get_request_logs(page, per_page).await
-        }
-
-        async fn get_request_logs_filtered(&self, filters: &crate::types::LogFilters, page: u32, per_page: u32) -> Result<(Vec<crate::types::RequestLog>, u64), sqlx::Error> {
-            self.inner.get_request_logs_filtered(filters, page, per_page).await
-        }
     }
 
     #[async_trait::async_trait]
     impl crate::db::StatsStore for ResetAfterTheRead {
-        async fn get_stats(&self) -> Result<crate::types::ProxyStats, sqlx::Error> {
-            self.inner.get_stats().await
-        }
     }
 
     #[async_trait::async_trait]
@@ -1614,12 +1513,6 @@ mod tests {
 
     #[async_trait::async_trait]
     impl crate::db::ApiKeyStore for ResetAfterTheRead {
-        async fn create_api_key(
-            &self, name: &str, key_hash: &str, key_prefix: &str, token_quota: Option<f64>, rpm_limit: Option<u32>, scopes: &str, webhook_url: Option<&str>,
-        ) -> Result<crate::types::ApiKey, sqlx::Error> {
-            self.inner.create_api_key(name, key_hash, key_prefix, token_quota, rpm_limit, scopes, webhook_url).await
-        }
-
         async fn update_api_key(&self, id: &uuid::Uuid, req: &crate::types::UpdateApiKeyRequest) -> Result<Option<crate::types::ApiKey>, sqlx::Error> {
             self.inner.update_api_key(id, req).await
         }
@@ -1634,10 +1527,6 @@ mod tests {
 
         async fn lookup_api_key_by_hash(&self, key_hash: &str) -> Result<Option<crate::types::ApiKey>, sqlx::Error> {
             self.inner.lookup_api_key_by_hash(key_hash).await
-        }
-
-        async fn validate_api_key(&self, key_hash: &str) -> Result<Option<crate::types::ApiKey>, sqlx::Error> {
-            self.inner.validate_api_key(key_hash).await
         }
 
         async fn list_api_keys(&self) -> Result<Vec<crate::types::ApiKey>, sqlx::Error> {
@@ -1663,14 +1552,6 @@ mod tests {
 
         async fn sign_in_epoch(&self, user_id: &str) -> Result<Option<i64>, sqlx::Error> {
             self.inner.sign_in_epoch(user_id).await
-        }
-
-        async fn recent_failed_login_attempts(&self, email: &str, since: chrono::DateTime<chrono::Utc>) -> Result<Vec<chrono::DateTime<chrono::Utc>>, sqlx::Error> {
-            self.inner.recent_failed_login_attempts(email, since).await
-        }
-
-        async fn record_login_attempt(&self, email: &str, success: bool) -> Result<(), sqlx::Error> {
-            self.inner.record_login_attempt(email, success).await
         }
 
         async fn touch_last_login(&self, id: &str) -> Result<(), sqlx::Error> {
@@ -1805,9 +1686,11 @@ mod tests {
         create_user_with_password(&state, "lockme@test.com", "correctpassword123").await;
         let app = build_auth_router(state.clone());
 
-        // Record 5 failed attempts directly
-        for _ in 0..5 {
-            state.db.record_login_attempt("lockme@test.com", false).await.unwrap();
+        // Five wrong passwords, from nowhere in particular as these requests are.
+        for i in 0..5 {
+            let at = chrono::Utc::now();
+            let check = crate::auth::lockout::PasswordCheck { id: format!("check-{i}"), email: "lockme@test.com".into(), address: None, at, passed: false };
+            state.db.record_password_check(&check, at - crate::auth::lockout::WINDOW).await.unwrap();
         }
 
         // Now attempt login
@@ -2235,7 +2118,6 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::FORBIDDEN, "signup must be 403 when password disabled");
         let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
         let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(body["error"]["type"], "password_auth_disabled");
         assert_eq!(body["error"]["code"], "password_auth_disabled");
 
         // Login → 403 password_auth_disabled
@@ -2249,7 +2131,7 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::FORBIDDEN, "login must be 403 when password disabled");
         let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
         let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(body["error"]["type"], "password_auth_disabled");
+        assert_eq!(body["error"]["code"], "password_auth_disabled");
     }
 
     #[tokio::test]
@@ -2271,7 +2153,6 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::FORBIDDEN, "reset request must be 403 when password disabled");
         let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
         let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(body["error"]["type"], "password_auth_disabled");
         assert_eq!(body["error"]["code"], "password_auth_disabled");
 
         // confirm → 403 password_auth_disabled
@@ -2285,7 +2166,7 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::FORBIDDEN, "reset confirm must be 403 when password disabled");
         let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
         let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(body["error"]["type"], "password_auth_disabled");
+        assert_eq!(body["error"]["code"], "password_auth_disabled");
     }
 
     #[tokio::test]
@@ -2334,6 +2215,16 @@ mod tests {
         let providers = body["providers_enabled"].as_array().expect("providers array");
         assert!(providers.iter().any(|p| p == "github"), "github should be enabled");
         assert!(!providers.iter().any(|p| p == "google"), "google should not be enabled");
+    }
+
+    #[tokio::test]
+    async fn auth_config_says_where_programs_reach_the_api() {
+        let state = build_state().await;
+        let address = state.router.config.server.public_base_url();
+        let resp = build_config_router(state).oneshot(Request::builder().uri("/v1/auth/config").body(Body::empty()).unwrap()).await.unwrap();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["api_url"], address);
     }
 
     #[tokio::test]

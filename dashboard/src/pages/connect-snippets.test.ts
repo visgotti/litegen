@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import {
   CLIENTS,
   cursorInstallLink,
+  keyVariables,
   presetFits,
   snippets,
   vscodeInstallLink,
@@ -81,5 +82,13 @@ describe('Connect AI tools snippets', () => {
     expect(presetFits('management')).toBe('admin');
     expect(presetFits('read_only')).toBe('admin');
     expect(presetFits('ai_management')).toBe('both');
+  });
+
+  it('puts a key where the setups for its endpoint read it', () => {
+    expect(keyVariables('ai')).toEqual(['LITEGEN_API_KEY']);
+    expect(keyVariables('management')).toEqual(['LITEGEN_ADMIN_KEY']);
+    expect(keyVariables('ai_management')).toEqual(['LITEGEN_API_KEY', 'LITEGEN_ADMIN_KEY']);
+    const read = (id: 'claude-code' | 'codex') => snippets(HOSTED, id).map(s => s.code).join('\n');
+    for (const name of keyVariables('ai_management')) for (const id of ['claude-code', 'codex'] as const) expect(read(id), id).toContain(name);
   });
 });

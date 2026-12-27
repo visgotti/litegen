@@ -25,7 +25,7 @@ class UploadReference:
     Attributes:
         type (SourceKind): How a `SourceRef`'s `value` is to be read.
         value (str): The upload's id.
-        format_ (Union[None, SourceFormat, Unset]):
+        format_ (Union[None, SourceFormat, Unset]): A clip's or a mesh's container, which a source names.
     """
 
     type: SourceKind

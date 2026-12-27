@@ -28,21 +28,28 @@ class ErrorDetail:
         message (str): Human-readable; not for matching on — use `code` and `param`.
         type (str): The error's family, e.g. `validation_error`, `authentication_error`,
             `quota_exceeded`, `provider_not_configured`.
-        code (Union[None, Unset, str]): Machine-readable reason within the family, e.g. `param_unsupported`,
-            `param_enum_mismatch`, `prompt_required`, `ref_role_required`.
-        generation_id (Union[None, Unset, str]): On an image `vendor_timeout` whose job the vendor is still running:
-            the generation litegen delivers it to when it finishes
+        code (Union[None, Unset, str]): What went wrong, to match on: `param_unsupported`, `prompt_required`,
+            `budget_exceeded`, `vendor_timeout`… docs/errors.md lists every code.
+        generation_id (Union[None, Unset, str]): On a generation that failed: its id in the request log
+            (`GET /v1/logs/{id}`), to quote when asking why. With `status:
+            processing`, on an image's `vendor_timeout`, the vendor still runs the
+            job, and litegen delivers it to this generation when it finishes
             (`GET /v1/generations/{id}`, the key's webhook; docs/async-images.md).
         model (Union[None, Unset, str]): The model the rejected request named. Validation errors only.
         param (Union[None, Unset, str]): The request field that failed validation — `output_formats`, `prompt`,
             `reference_images`, `extra.<key>` — so a caller can tell which one to fix
             without parsing `message`. Validation errors only.
-        provider_error (Union['VendorError', None, Unset]):
+        provider_error (Union['VendorError', None, Unset]): The vendor's own answer, on `vendor_rejected` and
+            `vendor_error`.
         replaced_by (Union[None, Unset, str]): On `model_retired` (410): the model that replaces the retired one,
             when the catalog names one.
-        retryable (Union[None, Unset, bool]): Whether the same request may work later: a vendor's 5xx, 429 or
-            timeout, or a model route whose deployments were passed over (an open
-            circuit breaker), but not a refusal.
+        retryable (Union[None, Unset, bool]): Whether the same request may be sent again, as it is: on every 429, 503
+            and
+            failed generation. `true` where it was turned away for now: a limit, a
+            vendor's 5xx or 429, an open circuit breaker. `false` after a refusal, and
+            wherever a vendor may have made what was asked for, or be making it, and
+            bills it: after a `vendor_timeout`, say. The header `x-should-retry` says the
+            same, and is on every error.
         status (Union[None, Unset, str]): `processing`, with `generation_id`: the job runs on.
         vendor_job_id (Union[None, Unset, str]): The vendor's own job id, on `vendor_timeout` (the job the vendor had
             accepted when litegen stopped waiting, if it had; not re-sent) and on

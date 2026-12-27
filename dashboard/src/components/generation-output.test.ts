@@ -1,110 +1,46 @@
 import { describe, expect, it } from 'vitest';
-import type { RequestArtifact } from '@litegen/sdk';
-import {
-  MAX_NOT_FOUND_POLLS,
-  MAX_TRANSIENT_ERROR_STREAK,
-  artifactNote,
-  deleteTarget,
-  httpStatusOf,
-  isTerminalStatus,
-  isTransientError,
-  nextTransientStreak,
-  resolvesViaGeneration,
-  shouldKeepPolling,
-  videoResultIsImage,
-} from './generation-output';
+import type { Generation, RequestArtifact } from '@litegen/sdk';
+import { artifactNote, deleteTarget, filesDeleted, isRunning, promptOf, resolvesViaGeneration, videoResultIsImage } from './generation-output';
 
-describe('isTerminalStatus', () => {
-  it.each(['completed', 'failed', 'cancelled'])('%s is terminal', s => {
-    expect(isTerminalStatus(s)).toBe(true);
+describe('isRunning', () => {
+  it.each(['pending', 'processing'])('%s may still change by itself', status => {
+    expect(isRunning(status)).toBe(true);
   });
-  it.each(['pending', 'processing'])('%s is not terminal', s => {
-    expect(isTerminalStatus(s)).toBe(false);
+  it.each(['completed', 'failed', 'cancelled', 'a status added later'])('%s is not asked about again', status => {
+    expect(isRunning(status)).toBe(false);
   });
 });
 
-describe('shouldKeepPolling', () => {
-  it.each(['pending', 'processing'])('keeps polling a %s generation', status => {
-    expect(shouldKeepPolling({ kind: 'generation', status })).toBe(true);
+describe('promptOf', () => {
+  const of = (metadata: unknown) => promptOf({ metadata } as Generation);
+  it('is what the request asked for, as the row keeps it', () => {
+    expect(of({ request: { prompt: 'a fox' } })).toBe('a fox');
   });
-
-  it.each(['completed', 'failed', 'cancelled'])('stops on a %s generation', status => {
-    expect(shouldKeepPolling({ kind: 'generation', status })).toBe(false);
-  });
-
-  it('stops on a status it does not recognise rather than polling forever', () => {
-    expect(shouldKeepPolling({ kind: 'generation', status: 'exploded' })).toBe(false);
-  });
-
-  it('keeps polling on a 404 within the retry budget — a safety margin for scheduling jitter', () => {
-    expect(shouldKeepPolling({ kind: 'error', httpStatus: 404 }, 1)).toBe(true);
-    expect(shouldKeepPolling({ kind: 'error', httpStatus: 404 }, MAX_NOT_FOUND_POLLS - 1)).toBe(true);
-  });
-
-  it('gives up once 404s persist past the not-found budget', () => {
-    expect(shouldKeepPolling({ kind: 'error', httpStatus: 404 }, MAX_NOT_FOUND_POLLS)).toBe(false);
-    expect(shouldKeepPolling({ kind: 'error', httpStatus: 404 }, MAX_NOT_FOUND_POLLS + 5)).toBe(false);
-  });
-
-  it.each([500, 502, 503, 408, 429, undefined])(
-    'keeps polling a transient error (%s) while the streak is under the cap',
-    httpStatus => {
-      expect(shouldKeepPolling({ kind: 'error', httpStatus }, 0, 1)).toBe(true);
-      expect(shouldKeepPolling({ kind: 'error', httpStatus }, 0, MAX_TRANSIENT_ERROR_STREAK - 1)).toBe(true);
-    },
-  );
-
-  it('stops once the transient-error streak reaches the cap (3rd consecutive)', () => {
-    expect(shouldKeepPolling({ kind: 'error', httpStatus: 500 }, 0, MAX_TRANSIENT_ERROR_STREAK)).toBe(false);
-    expect(shouldKeepPolling({ kind: 'error' }, 0, MAX_TRANSIENT_ERROR_STREAK)).toBe(false);
-  });
-
-  it.each([400, 401, 403])('stops immediately on a non-transient 4xx (%s)', httpStatus => {
-    expect(shouldKeepPolling({ kind: 'error', httpStatus }, 0, 1)).toBe(false);
+  it('is nothing for a mesh made from pictures, a row whose request was deleted or left out, and what is no text', () => {
+    for (const metadata of [{ request: { prompt: null } }, { request: {} }, { assets: [] }, null, undefined, { request: { prompt: { en: 'a fox' } } }]) expect(of(metadata)).toBe('');
   });
 });
 
-describe('isTransientError', () => {
-  it.each([500, 502, 503, 408, 429, undefined])('treats %s as transient', httpStatus => {
-    expect(isTransientError(httpStatus)).toBe(true);
+describe('filesDeleted', () => {
+  const row = (over: Partial<Generation>) => ({ id: 'litegen-img-1', ...over }) as Generation;
+
+  it('is nothing while the files are kept', () => {
+    expect(filesDeleted(row({}))).toBe('');
+    expect(filesDeleted(row({ files_deleted_at: null }))).toBe('');
   });
 
-  it.each([400, 401, 403, 404])('does not treat %s as transient (404 has its own retry path)', httpStatus => {
-    expect(isTransientError(httpStatus)).toBe(false);
-  });
-});
-
-describe('nextTransientStreak', () => {
-  it('increments on consecutive transient errors', () => {
-    expect(nextTransientStreak({ kind: 'error', httpStatus: 500 }, 0)).toBe(1);
-    expect(nextTransientStreak({ kind: 'error', httpStatus: 500 }, 1)).toBe(2);
-    expect(nextTransientStreak({ kind: 'error' }, 2)).toBe(3);
+  it('says when they went, and that the application keeps files only so long', () => {
+    const at = '2026-12-01T10:00:00Z';
+    expect(filesDeleted(row({ files_deleted_at: at, files_deleted_reason: 'deleted' }))).toBe(`Its files were deleted on ${new Date(at).toLocaleString()}.`);
+    expect(filesDeleted(row({ files_deleted_at: at, files_deleted_reason: 'retention' }))).toContain('kept them as long as it does');
+    expect(filesDeleted(row({ files_deleted_at: at, files_deleted_reason: 'local_store' })), 'nobody chose that').toContain('nobody had set how long');
   });
 
-  it('a successful poll resets the streak to 0', () => {
-    expect(nextTransientStreak({ kind: 'generation', status: 'processing' }, 2)).toBe(0);
-  });
-
-  it('a non-transient error resets the streak to 0', () => {
-    expect(nextTransientStreak({ kind: 'error', httpStatus: 400 }, 2)).toBe(0);
-  });
-
-  it('a 404 resets the transient streak (it has its own separate streak)', () => {
-    expect(nextTransientStreak({ kind: 'error', httpStatus: 404 }, 2)).toBe(0);
-  });
-});
-
-describe('httpStatusOf', () => {
-  it('reads the status of a LiteGenAPIError-shaped error', () => {
-    expect(httpStatusOf(Object.assign(new Error('nf'), { status: 404 }))).toBe(404);
-  });
-  it.each([
-    ['a plain Error', new Error('boom')],
-    ['a non-numeric status', { status: '404' }],
-    ['null', null],
-    ['a string', 'nope'],
-  ])('is undefined for %s', (_label, err) => {
-    expect(httpStatusOf(err)).toBeUndefined();
+  it('says how many could not be deleted, and that they stay where they are', () => {
+    const gone = { files_deleted_at: '2026-12-01T10:00:00Z', files_deleted_reason: 'deleted' };
+    expect(filesDeleted(row({ ...gone, files_left: 1 }))).toContain('1 file could not be');
+    expect(filesDeleted(row({ ...gone, files_left: 3 }))).toContain('3 files could not be');
+    expect(filesDeleted(row({ ...gone, files_left: 0 }))).not.toContain('could not');
   });
 });
 
@@ -180,14 +116,12 @@ describe('deleteTarget', () => {
   it("deletes a cache hit's generation, and asks naming it", () => {
     const target = deleteTarget('litegen-img-hit', artifact({ request_id: 'litegen-img-hit', media_type: 'image', output_kind: 'generation', output_value: 'litegen-img-made' }));
     expect(target.generationId).toBe('litegen-img-made');
-    expect(target.confirm).toBe(
-      'This request was served from the cache, from generation litegen-img-made. Delete that generation\'s files and prompt? '
-      + 'The log entries of the requests served from it go too. Billing records stay.',
-    );
+    expect(target.confirm).toContain('from generation litegen-img-made');
+    expect(target.confirm).toContain('every request served from it');
   });
 
   it('deletes the generation of any other request, itself', () => {
-    const expected = { generationId: 'litegen-img-1', confirm: "Delete this generation's files and its prompt? Its billing record stays." };
+    const expected = { generationId: 'litegen-img-1', confirm: "This generation's files and its prompt are deleted for good. Its billing record stays." };
     expect(deleteTarget('litegen-img-1', artifact({ request_id: 'litegen-img-1', media_type: 'image', output_kind: 'b64', output_value: 'AAAA' }))).toEqual(expected);
     expect(deleteTarget('litegen-img-1', null)).toEqual(expected);
   });

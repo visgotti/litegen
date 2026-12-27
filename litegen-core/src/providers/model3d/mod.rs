@@ -9,7 +9,7 @@
 //! handed to adapters as `providers::Model3dExtras`); each adapter maps it onto
 //! its vendor's own field names. A cell is filled only where the vendor's
 //! published schema has the field and a test in that adapter asserts the
-//! outbound name — `docs/superpowers/param-mapping-matrix.md` names the test.
+//! outbound name.
 //! A blank cell means the model's catalog entry does not declare the param, so
 //! the validator refuses it (strict) or drops it (lax) before an adapter sees it.
 //!
@@ -23,9 +23,8 @@
 //! | `texture`          | —                               | —             | `textured_mesh`    | accepted        |
 //! | `target_polycount`, `topology`, `symmetry`, `rig` | — | —          | —                  | accepted        |
 //!
-//! The mesh models added on 2026-12-23 (18 more on fal, six on Meshy's API v2,
-//! four on Tripo's v3) are tabled the same way in that document, under "Mesh
-//! models"; the ten texture models under "Texture, remesh, segment".
+//! fal's other mesh models are tabled in `fal.rs` (`resolve_spec`), field by
+//! field; Meshy's and Tripo's in the documents at the top of their adapters.
 //!
 //! Runway's resold mesh models (`runway/…`), one GLB a job each:
 //!
@@ -69,6 +68,16 @@
 //! | `fps`            | — (litegen keys the clips)              | `post_process: change_fps` (24/25/30/60, fbx) | keys at `fps` |
 //! | `skeleton`, `height_m` | —                                | rig: `animation_type` (a biped on `skeleton_template: meshyrig`), `height_meters` | — |
 //!
+//! A remesh builds the source's surface anew, and a split takes it apart (§3F):
+//!
+//! | litegen                         | `meshy/remesh`                                                      | `fal/hyper3d-lowpoly-remesh`                         | `fal/hi3d-split`, `fal/hi3d-character-split` |
+//! |---------------------------------|---------------------------------------------------------------------|------------------------------------------------------|----------------------------------------------|
+//! | `source_model`                  | `input_task_id` or `model_url` (`data:`)                            | `model_url` (`data:`)                                | `mesh_url` (`data:`)                         |
+//! | `target_polycount`              | `target_polycount`                                                  | `face_count`                                         | —                                            |
+//! | `topology`                      | `topology`                                                          | `mesh_mode` = `Raw` \| `Quad`                        | —                                            |
+//! | `texture`, `texture_resolution` | —                                                                   | `transfer_texture`, `resolution` = `Basic` \| `High` | —                                            |
+//! | `output_formats`                | `target_formats`: glb, plus Meshy's own fbx, usdz, and obj of quads | `geometry_file_format` (1/job)                       | `export_format` = `glb`                      |
+//!
 //! `output_formats` is the one param that is a promise rather than a hint:
 //! adapters ask the vendor for ONE container, and litegen derives the rest
 //! locally (`proxy::model3d_convert`). A vendor's own format field matters for
@@ -89,12 +98,9 @@
 //!
 //! A vendor's FREE check that decides whether the billed call may run
 //! (Tripo's `rig-check`) is `Model3dProvider::preflight`: the handler runs it
-//! before the submit and answers a refusal 422, billing nothing. A flow with a
-//! second BILLED call after the first finishes (Meshy's preview before
-//! refine) reports the boundary from `poll_status` as `next_stage` and
-//! implements `start_stage`; `proxy::model3d_stages` claims the stage on the
-//! row so only one observer starts it, and persists the context
-//! `start_stage` returns.
+//! before the submit and answers a refusal 422, billing nothing. A generation
+//! is one BILLED call: what a vendor sells as a second step on a result (a
+//! rig, an animation) is a generation of its own, made from the first.
 
 pub mod cube;
 pub(crate) mod download;

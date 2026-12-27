@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test';
 import crypto from 'node:crypto';
+import { asks, backToClient } from './support';
 
 // The dashboard's Connect AI tools page on the hosted stack: the deployment's
 // MCP endpoints, per-client setup, a key made for MCP, and the apps the person
@@ -53,10 +54,9 @@ test('Connect shows the endpoints and client setup, makes an MCP key, and lists 
     code_challenge_method: 'S256',
     scope: 'ai:read',
   });
-  const backToClient = page.waitForRequest(r => r.url().startsWith(REDIRECT));
   await page.goto(`/api/oauth/authorize?${params}`);
-  await page.getByTestId('consent-approve').click();
-  const code = new URL((await backToClient).url()).searchParams.get('code')!;
+  const back = await backToClient(page, REDIRECT, () => page.getByTestId('consent-approve').click());
+  const code = back.searchParams.get('code')!;
   const tokens = await request.post(`${BACKEND}/oauth/token`, {
     form: { grant_type: 'authorization_code', code, redirect_uri: REDIRECT, client_id: clientId, code_verifier: verifier },
   });
@@ -67,6 +67,6 @@ test('Connect shows the endpoints and client setup, makes an MCP key, and lists 
   await expect(row).toHaveCount(1);
   await expect(row).toContainText('E2E connect client');
   await expect(row).toContainText('ai:read');
-  await row.getByRole('button', { name: 'Revoke' }).click();
+  await asks(page, row.getByRole('button', { name: 'Revoke' }), ['E2E connect client'], 'DELETE', /^\/v1\/oauth\/grants\/[^/]+$/);
   await expect(page.getByTestId('connected-apps-empty')).toBeVisible();
 });

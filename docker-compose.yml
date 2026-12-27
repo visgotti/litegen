@@ -1,22 +1,38 @@
+# litegen with its dashboard, and Postgres beside it. Settings come from `.env`
+# beside this file: cp .env.example .env, fill it in, then `docker compose up -d`.
+# After a `git pull`, `docker compose up -d --build` starts the new version.
+
+# Docker keeps every line a container has written unless it is told otherwise.
+x-logging: &logging
+  driver: local
+  options: { max-size: 50m, max-file: "5" }
+
 services:
   litegen:
-    build: .
-    image: litegen:latest
+    build:
+      context: .
+      secrets: [ca]
+    image: ${LITEGEN_IMAGE:-litegen:latest}
     ports:
-      - "4000:4000"
-    # Each variable here beats the same setting in a mounted config file
-    # (docs/configuration.md): to take a setting from the file, leave it out.
+      - "${LITEGEN_PORT:-4000}:4000"
+    logging: *logging
+    # Every line of `.env`: vendor keys, LITEGEN__SECRETS_KEY, and any setting of
+    # docs/configuration.md by its own name.
+    env_file:
+      - path: .env
+        required: false
+    # What this stack settles itself. Each variable here, and in `.env`, beats the
+    # same setting in a mounted config file (docs/configuration.md): to take a
+    # setting from the file, leave it out.
     environment:
       # Origin clients reach this container on; 3D asset URLs are minted
       # absolute from it and are unreachable if it is left at the container's
       # own bind address. Required behind a proxy or on a remote host.
-      LITEGEN__SERVER__PUBLIC_BASE_URL: "${LITEGEN_PUBLIC_BASE_URL:-http://127.0.0.1:4000}"
+      LITEGEN__SERVER__PUBLIC_BASE_URL: "${LITEGEN__SERVER__PUBLIC_BASE_URL:-${LITEGEN_PUBLIC_BASE_URL:-http://127.0.0.1:${LITEGEN_PORT:-4000}}}"
       LITEGEN__DATABASE_URL: "postgres://litegen:litegen@db:5432/litegen"
-      LITEGEN__MASTER_KEY: "${LITEGEN_MASTER_KEY:?LITEGEN_MASTER_KEY must be set}"
+      LITEGEN__MASTER_KEY: "${LITEGEN__MASTER_KEY:-${LITEGEN_MASTER_KEY:?put LITEGEN__MASTER_KEY in .env (cp .env.example .env)}}"
       LITEGEN_CORS_ORIGINS: "${LITEGEN_CORS_ORIGINS:-}"
-      RUST_LOG: "info"
-      # Provider keys come in the same way (an empty one counts as unset):
-      # OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
+      RUST_LOG: "${RUST_LOG:-info}"
     depends_on:
       db:
         condition: service_healthy
@@ -43,6 +59,7 @@ services:
 
   db:
     image: postgres:16-alpine
+    logging: *logging
     environment:
       POSTGRES_USER: litegen
       POSTGRES_PASSWORD: litegen
@@ -59,3 +76,9 @@ services:
 volumes:
   litegen_db:
   litegen_assets:
+
+# A company's own certificate, where its network signs what the build downloads
+# (Dockerfile): LITEGEN_BUILD_CA=company-ca.pem. Nothing otherwise.
+secrets:
+  ca:
+    file: ${LITEGEN_BUILD_CA:-/dev/null}

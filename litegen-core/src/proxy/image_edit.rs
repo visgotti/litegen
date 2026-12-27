@@ -9,7 +9,7 @@
 //! its own convention or — for a box-native vendor — a window around the
 //! region, enlarged to the vendor's minimum, with the exact area as the mask.
 
-use image::{GrayImage, Luma, Rgba, RgbaImage};
+use image::{GenericImageView as _, GrayImage, Luma, Rgba, RgbaImage};
 
 pub use crate::capabilities::MaskConvention;
 use crate::types::Region;
@@ -44,6 +44,8 @@ pub struct EditRequest<'a> {
     pub mask: Option<&'a [u8]>,
     pub region: Option<Region>,
     pub grow_px: u32,
+    /// How `mask` marks what to edit.
+    pub marks: MaskConvention,
 }
 
 /// What to send the vendor.
@@ -67,8 +69,14 @@ pub struct PreparedEdit {
 #[derive(Debug, Clone, PartialEq)]
 pub enum EditError {
     ImageUnreadable(String),
+    /// More pixels than litegen decodes, or more than it works on here of what
+    /// a caller sends (`util::content::max_sent_pixels`).
+    ImageTooLarge(String),
     MaskSizeMismatch { init: (u32, u32), mask: (u32, u32) },
+    /// It has transparent pixels, and marks by white.
     MaskAmbiguous,
+    /// It has none, and marks by them.
+    MaskOpaque,
     RegionOutOfBounds { region: Region, init: (u32, u32) },
     RegionTooSmall(String),
 }
@@ -77,8 +85,9 @@ impl EditError {
     pub fn code(&self) -> &'static str {
         match self {
             EditError::ImageUnreadable(_) => "image_unreadable",
+            EditError::ImageTooLarge(_) => "image_too_large",
             EditError::MaskSizeMismatch { .. } => "mask_size_mismatch",
-            EditError::MaskAmbiguous => "mask_ambiguous",
+            EditError::MaskAmbiguous | EditError::MaskOpaque => "mask_ambiguous",
             EditError::RegionOutOfBounds { .. } => "region_out_of_bounds",
             EditError::RegionTooSmall(_) => "region_too_small",
         }
@@ -100,12 +109,21 @@ impl EditError {
 
     pub fn message(&self) -> String {
         match self {
-            EditError::ImageUnreadable(m) => m.clone(),
+            EditError::ImageUnreadable(m) | EditError::ImageTooLarge(m) => m.clone(),
             EditError::MaskSizeMismatch { init, mask } => format!(
                 "the mask is {}x{} and the init image {}x{}; a mask is the init image's size",
                 mask.0, mask.1, init.0, init.1
             ),
-            EditError::MaskAmbiguous => "the mask has a pixel whose alpha is below 255; masks are opaque, white to edit and black to keep".into(),
+            EditError::MaskAmbiguous => {
+                "the mask has a pixel whose alpha is below 255; masks are opaque, white to edit and black to keep. One that is transparent where to edit goes to \
+                 POST /v1/images/edits, as OpenAI has it"
+                    .into()
+            }
+            EditError::MaskOpaque => {
+                "no pixel of the mask is transparent, so it marks nothing to edit: sent this way, a mask is transparent where the picture is to change. One \
+                 that is white there goes to POST /v1/images/generations, as a reference image with the role mask"
+                    .into()
+            }
             EditError::RegionOutOfBounds { region, init } => format!(
                 "region {}x{} at {},{} is not inside the {}x{} init image (and must be at least 1x1)",
                 region.w, region.h, region.x, region.y, init.0, init.1
@@ -115,10 +133,15 @@ impl EditError {
     }
 }
 
-fn decode(bytes: &[u8], what: &str) -> Result<RgbaImage, EditError> {
-    image::load_from_memory(bytes)
-        .map(|i| i.to_rgba8())
-        .map_err(|e| EditError::ImageUnreadable(format!("the {what} image could not be read: {e}")))
+fn decode(bytes: &[u8], what: &str) -> Result<image::DynamicImage, EditError> {
+    use crate::util::content::{decode_image, image_error};
+    decode_image(bytes).map_err(|e| {
+        let message = format!("the {what} image {}", image_error(&e));
+        match e {
+            image::ImageError::Limits(_) => EditError::ImageTooLarge(message),
+            _ => EditError::ImageUnreadable(message),
+        }
+    })
 }
 
 /// The edit area as a bitmap: `true` edits.
@@ -244,22 +267,29 @@ fn window(r: Region, w: u32, h: u32, min: u32, max_aspect: f64) -> Option<Region
 /// Check an edit against its init image and turn it into what the vendor
 /// takes.
 pub fn prepare(req: &EditRequest, target: &EditTarget) -> Result<PreparedEdit, EditError> {
-    let init = decode(req.init, "init")?;
-    let (w, h) = init.dimensions();
+    // Read whole, so one cut short is refused here, but only its size is
+    // used: it is gone before the mask is decoded.
+    let (w, h) = decode(req.init, "init")?.dimensions();
     let mut area: Option<Area> = None;
     if let Some(m) = req.mask {
         let m = decode(m, "mask")?;
         if m.dimensions() != (w, h) {
             return Err(EditError::MaskSizeMismatch { init: (w, h), mask: m.dimensions() });
         }
-        if m.pixels().any(|p| p[3] < 255) {
-            return Err(EditError::MaskAmbiguous);
+        // Luma by the usual weights; 128 or more edits. By transparency, the
+        // half of it that is more so. Pixel by pixel, never a copy of the mask
+        // with four channels.
+        let by_alpha = req.marks == MaskConvention::TransparentEdits;
+        let mut on = Vec::with_capacity(w as usize * h as usize);
+        for (_, _, Rgba([r, g, b, a])) in m.pixels() {
+            if a < 255 && !by_alpha {
+                return Err(EditError::MaskAmbiguous);
+            }
+            on.push(if by_alpha { a < 128 } else { (u32::from(r) * 299 + u32::from(g) * 587 + u32::from(b) * 114) / 1000 >= 128 });
         }
-        // Luma by the usual weights; 128 or more edits.
-        let on = m
-            .pixels()
-            .map(|p| (p[0] as u32 * 299 + p[1] as u32 * 587 + p[2] as u32 * 114) / 1000 >= 128)
-            .collect();
+        if by_alpha && !on.contains(&true) {
+            return Err(EditError::MaskOpaque);
+        }
         area = Some(Area { w, h, on });
     }
     if let Some(r) = req.region {
@@ -364,7 +394,7 @@ mod tests {
         let (i, m) = (init(16, 16), mask(16, 16, r));
         for convention in [MaskConvention::WhiteEdits, MaskConvention::BlackEdits, MaskConvention::TransparentEdits] {
             let target = EditTarget { convention, native_grow: false, region: None };
-            let out = prepare(&EditRequest { init: &i, mask: Some(&m), region: None, grow_px: 0 }, &target).unwrap();
+            let out = prepare(&EditRequest { init: &i, mask: Some(&m), region: None, grow_px: 0, marks: MaskConvention::WhiteEdits }, &target).unwrap();
             let sent = decoded(out.mask_png.as_ref().unwrap());
             assert_eq!(sent.dimensions(), (16, 16));
             for (x, y) in [(2, 3), (5, 7), (1, 3), (6, 3), (2, 8), (0, 0)] {
@@ -377,31 +407,50 @@ mod tests {
         }
     }
 
+    /// OpenAI's clients send theirs so. What a feathered edge leaves half there goes to the side it is nearer to.
+    #[test]
+    fn a_mask_may_mark_by_transparency_instead() {
+        let mut m = RgbaImage::from_pixel(8, 8, Rgba([255, 255, 255, 255]));
+        for (x, alpha) in [(0, 0), (1, 127), (2, 128), (3, 254)] {
+            m.put_pixel(x, 0, Rgba([255, 255, 255, alpha]));
+        }
+        let req = |mask| EditRequest { init: &INIT, mask: Some(mask), region: None, grow_px: 0, marks: MaskConvention::TransparentEdits };
+        static INIT: std::sync::LazyLock<Vec<u8>> = std::sync::LazyLock::new(|| init(8, 8));
+        let sent = png_rgba(&m);
+        let out = decoded(prepare(&req(&sent), &white_mask_target()).unwrap().mask_png.as_ref().unwrap());
+        let white: Vec<(u32, u32)> = out.enumerate_pixels().filter(|(_, _, p)| p[0] >= 128).map(|(x, y, _)| (x, y)).collect();
+        assert_eq!(white, [(0, 0), (1, 0)]);
+        // White on black, as litegen's own masks are, it marks nothing.
+        let err = prepare(&req(&mask(8, 8, region(0, 0, 4, 4))), &white_mask_target()).unwrap_err();
+        assert_eq!((err.code(), err.param()), ("mask_ambiguous", "reference_images"));
+        assert!(err.message().contains("transparent"), "{}", err.message());
+    }
+
     #[test]
     fn a_translucent_mask_is_ambiguous() {
         let mut m = decoded(&mask(8, 8, region(0, 0, 4, 4)));
         m.put_pixel(7, 7, Rgba([0, 0, 0, 254]));
-        let err = prepare(&EditRequest { init: &init(8, 8), mask: Some(&png_rgba(&m)), region: None, grow_px: 0 }, &white_mask_target()).unwrap_err();
+        let err = prepare(&EditRequest { init: &init(8, 8), mask: Some(&png_rgba(&m)), region: None, grow_px: 0, marks: MaskConvention::WhiteEdits }, &white_mask_target()).unwrap_err();
         assert_eq!(err.code(), "mask_ambiguous");
     }
 
     #[test]
     fn a_mask_of_another_size_is_refused() {
-        let err = prepare(&EditRequest { init: &init(8, 8), mask: Some(&mask(8, 9, region(0, 0, 2, 2))), region: None, grow_px: 0 }, &white_mask_target()).unwrap_err();
+        let err = prepare(&EditRequest { init: &init(8, 8), mask: Some(&mask(8, 9, region(0, 0, 2, 2))), region: None, grow_px: 0, marks: MaskConvention::WhiteEdits }, &white_mask_target()).unwrap_err();
         assert_eq!(err.code(), "mask_size_mismatch");
     }
 
     #[test]
     fn a_region_off_the_image_or_empty_is_out_of_bounds() {
         for r in [region(6, 0, 3, 2), region(0, 7, 1, 2), region(0, 0, 0, 3)] {
-            let err = prepare(&EditRequest { init: &init(8, 8), mask: None, region: Some(r), grow_px: 0 }, &white_mask_target()).unwrap_err();
+            let err = prepare(&EditRequest { init: &init(8, 8), mask: None, region: Some(r), grow_px: 0, marks: MaskConvention::WhiteEdits }, &white_mask_target()).unwrap_err();
             assert_eq!(err.code(), "region_out_of_bounds", "{r:?}");
         }
     }
 
     #[test]
     fn a_region_on_a_mask_model_arrives_drawn_as_its_mask() {
-        let out = prepare(&EditRequest { init: &init(10, 10), mask: None, region: Some(region(1, 2, 3, 4)), grow_px: 0 }, &white_mask_target()).unwrap();
+        let out = prepare(&EditRequest { init: &init(10, 10), mask: None, region: Some(region(1, 2, 3, 4)), grow_px: 0, marks: MaskConvention::WhiteEdits }, &white_mask_target()).unwrap();
         let m = decoded(out.mask_png.as_ref().unwrap());
         let white: Vec<(u32, u32)> = (0..10).flat_map(|y| (0..10).map(move |x| (x, y))).filter(|&(x, y)| m.get_pixel(x, y)[0] >= 128).collect();
         assert_eq!(white.len(), 12);
@@ -412,7 +461,7 @@ mod tests {
     #[test]
     fn a_region_and_a_mask_edit_only_where_they_overlap() {
         let out = prepare(
-            &EditRequest { init: &init(10, 10), mask: Some(&mask(10, 10, region(0, 0, 5, 10))), region: Some(region(3, 0, 5, 2)), grow_px: 0 },
+            &EditRequest { init: &init(10, 10), mask: Some(&mask(10, 10, region(0, 0, 5, 10))), region: Some(region(3, 0, 5, 2)), grow_px: 0, marks: MaskConvention::WhiteEdits },
             &white_mask_target(),
         ).unwrap();
         let m = decoded(out.mask_png.as_ref().unwrap());
@@ -422,7 +471,7 @@ mod tests {
 
     #[test]
     fn litegen_grows_the_edit_area_where_the_vendor_cannot() {
-        let out = prepare(&EditRequest { init: &init(10, 10), mask: None, region: Some(region(4, 4, 1, 1)), grow_px: 2 }, &white_mask_target()).unwrap();
+        let out = prepare(&EditRequest { init: &init(10, 10), mask: None, region: Some(region(4, 4, 1, 1)), grow_px: 2, marks: MaskConvention::WhiteEdits }, &white_mask_target()).unwrap();
         let m = decoded(out.mask_png.as_ref().unwrap());
         assert!(m.get_pixel(2, 4)[0] >= 128 && m.get_pixel(4, 6)[0] >= 128, "2 px out");
         assert!(m.get_pixel(1, 4)[0] < 128, "not 3");
@@ -433,7 +482,7 @@ mod tests {
     fn a_vendor_that_grows_masks_gets_the_exact_mask_and_an_explicit_growth() {
         let target = EditTarget { convention: MaskConvention::WhiteEdits, native_grow: true, region: None };
         for grow in [0, 3] {
-            let out = prepare(&EditRequest { init: &init(10, 10), mask: None, region: Some(region(4, 4, 1, 1)), grow_px: grow }, &target).unwrap();
+            let out = prepare(&EditRequest { init: &init(10, 10), mask: None, region: Some(region(4, 4, 1, 1)), grow_px: grow, marks: MaskConvention::WhiteEdits }, &target).unwrap();
             let m = decoded(out.mask_png.as_ref().unwrap());
             assert_eq!((0..10).flat_map(|y| (0..10).map(move |x| (x, y))).filter(|&(x, y)| m.get_pixel(x, y)[0] >= 128).count(), 1);
             assert_eq!(out.vendor_grow_px, Some(grow), "explicit, even 0: the vendor's default is not");
@@ -450,14 +499,14 @@ mod tests {
 
     #[test]
     fn a_region_the_vendor_takes_as_a_box_is_sent_exactly_when_it_is_big_enough() {
-        let out = prepare(&EditRequest { init: &init(1024, 768), mask: None, region: Some(region(384, 256, 300, 260)), grow_px: 0 }, &box_target(true)).unwrap();
+        let out = prepare(&EditRequest { init: &init(1024, 768), mask: None, region: Some(region(384, 256, 300, 260)), grow_px: 0, marks: MaskConvention::WhiteEdits }, &box_target(true)).unwrap();
         assert_eq!(out.window, Some(region(384, 256, 300, 260)));
         assert!(out.mask_png.is_none(), "the box says it all");
     }
 
     #[test]
     fn a_small_region_gets_the_vendors_minimum_window_and_its_exact_area_as_the_mask() {
-        let out = prepare(&EditRequest { init: &init(1024, 768), mask: None, region: Some(region(384, 256, 128, 64)), grow_px: 0 }, &box_target(true)).unwrap();
+        let out = prepare(&EditRequest { init: &init(1024, 768), mask: None, region: Some(region(384, 256, 128, 64)), grow_px: 0, marks: MaskConvention::WhiteEdits }, &box_target(true)).unwrap();
         // Centred on the region, 256 a side.
         assert_eq!(out.window, Some(region(320, 160, 256, 256)));
         let m = decoded(out.mask_png.as_ref().unwrap());
@@ -468,7 +517,7 @@ mod tests {
     #[test]
     fn a_window_is_kept_on_the_image_and_within_the_vendors_aspect_ratio() {
         // A thin strip in a corner: enlarged to 256 high, wider than 6:1 → taller.
-        let out = prepare(&EditRequest { init: &init(2000, 400), mask: None, region: Some(region(0, 380, 1800, 20)), grow_px: 0 }, &box_target(true)).unwrap();
+        let out = prepare(&EditRequest { init: &init(2000, 400), mask: None, region: Some(region(0, 380, 1800, 20)), grow_px: 0, marks: MaskConvention::WhiteEdits }, &box_target(true)).unwrap();
         let w = out.window.unwrap();
         assert!(w.x + w.w <= 2000 && w.y + w.h <= 400, "{w:?}");
         assert!(w.w as f64 / w.h as f64 <= 6.0 + 1e-9 && w.h >= 256, "{w:?}");
@@ -477,15 +526,15 @@ mod tests {
 
     #[test]
     fn a_region_too_small_for_a_vendor_that_takes_no_mask_is_refused() {
-        let err = prepare(&EditRequest { init: &init(1024, 768), mask: None, region: Some(region(10, 10, 40, 40)), grow_px: 0 }, &box_target(false)).unwrap_err();
+        let err = prepare(&EditRequest { init: &init(1024, 768), mask: None, region: Some(region(10, 10, 40, 40)), grow_px: 0, marks: MaskConvention::WhiteEdits }, &box_target(false)).unwrap_err();
         assert_eq!(err.code(), "region_too_small");
-        let err = prepare(&EditRequest { init: &init(200, 200), mask: None, region: Some(region(10, 10, 40, 40)), grow_px: 0 }, &box_target(true)).unwrap_err();
+        let err = prepare(&EditRequest { init: &init(200, 200), mask: None, region: Some(region(10, 10, 40, 40)), grow_px: 0, marks: MaskConvention::WhiteEdits }, &box_target(true)).unwrap_err();
         assert_eq!(err.code(), "region_too_small", "no 256 px window fits a 200 px image");
     }
 
     #[test]
     fn an_unreadable_init_says_so() {
-        let err = prepare(&EditRequest { init: b"not an image", mask: None, region: Some(region(0, 0, 1, 1)), grow_px: 0 }, &white_mask_target()).unwrap_err();
+        let err = prepare(&EditRequest { init: b"not an image", mask: None, region: Some(region(0, 0, 1, 1)), grow_px: 0, marks: MaskConvention::WhiteEdits }, &white_mask_target()).unwrap_err();
         assert_eq!(err.code(), "image_unreadable");
         let _ = GrayImage::new(1, 1);
         let _: Luma<u8> = Luma([0]);

@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import type { MergedExtra } from './types';
-import { extraValue } from './params';
+import { appliesTo, extraValue } from './params';
 
 interface Props {
   extras: MergedExtra[];
@@ -63,7 +63,7 @@ export default function ExtraParamsField({ extras, values, totalSelected, onChan
         const spec = e.spec as unknown as AnySpec | undefined;
         const raw = values[e.key] ?? '';
         const sent = extraValue(spec, raw);
-        const applies = e.models.length === totalSelected ? 'all' : e.models.map(m => m.split('/').pop()).join(', ');
+        const applies = appliesTo(e.models, totalSelected);
         const set = (v: string) => onChange(e.key, v);
         const listed = Array.isArray(spec?.enum_values) && spec.enum_values.length
           ? (spec.enum_values as unknown[]).map(String)
@@ -104,7 +104,7 @@ export default function ExtraParamsField({ extras, values, totalSelected, onChan
           <div key={e.key} className="pg-param-row">
             <div className="pg-param-head">
               <label className="pg-param-label" htmlFor={`${tid}-input`}><code>{e.key}</code></label>
-              <span className="pg-param-applies" data-testid={`${tid}-applies`}>{applies}</span>
+              {applies && <span className="pg-param-applies" data-testid={`${tid}-applies`}>{applies}</span>}
             </div>
             {control}
             {sent !== undefined && (

@@ -1,17 +1,18 @@
 use async_trait::async_trait;
-use reqwest::Client;
+use reqwest::{Client, Method};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
 use crate::capabilities::ModelSchema;
-use crate::proxy::materializer::{MaterializedRefForm, MaterializedRequest};
-use crate::providers::auth::{AuthSpec, ProviderCredentials};
+use crate::proxy::materializer::MaterializedRequest;
+use crate::providers::auth::AuthSpec;
 use crate::providers::key_check::Question;
+use crate::providers::vendor_api::VendorApi;
+use crate::providers::vendor_call::{job_id, send, with_json, Answer, Call};
 use crate::providers::{
-    ApiKeyPool, BaseGenerationRequest, GenerationOutput, ImageExtras,
-    ImageProvider, KeyCheck, ProviderError, ProviderInstanceConfig, build_cost_estimate,
+    BaseGenerationRequest, Failure, GenerationOutput, ImageExtras,
+    ImageProvider, KeyCheck, Made, ProviderError, ProviderInstanceConfig,
 };
-use crate::types::*;
 
 /// What litegen itself sends; `extra` cannot replace it. Every
 /// `input_image*` field (`input_image_2` … `input_image_8`) is litegen's too,
@@ -214,37 +215,36 @@ fn documented_status(data: &Value) -> bool {
     data["status"].as_str().is_some_and(|s| s == "Ready" || RUNNING.contains(&s) || ENDINGS.contains(&s))
 }
 
-/// A poll's answer. "A failed task can come back as HTTP `503` with a normal
+/// What a poll says. "A failed task can come back as HTTP `503` with a normal
 /// JSON body. Read `status` from the body before treating a `503` as a
 /// retryable outage": a 503 naming a status BFL documents is the job's answer;
 /// any other 503 (a gateway's own JSON) is the outage, asked again as other
 /// 5xx and a 429 are.
 /// @see <https://docs.bfl.ml/flux_3/flux3_image_generate.md> (2026-11-03)
-pub(crate) async fn read_poll(resp: reqwest::Response) -> Result<Value, ProviderError> {
-    if resp.status() != reqwest::StatusCode::SERVICE_UNAVAILABLE {
-        return crate::providers::video::read_poll_json(resp, "bfl").await;
-    }
-    let text = resp.text().await.unwrap_or_default();
-    match serde_json::from_str::<Value>(&text) {
-        Ok(data) if documented_status(&data) => Ok(data),
-        _ => Err(ProviderError::RequestFailed {
-            message: format!("bfl poll returned HTTP 503: {}", text.chars().take(200).collect::<String>()),
-            status_code: Some(503),
-            provider_error: None,
-            retryable: true,
-        }),
+pub(crate) fn read_poll(answer: Answer) -> Result<Value, ProviderError> {
+    match &answer.json {
+        Some(data) if answer.status == reqwest::StatusCode::SERVICE_UNAVAILABLE && documented_status(data) => Ok(data.clone()),
+        _ => answer.json(),
     }
 }
 
 /// Why a job ended without a result: its status, and what BFL says of it, the
 /// moderation categories ("the `details` field includes a `Moderation Reasons`
 /// array naming the categories that triggered the filter") or its error.
-/// @see <https://docs.bfl.ml/api_integration/errors.md> (2026-12-23)
-pub(crate) fn ending_message(data: &Value, status: &str) -> String {
+///
+/// None of them is billed, an output that its moderation withheld included: "You
+/// are not charged for requests that return a moderated status. Only successful
+/// generations (status: Ready) consume credits." But "Task not found" ("The
+/// specified task ID does not exist or has expired") says nothing of the job.
+/// @see <https://help.bfl.ai/articles/4212278032-my-prompt-is-getting-moderated> (2026-12-26)
+/// @see <https://docs.bfl.ml/api_integration/errors.md> (2026-12-26)
+pub(crate) fn ended(data: &Value, status: &str) -> Failure {
     let details = &data["details"];
     let reasons: Vec<&str> = details["Moderation Reasons"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
     let why = if reasons.is_empty() { details["error"].as_str().unwrap_or_default().to_string() } else { reasons.join(", ") };
-    if why.is_empty() { format!("BFL generation failed: {status}") } else { format!("BFL generation failed: {status} ({why})") }
+    let words = if why.is_empty() { format!("BFL generation failed: {status}") } else { format!("BFL generation failed: {status} ({why})") };
+    let made = if status == "Task not found" { Made::Maybe } else { Made::Nothing };
+    Failure::new(words, made)
 }
 
 /// Black Forest Labs (FLUX) direct image provider.
@@ -260,10 +260,7 @@ pub(crate) fn ending_message(data: &Value, status: &str) -> String {
 ///   Verbatim: "echo \"Result: $(echo $result | jq -r .result.sample)\""
 /// @see <https://docs.bfl.ml/kontext/kontext_image_editing> — input_image (base64) editing
 pub struct BflProvider {
-    config: Option<ProviderInstanceConfig>,
-    key_pool: Option<ApiKeyPool>,
-    auth: AuthSpec,
-    client: Client,
+    api: VendorApi,
     /// Result downloads: no redirects, so a URL that passed the public-address
     /// check cannot bounce into a private one.
     asset_client: Client,
@@ -273,22 +270,10 @@ pub struct BflProvider {
 }
 
 impl BflProvider {
-    /// The client for the vendor's API, carrying the operator's `extra_headers`
-    /// (result downloads use their own client and never carry them).
-    fn api_client(extra_headers: &std::collections::HashMap<String, String>) -> Client {
-        crate::providers::api_client(std::time::Duration::from_secs(180), extra_headers)
-    }
-
     pub fn new() -> Self {
         Self {
-            config: None,
-            key_pool: None,
-            auth: AuthSpec::raw_header("x-key"),
-            client: Self::api_client(&Default::default()),
-            asset_client: crate::util::ssrf::public_only_download_client(
-                std::time::Duration::from_secs(120),
-                std::time::Duration::from_secs(30),
-            ),
+            api: VendorApi::new("bfl", "https://api.bfl.ai", AuthSpec::raw_header("x-key"), super::LONGEST_CALL),
+            asset_client: super::download_client(),
             public_assets_only: true,
         }
     }
@@ -304,70 +289,21 @@ impl BflProvider {
             })
     }
 
-    fn api_base(&self) -> &str {
-        self.config
-            .as_ref()
-            .and_then(|c| c.api_base.as_deref())
-            .unwrap_or("https://api.bfl.ai")
-    }
-
-    fn creds(&self) -> Result<ProviderCredentials, ProviderError> {
-        let base = self
-            .config
-            .as_ref()
-            .map(|c| c.credentials.clone())
-            .ok_or_else(|| ProviderError::NotConfigured("bfl".into()))?;
-        if let Some(pool) = &self.key_pool {
-            return Ok(base.with_api_key(pool.next().to_string()));
-        }
-        Ok(base)
-    }
-
     /// The native model id is the endpoint path segment (e.g. `flux-pro-1.1`).
     fn resolve_model(model_id: &str) -> &str {
         model_id.strip_prefix("bfl/").unwrap_or(model_id)
     }
 
-    async fn poll_result(&self, polling_url: &str) -> Result<Value, ProviderError> {
-        let creds = self.creds()?;
-        // As long as litegen waits for this call (the vendor timeout,
-        // docs/gateway-settings.md); 240 s when called directly.
-        let started = std::time::Instant::now();
-        let mut budget = crate::providers::PollBudget::new(std::time::Duration::from_secs(240), std::time::Duration::from_secs(2));
-        while budget.next().await {
-            let builder = crate::providers::auth::apply(&self.auth, &creds, self.client.get(polling_url))?;
-            let resp = match crate::providers::inject_trace_headers(builder).send().await {
-                Ok(resp) => resp,
-                // The job is BFL's now; a dropped poll is asked again.
-                Err(_) => continue,
-            };
-            let data = match read_poll(resp).await {
-                Ok(data) => data,
-                Err(ProviderError::RequestFailed { retryable: true, .. }) => continue,
-                Err(e) => return Err(e),
-            };
-            match data["status"].as_str() {
-                Some("Ready") => return Ok(data),
-                Some(running) if RUNNING.contains(&running) => continue,
-                Some(failed) if ENDINGS.contains(&failed) => {
-                    return Err(ProviderError::RequestFailed {
-                        message: ending_message(&data, failed),
-                        status_code: None,
-                        provider_error: Some(data),
-                        retryable: false,
-                    });
-                }
-                other => return Err(super::unknown_state("bfl", other)),
-            }
+    /// Ask about a task: its answer once it is ready.
+    async fn look(&self, polling_url: &str) -> Result<Option<Value>, ProviderError> {
+        let question = self.api.request_to(Method::GET, polling_url)?;
+        let data = read_poll(super::ask(question, "BFL").await?)?;
+        match data["status"].as_str() {
+            Some("Ready") => Ok(Some(data)),
+            Some(running) if RUNNING.contains(&running) => Ok(None),
+            Some(ending) if ENDINGS.contains(&ending) => Err(super::failed(ended(&data, ending), &data)),
+            other => Err(super::unknown_state("bfl", other)),
         }
-        Err(ProviderError::Timeout { timeout_ms: budget.total_ms(started) })
-    }
-
-    /// `result.sample` comes from "region-specific delivery URLs under
-    /// `delivery.*.bfl.ai`" and is fetched without the key.
-    /// @see <https://docs.bfl.ml/api_integration/integration_guidelines.md> (2026-10-30)
-    async fn fetch_image_bytes(&self, url: &str) -> Result<Vec<u8>, ProviderError> {
-        super::fetch_result(&self.asset_client, url, self.public_assets_only, "bfl image").await
     }
 }
 
@@ -379,30 +315,18 @@ impl Default for BflProvider {
 
 impl BflProvider {
     /// A finished job's result, as `generate` returns it: its image
-    /// downloaded, with the vendor's ids.
-    async fn finish(&self, id: &str, result: Value) -> Result<GenerationOutput, ProviderError> {
-        let sample = result["result"]["sample"].as_str().ok_or_else(|| ProviderError::RequestFailed {
-            message: "BFL result missing result.sample".to_string(),
-            status_code: None,
-            provider_error: Some(result.clone()),
-            retryable: false,
-        })?;
-
-        let bytes = self.fetch_image_bytes(sample).await?;
+    /// downloaded, with the vendor's ids. `result.sample` comes from
+    /// "region-specific delivery URLs under `delivery.*.bfl.ai`" and is
+    /// fetched without the key.
+    /// @see <https://docs.bfl.ml/api_integration/integration_guidelines.md> (2026-10-30)
+    async fn finish(&self, id: &str, result: Value) -> Result<GenerationOutput, super::NoImage> {
+        let sample = result["result"]["sample"].as_str().ok_or_else(|| super::failed("BFL result missing result.sample", &result))?;
+        let bytes = super::fetch_result(&self.asset_client, sample, self.public_assets_only, "bfl image").await?;
         // png unless the caller named jpeg or webp ("Can be 'jpeg', 'png', or
-        // 'webp'"): label the bytes as what they are.
+        // 'webp'").
         // @see <https://api.bfl.ai/openapi.json> (`output_format`, 2026-11-09)
-        let content_type = crate::proxy::materializer::sniff_image_mime(&bytes).unwrap_or("image/png");
-        let mut metadata = HashMap::new();
-        metadata.insert("id".to_string(), Value::String(id.to_string()));
-        metadata.insert("url".to_string(), Value::String(sample.to_string()));
-
-        Ok(GenerationOutput {
-            data: bytes,
-            content_type: content_type.to_string(),
-            metadata,
-            more: Vec::new(),
-        })
+        let metadata = HashMap::from([("id".to_string(), json!(id)), ("url".to_string(), json!(sample))]);
+        Ok(super::output(bytes, "image/png", metadata))
     }
 }
 
@@ -413,17 +337,11 @@ impl ImageProvider for BflProvider {
     }
 
     fn configure(&mut self, config: ProviderInstanceConfig) {
-        if !config.api_keys.is_empty() {
-            self.key_pool = Some(ApiKeyPool::shared(config.api_keys.clone()));
-        }
-        self.client = Self::api_client(&config.extra_headers);
-        self.config = Some(config);
+        self.api.configure(config);
     }
 
     fn is_configured(&self) -> bool {
-        self.config
-            .as_ref()
-            .is_some_and(|c| self.auth.is_satisfied_by(&c.credentials) || self.key_pool.is_some())
+        self.api.is_configured()
     }
 
     /// What BFL can't make, refused before anything is quoted, reserved or
@@ -436,8 +354,7 @@ impl ImageProvider for BflProvider {
     fn preflight(&self, model: &ModelSchema, _base: &BaseGenerationRequest, extras: &ImageExtras, roles: &[&str]) -> Result<(), ProviderError> {
         let native = Self::resolve_model(&model.id);
         if native == "flux-3-image" && !roles.is_empty() {
-            let pixels = extras.size.as_deref().and_then(|s| s.split_once('x')).and_then(|(w, h)| Some(w.parse::<u64>().ok()? * h.parse::<u64>().ok()?));
-            if let Some(pixels) = pixels.filter(|p| *p > FLUX_3_IMAGE_EDIT_MAX_PIXELS) {
+            if let Some(pixels) = super::asked_size(extras).map(super::pixels).filter(|p| *p > FLUX_3_IMAGE_EDIT_MAX_PIXELS) {
                 return Err(ProviderError::InvalidRequest(format!(
                     "FLUX 3 Image makes at most {FLUX_3_IMAGE_EDIT_MAX_PIXELS} pixels with reference images; the size asks for {pixels}"
                 )));
@@ -462,12 +379,11 @@ impl ImageProvider for BflProvider {
         extras: &ImageExtras,
         materialized: &MaterializedRequest,
     ) -> Result<GenerationOutput, ProviderError> {
-        let creds = self.creds()?;
         // The quote asked the same before anything was reserved.
-        let roles: Vec<&str> = materialized.refs.iter().map(|r| r.role.as_str()).collect();
+        let roles = materialized.roles();
         self.preflight(model, base, extras, &roles)?;
         let native = Self::resolve_model(&model.id);
-        let url = format!("{}/v1/{}", self.api_base(), crate::providers::wire_model(self.config.as_ref(), &model.id, native));
+        let endpoint = format!("v1/{}", self.api.wire_model(&model.id, native));
 
         // A layout goes in the prompt (FLUX 3) or in its own field (FLUX 3.1),
         // on the rows that declare one.
@@ -480,13 +396,9 @@ impl ImageProvider for BflProvider {
             None => json!({ "prompt": base.prompt }),
         };
         // Width/height from size; else aspect_ratio for ultra/kontext models.
-        if let Some(size) = extras.size.as_deref() {
-            if let Some((w, h)) = size.split_once('x') {
-                if let (Ok(w), Ok(h)) = (w.parse::<u64>(), h.parse::<u64>()) {
-                    body["width"] = Value::Number(w.into());
-                    body["height"] = Value::Number(h.into());
-                }
-            }
+        if let Some((w, h)) = super::asked_size(extras) {
+            body["width"] = json!(w);
+            body["height"] = json!(h);
         } else if let Some(ar) = extras.aspect_ratio.as_deref() {
             body["aspect_ratio"] = Value::String(ar.to_string());
         }
@@ -525,15 +437,9 @@ impl ImageProvider for BflProvider {
         let mut inputs = 0usize;
         let mut images = Vec::new();
         for r in &materialized.refs {
-            let image = match &r.form {
-                // As a data URI, the form FLUX 3.1's own examples send.
-                MaterializedRefForm::Base64(b64) if native == FLUX_3_1_IMAGE => {
-                    crate::proxy::materializer::base64_data_uri(b64, Some("image/png"))
-                }
-                MaterializedRefForm::Base64(b64) => b64.clone(),
-                MaterializedRefForm::Url(u) => u.clone(),
-                _ => continue,
-            };
+            // As a data URI, the form FLUX 3.1's own examples send; the others
+            // take bare base64.
+            let image = if native == FLUX_3_1_IMAGE { r.form.to_url() } else { r.form.to_base64() };
             if matches!(r.role.as_str(), "redux" | "image_prompt") {
                 body["image_prompt"] = Value::String(image);
             } else if r.role == "mask" {
@@ -562,121 +468,55 @@ impl ImageProvider for BflProvider {
             }
         }
 
-        let builder = crate::providers::auth::apply(
-            &self.auth,
-            &creds,
-            self.client.post(&url).header("Content-Type", "application/json").json(&body),
-        )?;
-        let resp = crate::providers::inject_trace_headers(builder)
-            .send()
-            .await
-            .map_err(|e| ProviderError::RequestFailed {
-                message: format!("BFL request failed: {e}"),
-                status_code: e.status().map(|s| s.as_u16()),
-                provider_error: None,
-                // Only a connection that never opened is safe to retry: a
-                // request that timed out may have been accepted and billed.
-                retryable: e.is_connect(),
-            })?;
-
-        let status = resp.status();
-        let retry_after = crate::providers::retry_after_ms(resp.headers());
-        let text = resp.text().await.unwrap_or_default();
-        if !status.is_success() {
-            let submit: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-            let said = if submit.is_null() { text.chars().take(200).collect() } else { submit.to_string() };
-            if let Some(e) = crate::providers::rate_limited("bfl", status, retry_after, &format!("BFL API error: {said}"), Some(&submit)) {
-                return Err(e);
-            }
-            return Err(ProviderError::RequestFailed {
-                message: format!("BFL API error: {said}"),
-                status_code: Some(status.as_u16()),
-                provider_error: Some(submit),
-                // Turned away, not run.
-                retryable: status.as_u16() == 429 || status.is_server_error(),
-            });
-        }
-        let submit: Value = serde_json::from_str(&text).map_err(|e| ProviderError::RequestFailed {
-            message: format!("Failed to parse BFL response: {e}"),
-            status_code: Some(status.as_u16()),
-            provider_error: None,
-            retryable: false,
-        })?;
-
-        let id = submit["id"].as_str().unwrap_or_default().to_string();
+        let submit = send(with_json(self.api.post(&endpoint)?, body), "BFL", Call::Billed).await?.json()?;
+        let id = job_id(&submit, "/id", "BFL")?;
         // Prefer the returned polling_url; fall back to the documented path.
         let polling_url = submit["polling_url"]
             .as_str()
             .map(str::to_string)
-            .unwrap_or_else(|| format!("{}/v1/get_result?id={id}", self.api_base()));
+            .unwrap_or_else(|| format!("{}/v1/get_result?id={id}", self.api.base()));
         // Accepted: from here on a failure must not re-send the job (L1).
         // The polling URL names the region holding it, for a later look.
         extras.vendor_job.record_resumable(id.clone(), json!({ "polling_url": polling_url }));
         // The poll carries the key, so it goes only to BFL.
-        if !Self::trusted_polling_url(self.api_base(), &polling_url) {
-            return Err(ProviderError::RequestFailed {
-                message: format!("BFL named a polling URL off its own hosts: {polling_url}"),
-                status_code: None,
-                provider_error: Some(submit),
-                retryable: false,
-            });
+        if !Self::trusted_polling_url(self.api.base(), &polling_url) {
+            return Err(super::failed(format!("BFL named a polling URL off its own hosts: {polling_url}"), &submit));
         }
-
-        let result = self.poll_result(&polling_url).await?;
-        self.finish(&id, result).await
+        super::wait_for(super::ASK_EVERY, || self.look(&polling_url), |result| self.finish(&id, result)).await
     }
 
     fn resumable(&self, _model: &ModelSchema) -> bool {
         true
     }
 
-    /// One look at an accepted job, read as `generate`'s own poll loop reads it.
+    /// One look at an accepted job, read as `generate` reads it.
     async fn poll_job(&self, _model: &str, job: &str, resume: Option<&Value>) -> Result<crate::providers::ImageJobPoll, ProviderError> {
         let url = resume
             .and_then(|r| r["polling_url"].as_str())
             .map(str::to_string)
-            .unwrap_or_else(|| format!("{}/v1/get_result?id={job}", self.api_base()));
+            .unwrap_or_else(|| format!("{}/v1/get_result?id={job}", self.api.base()));
         // The poll carries the key, so it goes only to BFL.
-        if !Self::trusted_polling_url(self.api_base(), &url) {
-            return Ok(crate::providers::ImageJobPoll::Failed(format!("BFL named a polling URL off its own hosts: {url}")));
+        if !Self::trusted_polling_url(self.api.base(), &url) {
+            return Ok(crate::providers::ImageJobPoll::Failed(format!("BFL named a polling URL off its own hosts: {url}").into()));
         }
-        match super::poll_once(self.poll_result(&url)).await {
-            Ok(Some(result)) => self.finish(job, result).await.map(crate::providers::ImageJobPoll::Done),
-            Ok(None) => Ok(crate::providers::ImageJobPoll::Running),
-            Err(e) => super::job_failed(e),
-        }
-    }
-
-    async fn estimate_cost(
-        &self,
-        model: &ModelSchema,
-        _request: &ImageGenerationRequest,
-    ) -> Result<CostEstimate, ProviderError> {
-        Ok(build_cost_estimate(
-            model.pricing.base_cost_usd,
-            0.0,
-            CostSource::Estimated,
-            Some(json!({ "model": model.id })),
-        ))
+        super::look_again(self.look(&url), |result| self.finish(job, result)).await
     }
 
     async fn check_key(&self) -> KeyCheck {
-        KEY_QUESTION.ask(&self.client, self.api_base(), &self.auth, self.creds()).await
+        self.api.check_key(&KEY_QUESTION).await
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::proxy::materializer::Cleanup;
+    use crate::types::*;
+    use crate::proxy::materializer::MaterializedRefForm;
     use wiremock::matchers::{method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     fn ref_schema(id: &str) -> crate::capabilities::ModelSchema {
-        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        p.pop();
-        p.push("models");
-        let r = crate::capabilities::CapabilityRegistry::from_dir(&p).expect("load");
+        let r = crate::capabilities::CapabilityRegistry::shipped();
         r.get(id).expect("model").clone()
     }
 
@@ -782,7 +622,7 @@ mod tests {
         let base = make_base("a cyberpunk fox", "bfl/flux-pro-1.1");
         let mut extras = make_extras();
         extras.output_format = Some("webp".into());
-        let materialized = MaterializedRequest { refs: vec![], cleanup: Cleanup::empty() };
+        let materialized = MaterializedRequest { refs: vec![] };
 
         let result = provider.generate(&schema, &base, &extras, &materialized).await;
         // The vendor accepted the job before the poll: the router must never re-send it.
@@ -804,7 +644,7 @@ mod tests {
     // ─── BFL audit, 2026-10-30 ──────────────────────────────────────────────
 
     fn no_refs() -> MaterializedRequest {
-        MaterializedRequest { refs: vec![], cleanup: Cleanup::empty() }
+        MaterializedRequest { refs: vec![] }
     }
 
     /// F2: `extra` adds BFL's own knobs but never replaces what litegen sends.
@@ -853,7 +693,7 @@ mod tests {
             .await
             .unwrap_err();
         assert!(
-            matches!(&err, ProviderError::RequestFailed { retryable: false, message, .. } if message.contains("No Card Generated")),
+            matches!(&err, ProviderError::Verdict { message, .. } if message.contains("No Card Generated")),
             "{err:?}"
         );
         assert!(started.elapsed() < std::time::Duration::from_secs(10), "polled past an ending");
@@ -879,7 +719,7 @@ mod tests {
             .generate(&ref_schema("bfl/flux-pro-1.1"), &make_base("x", "bfl/flux-pro-1.1"), &make_extras(), &no_refs())
             .await
             .unwrap_err();
-        assert!(matches!(err, ProviderError::RequestFailed { retryable: false, .. }), "{err:?}");
+        assert!(matches!(err, ProviderError::Lost { unwell: false, .. }), "{err:?}");
         assert!(elsewhere.received_requests().await.unwrap().is_empty(), "the key went to another host");
         assert!(BflProvider::trusted_polling_url("https://api.bfl.ai", "https://api.eu1.bfl.ai/v1/get_result?id=a"));
         assert!(!BflProvider::trusted_polling_url("https://api.bfl.ai", "https://bfl.ai.example.com/v1/get_result"));
@@ -896,11 +736,11 @@ mod tests {
             .mount(&slow)
             .await;
         let mut p = make_provider(&slow.uri());
-        p.client = reqwest::Client::builder().timeout(std::time::Duration::from_millis(100)).build().unwrap();
+        p.api.client = reqwest::Client::builder().timeout(std::time::Duration::from_millis(100)).build().unwrap();
         let schema = ref_schema("bfl/flux-pro-1.1");
         let base = make_base("x", "bfl/flux-pro-1.1");
         let err = p.generate(&schema, &base, &make_extras(), &no_refs()).await.unwrap_err();
-        assert!(matches!(err, ProviderError::RequestFailed { retryable: false, .. }), "{err:?}");
+        assert!(matches!(err, ProviderError::Lost { .. }), "{err:?}");
 
         let limited = MockServer::start().await;
         Mock::given(method("POST"))
@@ -937,7 +777,7 @@ mod tests {
             .generate(&ref_schema("bfl/flux-pro-1.1"), &make_base("x", "bfl/flux-pro-1.1"), &make_extras(), &no_refs())
             .await
             .unwrap_err();
-        assert!(matches!(err, ProviderError::RequestFailed { retryable: false, .. }), "{err:?}");
+        assert!(matches!(err, ProviderError::Lost { unwell: false, .. }), "{err:?}");
         assert!(cdn.received_requests().await.unwrap().is_empty(), "a private address was fetched");
     }
 
@@ -1022,7 +862,6 @@ mod tests {
                     time_s: None,
                 })
                 .collect(),
-            cleanup: Cleanup::empty(),
         }
     }
 
@@ -1206,7 +1045,7 @@ mod tests {
         .await
         .expect("the adapter polled past litegen's deadline");
         let err = result.unwrap_err();
-        assert!(matches!(&err, ProviderError::RequestFailed { retryable: false, message, .. } if message.contains("Error")), "{err:?}");
+        assert!(matches!(&err, ProviderError::Verdict { message, .. } if message.contains("Error")), "{err:?}");
         let polls = server.received_requests().await.unwrap().iter().filter(|r| r.method.as_str() == "GET").count();
         assert_eq!(polls, 3, "both outages were asked again, the failure was not");
     }
@@ -1218,10 +1057,7 @@ mod tests {
     /// @see <https://docs.bfl.ml/api-reference/utility/generate-an-image-with-flux-3> (2026-11-03)
     #[test]
     fn every_declared_resolution_is_one_of_bfls() {
-        let mut dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        dir.pop();
-        dir.push("models");
-        let reg = crate::capabilities::CapabilityRegistry::from_dir(&dir).expect("load");
+        let reg = crate::capabilities::CapabilityRegistry::shipped();
         let mut seen = 0;
         for m in reg.for_provider("bfl").filter(|m| m.media_type == crate::capabilities::MediaType::Image) {
             if let Some(crate::capabilities::ParamSpec::String(s)) = m.params.get("resolution") {

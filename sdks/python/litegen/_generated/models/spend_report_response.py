@@ -22,8 +22,10 @@ class SpendReportResponse:
     Attributes:
         data (List['SpendReportRow']):
         group_by (SpendGroupBy): Dimension a spend report is grouped by.
-        total_cost_usd (float):
-        total_requests (int):
+        total_cost_usd (float): What those requests cost together.
+        total_requests (int): Every request the report covers, whether or not its group is in `data`.
+        truncated (bool): Whether there are more than the 1,000 groups `data` can hold. It then
+            has the latest 1,000 hours or days, or the 1,000 groups that cost most.
         from_ (Union[None, Unset, datetime.datetime]):
         to (Union[None, Unset, datetime.datetime]):
     """
@@ -32,6 +34,7 @@ class SpendReportResponse:
     group_by: SpendGroupBy
     total_cost_usd: float
     total_requests: int
+    truncated: bool
     from_: Union[None, Unset, datetime.datetime] = UNSET
     to: Union[None, Unset, datetime.datetime] = UNSET
     additional_properties: Dict[str, Any] = _attrs_field(init=False, factory=dict)
@@ -47,6 +50,8 @@ class SpendReportResponse:
         total_cost_usd = self.total_cost_usd
 
         total_requests = self.total_requests
+
+        truncated = self.truncated
 
         from_: Union[None, Unset, str]
         if isinstance(self.from_, Unset):
@@ -72,6 +77,7 @@ class SpendReportResponse:
                 "group_by": group_by,
                 "total_cost_usd": total_cost_usd,
                 "total_requests": total_requests,
+                "truncated": truncated,
             }
         )
         if from_ is not UNSET:
@@ -98,6 +104,8 @@ class SpendReportResponse:
         total_cost_usd = d.pop("total_cost_usd")
 
         total_requests = d.pop("total_requests")
+
+        truncated = d.pop("truncated")
 
         def _parse_from_(data: object) -> Union[None, Unset, datetime.datetime]:
             if data is None:
@@ -138,6 +146,7 @@ class SpendReportResponse:
             group_by=group_by,
             total_cost_usd=total_cost_usd,
             total_requests=total_requests,
+            truncated=truncated,
             from_=from_,
             to=to,
         )

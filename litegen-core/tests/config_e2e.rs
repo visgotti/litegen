@@ -9,157 +9,17 @@
 //! memory (or a file in the server's directory), and the one vendor is
 //! wiremock on 127.0.0.1.
 
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus};
-use std::time::{Duration, Instant};
+#[path = "harness/program.rs"]
+mod program;
+
+use std::path::Path;
+use std::process::Command;
+
+use program::*;
 
 use serde_json::{json, Value};
 use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, ResponseTemplate};
-
-const MASTER: &str = "e2e-master";
-
-fn repo() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf()
-}
-
-/// A port that was free when asked and that no other server in this test
-/// binary was given, so two servers starting at once never share one.
-fn free_port() -> u16 {
-    static GIVEN: std::sync::Mutex<Vec<u16>> = std::sync::Mutex::new(Vec::new());
-    loop {
-        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let mut given = GIVEN.lock().unwrap();
-        if !given.contains(&port) {
-            given.push(port);
-            return port;
-        }
-    }
-}
-
-/// A directory holding `files`, each a relative path and its text.
-fn site(files: &[(&str, &str)]) -> tempfile::TempDir {
-    let dir = tempfile::tempdir().unwrap();
-    for (name, text) in files {
-        let path = dir.path().join(name);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, text).unwrap();
-    }
-    dir
-}
-
-/// litegen in `dir`, with only the environment a test gives it.
-fn command(dir: &Path) -> Command {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_litegen"));
-    cmd.current_dir(dir)
-        .env_clear()
-        .env("PATH", "/usr/bin:/bin")
-        .env("HOME", dir)
-        .env("LITEGEN_MODELS_DIR", repo().join("models"))
-        .env("LITEGEN__DATABASE_URL", "sqlite://:memory:")
-        .env("RUST_LOG", "warn");
-    cmd
-}
-
-/// `command` on 127.0.0.1:`port`, with the master key.
-fn served(dir: &Path, port: u16) -> Command {
-    let mut cmd = command(dir);
-    cmd.env("LITEGEN__SERVER__HOST", "127.0.0.1")
-        .env("LITEGEN__SERVER__PORT", port.to_string())
-        .env("LITEGEN__MASTER_KEY", MASTER);
-    cmd
-}
-
-/// `command` with only the port set: the host and the key come from wherever
-/// the test puts them.
-fn on_port(dir: &Path, port: u16) -> Command {
-    let mut cmd = command(dir);
-    cmd.env("LITEGEN__SERVER__PORT", port.to_string());
-    cmd
-}
-
-fn read(path: &Path) -> String {
-    std::fs::read_to_string(path).unwrap_or_default()
-}
-
-/// A litegen that came up; killed on drop.
-struct Server {
-    child: Child,
-    base: String,
-    log: PathBuf,
-}
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-impl Server {
-    fn log(&self) -> String {
-        read(&self.log)
-    }
-}
-
-enum Started {
-    Up(Server),
-    /// It exited: its status and everything it wrote.
-    Exited(ExitStatus, String),
-}
-
-impl Started {
-    fn up(self, what: &str) -> Server {
-        match self {
-            Started::Up(server) => server,
-            Started::Exited(status, out) => panic!("{what}: litegen must start, but it exited ({status}):\n{out}"),
-        }
-    }
-
-    fn exited(self, what: &str) -> (ExitStatus, String) {
-        match self {
-            Started::Exited(status, out) => (status, out),
-            Started::Up(server) => panic!("{what}: litegen must refuse to start, but it came up:\n{}", server.log()),
-        }
-    }
-}
-
-/// Run `make(port)`, logging to `dir/litegen.log`, until it serves
-/// /health/live or exits (60 s at most). A port free when free_port() named it
-/// can be taken before litegen binds it; litegen then exits on "Address
-/// already in use", and `make` is called again with another port, as
-/// hooks_e2e's `start_on` does.
-async fn start(dir: &Path, mut make: impl FnMut(u16) -> Command) -> Started {
-    let client = reqwest::Client::builder().timeout(Duration::from_secs(1)).build().unwrap();
-    let log_path = dir.join("litegen.log");
-    for _ in 0..5 {
-        let port = free_port();
-        let log = std::fs::File::create(&log_path).unwrap();
-        let mut cmd = make(port);
-        let mut child = cmd.stdout(log.try_clone().unwrap()).stderr(log).spawn().unwrap();
-        let base = format!("http://127.0.0.1:{port}");
-        let deadline = Instant::now() + Duration::from_secs(60);
-        loop {
-            if let Ok(Some(status)) = child.try_wait() {
-                let out = read(&log_path);
-                if out.contains("Address already in use") {
-                    break;
-                }
-                return Started::Exited(status, out);
-            }
-            if client.get(format!("{base}/health/live")).send().await.is_ok_and(|r| r.status().is_success()) {
-                return Started::Up(Server { child, base, log: log_path });
-            }
-            if Instant::now() >= deadline {
-                let _ = child.kill();
-                let _ = child.wait();
-                panic!("litegen neither came up nor exited within 60 s:\n{}", read(&log_path));
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-    }
-    panic!("litegen found no port it could bind in 5 tries:\n{}", read(&log_path));
-}
 
 /// The status of `GET /v1/keys` with `key` as the bearer.
 async fn keys_status(server: &Server, key: &str) -> u16 {
@@ -239,6 +99,23 @@ async fn the_config_flag_and_variables_name_the_file() {
         .up(what);
         assert!(server.log().contains("conf/site.yaml"), "{what}: the log must name the file read:\n{}", server.log());
     }
+}
+
+/// A start says once how much memory it found and what it made of that, with
+/// the setting as the operator wrote it.
+#[tokio::test]
+async fn a_start_says_how_much_memory_requests_may_hold() {
+    let dir = site(&[]);
+    let server = start(dir.path(), |port| {
+        let mut cmd = served(dir.path(), port);
+        cmd.env("RUST_LOG", "info").env("LITEGEN__BACKPRESSURE__MEMORY_MB", "345");
+        cmd
+    })
+    .await
+    .up("LITEGEN__BACKPRESSURE__MEMORY_MB=345");
+    let log = server.log();
+    let said: Vec<&str> = log.lines().filter(|line| line.contains("memory: litegen")).collect();
+    assert!(matches!(said[..], [line] if line.contains("Requests may hold 345 MB of it together (backpressure.memory_mb)")), "{said:?} of\n{log}");
 }
 
 #[tokio::test]
@@ -364,8 +241,8 @@ async fn recording_bucket() -> MockServer {
 }
 
 /// After one image generation, which stores its result in `bucket`: the key
-/// id that signed each request `bucket` got (`Credential=<key id>/…`), or
-/// `unsigned`.
+/// id that signed each request `bucket` got, in its address
+/// (`X-Amz-Credential=<key id>/…`), or `unsigned`.
 async fn key_ids_signing_an_upload(server: &Server, bucket: &MockServer) -> Vec<String> {
     let response = reqwest::Client::new()
         .post(format!("{}/v1/images/generations", server.base))
@@ -380,11 +257,8 @@ async fn key_ids_signing_an_upload(server: &Server, bucket: &MockServer) -> Vec<
     requests
         .iter()
         .map(|r| {
-            let authorization = r.headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or_default();
-            match authorization.split_once("Credential=") {
-                Some((_, rest)) => rest.split('/').next().unwrap_or_default().to_string(),
-                None => "unsigned".to_string(),
-            }
+            let credential = r.url.query_pairs().find(|(name, _)| name == "X-Amz-Credential").map(|(_, value)| value.into_owned());
+            credential.map_or_else(|| "unsigned".to_string(), |c| c.split('/').next().unwrap_or_default().to_string())
         })
         .collect()
 }
@@ -480,14 +354,14 @@ async fn a_dot_env_file_still_configures_litegen() {
     let server = start(dir.path(), |port| {
         std::fs::write(
             dir.path().join(".env"),
-            format!("LITEGEN__SERVER__HOST=127.0.0.1\nLITEGEN__SERVER__PORT={port}\nLITEGEN__MASTER_KEY={MASTER}\n"),
+            format!("LITEGEN__SERVER__HOST=127.0.0.1  # don't open it\nLITEGEN__SERVER__PORT={port}\nLITEGEN__MASTER_KEY={MASTER}\nLITEGEN__PROVIDERS__MOCK__API_KEY=  # it's the mock's\n"),
         )
         .unwrap();
         command(dir.path())
     })
     .await
     .up("a .env file");
-    assert_eq!(keys_status(&server, MASTER).await, 200);
+    assert_eq!((keys_status(&server, MASTER).await, keys_status(&server, "another").await), (200, 401), "its master key holds");
 }
 
 /// Guard: LITEGEN_ASSET_DIR beats the `LITEGEN__` form of the same setting,
@@ -686,4 +560,197 @@ async fn an_open_first_signup_on_a_public_bind_is_named_at_start() {
     .up("a public bind with a master key");
     let log = server.log();
     assert!(log.lines().any(|line| line.contains("WARN") && line.contains("LITEGEN__OWNER_EMAIL")), "no warning names it:\n{log}");
+}
+
+/// With no master key every anonymous request has full admin rights,
+/// and a proxy on the same host sends the public to a loopback bind. So a
+/// public URL refuses to start as a public bind does, unless the operator
+/// opts in; and a start with no key says so every time.
+#[tokio::test]
+async fn no_master_key_behind_a_public_url_refuses_to_start() {
+    let dir = site(&[]);
+    let keyless = |port: u16| {
+        let mut cmd = on_port(dir.path(), port);
+        cmd.env("LITEGEN__SERVER__HOST", "127.0.0.1");
+        cmd
+    };
+    let (status, out) = start(dir.path(), |port| {
+        let mut cmd = keyless(port);
+        cmd.env("LITEGEN__SERVER__PUBLIC_BASE_URL", "https://app.example.com/api");
+        cmd
+    })
+    .await
+    .exited("no master key behind a public URL");
+    assert!(!status.success() && out.contains("FATAL") && out.contains("LITEGEN__MASTER_KEY"), "{status}: {out}");
+    assert!(out.contains("https://app.example.com/api"), "it says how the public gets in: {out}");
+    assert!(!out.contains("LITEGEN__SERVER__HOST=127.0.0.1"), "a loopback bind is no way out: {out}");
+
+    for (why, opted_in) in [("a public URL with LITEGEN__ALLOW_NO_AUTH", true), ("loopback only", false)] {
+        let server = start(dir.path(), |port| {
+            let mut cmd = keyless(port);
+            if opted_in {
+                cmd.env("LITEGEN__SERVER__PUBLIC_BASE_URL", "https://app.example.com/api").env("LITEGEN__ALLOW_NO_AUTH", "true");
+            }
+            cmd
+        })
+        .await
+        .up(why);
+        let log = server.log();
+        assert!(
+            log.lines().any(|line| line.contains("WARN") && line.contains("SECURITY") && line.contains("LITEGEN__MASTER_KEY")),
+            "{why}: the log does not say that nothing is asked for a key:\n{log}"
+        );
+    }
+}
+
+/// A blank master key, as compose passes an unset variable, is no
+/// key: litegen runs as it does without one, instead of asking every caller
+/// for a key nobody has.
+#[tokio::test]
+async fn a_blank_master_key_is_no_master_key() {
+    let dir = site(&[]);
+    let server = start(dir.path(), |port| {
+        let mut cmd = served(dir.path(), port);
+        cmd.env("LITEGEN__MASTER_KEY", "  ");
+        cmd
+    })
+    .await
+    .up("a blank master key on loopback");
+    let status = reqwest::get(format!("{}/v1/keys", server.base)).await.unwrap().status();
+    assert_eq!(status.as_u16(), 200, "no key is asked for: {}", server.log());
+}
+
+/// A `.env` line litegen can't read would drop every variable after
+/// it, `LITEGEN__STORAGE_ACCESS__MODE=private` among them. It refuses to
+/// start, naming the file, the line and its variable, never what it holds.
+#[tokio::test]
+async fn a_dot_env_line_that_cannot_be_read_refuses_to_start() {
+    let dir = site(&[(".env", "LITEGEN__MASTER_KEY=first\nNOTE=two words here\nLITEGEN__STORAGE_ACCESS__MODE=private\n")]);
+    let (status, out) = start(dir.path(), |port| {
+        let mut cmd = on_port(dir.path(), port);
+        cmd.env("LITEGEN__SERVER__HOST", "127.0.0.1");
+        cmd
+    })
+    .await
+    .exited("a .env with an unquoted space");
+    assert!(!status.success() && out.contains(".env, line 2: NOTE") && out.contains("single quotes"), "{status}: {out}");
+    assert!(!out.contains("two words") && !out.contains("words here"), "the line's text stays out of it: {out}");
+}
+
+/// The first of two lines for one variable counts. A new key that somebody put
+/// at the file's end did nothing, and nothing said so.
+#[tokio::test]
+async fn a_variable_that_stands_twice_in_the_env_file_is_said() {
+    let twice = format!("LITEGEN__MASTER_KEY={MASTER}\nNOTE=one\nNOTE=one\nLITEGEN__MASTER_KEY=the-new-one\n");
+    let dir = site(&[(".env", &twice)]);
+    let server = start(dir.path(), |port| {
+        let mut cmd = on_port(dir.path(), port);
+        cmd.env("LITEGEN__SERVER__HOST", "127.0.0.1");
+        cmd
+    })
+    .await
+    .up("a .env that sets its key twice");
+    assert_eq!((keys_status(&server, MASTER).await, keys_status(&server, "the-new-one").await), (200, 401));
+    let log = server.log();
+    assert!(log.contains(".env sets LITEGEN__MASTER_KEY more than once") && !log.contains("NOTE") && !log.contains("the-new-one"), "{log}");
+}
+
+/// A blank `RUST_LOG`, as compose passes an unset one, leaves the
+/// configured level in force. It used to switch the whole log off.
+#[tokio::test]
+async fn a_blank_rust_log_leaves_the_configured_level_in_force() {
+    let dir = site(&[]);
+    let server = start(dir.path(), |port| {
+        let mut cmd = served(dir.path(), port);
+        cmd.env("RUST_LOG", "").env("LITEGEN__OBSERVABILITY__LOG_LEVEL", "warn").env("LITEGEN__DEV__EXPOSE_RESET_TOKENS", "true");
+        cmd
+    })
+    .await
+    .up("a blank RUST_LOG");
+    let log = server.log();
+    assert!(log.contains("LITEGEN__DEV__EXPOSE_RESET_TOKENS"), "the warnings are gone from the log:\n{log}");
+}
+
+/// The file's routes are held to the rules `PUT /v1/admin/routes`
+/// has: a strategy litegen doesn't know quietly meant `fallback`, and a
+/// timeout of 0 answered 504 to every request.
+#[tokio::test]
+async fn a_route_in_the_file_that_cannot_work_refuses_to_start() {
+    for (route, says) in [
+        ("    strategy: weighted\n    deployments:\n      - provider: mock\n", "strategy"),
+        ("    deployments:\n      - provider: mock\n        timeout_seconds: 0\n", "timeout_seconds"),
+        ("    deployments:\n      - provider: opnai\n", "opnai"),
+        ("    deployments: []\n", "deployment"),
+    ] {
+        let dir = site(&[("litegen.yaml", &format!("model_routes:\n  - model: mock/image-gen\n{route}"))]);
+        let (status, out) = start(dir.path(), |port| served(dir.path(), port)).await.exited(route);
+        assert!(!status.success() && out.contains("model_routes[0]") && out.contains(says), "{route}: {status}: {out}");
+    }
+}
+
+/// A route in the file that names no model, or sends a vendor one it
+/// doesn't have, is named at the start with the reason. It loaded, and said
+/// nothing until the day it was needed.
+#[tokio::test]
+async fn a_route_in_the_file_that_names_no_model_is_warned_of() {
+    let routes = "model_routes:\n  - model: gpt-image-2\n    deployments:\n      - provider: openai\n  - model: openai/gpt-image-2\n    deployments:\n      - provider: openai\n      - provider: bfl\n";
+    let dir = site(&[("litegen.yaml", routes)]);
+    let server = start(dir.path(), |port| served(dir.path(), port)).await.up("two routes that can't work");
+    let log = server.log();
+    let warned = |of: &str, says: &str| log.lines().any(|l| l.contains("WARN") && l.contains(of) && l.contains(says));
+    assert!(warned("'gpt-image-2'", "openai/gpt-image-2"), "it names no model, and litegen can say which was meant:\n{log}");
+    assert!(warned("'openai/gpt-image-2'", "bfl"), "a vendor without the model:\n{log}");
+}
+
+/// A URL can hold a credential (a signed link, an OAuth code, an
+/// invitation's token), so no request's URL is logged at any level: its
+/// method and the route it matched are.
+#[tokio::test]
+async fn a_debug_log_holds_no_requests_url() {
+    let dir = site(&[]);
+    let server = start(dir.path(), |port| {
+        let mut cmd = served(dir.path(), port);
+        cmd.env("RUST_LOG", "debug");
+        cmd
+    })
+    .await
+    .up("RUST_LOG=debug");
+    for path in ["/v1/models3d/assets/litegen/3d/g/model.glb?signature=s3cret-signature", "/v1/auth/invitations/s3cret-token", "/no/such/s3cret-path?code=s3cret-code"] {
+        reqwest::get(format!("{}{path}", server.base)).await.unwrap();
+    }
+    let log = server.log();
+    assert!(!log.contains("s3cret"), "{}", log.lines().filter(|l| l.contains("s3cret")).collect::<Vec<_>>().join("\n"));
+    assert!(log.contains("/v1/auth/invitations/{token}"), "the route a request matched is there:\n{log}");
+}
+
+/// Settings the admin API stored that this version can't read are no
+/// reason to start on the file's: `storage_access` may be `public` there.
+#[tokio::test]
+async fn stored_settings_that_cannot_be_read_refuse_to_start() {
+    let dir = site(&[]);
+    let db = format!("sqlite://{}/litegen.db?mode=rwc", dir.path().display());
+    let on_db = |port: u16| {
+        let mut cmd = served(dir.path(), port);
+        cmd.env("LITEGEN__DATABASE_URL", &db);
+        cmd
+    };
+    let server = start(dir.path(), on_db).await.up("an empty database");
+    let saved = reqwest::Client::new()
+        .put(format!("{}/v1/admin/settings", server.base))
+        .bearer_auth(MASTER)
+        .json(&json!({ "storage_access_mode": "private" }))
+        .send()
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(saved.as_u16(), 200, "{}", server.log());
+    drop(server);
+    start(dir.path(), on_db).await.up("settings it can read");
+
+    let pool = sqlx::SqlitePool::connect(&db).await.unwrap();
+    let changed = sqlx::query("UPDATE gateway_settings SET value_json = replace(value_json, 'private', 'vault')").execute(&pool).await.unwrap();
+    assert_eq!(changed.rows_affected(), 1);
+    pool.close().await;
+    let (status, out) = start(dir.path(), on_db).await.exited("an access mode this version doesn't know");
+    assert!(!status.success() && out.contains("FATAL") && out.contains("gateway_settings"), "{status}: {out}");
 }

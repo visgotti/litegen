@@ -49,7 +49,7 @@
 .active,
 .active:hover {
   background: var(--accent);
-  color: #fff;
+  color: var(--accent-contrast);
 }
 
 .step {
@@ -59,4 +59,11 @@
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.06em;
+}
+
+/* Under a command: what to know before running it. */
+.note {
+  margin-top: 8px;
+  color: var(--muted);
+  font-size: 0.88rem;
 }

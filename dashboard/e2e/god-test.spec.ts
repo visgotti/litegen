@@ -1,7 +1,7 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
 import fs from 'fs';
 import { createServer, Server, type IncomingHttpHeaders } from 'http';
-import { feature, nextCall } from './support';
+import { chooseModel, feature, nextCall } from './support';
 
 const MASTER_KEY = process.env.PLAYWRIGHT_MASTER_KEY ?? 'test-master-key-please-rotate';
 // Direct-to-backend base for raw API calls (bypasses the dashboard proxy). Matches
@@ -31,6 +31,14 @@ function startWebhookReceiver(port: number): Promise<{ server: Server; received:
   });
 }
 
+/** From /login, as whoever runs the gateway does. */
+async function signInWithMasterKey(page: Page): Promise<void> {
+  await page.getByTestId('login-use-key').click();
+  await page.getByTestId('login-key').fill(MASTER_KEY);
+  await page.getByTestId('login-key-submit').click();
+  await expect(page.getByTestId('auth-status')).toContainText("gateway's admin key", { timeout: 10_000 });
+}
+
 test('clicks every UI feature with real backend, full CRUD round-trip', async ({ page, context }) => {
 
   // ─── Session-based auth flow ──────────────────────────────────────────────────
@@ -54,8 +62,24 @@ test('clicks every UI feature with real backend, full CRUD round-trip', async ({
   await page.goto('/users');
   await expect(page.locator('[data-testid^="user-row-"]')).toHaveCount(1, { timeout: 10_000 });
 
+  // 2b. The gateway runs on its own organization and application, which the
+  // server keeps: neither is offered for deletion, and another application is.
+  await feature('Organization — what the gateway runs on cannot be deleted; another application can');
+  await page.goto('/organization');
+  const deletable = page.locator('[data-testid^="app-delete-"]');
+  await page.getByTestId('app-create-name').fill('Second app');
+  await page.getByTestId('app-create-submit').click();
+  await expect(page.locator('[data-testid^="app-row-"]').filter({ hasText: 'Second app' })).toBeVisible();
+  await expect(deletable).toHaveCount(1);
+  await expect(page.getByTestId('org-delete')).toHaveCount(0);
+  await expect(page.getByTestId('org-new-create'), 'its Owner may make another organization').toBeVisible();
+  await deletable.click();
+  await page.getByTestId('confirm-ok').click();
+  await expect(deletable).toHaveCount(0);
+
   // 3. Invite member
   await feature('Invite a member; accept the invitation');
+  await page.goto('/users');
   await page.locator('[data-testid="users-invite-btn"]').click();
   await page.locator('[data-testid="invite-email"]').fill(MEMBER_EMAIL);
   await page.locator('[data-testid="invite-role"]').selectOption('member');
@@ -93,6 +117,9 @@ test('clicks every UI feature with real backend, full CRUD round-trip', async ({
   await feature('Role-based access — a member is forbidden /users');
   await page.goto('/users');
   await expect(page.locator('[data-testid="forbidden-403"]')).toBeVisible({ timeout: 10_000 });
+  await page.goto('/organization');
+  await expect(page.getByTestId('access-card')).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByTestId('org-new-create'), 'nor may a member make an organization here').toHaveCount(0);
 
   // 7. Sign out member, sign in as owner
   await page.locator('[data-testid="user-menu-toggle"]').click();
@@ -120,13 +147,15 @@ test('clicks every UI feature with real backend, full CRUD round-trip', async ({
   await feature('Promote to admin; transfer ownership');
   await page.goto('/users');
   await page.locator(`[data-testid="user-edit-${MEMBER_EMAIL}"]`).click();
-  await page.locator('[data-testid="user-edit-role"]').selectOption('admin');
-  await page.locator('[data-testid="user-edit-save"]').click();
+  await page.getByTestId(`user-edit-role-${MEMBER_EMAIL}`).selectOption('admin');
+  await page.getByTestId(`user-edit-save-${MEMBER_EMAIL}`).click();
   await expect(page.locator(`[data-testid="user-role-${MEMBER_EMAIL}"]`)).toContainText(/admin/i, { timeout: 10_000 });
 
   // 9. Transfer ownership to the now-admin member
   await page.locator(`[data-testid="user-transfer-${MEMBER_EMAIL}"]`).click();
-  await page.locator('[data-testid="confirm-transfer"]').click();
+  // Handing the gateway over takes the new Owner's address, typed.
+  await page.getByTestId('confirm-typed').fill(MEMBER_EMAIL);
+  await page.getByTestId('confirm-ok').click();
   await expect(page.locator(`[data-testid="user-role-${MEMBER_EMAIL}"]`)).toContainText(/owner/i, { timeout: 10_000 });
   await expect(page.locator(`[data-testid="user-role-${OWNER_EMAIL}"]`)).toContainText(/admin/i, { timeout: 10_000 });
   // Read back from the server, not the page's own state.
@@ -153,16 +182,20 @@ test('clicks every UI feature with real backend, full CRUD round-trip', async ({
   await page.getByTestId('provider-toggle-mock').click();
   const pooled = page.getByTestId('provider-model-enable-mock/image-gen');
   await expect(page.getByTestId('provider-model-enable-mock/video-gen')).toBeVisible({ timeout: 10_000 });
-  const poolSaved = nextCall(page, 'PUT', /^\/v1\/orgs\/[^/]+\/allowed-models$/);
+  await expect(pooled, 'a new organization may use every model').toBeChecked();
+  await page.getByTestId('pool-mode-select').check();
+  await page.getByTestId('pool-tick-none').click();
   await pooled.check();
+  const poolSaved = nextCall(page, 'PUT', /^\/v1\/orgs\/[^/]+\/allowed-models$/);
+  await page.getByTestId('pool-save').click();
   expect((await poolSaved).status(), 'the pool is now just mock/image-gen').toBe(200);
   await page.reload();
   await page.getByTestId('provider-toggle-mock').click();
   await expect(page.getByTestId('provider-model-enable-mock/image-gen')).toBeChecked({ timeout: 10_000 });
   await expect(page.getByTestId('provider-model-enable-mock/video-gen'), 'a model outside the pool is still listed').not.toBeChecked();
-  // Another provider's models are outside this org's pool: listed, none enabled.
+  // Another provider's models are outside this org's pool: listed, none allowed.
   await page.getByTestId('provider-toggle-bedrock').click();
-  await expect(page.getByTestId('provider-toggle-bedrock')).toContainText(/(?<!\d)0\/[1-9]\d* enabled/);
+  await expect(page.getByTestId('provider-toggle-bedrock')).toContainText(/(?<!\d)0\/[1-9]\d* allowed/);
 
   // 9c. What a session is offered is the permission list /v1/auth/me serves for
   // the org it acts in (FU-ME), not its account role: an Admin of the
@@ -181,7 +214,11 @@ test('clicks every UI feature with real backend, full CRUD round-trip', async ({
   expect(sideOrg.permissions).not.toContain('user:read:any');
   expect(deploymentOrg.permissions).toEqual(expect.arrayContaining(['system:config', 'user:read:any']));
   await expect(page.getByRole('link', { name: 'Users', exact: true })).toHaveCount(0);
-  await page.getByRole('link', { name: 'Gateway', exact: true }).click();
+  await expect(page.getByRole('link', { name: 'Gateway', exact: true })).toHaveCount(0);
+  await page.goto('/organization');
+  await expect(page.getByTestId('access-card')).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByTestId('org-new-create'), 'nor is making another organization, from there').toHaveCount(0);
+  await page.goto('/gateway');
   await expect(page.getByTestId('forbidden-403')).toContainText('system:config');
   // Back in the deployment's own org, both are offered again.
   await page.getByTestId('org-switcher').selectOption(homeOrg);
@@ -189,28 +226,46 @@ test('clicks every UI feature with real backend, full CRUD round-trip', async ({
   await expect(page.getByTestId('forbidden-403')).toHaveCount(0);
   await expect(page.getByTestId('gateway-tab-settings')).toBeVisible({ timeout: 10_000 });
 
+  // 9d. Someone removed from the gateway's organization can sign in, and do
+  // nothing: the server refuses them an organization of their own, and their account.
+  await feature('Removed from the gateway — what is left is said, and nothing refused is offered');
+  const asAdmin = async (method: string, path: string, data?: unknown) => {
+    const token = ((await (await page.request.get(`${API_BASE}/v1/auth/csrf`)).json()) as { csrf_token: string }).csrf_token;
+    const answer = await page.request.fetch(`${API_BASE}${path}`, { method, data, headers: { 'x-csrf-token': token, 'x-litegen-org-id': homeOrg } });
+    expect(answer.ok(), `${method} ${path}: ${await answer.text()}`).toBe(true);
+    return answer;
+  };
+  const LEAVER_EMAIL = 'leaver@litegen.test';
+  const { token: leaverToken } = (await (await asAdmin('POST', '/v1/users', { email: LEAVER_EMAIL, role: 'member' })).json()) as { token: string };
+  const elsewhere = await context.browser()!.newContext({ baseURL: 'http://127.0.0.1:5174/' });
+  const leaver = await elsewhere.newPage();
+  expect((await leaver.request.post(`${API_BASE}/v1/auth/invitations/${leaverToken}/accept`, { data: { password: MEMBER_PW } })).ok()).toBe(true);
+  const { user: gone } = (await (await leaver.request.get(`${API_BASE}/v1/auth/me`)).json()) as { user: { id: string } };
+  await asAdmin('DELETE', `/v1/orgs/${homeOrg}/members/${gone.id}`);
+  await leaver.goto('/login');
+  await leaver.getByTestId('login-email').fill(LEAVER_EMAIL);
+  await leaver.getByTestId('login-password').fill(MEMBER_PW);
+  await leaver.getByTestId('login-submit').click();
+  await expect(leaver.getByTestId('no-org')).toContainText('invitation', { timeout: 10_000 });
+  const refused: string[] = [];
+  leaver.on('response', r => { if (r.status() >= 400) refused.push(`${r.status()} ${new URL(r.url()).pathname}`); });
+  await expect(leaver.getByTestId('no-org-create'), 'no organization of their own on this gateway').toHaveCount(0);
+  await leaver.getByTestId('user-menu-toggle').click();
+  await expect(leaver.getByTestId('user-menu-signout')).toBeVisible();
+  await expect(leaver.getByTestId('user-menu-account'), 'nor their account').toHaveCount(0);
+  await leaver.goto('/account');
+  await expect(leaver.getByTestId('no-org')).toBeVisible();
+  expect(refused, 'nothing is asked that the server refuses').toEqual([]);
+  await elsewhere.close();
+
   // 10. Sign out (owner is now admin)
   await page.locator('[data-testid="user-menu-toggle"]').click();
   await page.locator('[data-testid="user-menu-signout"]').click();
   await page.waitForURL('**/login');
 
-  // ─── Existing master-key path begins ─────────────────────────────────────────
-  // After signout, unauthenticated visitors are redirected to /login, so the
-  // master-key AuthBar no longer auto-shows on a bare '/'. Seed the key into
-  // localStorage (exactly what the AuthBar's "Save key" persists) so the app runs
-  // in API-key mode; RequireAuth then treats us as authenticated and the AuthBar
-  // renders its authenticated state. This matches how the other e2e specs auth.
-
-  // ─── Step 1: Auth setup ──────────────────────────────────────────────────────
-  await feature('Master-key authentication');
-  // Seed once (not via addInitScript) so the later AuthBar sign-out can actually
-  // clear it — we're on /login here, so localStorage is writable for this origin.
-  await page.evaluate((key) => localStorage.setItem('litegen_api_key', key), MASTER_KEY);
-  await page.goto('/');
-
-  // Assert authenticated state appears
-  await expect(page.getByTestId('auth-status')).toBeVisible({ timeout: 5_000 });
-  await expect(page.getByTestId('auth-status')).toContainText('Authenticated ✓');
+  // ─── Step 1: the master key, from the sign-in page ───────────────────────────
+  await feature('Signing in with the master key');
+  await signInWithMasterKey(page);
 
   // ─── Step 2: Overview page ───────────────────────────────────────────────────
   await feature('Overview — the figures are the server\'s /v1/stats');
@@ -228,7 +283,7 @@ test('clicks every UI feature with real backend, full CRUD round-trip', async ({
   await expect(page.getByText('Failed Requests')).toBeVisible();
   await expect(page.getByText('Total Cost')).toBeVisible();
   await expect(page.getByText('Avg Latency')).toBeVisible();
-  await expect(page.getByText('RPM')).toBeVisible();
+  await expect(page.getByText('RPM', { exact: true })).toBeVisible();
 
   // P50/P95/P99 latency cards (cluster 4)
   await expect(page.getByTestId('overview-p50')).toBeVisible();
@@ -249,15 +304,8 @@ test('clicks every UI feature with real backend, full CRUD round-trip', async ({
   await feature('Models page and its detail drawer');
   await page.getByRole('link', { name: 'Models' }).click();
 
-  // Wait for at least 10 model rows to appear (may be more)
-  await expect(async () => {
-    const count = await page.locator('tbody tr').count();
-    expect(count).toBeGreaterThanOrEqual(10);
-  }).toPass({ timeout: 15_000 });
-
-  const modelRows = page.locator('tbody tr');
-  const count = await modelRows.count();
-  expect(count).toBeGreaterThanOrEqual(10);
+  // At least 10 models (may be more)
+  await expect.poll(() => page.locator('[data-testid^="model-row-"]').count(), { timeout: 15_000 }).toBeGreaterThanOrEqual(10);
 
   // Click on the mock/image-gen row
   const mockImageRow = page.getByTestId('model-row-mock/image-gen');
@@ -370,9 +418,15 @@ test('clicks every UI feature with real backend, full CRUD round-trip', async ({
   const quotaCell = page.getByTestId(`key-quota-${keyRowId}`);
   await expect(quotaCell).toContainText('10');
 
-  // Check rpm cell
-  const rpmCell = page.getByTestId(`key-rpm-${keyRowId}`);
-  await expect(rpmCell).toContainText('60');
+  // Its panel has the rest: the limit on its requests, and what one does with it.
+  const openKey = async (id: string) => {
+    await page.getByTestId(`key-open-${id}`).click();
+    await expect(page.getByTestId('key-panel')).toBeVisible();
+  };
+  const closeKey = () => page.getByTestId('key-panel-close').click();
+  await openKey(keyRowId!);
+  await expect(page.getByTestId(`key-rpm-${keyRowId}`)).toContainText('60');
+  await closeKey();
 
   // ─── Persistence check 1: reload ────────────────────────────────────────────
   await page.reload();
@@ -385,6 +439,7 @@ test('clicks every UI feature with real backend, full CRUD round-trip', async ({
   await expect(page.getByText('playwright-test-key')).toBeVisible({ timeout: 10_000 });
 
   // ─── PATCH: Edit quota and RPM ───────────────────────────────────────────────
+  await openKey(keyRowId!);
   const editBtn = page.getByTestId(`edit-key-${keyRowId}`);
   await expect(editBtn).toBeVisible({ timeout: 5_000 });
   await editBtn.click();
@@ -421,15 +476,18 @@ test('clicks every UI feature with real backend, full CRUD round-trip', async ({
 
   // Check values persisted
   await expect(page.getByTestId(`key-quota-${keyRowId}`)).toContainText('50', { timeout: 10_000 });
+  await openKey(keyRowId!);
   await expect(page.getByTestId(`key-rpm-${keyRowId}`)).toContainText('120', { timeout: 10_000 });
 
   // ─── Revoke ──────────────────────────────────────────────────────────────────
   const revokeBtn = page.getByTestId(`revoke-key-${keyRowId}`);
   await expect(revokeBtn).toBeVisible({ timeout: 5_000 });
   await revokeBtn.click();
+  await page.getByTestId('confirm-ok').click();
 
-  // Status should become revoked
-  await expect(page.getByTestId(`key-status-${keyRowId}`)).toContainText('revoked', { timeout: 10_000 });
+  // Status should become revoked, and the row leaves the keys in use
+  await expect(page.getByTestId('key-panel-status')).toContainText('revoked', { timeout: 10_000 });
+  await expect(page.getByTestId(`key-row-${keyRowId}`)).toHaveCount(0);
 
   // ─── Persistence check 3: reload ────────────────────────────────────────────
   await page.reload();
@@ -437,7 +495,8 @@ test('clicks every UI feature with real backend, full CRUD round-trip', async ({
   await page.getByRole('link', { name: 'API Keys' }).click();
   await expect(page.locator('table')).toBeVisible({ timeout: 10_000 });
 
-  // Key still shows as revoked
+  // Key still shows as revoked, among the revoked ones
+  await page.getByTestId('keys-revoked').check();
   await expect(page.getByTestId(`key-status-${keyRowId}`)).toContainText('revoked', { timeout: 10_000 });
   // …and the gateway refuses it.
   expect((await withKey(keyText!)).status(), 'a revoked key is refused').toBe(401);
@@ -447,14 +506,8 @@ test('clicks every UI feature with real backend, full CRUD round-trip', async ({
   await page.click('a[href="/playground"]');
   await page.waitForURL('**/playground');
 
-  // Wait for model options to load (models are fetched async on mount)
-  await expect(async () => {
-    const optCount = await page.locator('[data-testid="playground-model"] option').count();
-    expect(optCount).toBeGreaterThan(0);
-  }).toPass({ timeout: 10_000 });
-
-  // Select mock/visual-image-gen so the response is a REAL visible PNG
-  await page.locator('[data-testid="playground-model"]').selectOption({ value: 'mock/visual-image-gen' });
+  // Choose mock/visual-image-gen so the response is a REAL visible PNG
+  await chooseModel(page, 'mock/visual-image-gen');
 
   await page.locator('[data-testid="playground-prompt"]').fill('a playwright cat');
 
@@ -577,15 +630,14 @@ test('clicks every UI feature with real backend, full CRUD round-trip', async ({
   await expect(rowLocator).toBeVisible();
   await expect(page.locator(`[data-testid="gen-status-${videoId}"]`)).toContainText('cancelled');
 
-  // ─── NEW: Overview auto-refresh / cost chart / quota table ──────────────────
-  await feature('Overview auto-refresh re-asks /v1/stats');
+  // ─── NEW: Overview: Live, the charts over time, the quota table ──────────────
+  await feature('Overview, Live, asks /v1/stats again');
   await page.click('a[href="/"]');
   // Home route — match by pathname so this isn't tied to the dev-server host/port.
   await page.waitForURL((url) => url.pathname === '/');
 
-  // Toggle auto-refresh on (testid is on the <label>, so locate the inner checkbox)
-  const refreshToggle = page.locator('[data-testid="overview-autorefresh"] input[type="checkbox"]');
-  // Auto-refresh polls stats on a 5s setInterval — wait for that fetch to actually
+  const refreshToggle = page.getByTestId('overview-live');
+  // Live asks again 5 s after each answer — wait for that fetch to actually
   // fire rather than sleeping a fixed interval. Arm the listener before enabling.
   const autoRefreshFired = page.waitForResponse(
     (r) => r.url().includes('/v1/stats') && r.request().method() === 'GET',
@@ -593,8 +645,8 @@ test('clicks every UI feature with real backend, full CRUD round-trip', async ({
   );
   await refreshToggle.check();
 
-  // Cost chart and quota table containers are present
-  await expect(page.locator('[data-testid="overview-cost-chart"]')).toBeVisible();
+  // The charts and the quota table are present
+  await expect(page.locator('[data-testid="overview-over-time"]')).toBeVisible();
   await expect(page.locator('[data-testid="overview-quota-table"]')).toBeVisible();
 
   // Quota rows may or may not be populated depending on active keys;
@@ -646,9 +698,7 @@ test('clicks every UI feature with real backend, full CRUD round-trip', async ({
   // mock/visual-image-gen produces a real colored PNG → image should be visible
   const traceImg = page.locator('[data-testid="trace-visual-image"]');
   await expect(traceImg).toBeVisible({ timeout: 10_000 });
-  const traceSrc = await traceImg.getAttribute('src');
-  expect(traceSrc, 'trace image src must be populated').toBeTruthy();
-  expect(traceSrc!.length, 'trace image must be a real PNG (>1000 chars), not a placeholder').toBeGreaterThan(1000);
+  await expect.poll(() => traceImg.evaluate((el: HTMLImageElement) => el.naturalWidth), { message: 'the picture itself, which decodes' }).toBeGreaterThan(100);
 
   await page.locator('[data-testid="trace-tab-prompt"]').click();
   await expect(page.locator('[data-testid="trace-prompt-text"]')).toHaveText('a playwright cat');
@@ -701,6 +751,7 @@ test('clicks every UI feature with real backend, full CRUD round-trip', async ({
     expect(webhookKeyId).toBeTruthy();
 
     // Edit to set webhook_url
+    await openKey(webhookKeyId!);
     await page.locator(`[data-testid="edit-key-${webhookKeyId}"]`).click();
     // The edit row's webhook URL input has testid="edit-webhook-url"
     await page.locator('[data-testid="edit-webhook-url"]').fill(`http://127.0.0.1:${webhookPort}/hook`);
@@ -729,6 +780,7 @@ test('clicks every UI feature with real backend, full CRUD round-trip', async ({
     // brand-new pk_live_ public id and a one-time sk_live_ secret. (Previously
     // rotation revoked the old key and minted a separate new row.)
     await page.locator(`[data-testid="key-rotate-${webhookKeyId}"]`).click();
+    await page.getByTestId('confirm-ok').click();
     const rotateBanner = page.locator('[data-testid="key-rotate-result-banner"]');
     await expect(rotateBanner).toBeVisible({ timeout: 10_000 });
     // The rotate banner reveals the new secret exactly once.
@@ -755,20 +807,20 @@ test('clicks every UI feature with real backend, full CRUD round-trip', async ({
     expect((await withKey(rotatedSecret)).status(), 'the new secret generates').toBe(200);
     rotatedWebhookSecret = rotatedSecret;
 
-    // Copy prefix check — grant clipboard permissions for the context first
+    // Copy check — grant clipboard permissions for the context first
     await context.grantPermissions(['clipboard-read', 'clipboard-write']);
     // Find any active row
     const anyActiveRow = page.locator('[data-testid^="key-row-"]').filter({ has: page.locator('.badge.healthy') }).first();
     const activeTestId = await anyActiveRow.getAttribute('data-testid');
     const activeId = activeTestId!.replace('key-row-', '');
-    await page.locator(`[data-testid="key-copy-prefix-${activeId}"]`).click();
-    // Toast should appear, and the clipboard holds that key's prefix.
+    await page.locator(`[data-testid="key-copy-${activeId}"]`).click();
+    // Toast should appear, and the clipboard holds that key's id.
     await expect(page.locator('[data-testid^="toast-"]')).toBeVisible({ timeout: 3000 });
     const keys = (await (await page.request.get(`${API_BASE}/v1/keys`, { headers: { Authorization: `Bearer ${MASTER_KEY}` } })).json()) as {
-      data: Array<{ id: string; prefix: string }>;
+      data: Array<{ id: string; public_id: string }>;
     };
     const copied = keys.data.find(k => k.id === activeId)!;
-    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(copied.prefix);
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(copied.public_id);
   } finally {
     await new Promise<void>((resolve) => webhookServer.close(() => resolve()));
   }
@@ -808,6 +860,7 @@ test('clicks every UI feature with real backend, full CRUD round-trip', async ({
   await page.locator('[data-testid="models-filter-media-type"] input[value=""]').click(); // reset to All
 
   // Capability: rigging shows exactly the models that rig.
+  await page.getByText('Abilities').click();
   await page.getByTestId('models-filter-capability-supports_rig').check();
   await expect.poll(shownIds).toEqual(catalog.filter(m => m.capabilities.supports_rig === true).map(m => m.id).sort());
   await page.getByTestId('models-filter-capability-supports_rig').uncheck();
@@ -822,7 +875,7 @@ test('clicks every UI feature with real backend, full CRUD round-trip', async ({
   // Read the clipboard
   const clipboard = await page.evaluate(() => navigator.clipboard.readText());
   expect(clipboard).toContain('mock/image-gen');
-  expect(clipboard).toContain('curl -X POST');
+  expect(clipboard).toContain('curl ');
 
   // Close the model detail panel
   await page.getByTestId('model-detail-close').click();
@@ -888,7 +941,7 @@ test('clicks every UI feature with real backend, full CRUD round-trip', async ({
   }).toPass({ timeout: 10_000 });
 
   // Apply action=key.create filter
-  await page.locator('[data-testid="audit-filter-action"]').selectOption('key.create');
+  await page.locator('[data-testid="audit-filter-action"]').fill('key.create');
   await page.locator('[data-testid="audit-filter-apply"]').click();
   await expect(page).toHaveURL(/action=key\.create/, { timeout: 5_000 });
   // Every row left is a key.create.
@@ -958,6 +1011,7 @@ test('clicks every UI feature with real backend, full CRUD round-trip', async ({
   expect(deliveryKeyId).toBeTruthy();
 
   // Click the Deliveries button for that key
+  await openKey(deliveryKeyId!);
   await page.locator(`[data-testid="key-deliveries-${deliveryKeyId}"]`).click();
 
   // Panel should appear and show deliveries (or "No deliveries" if none stored yet)
@@ -991,6 +1045,7 @@ test('clicks every UI feature with real backend, full CRUD round-trip', async ({
   } finally {
     await new Promise<void>((resolve) => hook.server.close(() => resolve()));
   }
+  await closeKey();
 
   // ─── Cluster 3e: Backpressure sanity ping ────────────────────────────────────
   await feature('The gateway still serves after everything above');
@@ -1006,20 +1061,12 @@ test('clicks every UI feature with real backend, full CRUD round-trip', async ({
 
   // ─── Step 7: Sign out / re-auth round trip ───────────────────────────────────
   await feature('Sign out, and back in');
-  // AuthBar sign-out clears the key and reloads; with no key and no session the app
-  // redirects to the clean /login page (the app shell / AuthBar is gone).
   await page.getByRole('button', { name: 'Sign out' }).click();
-  // RequireAuth redirects to /login?next=… — match with a regex, not a glob.
-  await page.waitForURL(/\/login/);
+  await page.waitForURL(/\/login$/);
   await expect(page.getByTestId('auth-page')).toBeVisible({ timeout: 5_000 });
   await expect(page.getByTestId('auth-status')).toHaveCount(0);
 
-  // Re-authenticate by re-seeding the key (the "Save key" equivalent) and returning
-  // to the app; the authenticated AuthBar state reappears.
-  await page.evaluate((key) => localStorage.setItem('litegen_api_key', key), MASTER_KEY);
-  await page.goto('/');
-  await expect(page.getByTestId('auth-status')).toBeVisible({ timeout: 5_000 });
-  await expect(page.getByTestId('auth-status')).toContainText('Authenticated ✓');
+  await signInWithMasterKey(page);
 
   // ─── The Owner's own reset link, from the master key ─────────────────────────
   // The way back for an Owner who forgot their password: the master key may

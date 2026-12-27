@@ -259,12 +259,33 @@ test('a file that is not what it says shows its error, and the page still works'
   expect(errors).toEqual([]);
 });
 
+test('a file of another kind is refused beside the drop zone, in words for a person', async ({ page }) => {
+  await openApp(page);
+  await page.getByTestId('file-input').setInputFiles({ name: 'chair.blend', mimeType: '', buffer: Buffer.from('BLENDER-v300RENDH') });
+  const said = page.getByRole('region', { name: 'Your model' }).getByRole('alert');
+  await expect(said).toContainText("chair.blend isn't a format the converter reads. It takes glb,", { timeout: 30_000 });
+  await expect(said).not.toContainText('`');
+});
+
+test('on a phone an opened model leads to the next step', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openApp(page);
+  const next = page.getByRole('region', { name: 'Convert to' });
+  await expect(next).not.toBeInViewport();
+  await page.getByTestId('sample-cube-stl').click();
+  await drawn(page.getByTestId('input-viewer'), 'stl');
+  await expect(next.getByRole('heading', { name: 'Convert to' })).toBeInViewport();
+  await expect(page.getByTestId('target-glb')).toBeInViewport();
+});
+
 test('when several files could be the model, the page asks which', async ({ page }) => {
   const errors = await openApp(page);
   await page.getByTestId('file-input').setInputFiles([path.join(samples, 'cube-stl/model.stl'), path.join(samples, 'cube-ply/cube_be.ply')]);
   const choices = page.getByTestId('model-choices');
   await expect(choices).toBeVisible({ timeout: 30_000 });
   await expect(choices.getByRole('button')).toHaveText(['cube_be.ply', 'model.stl']);
+  // A question, and no error beside it.
+  await expect(page.getByTestId('error')).toHaveCount(0);
   await page.getByTestId('model-choice-cube_be.ply').click();
   await drawn(page.getByTestId('input-viewer'), 'ply');
   await expect(page.getByTestId('input-files')).toContainText('model.stl');

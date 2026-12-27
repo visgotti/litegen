@@ -68,6 +68,13 @@ export async function pre_call(request: HookRequest): Promise<HookRequest | stri
         process.stdout.write("noise");
         console.log("more noise");
         break;
+      case "raise":
+        throw new Error("no route to the policy server at 10.0.0.7");
+      case "print-latin-1":
+        // What a native library or a subprocess may write: no UTF-8.
+        console.log("said about caller A");
+        process.stderr.write(Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x0a]));
+        break;
       case "bad-shape":
         return 42;
       case "change-path":

@@ -1,20 +1,20 @@
 use async_trait::async_trait;
-use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use reqwest::multipart::{Form, Part};
-use reqwest::Client;
+use reqwest::{Client, Method};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::time::Duration;
 
 use crate::capabilities::ModelSchema;
-use crate::proxy::materializer::{base64_data_uri, strip_data_prefix, MaterializedRef, MaterializedRefForm, MaterializedRequest};
+use crate::proxy::materializer::{MaterializedRef, MaterializedRequest};
 use crate::providers::auth::{AuthSpec, ProviderCredentials};
 use crate::providers::key_check::{KeyCheck, KeyVerdict, Question};
+use crate::providers::vendor_api::VendorApi;
+use crate::providers::vendor_call::{job_id, passing, send, unbilled_refusal, with_json, Call};
 use crate::providers::{
-    build_cost_estimate, ApiKeyPool, BaseGenerationRequest, CancelOutcome, GenerationOutput, ImageExtras, ImageJobPoll, ImageProvider,
+    BaseGenerationRequest, CancelOutcome, Failure, GenerationOutput, ImageExtras, ImageJobPoll, ImageProvider,
     ProviderError, ProviderInstanceConfig, VideoSource,
 };
-use crate::types::*;
 
 // ─── Model Studio: the host, the key and the answers ────────────────────────
 //
@@ -63,16 +63,11 @@ const KEY_QUESTION: Question = Question::get("Alibaba", "/models?page_no=1&page_
     _ => None,
 });
 
-/// The config, the key pool and the client of an Alibaba adapter, and from
-/// them where each call goes.
+/// An Alibaba adapter's API, and from its credential where each call goes.
 ///
 /// @see <https://www.alibabacloud.com/help/en/model-studio/manage-asynchronous-tasks> (2026-12-23) — tasks
 pub(crate) struct ModelStudio {
-    config: Option<ProviderInstanceConfig>,
-    key_pool: Option<ApiKeyPool>,
-    auth: AuthSpec,
-    client: Client,
-    timeout: Duration,
+    pub(crate) api: VendorApi,
     /// Sends a file to the storage address Alibaba's answer names. It connects
     /// only to public addresses, follows no redirect, and carries no key and
     /// none of the operator's headers.
@@ -91,44 +86,16 @@ const READS_FILES: (&str, &str) = ("X-DashScope-OssResourceResolve", "enable");
 impl ModelStudio {
     pub(crate) fn new(timeout: Duration) -> Self {
         Self {
-            config: None,
-            key_pool: None,
-            auth: AuthSpec::bearer(),
-            client: crate::providers::api_client(timeout, &Default::default()),
-            timeout,
+            // Its address is the credential's to say ([`Self::base`]).
+            api: VendorApi::new("alibaba", "", AuthSpec::bearer(), timeout),
             uploads: crate::util::ssrf::public_only_upload_client(Duration::from_secs(300)),
             public_uploads_only: true,
         }
     }
 
-    pub(crate) fn configure(&mut self, config: ProviderInstanceConfig) {
-        if !config.api_keys.is_empty() {
-            self.key_pool = Some(ApiKeyPool::shared(config.api_keys.clone()));
-        }
-        self.client = crate::providers::api_client(self.timeout, &config.extra_headers);
-        self.config = Some(config);
-    }
-
-    pub(crate) fn is_configured(&self) -> bool {
-        self.config.as_ref().is_some_and(|c| self.auth.is_satisfied_by(&c.credentials) || self.key_pool.is_some())
-    }
-
-    /// `native`, or the id the operator mapped the row to.
-    pub(crate) fn wire_model<'a>(&'a self, row: &str, native: &'a str) -> &'a str {
-        crate::providers::wire_model(self.config.as_ref(), row, native)
-    }
-
-    fn creds(&self) -> Result<ProviderCredentials, ProviderError> {
-        let base = self.config.as_ref().map(|c| c.credentials.clone()).ok_or_else(|| ProviderError::NotConfigured("alibaba".into()))?;
-        Ok(match &self.key_pool {
-            Some(pool) => base.with_api_key(pool.next().to_string()),
-            None => base,
-        })
-    }
-
     /// The operator's `api_base`, which wins over region and workspace.
     fn own_base(&self) -> Option<&str> {
-        self.config.as_ref().and_then(|c| given(c.api_base.as_deref()))
+        self.api.config().and_then(|c| given(c.api_base.as_deref()))
     }
 
     /// The region a credential's key is for.
@@ -140,17 +107,23 @@ impl ModelStudio {
         })
     }
 
-    /// Where a call with `creds` goes: the operator's `api_base`, else the
-    /// credential's workspace on its region's gateway, else the host the
-    /// region's workspaces share. Region and workspace become part of a host
-    /// name, and an org's credential brings its own: the one must be on the
-    /// list, the other a single DNS label.
-    fn api_base(&self, creds: &ProviderCredentials) -> Result<String, ProviderError> {
+    /// The credential, but for the key a pool picks: its region and workspace.
+    fn account(&self) -> Result<&ProviderCredentials, ProviderError> {
+        self.api.config().map(|c| &c.credentials).ok_or_else(|| ProviderError::NotConfigured("alibaba".into()))
+    }
+
+    /// Where a call goes: the operator's `api_base`, else the credential's
+    /// workspace on its region's gateway, else the host the region's
+    /// workspaces share. Region and workspace become part of a host name, and
+    /// an org's credential brings its own: the one must be on the list, the
+    /// other a single DNS label.
+    fn base(&self) -> Result<String, ProviderError> {
         if let Some(base) = self.own_base() {
             return Ok(base.trim_end_matches('/').to_string());
         }
+        let creds = self.account()?;
         let region = Self::region(creds)?;
-        match (given(creds.extra.get(WORKSPACE_FIELD).map(String::as_str)), region.shared) {
+        match (self.api.config().and_then(|c| c.setting(WORKSPACE_FIELD)), region.shared) {
             (Some(workspace), _) if is_host_label(workspace) => Ok(format!("https://{workspace}.{}.maas.aliyuncs.com/api/v1", region.id)),
             (Some(_), _) => Err(ProviderError::NotConfigured(
                 "alibaba: workspace_id must be a workspace's ID as the Model Studio console shows it (letters, digits and hyphens)".into(),
@@ -160,55 +133,61 @@ impl ModelStudio {
         }
     }
 
+    /// Why no call can go out with what stands beside the key, or `None`.
+    pub(crate) fn settings_fault(&self) -> Option<String> {
+        match self.base() {
+            Err(ProviderError::NotConfigured(why)) => Some(why),
+            _ => None,
+        }
+    }
+
     /// Refuse a call for `model`, which no shared host serves, when the
     /// credential names no workspace. An `api_base` is the operator's to know.
+    /// The quote and the generation route refuse it first, by the row's
+    /// `needs_setting`.
     pub(crate) fn needs_workspace(&self, model: &str) -> Result<(), ProviderError> {
-        let named = self.config.as_ref().and_then(|c| given(c.credentials.extra.get(WORKSPACE_FIELD).map(String::as_str)));
-        if self.own_base().is_some() || named.is_some() {
+        if self.api.config().is_some_and(|c| c.has_setting(WORKSPACE_FIELD)) {
             return Ok(());
         }
         Err(ProviderError::NotConfigured(format!("alibaba serves {model} only on the key's own workspace host. {NAME_WORKSPACE}")))
     }
 
-    async fn send(&self, request: reqwest::RequestBuilder, creds: &ProviderCredentials, billed: bool) -> Result<reqwest::Response, ProviderError> {
-        let request = crate::providers::auth::apply(&self.auth, creds, request)?;
-        crate::providers::inject_trace_headers(request).send().await.map_err(|e| ProviderError::RequestFailed {
-            message: format!("Alibaba request failed: {e}"),
-            status_code: e.status().map(|s| s.as_u16()),
-            provider_error: None,
-            retryable: !billed || crate::providers::may_resend_after(&e, billed),
-        })
+    fn request(&self, method: Method, path: &str) -> Result<reqwest::RequestBuilder, ProviderError> {
+        self.api.request_to(method, &format!("{}{path}", self.base()?))
     }
 
     /// `POST {path}`: Model Studio's answer, or with `background` the task it
     /// queued for it (`X-DashScope-Async: enable`).
-    pub(crate) async fn post(&self, path: &str, body: &Value, background: bool) -> Result<Value, ProviderError> {
-        self.post_as(&self.creds()?, path, body, if background { &[QUEUED] } else { &[] }).await
+    pub(crate) async fn post(&self, path: &str, body: Value, background: bool) -> Result<Value, ProviderError> {
+        self.post_with(path, body, if background { &[QUEUED] } else { &[] }).await
     }
 
-    async fn post_as(&self, creds: &ProviderCredentials, path: &str, body: &Value, headers: &[(&str, &str)]) -> Result<Value, ProviderError> {
-        let mut request = self.client.post(format!("{}{path}", self.api_base(creds)?)).json(body);
+    /// "Failed requests do not incur any fees", one that Model Studio's own time
+    /// ran out for included ("504 | timeout.data_inspection | … Try again later.").
+    /// @see <https://www.alibabacloud.com/help/en/model-studio/model-pricing> (2026-12-26)
+    /// @see <https://www.alibabacloud.com/help/en/model-studio/error-code> (2026-12-26)
+    async fn post_with(&self, path: &str, body: Value, headers: &[(&str, &str)]) -> Result<Value, ProviderError> {
+        let mut request = with_json(self.request(Method::POST, path)?, body);
         for (name, value) in headers {
             request = request.header(*name, *value);
         }
-        crate::providers::read_vendor_json(self.send(request, creds, true).await?, "Alibaba").await
+        send(request, "Alibaba", Call::Billed).await?.json_unless(|answer| unbilled_refusal(answer, |body| body["code"].is_string()))
     }
 
     /// Queue `body` as a task: its id.
-    pub(crate) async fn submit(&self, path: &str, body: &Value) -> Result<String, ProviderError> {
-        task_id(self.post(path, body, true).await?)
+    pub(crate) async fn submit(&self, path: &str, body: Value) -> Result<String, ProviderError> {
+        job_id(&self.post(path, body, true).await?, TASK_ID, "Alibaba")
     }
 
     /// Queue a task on a clip, whose body `body` makes from the clip's address:
     /// a model takes a video by its address alone, and a clip litegen holds has
     /// none Alibaba can reach in every deployment, so it goes to Model Studio's
-    /// own temporary storage first. One key does both, since "API keys of
-    /// different primary accounts cannot read files across accounts" and a
-    /// pool may hold several.
+    /// own temporary storage first. "API keys of different primary accounts
+    /// cannot read files across accounts", so it matters that a pool gives one
+    /// job one key.
     pub(crate) async fn submit_on_clip(&self, path: &str, model: &str, clip: &VideoSource, body: impl FnOnce(&str) -> Value) -> Result<String, ProviderError> {
-        let creds = self.creds()?;
-        let address = self.store(&creds, model, clip).await?;
-        task_id(self.post_as(&creds, path, &body(&address), &[QUEUED, READS_FILES]).await?)
+        let address = self.store(model, clip).await?;
+        job_id(&self.post_with(path, body(&address), &[QUEUED, READS_FILES]).await?, TASK_ID, "Alibaba")
     }
 
     /// Put a clip in Model Studio's temporary storage, where `model` alone can
@@ -221,10 +200,10 @@ impl ModelStudio {
     ///
     /// @see <https://www.alibabacloud.com/help/en/model-studio/get-temporary-file-url> (2026-12-23) — Verbatim: "The file
     ///   URL concatenation logic: `oss://` + `key`"
-    async fn store(&self, creds: &ProviderCredentials, model: &str, clip: &VideoSource) -> Result<String, ProviderError> {
+    async fn store(&self, model: &str, clip: &VideoSource) -> Result<String, ProviderError> {
         let host = match self.own_base() {
             Some(base) => base.trim_end_matches('/').to_string(),
-            None => match Self::region(creds)? {
+            None => match Self::region(self.account()?)? {
                 Region { shared: Some(host), keeps_files: true, .. } => format!("{host}/api/v1"),
                 Region { id, .. } => {
                     return Err(ProviderError::InvalidRequest(format!(
@@ -233,12 +212,12 @@ impl ModelStudio {
                 }
             },
         };
-        let request = self.client.get(format!("{host}/uploads")).query(&[("action", "getPolicy"), ("model", model)]);
-        let answer = crate::providers::read_vendor_json(self.send(request, creds, false).await?, "Alibaba").await?;
+        let form = self.api.request_to(Method::GET, &format!("{host}/uploads"))?.query(&[("action", "getPolicy"), ("model", model)]);
+        let answer = send(form, "Alibaba", Call::Free).await?.json()?;
         let policy = &answer["data"];
-        let given = |name: &str| given(policy[name].as_str()).ok_or_else(|| failed(format!("Alibaba's upload form has no {name}"), None));
+        let given = |name: &str| given(policy[name].as_str()).ok_or_else(|| failed(format!("Alibaba's upload form has no {name}")));
         if let Some(most) = policy["max_file_size_mb"].as_u64().filter(|mb| clip.bytes.len() as u64 > mb.saturating_mul(1_000_000)) {
-            return Err(failed(format!("Alibaba stores a clip of at most {most} MB for a request; this one is {} MB", clip.bytes.len().div_ceil(1_000_000)), None));
+            return Err(failed(format!("Alibaba stores a clip of at most {most} MB for a request; this one is {} MB", clip.bytes.len().div_ceil(1_000_000))));
         }
         let at = given("upload_host")?;
         if self.public_uploads_only {
@@ -268,7 +247,7 @@ impl ModelStudio {
         let file = Part::stream_with_length(clip.bytes.clone(), clip.bytes.len() as u64)
             .file_name(format!("clip.{format}"))
             .mime_str(if format == "mov" { "video/quicktime" } else { "video/mp4" })
-            .map_err(|e| failed(format!("alibaba clip type: {e}"), None))?;
+            .map_err(|e| failed(format!("alibaba clip type: {e}")))?;
         let sent = self.uploads.post(at).multipart(form.part("file", file)).send().await.map_err(|e| ProviderError::RequestFailed {
             message: format!("Alibaba's storage took no clip: {}", e.without_url()),
             status_code: None,
@@ -280,7 +259,7 @@ impl ModelStudio {
                 message: format!("Alibaba's storage refused the clip: HTTP {}", sent.status()),
                 status_code: Some(sent.status().as_u16()),
                 provider_error: None,
-                retryable: sent.status().is_server_error(),
+                retryable: passing(sent.status()),
             });
         }
         Ok(format!("oss://{key}"))
@@ -288,20 +267,17 @@ impl ModelStudio {
 
     /// `GET /tasks/{id}`: a task as it stands.
     pub(crate) async fn task(&self, id: &str) -> Result<Value, ProviderError> {
-        let creds = self.creds()?;
-        let request = self.client.get(format!("{}/tasks/{id}", self.api_base(&creds)?));
-        crate::providers::video::read_poll_json(self.send(request, &creds, false).await?, "alibaba").await
+        super::ask(self.request(Method::GET, &format!("/tasks/{id}"))?, "Alibaba").await?.json()
     }
 
     /// `POST /tasks/{id}/cancel`. "Only tasks in `PENDING` state (queued, not
-    /// started) can be canceled"; any other is a 400 `UnsupportedOperation`,
-    /// and what became of the task says which kind of no it is.
+    /// started) can be canceled", so one it takes never ran; any other is a 400
+    /// `UnsupportedOperation`, and what became of the task says which kind of no
+    /// it is.
     /// @see <https://www.alibabacloud.com/help/en/model-studio/manage-asynchronous-tasks> (2026-12-23)
     pub(crate) async fn cancel(&self, id: &str) -> Result<CancelOutcome, ProviderError> {
-        let creds = self.creds()?;
-        let request = self.client.post(format!("{}/tasks/{id}/cancel", self.api_base(&creds)?));
-        match crate::providers::read_vendor_json(self.send(request, &creds, false).await?, "Alibaba").await {
-            Ok(_) => Ok(CancelOutcome::Requested),
+        match send(self.request(Method::POST, &format!("/tasks/{id}/cancel"))?, "Alibaba", Call::Free).await?.json() {
+            Ok(_) => Ok(CancelOutcome::NeverRan),
             Err(ProviderError::RequestFailed { status_code: Some(404), .. }) => Ok(CancelOutcome::NotFound),
             Err(ProviderError::RequestFailed { status_code: Some(400), .. }) => Ok(match task_state(&self.task(id).await?) {
                 TaskState::Succeeded | TaskState::Over(_) => CancelOutcome::AlreadyFinished,
@@ -318,14 +294,12 @@ impl ModelStudio {
     /// where the key was tried.
     /// @see <https://www.alibabacloud.com/help/en/model-studio/error-code> (2026-12-23)
     pub(crate) async fn check_key(&self) -> KeyCheck {
-        let creds = self.creds();
-        let base = match creds.as_ref().map(|c| self.api_base(c)) {
-            Ok(Err(e)) => return KeyCheck::unknown(e.to_string()),
-            Ok(Ok(base)) => base,
-            Err(_) => String::new(),
+        let base = match self.base() {
+            Ok(base) => base,
+            Err(e) => return KeyCheck::unknown(e.to_string()),
         };
-        let region = creds.as_ref().ok().filter(|_| self.own_base().is_none()).and_then(|c| Self::region(c).ok());
-        let mut check = KEY_QUESTION.ask(&self.client, &base, &self.auth, creds).await;
+        let region = self.account().ok().filter(|_| self.own_base().is_none()).and_then(|c| Self::region(c).ok());
+        let mut check = self.api.check_key_at(&base, &KEY_QUESTION).await;
         if check.verdict == KeyVerdict::Refused {
             let tried = match region {
                 Some(region) => format!(", and this one was tried in {}", region.id),
@@ -350,16 +324,13 @@ fn is_host_label(s: &str) -> bool {
     s.len() <= 63 && !s.starts_with('-') && !s.ends_with('-') && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
-/// The task an answer names.
-fn task_id(answer: Value) -> Result<String, ProviderError> {
-    answer["output"]["task_id"].as_str().filter(|id| !id.is_empty()).map(String::from).ok_or_else(|| {
-        failed(format!("Alibaba named no task: {}", words(&answer).unwrap_or_else(|| "its answer has no task_id".into())), Some(answer.clone()))
-    })
-}
+/// Where an answer names the task it queued.
+const TASK_ID: &str = "/output/task_id";
 
-/// A failure of a call Alibaba took: never sent again.
-fn failed(message: String, answer: Option<Value>) -> ProviderError {
-    ProviderError::RequestFailed { message, status_code: None, provider_error: answer, retryable: false }
+/// A failure of a call Alibaba took: never sent again. Without the answer,
+/// which can hold a credential.
+fn failed(message: String) -> ProviderError {
+    ProviderError::RequestFailed { message, status_code: None, provider_error: None, retryable: false }
 }
 
 /// An error in Alibaba's words, `code: message`, from an answer or a task's
@@ -402,16 +373,6 @@ pub(crate) fn task_state(answer: &Value) -> TaskState {
     }
 }
 
-/// A reference image as Model Studio takes one: a public URL, or
-/// `data:{MIME_type};base64,{base64_data}` with the bytes' own type.
-pub(crate) fn image_url(image: &MaterializedRef) -> String {
-    match &image.form {
-        MaterializedRefForm::Url(url) => url.clone(),
-        MaterializedRefForm::Base64(data) => base64_data_uri(strip_data_prefix(data), Some("image/png")),
-        MaterializedRefForm::MultipartField { bytes, .. } => base64_data_uri(&B64.encode(bytes), Some("image/png")),
-    }
-}
-
 /// The vendor fields a call sends: the request's, over the defaults its row
 /// declares. The row's are always sent, because Alibaba's own differ: it
 /// rewrites prompts (`prompt_extend`) and signs HappyHorse's videos
@@ -440,8 +401,6 @@ const OWNED: &[&str] = &["n", "size", "seed", "negative_prompt", "response_forma
 /// Cloud account", every task of the account together.
 /// @see <https://www.alibabacloud.com/help/en/model-studio/manage-asynchronous-tasks> (2026-12-23)
 const POLL_EVERY: Duration = Duration::from_secs(3);
-/// How long, when litegen sets no deadline (the adapter called directly).
-const POLL_FOR: Duration = Duration::from_secs(180);
 
 /// Alibaba's image models by the API each speaks. Every one takes
 /// `messages` (images, then one text) and `parameters`, and answers with
@@ -515,12 +474,7 @@ fn sides(ratio: &str) -> Option<(u64, u64)> {
 /// aspect ratio of the output image is based on the last image."
 /// @see <https://www.alibabacloud.com/help/en/model-studio/qwen-image-edit-api> (2026-12-23)
 fn last_shape(images: &[MaterializedRef]) -> Option<(u64, u64)> {
-    let bytes = match &images.last()?.form {
-        MaterializedRefForm::Base64(data) => B64.decode(strip_data_prefix(data)).ok()?,
-        MaterializedRefForm::MultipartField { bytes, .. } => bytes.to_vec(),
-        MaterializedRefForm::Url(_) => return None,
-    };
-    let (w, h) = crate::util::content::shown_size(&bytes)?;
+    let (w, h) = images.last()?.form.shown_size()?;
     Some((w.into(), h.into())).filter(|(w, h)| *w > 0 && *h > 0)
 }
 
@@ -550,8 +504,8 @@ fn vidu_size(tier: &str, ratio: &str) -> Option<&'static str> {
 /// Z-Image have no tiers, and left to themselves pick a size, which sets what
 /// Qwen-Image 3.0 Pro costs, so theirs is always worked out here.
 fn size(family: Family, model: &ModelSchema, extras: &ImageExtras, images: &[MaterializedRef]) -> Option<String> {
-    if let Some(size) = extras.size.as_deref() {
-        return Some(size.replace(['x', 'X'], "*"));
+    if let Some((w, h)) = super::asked_size(extras) {
+        return Some(format!("{w}*{h}"));
     }
     let tier = extras.resolution.as_deref().or(model.string_default("resolution"))?;
     if family == Family::Vidu {
@@ -593,8 +547,8 @@ pub struct AlibabaImageProvider {
 impl AlibabaImageProvider {
     pub fn new() -> Self {
         Self {
-            studio: ModelStudio::new(Duration::from_secs(600)),
-            asset_client: crate::util::ssrf::public_only_download_client(Duration::from_secs(120), Duration::from_secs(30)),
+            studio: ModelStudio::new(super::LONGEST_CALL),
+            asset_client: super::download_client(),
             public_assets_only: true,
             poll_every: POLL_EVERY,
         }
@@ -621,55 +575,47 @@ impl AlibabaImageProvider {
             parameters.insert("n".into(), json!(1));
         }
         let content: Vec<Value> =
-            images.iter().map(|i| json!({ "image": image_url(i) })).chain(std::iter::once(json!({ "text": base.prompt }))).collect();
+            images.iter().map(|i| json!({ "image": i.form.to_url() })).chain(std::iter::once(json!({ "text": base.prompt }))).collect();
         Some(json!({
-            "model": self.studio.wire_model(&model.id, native),
+            "model": self.studio.api.wire_model(&model.id, native),
             "input": { "messages": [{ "role": "user", "content": content }] },
             "parameters": parameters,
         }))
     }
 
-    /// A queued image's answer once it is over.
-    async fn wait(&self, id: &str) -> Result<Value, ProviderError> {
-        let started = std::time::Instant::now();
-        let mut budget = crate::providers::PollBudget::new(POLL_FOR, self.poll_every);
-        while budget.next().await {
-            let answer = match self.studio.task(id).await {
-                Ok(answer) => answer,
-                // The task is Alibaba's now, and billed: a poll that failed in
-                // passing is asked again.
-                Err(e) if e.is_retryable() => continue,
-                Err(e) => return Err(e),
-            };
-            match task_state(&answer) {
-                TaskState::Succeeded => return Ok(answer),
-                TaskState::Queued | TaskState::Running => {}
-                TaskState::Over(why) => return Err(failed(format!("Alibaba image task failed: {why}"), Some(answer))),
-                TaskState::Gone => return Err(failed(GONE.into(), Some(answer))),
-                TaskState::Undocumented(state) => return Err(super::unknown_state("alibaba", state.as_deref())),
-            }
+    /// Ask about a queued image: its answer once it is made.
+    async fn look(&self, id: &str) -> Result<Option<Value>, ProviderError> {
+        let answer = self.studio.task(id).await?;
+        match task_state(&answer) {
+            TaskState::Succeeded => Ok(Some(answer)),
+            TaskState::Queued | TaskState::Running => Ok(None),
+            TaskState::Over(why) => Err(super::failed(Failure::by_vendor(format!("Alibaba image task failed: {why}")), &answer)),
+            TaskState::Gone => Err(super::failed(GONE, &answer)),
+            TaskState::Undocumented(state) => Err(super::unknown_state("alibaba", state.as_deref())),
         }
-        Err(ProviderError::Timeout { timeout_ms: budget.total_ms(started) })
     }
 
     /// The image an answer or a finished task holds: a link that works for 24
     /// hours, downloaded now. Z-Image also returns the prompt it used, which
     /// is news when it isn't the `prompt` it was sent.
-    async fn finish(&self, answer: &Value, prompt: Option<&str>) -> Result<GenerationOutput, ProviderError> {
+    async fn finish(&self, answer: Value, prompt: Option<&str>) -> Result<GenerationOutput, super::NoImage> {
         let part = |kind: &str| {
             let mut parts = answer["output"]["choices"].as_array()?.iter().filter_map(|c| c["message"]["content"].as_array()).flatten();
             parts.find_map(|part| given(part[kind].as_str()))
         };
         let url = part("image").ok_or_else(|| {
-            failed(format!("Alibaba answered without an image: {}", words(answer).unwrap_or_else(|| "no reason given".into())), Some(answer.clone()))
+            let failure = match words(&answer) {
+                Some(why) => Failure::by_vendor(format!("Alibaba answered without an image: {why}")),
+                None => "Alibaba answered without an image: no reason given".into(),
+            };
+            super::failed(failure, &answer)
         })?;
         let data = super::fetch_result(&self.asset_client, url, self.public_assets_only, "alibaba image").await?;
-        let content_type = crate::util::content::image_content_type(&data).unwrap_or("image/png").to_string();
         let mut metadata = HashMap::from([("url".to_string(), json!(url))]);
         if let Some(rewritten) = part("text").filter(|text| prompt.is_some_and(|sent| sent.trim() != *text)) {
             metadata.insert("revised_prompt".to_string(), json!(rewritten));
         }
-        Ok(GenerationOutput { data, content_type, metadata, more: Vec::new() })
+        Ok(super::output(data, "image/png", metadata))
     }
 }
 
@@ -686,11 +632,15 @@ impl ImageProvider for AlibabaImageProvider {
     }
 
     fn configure(&mut self, config: ProviderInstanceConfig) {
-        self.studio.configure(config);
+        self.studio.api.configure(config);
     }
 
     fn is_configured(&self) -> bool {
-        self.studio.is_configured()
+        self.studio.api.is_configured()
+    }
+
+    fn settings_fault(&self) -> Option<String> {
+        self.studio.settings_fault()
     }
 
     /// What Alibaba can't make of a request its row takes, refused before
@@ -715,8 +665,7 @@ impl ImageProvider for AlibabaImageProvider {
             return refuse("send an exact size, or resolution and/or aspect_ratio");
         }
         if !roles.is_empty() && family != Family::Vidu {
-            let pixels = extras.size.as_deref().and_then(|s| s.split_once(['x', 'X'])).and_then(|(w, h)| Some(w.parse::<u64>().ok()? * h.parse::<u64>().ok()?));
-            if extras.resolution.as_deref() == Some("4K") || pixels.is_some_and(|p| p > 2048 * 2048) {
+            if extras.resolution.as_deref() == Some("4K") || super::asked_size(extras).is_some_and(|size| super::pixels(size) > 2048 * 2048) {
                 return refuse("with images it makes at most 2048x2048 pixels: send resolution 1K or 2K");
             }
             if extras.extra.as_ref().is_some_and(|e| e["prompt_extend_mode"] == "agent") {
@@ -733,35 +682,27 @@ impl ImageProvider for AlibabaImageProvider {
         extras: &ImageExtras,
         materialized: &MaterializedRequest,
     ) -> Result<GenerationOutput, ProviderError> {
-        let roles: Vec<&str> = materialized.refs.iter().map(|r| r.role.as_str()).collect();
+        let roles = materialized.roles();
         self.preflight(model, base, extras, &roles)?;
         let body = self
             .body(model, base, extras, &materialized.refs)
             .ok_or_else(|| ProviderError::ModelNotSupported { model: model.id.clone(), provider: "alibaba".into() })?;
         if !self.resumable(model) {
-            return self.finish(&self.studio.post(IMAGE_CALL, &body, false).await?, Some(&base.prompt)).await;
+            return Ok(self.finish(self.studio.post(IMAGE_CALL, body, false).await?, Some(&base.prompt)).await?);
         }
-        let id = self.studio.submit(IMAGE_TASK, &body).await?;
+        let id = self.studio.submit(IMAGE_TASK, body).await?;
         // Accepted: from here on a failure must not re-send the job (L1).
         extras.vendor_job.record(&id);
-        self.finish(&self.wait(&id).await?, Some(&base.prompt)).await
+        super::wait_for(self.poll_every, || self.look(&id), |answer| self.finish(answer, Some(&base.prompt))).await
     }
 
     fn resumable(&self, model: &ModelSchema) -> bool {
         matches!(vendor_model(&model.id), Some((_, Family::Wan | Family::Vidu)))
     }
 
-    /// One look at a queued image, read as `generate`'s own loop reads it.
+    /// One look at a queued image, read as `generate` reads it.
     async fn poll_job(&self, _model: &str, job: &str, _resume: Option<&Value>) -> Result<ImageJobPoll, ProviderError> {
-        match super::poll_once(self.wait(job)).await {
-            Ok(Some(task)) => self.finish(&task, None).await.map(ImageJobPoll::Done),
-            Ok(None) => Ok(ImageJobPoll::Running),
-            Err(e) => super::job_failed(e),
-        }
-    }
-
-    async fn estimate_cost(&self, model: &ModelSchema, _request: &ImageGenerationRequest) -> Result<CostEstimate, ProviderError> {
-        Ok(build_cost_estimate(model.pricing.base_cost_usd, 0.0, CostSource::Estimated, Some(json!({ "model": model.id }))))
+        super::look_again(self.look(job), |answer| self.finish(answer, None)).await
     }
 
     async fn check_key(&self) -> KeyCheck {
@@ -772,16 +713,14 @@ impl ImageProvider for AlibabaImageProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::{engine::general_purpose::STANDARD as B64, Engine};
+    use crate::proxy::materializer::MaterializedRefForm;
     use crate::capabilities::{CapabilityRegistry, MediaType, ParamSpec};
-    use crate::proxy::materializer::Cleanup;
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
     fn catalog() -> CapabilityRegistry {
-        let mut dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        dir.pop();
-        dir.push("models");
-        CapabilityRegistry::from_dir(&dir).expect("load models/")
+        CapabilityRegistry::shipped()
     }
 
     fn row(id: &str) -> ModelSchema {
@@ -823,7 +762,7 @@ mod tests {
     }
 
     fn with(refs: Vec<MaterializedRef>) -> MaterializedRequest {
-        MaterializedRequest { refs, cleanup: Cleanup::empty() }
+        MaterializedRequest { refs }
     }
 
     const PNG: &[u8] = b"\x89PNG\r\n\x1a\n-the-image";
@@ -878,17 +817,13 @@ mod tests {
 
     fn studio(config: ProviderInstanceConfig) -> ModelStudio {
         let mut s = ModelStudio::new(Duration::from_secs(5));
-        s.configure(config);
+        s.api.configure(config);
         s
     }
 
     /// The config of a credential stored as `v`, over the operator's `base`.
     fn stored(base: ProviderInstanceConfig, v: Value) -> ProviderInstanceConfig {
         base.with_credentials(ProviderCredentials::from_json(&v))
-    }
-
-    fn base_of(s: &ModelStudio) -> Result<String, ProviderError> {
-        s.api_base(&s.creds()?)
     }
 
     /// Singapore's shared host unless told otherwise; a region's own shared
@@ -906,11 +841,11 @@ mod tests {
             (json!({ "api_key": "k", "workspace_id": "llm-1", "region": "eu-central-1" }), "https://llm-1.eu-central-1.maas.aliyuncs.com/api/v1"),
             (json!({ "api_key": "k", "workspace_id": "  ", "region": "" }), "https://dashscope-intl.aliyuncs.com/api/v1"),
         ] {
-            assert_eq!(base_of(&studio(stored(Default::default(), credential.clone()))).unwrap(), want, "{credential}");
+            assert_eq!(studio(stored(Default::default(), credential.clone())).base().unwrap(), want, "{credential}");
         }
         let proxied = ProviderInstanceConfig { api_base: Some("https://proxy.example/api/v1/".into()), ..Default::default() };
         let s = studio(stored(proxied, json!({ "api_key": "k", "region": "somewhere", "workspace_id": "llm-1" })));
-        assert_eq!(base_of(&s).unwrap(), "https://proxy.example/api/v1");
+        assert_eq!(s.base().unwrap(), "https://proxy.example/api/v1");
     }
 
     /// Region and workspace come with an org's own credential and become part
@@ -930,7 +865,7 @@ mod tests {
         ] {
             let mut credential = json!({ "api_key": "k" });
             credential[field] = json!(value);
-            let err = base_of(&studio(stored(Default::default(), credential))).unwrap_err();
+            let err = studio(stored(Default::default(), credential)).base().unwrap_err();
             assert!(matches!(&err, ProviderError::NotConfigured(why) if why.contains(says)), "{field} {value}: {err}");
             assert!(err.before_any_call());
         }
@@ -943,11 +878,11 @@ mod tests {
     #[test]
     fn an_orgs_own_key_never_goes_to_the_operators_workspace() {
         let operator = stored(Default::default(), json!({ "api_key": "ours", "workspace_id": "llm-ours" }));
-        assert_eq!(base_of(&studio(operator.clone())).unwrap(), "https://llm-ours.ap-southeast-1.maas.aliyuncs.com/api/v1");
+        assert_eq!(studio(operator.clone()).base().unwrap(), "https://llm-ours.ap-southeast-1.maas.aliyuncs.com/api/v1");
         let orgs = stored(operator.clone(), json!({ "api_keys": [{ "key": "theirs" }] }));
-        assert_eq!(base_of(&studio(orgs)).unwrap(), "https://dashscope-intl.aliyuncs.com/api/v1");
+        assert_eq!(studio(orgs).base().unwrap(), "https://dashscope-intl.aliyuncs.com/api/v1");
         let orgs = stored(operator, json!({ "api_keys": [{ "key": "theirs" }], "workspace_id": "llm-theirs", "region": "cn-beijing" }));
-        assert_eq!(base_of(&studio(orgs)).unwrap(), "https://llm-theirs.cn-beijing.maas.aliyuncs.com/api/v1");
+        assert_eq!(studio(orgs).base().unwrap(), "https://llm-theirs.cn-beijing.maas.aliyuncs.com/api/v1");
     }
 
     /// "PENDING: The task is queued. … UNKNOWN: The task does not exist or its
@@ -1265,8 +1200,10 @@ mod tests {
     }
 
     /// Alibaba's refusal is final and says why; a 429 or a gateway's page may be
-    /// sent again.
-    /// @see <https://www.alibabacloud.com/help/en/model-studio/error-code> (2026-12-23)
+    /// sent again. So may what a 504 of its own ended ("timeout.data_inspection"),
+    /// which it bills no more than any failed request; a gateway's 504 says
+    /// nothing of the call behind it.
+    /// @see <https://www.alibabacloud.com/help/en/model-studio/error-code> (2026-12-26)
     #[tokio::test]
     async fn a_refusal_is_final_and_a_busy_host_is_not() {
         let id = "alibaba/qwen-image-2.0";
@@ -1276,6 +1213,8 @@ mod tests {
             (ResponseTemplate::new(401).set_body_json(error("InvalidApiKey", "Invalid API-key provided.")), false, "Invalid API-key"),
             (ResponseTemplate::new(429).set_body_json(error("Throttling.RateQuota", "Requests rate limit exceeded")), true, "rate limit"),
             (ResponseTemplate::new(502).set_body_string("<html>bad gateway</html>"), true, "bad gateway"),
+            (ResponseTemplate::new(504).set_body_json(error("timeout.data_inspection", "Output inspection timed out.")), true, "inspection timed out"),
+            (ResponseTemplate::new(504).set_body_string("<html>gateway time-out</html>"), false, "gateway time-out"),
         ] {
             let server = MockServer::start().await;
             Mock::given(method("POST")).respond_with(answer).mount(&server).await;
@@ -1292,9 +1231,9 @@ mod tests {
         Mock::given(method("POST")).respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(5))).mount(&server).await;
         let id = "alibaba/qwen-image-2.0";
         let mut p = make_provider(&server.uri());
-        p.studio.client = reqwest::Client::builder().timeout(Duration::from_millis(100)).build().unwrap();
+        p.studio.api.client = reqwest::Client::builder().timeout(Duration::from_millis(100)).build().unwrap();
         let err = p.generate(&row(id), &base(id, "x"), &extras(), &with(vec![])).await.unwrap_err();
-        assert!(matches!(err, ProviderError::RequestFailed { retryable: false, .. }), "{err:?}");
+        assert!(matches!(err, ProviderError::Lost { .. }), "{err:?}");
     }
 
     /// What Alibaba can't make of a request its row takes is refused in the

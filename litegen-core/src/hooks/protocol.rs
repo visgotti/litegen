@@ -13,7 +13,8 @@ pub(crate) struct Call<'a> {
     pub id: u64,
     #[serde(rename = "fn")]
     pub function: &'a str,
-    pub args: &'a [Value],
+    /// Lent: a request's view holds its whole body.
+    pub args: &'a [&'a Value],
 }
 
 /// The runner's first line: which hooks the file defines, or why it can't

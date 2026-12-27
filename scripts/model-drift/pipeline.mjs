@@ -14,13 +14,14 @@
 // 4. checks every quoted vendor string in models/*.yaml against the pages it
 //    cites (<out>/quotes.txt / quotes.json, quotes.mjs): prices and rules a
 //    vendor changed, and citations that died;
-// 5. prints what to do next, in order: repair, review, decide, fix quotes,
-//    then adopt reviewed snapshots file by file (the exact cp/rm commands).
+// 5. prints what to do next, in order: repair, remove the rows past their
+//    vendor's shutdown date, review, decide, fix quotes, then adopt reviewed
+//    snapshots file by file (the exact cp/rm commands).
 //
 // <out> defaults to .superpowers/sdd/<date>-drift/run-<time>/, both local
 // (git-ignored, and unlike /tmp it survives a restart).
 //
-// Exit: 0 clean · 1 drift or changed quotes to review · 2 a source, definition
+// Exit: 0 clean · 1 drift, changed quotes or a retired row to act on · 2 a source, definition
 // or cited page is broken (repair first), or the command line is (a usage
 // message; nothing runs) · 3 the pipeline itself crashed (a bug in
 // scripts/model-drift: fix it, then run the node tests).
@@ -29,7 +30,7 @@ import { join, dirname, resolve, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { execFileSync } from 'node:child_process';
-import { run, loadDefinitions, loadRegistry, selectProviders, formatReport, repairSteps } from './lib.mjs';
+import { run, loadDefinitions, loadRegistry, selectProviders, formatReport, repairSteps, pastShutdown, saysGone } from './lib.mjs';
 import { review, formatReview, parseMaxLines } from './review.mjs';
 import { checkQuotes, formatQuotes } from './quotes.mjs';
 
@@ -88,25 +89,26 @@ export async function runPipeline({ modelsDir, definitions, baselineDir, outDir,
 
   let q = null;
   if (quotes) {
-    q = await checkQuotes({ modelsDir, only, knownFile, ...(fetchImpl ? { fetchImpl } : {}) });
+    q = await checkQuotes({ modelsDir, definitions, only, knownFile, ...(fetchImpl ? { fetchImpl } : {}) });
     writeFileSync(join(outDir, 'quotes.json'), JSON.stringify(q, null, 2) + '\n');
     writeFileSync(join(outDir, 'quotes.txt'), formatQuotes(q));
   }
 
-  const exitCode = Math.max(check.exitCode, q?.exitCode ?? 0);
-  const summary = summarize({ check, q, outDir, baselineDir, freshDir, only, packet });
+  const gone = pastShutdown(modelsDir);
+  const exitCode = Math.max(check.exitCode, q?.exitCode ?? 0, gone.length ? 1 : 0);
+  const summary = summarize({ check, q, gone, outDir, baselineDir, freshDir, only, packet });
   writeFileSync(join(outDir, 'summary.txt'), summary);
   return { exitCode, outDir, check, quotes: q, summary };
 }
 
-function summarize({ check, q, outDir, baselineDir, freshDir, only, packet }) {
+function summarize({ check, q, gone, outDir, baselineDir, freshDir, only, packet }) {
   const ps = check.providers;
   const count = (k) => ps.reduce((n, p) => n + (p[k]?.length ?? 0), 0);
   const lines = [
     `Model-drift pipeline · ${ps.length} providers · check exit ${check.exitCode}${q ? ` · quotes exit ${q.exitCode}` : ''}`,
     `outputs: ${outDir}/{report.txt, drift.json, review.md${q ? ', quotes.txt, quotes.json' : ''}, snapshots/}`,
     `FAILED ${count('failed')} · new ${count('new')} · missing ${count('missing')} · deprecated ${count('deprecated')} · changed ${count('changed')} · no baseline ${count('noBaseline')}` +
-      (q ? ` · quotes not on their pages ${q.missing.length} · dead citations ${q.failedUrls.length}` : ''),
+      (q ? ` · quotes not on their pages ${q.missing.length} · dead citations ${q.failedUrls.length} · prices nothing watches ${q.unwatched.length}` : ''),
     '',
     'Next, in this order:',
   ];
@@ -114,6 +116,9 @@ function summarize({ check, q, outDir, baselineDir, freshDir, only, packet }) {
   const repair = repairSteps(ps);
   if (repair.length) {
     lines.push(`${step++}. Repair the broken sources (then rerun this pipeline):`, ...repair.map((l) => `   ${l}`));
+  }
+  if (gone.length) {
+    lines.push(`${step++}. Remove the rows past their vendor's shutdown date (touchpoints.md, section C):`, ...gone.map((m) => `   ${saysGone(m)}`));
   }
   if (q?.failedUrls.length) {
     lines.push(`${step++}. Fix the dead citations (\`@see\` in models/*.yaml; see ${outDir}/quotes.txt):`);
@@ -134,6 +139,9 @@ function summarize({ check, q, outDir, baselineDir, freshDir, only, packet }) {
   }
   if (q?.missing.length) {
     lines.push(`${step++}. Re-read the pages of ${q.missing.length} quotes that are no longer on them, and fix the row and the quote (${outDir}/quotes.txt).`);
+  }
+  if (q?.unwatched.length) {
+    lines.push(`${step++}. Have ${q.unwatched.length} prices watched that nothing compares with the vendor's (${outDir}/quotes.txt says which, and how).`);
   }
   const adopt = adoptCommands(baselineDir, freshDir, only);
   if (adopt.length) {

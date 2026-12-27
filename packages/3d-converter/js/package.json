@@ -1,7 +1,7 @@
 {
   "name": "@litegen/3d-converter",
   "version": "0.1.0",
-  "description": "Convert 3D models between glb, gltf, obj, stl, ply, 3mf, dae, fbx, usdz and usda in Node.js and the browser: litegen's converter, compiled to WebAssembly.",
+  "description": "Convert 3D models between glb, gltf, obj, stl, ply, 3mf, dae, fbx, usdz, usda and usdc in Node.js and the browser: litegen's converter, compiled to WebAssembly.",
   "license": "MIT",
   "repository": {
     "type": "git",

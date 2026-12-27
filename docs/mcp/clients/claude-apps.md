@@ -108,7 +108,7 @@ A connector's name and URL can be edited under **Customize → Connectors**
 to change it, remove the connector and add it again.
 
 To disconnect Claude on LiteGen's side, revoke it under **Connected apps**
-on LiteGen's dashboard (**Connect AI tools**): its tokens stop working at
+on LiteGen's dashboard (**Connect**): its tokens stop working at
 once.
 
 ## Self-hosted servers

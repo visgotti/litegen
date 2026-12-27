@@ -12,6 +12,7 @@ from typing import (
 from attrs import define as _attrs_define
 from attrs import field as _attrs_field
 
+from ..models.deployment_mode import DeploymentMode
 from ..types import UNSET, Unset
 
 if TYPE_CHECKING:
@@ -25,6 +26,11 @@ T = TypeVar("T", bound="AuthConfigResponse")
 class AuthConfigResponse:
     """
     Attributes:
+        api_url (str): The address programs reach the API at: `server.public_base_url`. The
+            routes follow it: `{api_url}/v1/images/generations`.
+        mode (DeploymentMode): Runtime tenancy mode.
+            `SingleTenant` (default) preserves the original single-deployment behavior;
+            `Hosted` enables multi-tenant features (enforced by later tasks).
         password_enabled (bool): Whether email/password signup + login is enabled.
         password_min_length (int): The shortest password signup, invitations, password changes and
             resets accept.
@@ -33,9 +39,11 @@ class AuthConfigResponse:
         signup_open (bool): Whether self-service signup is open: always in hosted mode; in
             single-tenant mode while no account exists and password signup is on
             (the first signup makes the Owner).
-        mcp (Union['McpEndpoints', None, Unset]):
+        mcp (Union['McpEndpoints', None, Unset]): Where MCP clients connect, when this deployment serves MCP.
     """
 
+    api_url: str
+    mode: DeploymentMode
     password_enabled: bool
     password_min_length: int
     providers_enabled: List[str]
@@ -45,6 +53,10 @@ class AuthConfigResponse:
 
     def to_dict(self) -> Dict[str, Any]:
         from ..models.mcp_endpoints import McpEndpoints
+
+        api_url = self.api_url
+
+        mode = self.mode.value
 
         password_enabled = self.password_enabled
 
@@ -66,6 +78,8 @@ class AuthConfigResponse:
         field_dict.update(self.additional_properties)
         field_dict.update(
             {
+                "api_url": api_url,
+                "mode": mode,
                 "password_enabled": password_enabled,
                 "password_min_length": password_min_length,
                 "providers_enabled": providers_enabled,
@@ -82,6 +96,10 @@ class AuthConfigResponse:
         from ..models.mcp_endpoints import McpEndpoints
 
         d = src_dict.copy()
+        api_url = d.pop("api_url")
+
+        mode = DeploymentMode(d.pop("mode"))
+
         password_enabled = d.pop("password_enabled")
 
         password_min_length = d.pop("password_min_length")
@@ -108,6 +126,8 @@ class AuthConfigResponse:
         mcp = _parse_mcp(d.pop("mcp", UNSET))
 
         auth_config_response = cls(
+            api_url=api_url,
+            mode=mode,
             password_enabled=password_enabled,
             password_min_length=password_min_length,
             providers_enabled=providers_enabled,

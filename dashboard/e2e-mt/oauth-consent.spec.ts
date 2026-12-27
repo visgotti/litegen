@@ -1,5 +1,6 @@
 import { test, expect, type APIRequestContext, type Page } from '@playwright/test';
 import crypto from 'node:crypto';
+import { MASTER_KEY, backToClient, failing } from './support';
 
 // An MCP client signing in to LiteGen with OAuth, as ChatGPT or claude.ai do:
 // it registers itself, sends the person's browser to /oauth/authorize, the
@@ -71,9 +72,7 @@ test('an MCP client signs in through the consent page', async ({ page, request }
 
   // Untick one scope; the grant carries only what stays ticked.
   await page.getByTestId('consent-scope-ai:generate').uncheck();
-  const backToClient = page.waitForRequest(r => r.url().startsWith(REDIRECT));
-  await page.getByTestId('consent-approve').click();
-  const back = new URL((await backToClient).url());
+  const back = await backToClient(page, REDIRECT, () => page.getByTestId('consent-approve').click());
   expect(back.searchParams.get('state')).toBe('e2e-state');
   expect(back.searchParams.get('iss')).toBe(ISSUER);
   const code = back.searchParams.get('code');
@@ -95,9 +94,7 @@ test('denying sends the person back with access_denied, and a spent request says
   await expect(page.getByTestId('consent-title')).toHaveText('E2E MCP client wants to use LiteGen admin (management API)');
   const consentUrl = page.url();
 
-  const backToClient = page.waitForRequest(r => r.url().startsWith(REDIRECT));
-  await page.getByTestId('consent-deny').click();
-  const back = new URL((await backToClient).url());
+  const back = await backToClient(page, REDIRECT, () => page.getByTestId('consent-deny').click());
   expect(back.searchParams.get('error')).toBe('access_denied');
   expect(back.searchParams.get('iss')).toBe(ISSUER);
 
@@ -107,4 +104,37 @@ test('denying sends the person back with access_denied, and a spent request says
     'This sign-in request has expired. Go back to the app and connect again.',
   );
   await expect(page.getByTestId('consent-approve')).toHaveCount(0);
+});
+
+test('a browser signed in with an API key is asked for an account, and comes back to approve with it', async ({ page, request }) => {
+  const clientId = await registerClient(request);
+  const email = await newPerson(request, 'key');
+  await page.goto('/login');
+  await page.evaluate(k => localStorage.setItem('litegen_api_key', k), MASTER_KEY);
+  await page.goto(authorizeUrl(clientId, 'ai:read'));
+  await expect(page.getByTestId('consent-needs-account')).toContainText('API key');
+  await page.getByTestId('consent-sign-in').click();
+  await page.getByTestId('login-email').fill(email);
+  await page.getByTestId('login-password').fill(PW);
+  await page.getByTestId('login-submit').click();
+  await page.waitForURL(/\/oauth\/consent\?request=/);
+  await expect(page.getByTestId('consent-approve')).toBeEnabled();
+});
+
+test('a request that could not be read, or decided, says so and can be tried again', async ({ page, request }) => {
+  const clientId = await registerClient(request);
+  const email = await newPerson(request, 'retry');
+  const mend = await failing(page, /^\/v1\/oauth\/requests\/[^/]+$/);
+  await reachConsent(page, clientId, email, 'ai:read');
+  await expect(page.getByTestId('consent-error')).toContainText('the database is away');
+  mend();
+  await page.getByTestId('consent-error-retry').click();
+  await expect(page.getByTestId('consent-approve')).toBeEnabled();
+
+  const mendApprove = await failing(page, /\/approve$/, 'POST');
+  await page.getByTestId('consent-approve').click();
+  await expect(page.getByTestId('consent-error')).toContainText('the database is away');
+  mendApprove();
+  const back = await backToClient(page, REDIRECT, () => page.getByTestId('consent-approve').click());
+  expect(back.searchParams.get('code')).toBeTruthy();
 });

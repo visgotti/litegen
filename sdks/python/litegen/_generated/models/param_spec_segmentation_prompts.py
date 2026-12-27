@@ -11,7 +11,7 @@ T = TypeVar("T", bound="ParamSpecSegmentationPrompts")
 
 @_attrs_define
 class ParamSpecSegmentationPrompts:
-    """`prompts` on a segmentation model (PixelGenie L7): what it can be asked
+    """`prompts` on a segmentation model: what it can be asked
     to select.
 
         Attributes:

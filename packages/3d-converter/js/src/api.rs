@@ -175,6 +175,27 @@ impl From<LightUnits> for core::LightUnits {
     }
 }
 
+/// How an FBX file is spelled: `binary` (the default), which everything that
+/// reads FBX reads, or `ascii`, its text form, for a person or a `diff` to read
+/// (the Autodesk SDK, Unity, Unreal, Godot, assimp, three.js and Blender's
+/// importer since 4.5 read it; Blender's older importer refuses it). Either
+/// holds the same scene, and one that is read may be either.
+#[derive(Tsify, Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum FbxEncoding {
+    Binary,
+    Ascii,
+}
+
+impl From<FbxEncoding> for core::FbxEncoding {
+    fn from(e: FbxEncoding) -> core::FbxEncoding {
+        match e {
+            FbxEncoding::Binary => core::FbxEncoding::Binary,
+            FbxEncoding::Ascii => core::FbxEncoding::Ascii,
+        }
+    }
+}
+
 /// How a Collada file holds morph targets: `bake` (the default; each node's
 /// mesh at that node's weights, which every Collada reader opens, with the
 /// targets and their weight animation reported as losses) or `keep`
@@ -277,6 +298,7 @@ pub enum OptionName {
     FromUp,
     FbxColorSpace,
     FbxLightUnits,
+    FbxEncoding,
     UsdLightUnits,
     DaeMorphs,
     UsdzRoot,
@@ -297,6 +319,7 @@ impl From<core::OptionName> for OptionName {
             core::OptionName::FromUp => OptionName::FromUp,
             core::OptionName::FbxColorSpace => OptionName::FbxColorSpace,
             core::OptionName::FbxLightUnits => OptionName::FbxLightUnits,
+            core::OptionName::FbxEncoding => OptionName::FbxEncoding,
             core::OptionName::UsdLightUnits => OptionName::UsdLightUnits,
             core::OptionName::DaeMorphs => OptionName::DaeMorphs,
             core::OptionName::UsdzRoot => OptionName::UsdzRoot,
@@ -319,6 +342,7 @@ pub fn ts_name(o: core::OptionName) -> &'static str {
         OptionName::FromUp => "fromUp",
         OptionName::FbxColorSpace => "fbxColorSpace",
         OptionName::FbxLightUnits => "fbxLightUnits",
+        OptionName::FbxEncoding => "fbxEncoding",
         OptionName::UsdLightUnits => "usdLightUnits",
         OptionName::DaeMorphs => "daeMorphs",
         OptionName::UsdzRoot => "usdzRoot",
@@ -448,6 +472,10 @@ pub struct WriteOptions {
     /// `photometric` when absent.
     #[tsify(optional)]
     pub fbx_light_units: Option<LightUnits>,
+    /// Only when `to` is `fbx`: whether the file is binary or text. `binary`
+    /// when absent.
+    #[tsify(optional)]
+    pub fbx_encoding: Option<FbxEncoding>,
     /// Only when `to` is `usdz`, `usda` or `usdc`: how light intensities are
     /// written. `photometric` when absent.
     #[tsify(optional)]
@@ -481,6 +509,7 @@ impl From<WriteOptions> for core::WriteOptions {
             up,
             fbx_color_space,
             fbx_light_units,
+            fbx_encoding,
             usd_light_units,
             dae_morphs,
             usdz_root,
@@ -494,6 +523,7 @@ impl From<WriteOptions> for core::WriteOptions {
             up: up.map(Into::into),
             fbx_color_space: fbx_color_space.map(Into::into),
             fbx_light_units: fbx_light_units.map(Into::into),
+            fbx_encoding: fbx_encoding.map(Into::into),
             usd_light_units: usd_light_units.map(Into::into),
             dae_morphs: dae_morphs.map(Into::into),
             usdz_root: usdz_root.map(Into::into),
@@ -545,6 +575,10 @@ pub struct ConvertOptions {
     /// stored, at that end. `photometric` when absent.
     #[tsify(optional)]
     pub fbx_light_units: Option<LightUnits>,
+    /// Only when `to` is `fbx`: whether the file is binary or text. `binary`
+    /// when absent.
+    #[tsify(optional)]
+    pub fbx_encoding: Option<FbxEncoding>,
     /// Only when `from` or `to` is `usdz`, `usda` or `usdc`: how USD light
     /// intensities are stored, at that end. `photometric` when absent.
     #[tsify(optional)]
@@ -582,6 +616,7 @@ impl ConvertOptions {
             from_up,
             fbx_color_space,
             fbx_light_units,
+            fbx_encoding,
             usd_light_units,
             dae_morphs,
             usdz_root,
@@ -590,7 +625,7 @@ impl ConvertOptions {
         } = self;
         let read = ReadOptions { from, file_name, from_units, from_up, fbx_color_space, fbx_light_units, usd_light_units };
         let write =
-            WriteOptions { to, package, units, up, fbx_color_space, fbx_light_units, usd_light_units, dae_morphs, usdz_root, usd_clips, fps };
+            WriteOptions { to, package, units, up, fbx_color_space, fbx_light_units, fbx_encoding, usd_light_units, dae_morphs, usdz_root, usd_clips, fps };
         (read.into(), write.into())
     }
 }
@@ -1319,6 +1354,9 @@ mod tests {
         }
         for u in core::LightUnits::ALL {
             assert_eq!(core::LightUnits::from(read::<LightUnits>(u.as_str())), u);
+        }
+        for e in core::FbxEncoding::ALL {
+            assert_eq!(core::FbxEncoding::from(read::<FbxEncoding>(e.as_str())), e);
         }
         for m in core::DaeMorphs::ALL {
             assert_eq!(core::DaeMorphs::from(read::<DaeMorphs>(m.as_str())), m);

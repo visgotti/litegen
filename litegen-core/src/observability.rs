@@ -1,126 +1,130 @@
-/// Observability setup: tracing-subscriber + optional OpenTelemetry OTLP export.
-///
-/// If the `OTEL_EXPORTER_OTLP_ENDPOINT` environment variable is set the
-/// subscriber registry is augmented with an OTLP gRPC tracer layer via
-/// `tracing_opentelemetry`.  When the variable is absent or empty only the
-/// standard `tracing-subscriber` fmt layer is used.
+//! The log, and the export of traces over OTLP (docs/monitoring.md).
+
+use std::io::IsTerminal as _;
+
 use opentelemetry::KeyValue;
 use opentelemetry_otlp::WithExportConfig;
 use opentelemetry_sdk::{
+    resource::{EnvResourceDetector, ResourceDetector as _},
     runtime::Tokio,
-    trace::{RandomIdGenerator, Sampler},
+    trace::{RandomIdGenerator, Sampler, TracerProvider},
     Resource,
 };
-use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
+use tracing_subscriber::filter::{LevelFilter, Targets};
+use tracing_subscriber::{fmt, layer::SubscriberExt, util::SubscriberInitExt, EnvFilter, Layer as _};
 
-/// Build an OTLP gRPC `TracerProvider` and return the installed `opentelemetry::trace::Tracer`.
-///
-/// Returns `None` when `OTEL_EXPORTER_OTLP_ENDPOINT` is unset or empty.
-/// The tracer is installed as the global OTel tracer via `opentelemetry::global::set_tracer_provider`.
-pub fn build_otel_tracer() -> Option<opentelemetry_sdk::trace::Tracer> {
-    let endpoint = match std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT") {
-        Ok(ep) if !ep.trim().is_empty() => ep,
-        _ => return None,
-    };
+/// What each trace says of the litegen it is from. The standard variables have the last word: with `OTEL_SERVICE_NAME` or
+/// `OTEL_RESOURCE_ATTRIBUTES`, two deployments that send to one collector are told apart.
+fn this_litegen() -> Resource {
+    let named = std::env::var("OTEL_SERVICE_NAME").ok().filter(|name| !name.trim().is_empty()).map(|name| KeyValue::new("service.name", name));
+    Resource::new([KeyValue::new("service.name", "litegen"), KeyValue::new("service.version", crate::version::both())])
+        .merge(&EnvResourceDetector::new().detect(std::time::Duration::ZERO))
+        .merge(&Resource::new(named))
+}
 
-    let resource = Resource::new(vec![KeyValue::new("service.name", "litegen")]);
+/// What sends traces to the OTLP gRPC collector at `endpoint`, installed as the
+/// global tracer provider too. `None` without an endpoint, or with a blank one.
+/// An `Err` says why nothing can be sent there.
+pub fn trace_provider(endpoint: Option<&str>) -> Result<Option<TracerProvider>, String> {
+    let Some(endpoint) = endpoint.map(str::trim).filter(|endpoint| !endpoint.is_empty()) else { return Ok(None) };
 
     let exporter = opentelemetry_otlp::SpanExporter::builder()
         .with_tonic()
-        .with_endpoint(&endpoint)
+        .with_endpoint(endpoint)
         .build()
-        .expect("failed to build OTLP span exporter");
+        .map_err(|e| format!("OTEL_EXPORTER_OTLP_ENDPOINT can't be used: {e}"))?;
 
-    let provider = opentelemetry_sdk::trace::TracerProvider::builder()
+    let provider = TracerProvider::builder()
         .with_batch_exporter(exporter, Tokio)
         .with_sampler(Sampler::AlwaysOn)
         .with_id_generator(RandomIdGenerator::default())
-        .with_resource(resource)
+        .with_resource(this_litegen())
         .build();
 
-    let tracer = opentelemetry::trace::TracerProvider::tracer(&provider, "litegen");
-    opentelemetry::global::set_tracer_provider(provider);
-    Some(tracer)
+    opentelemetry::global::set_tracer_provider(provider.clone());
+    Ok(Some(provider))
 }
 
-/// Initialise the tracing subscriber registry.
-///
-/// Chains:
-///  1. `EnvFilter` (from `RUST_LOG` env, falling back to `level`).
-///  2. Optional OTLP gRPC export layer when `OTEL_EXPORTER_OTLP_ENDPOINT` is set.
-///  3. `fmt` layer (pretty or JSON depending on `json`).
-///
-/// The OTel layer must come before the fmt layer in the chain so that it is
-/// parameterised on a subscriber type that satisfies its bounds.
-pub fn init_tracing(level: &str, json: bool) {
-    let filter = EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| EnvFilter::new(level));
+/// The trace export, when there is one: [`send_the_rest`](Traces::send_the_rest)
+/// is a stop's last step.
+#[must_use = "the last spans are lost unless a stop sends them"]
+pub struct Traces(Option<TracerProvider>);
 
-    let otel_layer = build_otel_tracer()
-        .map(|tracer| tracing_opentelemetry::layer().with_tracer(tracer));
-
-    if json {
-        tracing_subscriber::registry()
-            .with(filter)
-            .with(otel_layer)
-            .with(tracing_subscriber::fmt::layer().json())
-            .init();
-    } else {
-        tracing_subscriber::registry()
-            .with(filter)
-            .with(otel_layer)
-            .with(tracing_subscriber::fmt::layer().pretty())
-            .init();
+impl Traces {
+    /// Send the spans that still wait: a batch goes out every 5 s, and the
+    /// process would take the rest with it. A collector that takes longer than
+    /// `limit` is not waited for.
+    pub async fn send_the_rest(self, limit: std::time::Duration) {
+        let Some(provider) = self.0 else { return };
+        let (tell, told) = tokio::sync::oneshot::channel();
+        // The provider's shutdown blocks until its last batch is sent, so it
+        // gets a thread of its own. (A blocking task's thread would hold up the
+        // process's exit for as long as the collector takes.) The global
+        // provider's own shutdown sends nothing: the tracing layer holds it too.
+        std::thread::spawn(move || tell.send(provider.shutdown()));
+        match tokio::time::timeout(limit, told).await {
+            Ok(Ok(Ok(()))) => {}
+            Ok(Ok(Err(e))) => tracing::warn!(error = %e, "the last traces could not be sent"),
+            Ok(Err(_)) | Err(_) => tracing::warn!("the trace collector did not take the last traces within {} s", limit.as_secs()),
+        }
     }
+}
+
+/// What goes into the traces, however little the log is to say: every step of a
+/// request, and what anything it uses warns of. Not the probes'.
+fn traced() -> Targets {
+    Targets::new().with_default(LevelFilter::WARN).with_target("litegen", LevelFilter::INFO).with_target(crate::api::requests::PROBES, LevelFilter::OFF)
+}
+
+/// What the log says: `RUST_LOG`, or `level` when that is unset, blank or no
+/// filter (one with nothing in it would log nothing).
+fn log_filter(level: &str) -> EnvFilter {
+    let named = std::env::var(EnvFilter::DEFAULT_ENV).ok().filter(|filter| !filter.trim().is_empty() && EnvFilter::try_new(filter).is_ok());
+    let text = named.as_deref().unwrap_or(level);
+    // Postgres tells every start which triggers weren't there to be dropped, in words that read like errors, and the MCP
+    // library three times of every call that it began and ended.
+    let quiet = |text: &str| EnvFilter::new(format!("sqlx::postgres::notice=warn,rmcp=warn,{text}"));
+    let filter = EnvFilter::new(text);
+    if filter.max_level_hint().is_none_or(|most| most >= LevelFilter::INFO) { quiet(text) } else { filter }
+}
+
+/// Set up the log and, when `OTEL_EXPORTER_OTLP_ENDPOINT` names a collector, the
+/// traces, each with a filter of its own.
+///
+/// The log is JSON where the settings ask for that (`json`). On a terminal it is
+/// for whoever sits there: several lines an event, in colours. Anywhere else,
+/// in a file or with Docker, it is one plain line an event, which can be searched.
+pub fn init_tracing(level: &str, json: bool) -> Result<Traces, String> {
+    let provider = trace_provider(std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT").ok().as_deref())?;
+    let traces = provider
+        .as_ref()
+        .map(|provider| tracing_opentelemetry::layer().with_tracer(opentelemetry::trace::TracerProvider::tracer(provider, "litegen")).with_filter(traced()));
+    let log = fmt::layer();
+    let log = if json {
+        // An event's spans are all in its list: the last of them needn't stand beside it once more.
+        log.json().with_current_span(false).boxed()
+    } else if std::io::stdout().is_terminal() {
+        log.pretty().boxed()
+    } else {
+        log.with_ansi(false).boxed()
+    };
+    tracing_subscriber::registry().with(traces).with(log.with_filter(log_filter(level))).init();
+    Ok(Traces(provider))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// When OTEL_EXPORTER_OTLP_ENDPOINT is not set, build_otel_tracer returns None.
-    #[test]
-    fn build_otel_tracer_returns_none_when_env_unset() {
-        let prev = std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT").ok();
-        std::env::remove_var("OTEL_EXPORTER_OTLP_ENDPOINT");
-
-        let tracer = build_otel_tracer();
-        assert!(tracer.is_none(), "expected None when OTEL_EXPORTER_OTLP_ENDPOINT is unset");
-
-        if let Some(v) = prev {
-            std::env::set_var("OTEL_EXPORTER_OTLP_ENDPOINT", v);
-        }
-    }
-
-    /// When OTEL_EXPORTER_OTLP_ENDPOINT is set to an empty string, still return None.
-    #[test]
-    fn build_otel_tracer_returns_none_when_env_empty() {
-        let prev = std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT").ok();
-        std::env::set_var("OTEL_EXPORTER_OTLP_ENDPOINT", "");
-
-        let tracer = build_otel_tracer();
-        assert!(tracer.is_none(), "expected None when OTEL_EXPORTER_OTLP_ENDPOINT is empty");
-
-        match prev {
-            Some(v) => std::env::set_var("OTEL_EXPORTER_OTLP_ENDPOINT", v),
-            None => std::env::remove_var("OTEL_EXPORTER_OTLP_ENDPOINT"),
-        }
-    }
-
-    /// When OTEL_EXPORTER_OTLP_ENDPOINT is set to a non-empty value, build_otel_tracer
-    /// returns Some.  We use a fake endpoint — the tonic exporter creates a lazy
-    /// channel and does not actually connect, but it does require a Tokio runtime.
+    /// A collector's address that can't be used stops the start with its
+    /// variable named; it was a panic.
     #[tokio::test]
-    async fn build_otel_tracer_returns_some_when_env_set() {
-        let prev = std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT").ok();
-        std::env::set_var("OTEL_EXPORTER_OTLP_ENDPOINT", "http://localhost:4317");
-
-        let tracer = build_otel_tracer();
-        assert!(tracer.is_some(), "expected Some when OTEL_EXPORTER_OTLP_ENDPOINT is set");
-
-        match prev {
-            Some(v) => std::env::set_var("OTEL_EXPORTER_OTLP_ENDPOINT", v),
-            None => std::env::remove_var("OTEL_EXPORTER_OTLP_ENDPOINT"),
+    async fn traces_go_out_only_to_an_address_that_can_be_used() {
+        for unset in [None, Some(""), Some("  ")] {
+            assert!(trace_provider(unset).unwrap().is_none(), "{unset:?}");
         }
+        assert!(trace_provider(Some("http://localhost:4317")).unwrap().is_some());
+        let refused = trace_provider(Some("not an address")).map(|_| ()).unwrap_err();
+        assert!(refused.starts_with("OTEL_EXPORTER_OTLP_ENDPOINT can't be used: "), "{refused}");
     }
 }

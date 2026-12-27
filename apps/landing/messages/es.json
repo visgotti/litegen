@@ -1,9 +1,12 @@
 {
   "meta": {
-    "title": "LiteGen — Una API para todos los modelos de imagen y vídeo con IA",
-    "description": "LiteGen es un proxy de código abierto y compatible con OpenAI para la generación de imágenes y vídeo con IA. Enruta entre OpenAI, Black Forest Labs, Replicate, Google, Fal, Runway y Luma con failover automático, balanceo de carga, caché y seguimiento de costes."
+    "title": "LiteGen — Una API para todos los modelos de imagen, vídeo y 3D con IA",
+    "description": "Pasarela de código abierto para generar imágenes, vídeo y 3D con IA: {models} modelos de {vendors} proveedores tras una sola API, con failover y precios exactos.",
+    "referenceTitle": "Referencia de la API: {models} modelos de imagen, vídeo y 3D con precios · LiteGen",
+    "referenceDescription": "Precios, tamaños y parámetros de {models} modelos de imagen, vídeo y 3D de {vendors} proveedores, la API REST completa con comandos para copiar y dos SDK."
   },
   "nav": {
+    "label": "Menú",
     "howItWorks": "Cómo funciona",
     "features": "Funciones",
     "providers": "Proveedores",
@@ -14,20 +17,21 @@
   },
   "hero": {
     "badge": "Código abierto",
-    "title": "Una API para todos los modelos de imagen y vídeo con IA",
-    "subtitle": "LiteGen es el proxy universal para la generación de imágenes y vídeo con IA. Como LiteLLM, pero para multimedia: enruta entre todos los proveedores con failover automático, balanceo de carga, caché y seguimiento de costes.",
+    "title": "Una API para todos los modelos de imagen, vídeo y 3D con IA",
+    "subtitle": "LiteGen es el proxy universal para generar imágenes, vídeo y 3D con IA. Como LiteLLM, pero para multimedia: {models} modelos de {vendors} proveedores tras una API, con failover automático, balanceo de carga, caché, presupuestos y seguimiento de costes.",
     "ctaApp": "Panel",
     "ctaPrimary": "Empezar",
     "ctaSecondary": "Ver en GitHub",
-    "codeCaption": "Compatible con OpenAI: apunta tu cliente actual a LiteGen."
+    "codeCaption": "El cliente de OpenAI funciona para imágenes: apúntalo a LiteGen.",
+    "card": "{models} modelos de {vendors} proveedores, con failover, presupuestos y precios exactos. Código abierto."
   },
   "howItWorks": {
-    "heading": "Un prompt. Todos los modelos de imagen y vídeo.",
-    "subheading": "Envía una única petición estilo OpenAI. LiteGen la reparte al modelo que quieras — GPT Image, FLUX, Nano Banana, Veo, Ray —, hace failover cuando uno cae y te devuelve la imagen o el vídeo terminado. Pasa por un modelo para iluminar su ruta.",
+    "heading": "Un prompt. Todos los modelos de imagen, vídeo y 3D.",
+    "subheading": "Envía una única petición estilo OpenAI. LiteGen la reparte al modelo que quieras — GPT Image, FLUX, Nano Banana, Veo, Ray —, hace failover cuando uno cae y te devuelve la imagen, el vídeo o la malla terminada. Pasa por un modelo para iluminar su ruta.",
     "app": "Tu prompt",
     "pillsLabel": "Capacidades de la pasarela",
     "providersLabel": "Modelos de imagen, vídeo y 3D",
-    "figcaption": "Diagrama: un único prompt estilo OpenAI entra en la pasarela de LiteGen, que aplica enrutado, failover, caché, esquemas por modelo, gestión de claves y webhooks, y luego lo despacha a modelos de imagen (OpenAI GPT Image 2, Google Gemini, Replicate FLUX) y de vídeo (Runway Gen-4, Luma Ray 2) y te devuelve el contenido generado.",
+    "figcaption": "Diagrama: un único prompt estilo OpenAI entra en la pasarela de LiteGen, que aplica enrutado, failover, caché, esquemas por modelo, gestión de claves y webhooks, y luego lo despacha a modelos de imagen (OpenAI GPT Image 2.6, Google Gemini, Replicate FLUX), de vídeo (Runway Gen-4.5, Luma Ray 3.2) y de 3D (Meshy, Tripo), y te devuelve el contenido generado.",
     "pills": {
       "routing": "Enrutado",
       "fallback": "Failover",
@@ -48,34 +52,51 @@
   "features": {
     "heading": "Todo lo que necesitas para escalar la generación",
     "subheading": "Una única pasarela autoalojada frente a todos los proveedores.",
+    "tryConverter": "Convierte un archivo en tu navegador",
     "items": {
       "unified": {
         "title": "API unificada",
-        "desc": "Endpoints REST compatibles con OpenAI para imagen y vídeo en todos los proveedores."
+        "desc": "Las llamadas de imagen de OpenAI funcionan tal cual, para generar y para editar. Vídeo y 3D siguen el mismo estilo, con todos los proveedores."
       },
       "routing": {
         "title": "Enrutado inteligente",
         "desc": "Cadenas de failover, round-robin ponderado y estrategias de menor coste y latencia."
       },
-      "caching": {
-        "title": "Caché",
-        "desc": "Caché en memoria con TTL configurable para evitar generaciones duplicadas."
+      "model3d": {
+        "title": "Modelos 3D",
+        "desc": "Mallas a partir de texto o imágenes, en los formatos que pidas: el propio LiteGen convierte entre GLB, FBX, USDZ, OBJ, STL y más."
       },
       "cost": {
         "title": "Seguimiento de costes",
-        "desc": "Estimación de coste por petición y analíticas de gasto agregadas."
+        "desc": "El precio de cada petición antes de enviarla, su coste en la respuesta y el gasto por clave, app, miembro y cliente, con los precios de los propios proveedores."
+      },
+      "budgets": {
+        "title": "Presupuestos y límites",
+        "desc": "Límites de gasto y de frecuencia por organización, app, clave, miembro y cliente. Lo que se pasa se rechaza antes de llamar a un proveedor."
       },
       "keys": {
         "title": "Gestión de claves API",
-        "desc": "Crea y revoca claves, con grupos ponderados y cuotas por clave."
+        "desc": "Claves con permisos, modelos permitidos y fecha de caducidad, y grupos de claves de proveedor para repartir sus límites."
+      },
+      "caching": {
+        "title": "Caché",
+        "desc": "Una petición repetida se responde desde memoria o Redis, durante el tiempo que tú digas, en vez de pagarse dos veces."
+      },
+      "webhooks": {
+        "title": "Webhooks firmados",
+        "desc": "Cada trabajo terminado se envía a tu servidor, firmado, y se reintenta durante un día aproximadamente hasta que lo recibe."
+      },
+      "mcp": {
+        "title": "Servidor MCP",
+        "desc": "Agentes y editores generan en /mcp a través de la misma pasarela, con las mismas claves, presupuestos y registro."
       },
       "observability": {
         "title": "Observabilidad",
-        "desc": "Registro de peticiones, métricas Prometheus y trazas estructuradas integradas."
+        "desc": "Un registro de cada petición, métricas de Prometheus y trazas de OpenTelemetry, de serie."
       },
       "dashboard": {
-        "title": "Panel en tiempo real",
-        "desc": "Supervisa proveedores, peticiones y gasto desde un panel en React."
+        "title": "Panel",
+        "desc": "Prueba modelos, sigue las peticiones y el gasto, y gestiona claves, personas y proveedores desde el navegador."
       },
       "selfhosted": {
         "title": "Autoalojado",
@@ -94,7 +115,8 @@
     "image": "Imagen",
     "video": "Vídeo",
     "model3d": "3D",
-    "more": "+ autoalojado y compatible con OpenAI"
+    "more": "+ autoalojado y compatible con OpenAI",
+    "allModels": "Los {models} modelos, con sus precios"
   },
   "comparison": {
     "eyebrow": "Comparación de modelos",
@@ -104,7 +126,11 @@
   },
   "quickstart": {
     "heading": "Funcionando en minutos",
-    "subheading": "Apunta tu cliente estilo OpenAI a LiteGen y empieza a generar.",
+    "subheading": "Arranca una pasarela en tu propio ordenador y pídele una imagen. Solo necesita Docker.",
+    "runTitle": "Arráncala",
+    "runNote": "El primer arranque compila el servidor y tarda unos minutos; los siguientes, segundos. Después, el panel está en http://localhost:4000.",
+    "callTitle": "Pide una imagen",
+    "callNote": "¿Aún no tienes clave de ningún proveedor? La última línea de .env activa los modelos de prueba de LiteGen: pide <model></model>, que no cuesta nada. Los demás modelos, cada uno con su precio, están en la <link>referencia</link>.",
     "copy": "Copiar",
     "copied": "Copiado"
   },
@@ -115,7 +141,9 @@
     "python": "Python",
     "tablistLabel": "Elige un lenguaje de SDK",
     "installLabel": "Instalación",
-    "useLabel": "Genera una imagen o un vídeo",
+    "installNoteTs": "El paquete aún no está en npm: esto lo compila desde el repositorio y lo instala en tu proyecto.",
+    "installNotePy": "El paquete es litegen-sdk y aún no está en PyPI, así que esto lo toma del repositorio. El litegen que hay en PyPI es de otro proyecto.",
+    "useLabel": "Genera una imagen, un vídeo o un modelo 3D",
     "copy": "Copiar",
     "copied": "Copiado"
   },
@@ -124,11 +152,20 @@
   },
   "reference": {
     "title": "Referencia",
+    "heading": "Referencia de la API",
+    "intro": "Qué aceptan y qué cuestan {models} modelos de imagen, vídeo y 3D de {vendors} proveedores, cómo llamarlos por HTTP y dos SDK que lo hacen por ti.",
     "sdkSectionTitle": "Uso del SDK",
     "modelsHeading": "Modelos y capacidades",
     "modelsSub": "Todos los modelos que LiteGen integra y exactamente lo que cada uno acepta — generado a partir del registro de capacidades que impulsa la pasarela.",
-    "searchPlaceholder": "Busca modelos, proveedores, etiquetas…",
+    "searchPlaceholder": "Busca: flux, texto a vídeo, kling 4k…",
     "noResults": "Ningún modelo coincide con tu búsqueda.",
+    "kindsLabel": "Qué genera el modelo",
+    "kinds": {
+      "all": "Todos",
+      "image": "Imagen",
+      "video": "Vídeo",
+      "model3d": "3D"
+    },
     "sizes": "Tamaños",
     "aspectRatios": "Relaciones de aspecto",
     "aspectFrames": "una imagen de fotograma ({roles}) fija la forma del vídeo, así que la relación de aspecto solo se aplica sin ella",
@@ -160,13 +197,17 @@
       "model3d": "modelo 3D",
       "request": "petición"
     },
+    "priceUnitSeconds": "vídeo de {n} s",
     "priceVaries": "variable",
-    "priceDefault": "{price} / {unit} con la petición por defecto: cada parámetro en su valor por defecto.",
-    "priceDefaultOneClip": "{price} / {unit} con la petición por defecto: cada parámetro en su valor por defecto y un clip.",
-    "priceDefaultKeyframes": "{price} / {unit} con la petición por defecto: cada parámetro en su valor por defecto y fotogramas clave en 0 s y 5 s.",
+    "priceDefault": "{head} con la petición por defecto: cada parámetro en su valor por defecto.",
+    "priceDefaultOneClip": "{head} con la petición por defecto: cada parámetro en su valor por defecto y un clip.",
+    "priceDefaultKeyframes": "{head} con la petición por defecto: cada parámetro en su valor por defecto y fotogramas clave en 0 s y 5 s.",
     "priceDefaultSource": "{price} / {unit} con la petición por defecto: cada parámetro en su valor por defecto y un clip de origen de 5 s a 480p.",
     "priceRulesIntro": "Después, estas reglas en orden, según la petición. Un precio o una tarifa sustituye el precio acumulado; ×, + y − lo ajustan. El total nunca baja de {zero}.",
-    "priceNote": "Los precios son los del proveedor, exactamente como litegen los cotiza y los cobra, antes del margen del operador (0 % salvo que se configure uno). Una regla de precio lee la petición: cada parámetro tal como se envía, o su valor por defecto; extra.FIELD, un campo del proveedor enviado en extra; references, las imágenes de referencia enviadas (references.ROLE, las de un rol); megapixels, el tamaño pedido (1 si no se envía tamaño); duration_seconds, la duración del clip; los recuentos views, added_views, keyframes y animations; y, del clip que recibe una edición, source_seconds, su duración (source_seconds_started, redondeada hacia arriba), y source_megapixels, el tamaño de su fotograma. Una edición sin duration_seconds propio dura lo mismo que su clip de origen.",
+    "priceNote": "Los precios son los del proveedor, exactamente como litegen los cotiza y los cobra, antes del margen del operador (0 % salvo que se configure uno).",
+    "priceNoteMore": "Cómo leer las reglas de un precio",
+    "priceNoteRules": "Una regla de precio lee la petición: cada parámetro tal como se envía, o su valor por defecto; extra.FIELD, un campo del proveedor enviado en extra; references, las imágenes de referencia enviadas (references.ROLE, las de un rol); megapixels, el tamaño pedido (1 si no se envía tamaño); duration_seconds, la duración del clip; los recuentos views, added_views, keyframes y animations; los tokens de un prompt a partir de los primeros 1000, que litegen estima como sus bytes en UTF-8 entre 4; y, del clip que recibe una edición, source_seconds, su duración (source_seconds_started, redondeada hacia arriba), y source_megapixels, el tamaño de su fotograma. Una edición sin duration_seconds propio dura lo mismo que su clip de origen.",
+    "priceRules": "Reglas de precio",
     "rule": "{when}: {effect}",
     "ruleAlways": "siempre",
     "ruleAnd": "y",
@@ -176,8 +217,10 @@
     "effectPerMegapixel": "{price} por megapíxel",
     "effectPerItem": "{price} por elemento de {fact}",
     "effectPerUnit": "{price} × {fact}",
+    "effectPerPromptToken": "{price} por cada millón de tokens del prompt a partir de los primeros 1000",
     "effectAddPerItem": "+ {price} por elemento de {fact}",
     "effectAddPerUnit": "+ {price} × {fact}",
+    "effectAddPerPromptToken": "+ {price} por cada millón de tokens del prompt a partir de los primeros 1000",
     "effectMultiply": "× {k}",
     "effectMultiplyPerMegapixelAbove": "× megapíxeles ÷ {mp}, por encima de {mp} MP",
     "effectAddUsd": "+ {price}",
@@ -221,10 +264,32 @@
     "noPromptSourceVideo": "no admitido — trabaja sobre su source_video",
     "noPromptSegmentation": "no admitido — selecciona regiones de la imagen con sus prompts",
     "restHeading": "API REST",
-    "restSub": "El contrato HTTP completo, generado a partir de la especificación OpenAPI — para llamar a LiteGen directamente sin un SDK.",
+    "restSub": "Todas las operaciones de la pasarela, a partir de su propio documento OpenAPI (los textos están en inglés). Esto es lo que tienen en común:",
+    "basics": {
+      "address": {
+        "title": "Dirección",
+        "text": "Cada ruta de abajo va después de la dirección de tu pasarela: `http://localhost:4000` en tu ordenador, tu dominio en un servidor. El cliente de OpenAI la recibe con `/v1` al final."
+      },
+      "key": {
+        "title": "Clave",
+        "text": "Envía `Authorization: Bearer sk_live_…`, con una clave de API o la clave maestra. Las claves se crean en el panel o con `POST /v1/keys`; sus permisos (`scopes`) dicen qué puede hacer cada una."
+      },
+      "jobs": {
+        "title": "Vídeo y 3D",
+        "text": "Tardan minutos, así que la respuesta es el `id` de un trabajo. Consulta `GET /v1/videos/{id}` o `GET /v1/models3d/{id}` hasta que su `status` sea `completed`, `failed` o `cancelled`, o pon un `webhook_url` en la clave. La respuesta de una imagen espera a la imagen, salvo que envíes `Prefer: respond-async`."
+      },
+      "errors": {
+        "title": "Errores",
+        "text": "Todos tienen esta forma. Guíate por su `code`, que mantiene su significado. Donde hay un `retryable`, dice si conviene enviar otra vez la misma petición."
+      },
+      "repeats": {
+        "title": "Enviar de nuevo",
+        "text": "Pon a cada generación una `Idempotency-Key` tuya. Si se corta la conexión, envía la misma petición con la misma clave: durante 24 horas recibes la respuesta de la primera, y pagas una vez."
+      }
+    },
     "downloadSpec": "Descargar OpenAPI",
     "endpointCount": "{n, plural, one {# endpoint} other {# endpoints}}",
-    "searchEndpoints": "Buscar endpoints, rutas, métodos…",
+    "searchEndpoints": "Busca: create key, webhook, seed…",
     "noEndpoints": "Ningún endpoint coincide con tu búsqueda.",
     "parameters": "Parámetros",
     "requestBody": "Cuerpo de la petición",
@@ -232,10 +297,46 @@
     "responses": "Respuestas",
     "example": "Petición de ejemplo",
     "copy": "Copiar al portapapeles",
+    "copyLink": "Copiar enlace",
+    "linkCopied": "Copiado",
+    "authKey": "Requiere una clave de API.",
+    "authSession": "Requiere la sesión de una persona, no una clave de API: la cookie del panel y, si la petición cambia algo, su token CSRF (`GET /v1/auth/csrf`).",
+    "authSessionShort": "persona con sesión",
+    "authNone": "Abierto a todos: no requiere clave.",
     "deprecated": "obsoleto"
   },
+  "guides": {
+    "heading": "Guías (en inglés)",
+    "items": {
+      "deploying": "Poner en marcha LiteGen",
+      "configuration": "Configuración",
+      "providers": "Claves de proveedores",
+      "api": "Llamar a la API",
+      "openaiSdk": "Con el SDK de OpenAI",
+      "models3d": "Modelos 3D y conversión",
+      "uploads": "Subir archivos",
+      "lateImages": "Imágenes tardías",
+      "errors": "Códigos de error",
+      "management": "Claves, presupuestos y gasto",
+      "accounts": "Cuentas y roles",
+      "gateway": "Rutas, caché y límites",
+      "storage": "Resultados y enlaces",
+      "mcp": "Servidor MCP",
+      "hooks": "Hooks",
+      "scaling": "Varios servidores",
+      "monitoring": "Supervisión"
+    }
+  },
   "footer": {
-    "tagline": "El proxy universal para la generación de imágenes y vídeo con IA.",
+    "tagline": "Una API para generar imágenes, vídeo y 3D con IA, en una pasarela que gestionas tú.",
+    "label": "Pie de página",
+    "product": "LiteGen",
+    "quickstart": "Inicio rápido",
+    "models": "Modelos y precios",
+    "reference": "API REST",
+    "sdks": "SDKs",
+    "converter": "Conversor 3D",
+    "project": "Proyecto",
     "docs": "Documentación",
     "github": "GitHub",
     "license": "Licencia",

@@ -23,7 +23,7 @@ use super::store::ManagementStore;
 use super::types::*;
 use crate::api::middleware::AppState;
 use crate::capabilities::schema::{MediaType, ModelSchema};
-use crate::config::{CacheRouteConfig, DeploymentConfig, ModelRouteConfig, ProviderEnvConfig};
+use crate::config::{CacheRouteConfig, DeploymentConfig, Mode, ModelRouteConfig, ProviderEnvConfig};
 use crate::proxy::registry::{IMAGE_PROVIDERS, MODEL3D_PROVIDERS, VIDEO_PROVIDERS};
 use crate::shared::events::SharedEvent;
 use crate::shared::Throttle;
@@ -40,16 +40,76 @@ const TABLE_ROUTED_PROVIDERS: &[&str] = &["fal"];
 
 // ─── Gateway settings ────────────────────────────────────────────────────────
 
+/// The gateway settings the admin API stored, or none set.
 pub async fn load_gateway_settings(store: &dyn ManagementStore) -> Result<GatewaySettings, sqlx::Error> {
-    Ok(store
-        .get_setting(SETTINGS_KEY)
-        .await?
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default())
+    Ok(stored_row(store, SETTINGS_KEY).await?.unwrap_or_default())
 }
 
+/// The model routes the admin API stored, if any.
 pub async fn load_routes(store: &dyn ManagementStore) -> Result<Option<Vec<RouteSpec>>, sqlx::Error> {
-    Ok(store.get_setting(ROUTES_KEY).await?.and_then(|s| serde_json::from_str(&s).ok()))
+    stored_row(store, ROUTES_KEY).await
+}
+
+/// Give `settings` what is stored of the fields that a save keeps when it
+/// leaves them out: the encryption of provider credentials, and the default
+/// budgets. Taken off, each opens a door, to whoever reads the database and to
+/// whoever signs up, and a client written before it existed doesn't know to send
+/// it. `null` takes one off. They are read by themselves, so a save can replace
+/// settings this version can't read whole.
+pub async fn keep_what_is_left_out(store: &dyn ManagementStore, settings: &mut GatewaySettings) -> Result<(), sqlx::Error> {
+    fn keep<T: serde::de::DeserializeOwned>(field: &mut Option<Option<T>>, name: &str, stored: &serde_json::Value) -> Result<(), sqlx::Error> {
+        if field.is_none() {
+            let unread = |_| sqlx::Error::Decode(format!("the {name} stored holds something this version of litegen can't read: name it in the settings you save").into());
+            *field = Some(serde_json::from_value(stored[name].clone()).map_err(unread)?);
+        }
+        Ok(())
+    }
+    let stored: serde_json::Value = stored_row(store, SETTINGS_KEY).await?.unwrap_or_default();
+    keep(&mut settings.encrypt_provider_credentials, "encrypt_provider_credentials", &stored)?;
+    keep(&mut settings.default_org_max_budget_usd, "default_org_max_budget_usd", &stored)?;
+    keep(&mut settings.default_org_budget_duration, "default_org_budget_duration", &stored)?;
+    keep(&mut settings.default_end_user_max_budget_usd, "default_end_user_max_budget_usd", &stored)?;
+    keep(&mut settings.default_end_user_budget_duration, "default_end_user_budget_duration", &stored)
+}
+
+/// The window that `settings`, whole ([`keep_what_is_left_out`]) and about to be
+/// stored, name for a default budget without an amount, and the name of that
+/// amount. It would bound nothing, one in the configuration file having its own
+/// window, and whoever saved it would think that it does. One that is stored so
+/// already, its amount having been taken off, is no news and may be sent back.
+pub async fn window_without_an_amount(store: &dyn ManagementStore, settings: &GatewaySettings) -> Result<Option<(&'static str, &'static str)>, sqlx::Error> {
+    let stored: serde_json::Value = stored_row(store, SETTINGS_KEY).await?.unwrap_or_default();
+    let defaults = [
+        ("default_org_budget_duration", &settings.default_org_budget_duration, "default_org_max_budget_usd", settings.default_org_max_budget_usd),
+        ("default_end_user_budget_duration", &settings.default_end_user_budget_duration, "default_end_user_max_budget_usd", settings.default_end_user_max_budget_usd),
+    ];
+    let alone = defaults.into_iter().find(|(name, window, _, usd)| {
+        let window = window.as_ref().and_then(Option::as_deref);
+        usd.flatten().is_none() && window.is_some() && window != stored[name].as_str()
+    });
+    Ok(alone.map(|(window, _, amount, _)| (window, amount)))
+}
+
+/// Whether the stored settings have `encrypt_provider_credentials` on. Read by
+/// itself, as [`keep_what_is_left_out`] does.
+pub async fn stored_encrypts(store: &dyn ManagementStore) -> Result<bool, sqlx::Error> {
+    let settings: Option<serde_json::Value> = stored_row(store, SETTINGS_KEY).await?;
+    Ok(settings.is_some_and(|s| s["encrypt_provider_credentials"] == true))
+}
+
+/// The `gateway_settings` row `key`. One this version can't read, such as one
+/// a newer replica stored a choice of its own in during an upgrade, is an
+/// error and never "nothing set": that would put everything in it back to the
+/// config file's, who may open stored files among it.
+async fn stored_row<T: serde::de::DeserializeOwned>(store: &dyn ManagementStore, key: &str) -> Result<Option<T>, sqlx::Error> {
+    let Some(json) = store.get_setting(key).await? else { return Ok(None) };
+    serde_json::from_str(&json).map(Some).map_err(|e| sqlx::Error::Decode(format!("the gateway_settings row '{key}' {}", unread(&e)).into()))
+}
+
+/// Why stored JSON can't be read: where in it, and never what stands there,
+/// which serde's own words quote and may be a credential.
+fn unread(e: &serde_json::Error) -> String {
+    format!("holds something this version of litegen can't read (line {}, column {})", e.line(), e.column())
 }
 
 pub fn validate_gateway_settings(s: &GatewaySettings) -> Result<(), String> {
@@ -67,13 +127,13 @@ pub fn validate_gateway_settings(s: &GatewaySettings) -> Result<(), String> {
             return Err("alert_webhook_url must be an http(s) URL".into());
         }
     }
-    if let Some(b) = s.default_end_user_max_budget_usd {
-        if !b.is_finite() || b < 0.0 {
-            return Err("default_end_user_max_budget_usd must be a non-negative number".into());
+    for (field, budget) in [("default_end_user_max_budget_usd", s.default_end_user_max_budget_usd), ("default_org_max_budget_usd", s.default_org_max_budget_usd)] {
+        if budget.flatten().is_some_and(|b| !b.is_finite() || b < 0.0) {
+            return Err(format!("{field} must be a non-negative number"));
         }
     }
-    if let Some(d) = &s.default_end_user_budget_duration {
-        super::budget::parse_duration(d)?;
+    for duration in [&s.default_end_user_budget_duration, &s.default_org_budget_duration].into_iter().flatten().flatten() {
+        super::budget::parse_duration(duration)?;
     }
     let range = |v: Option<u64>, field: &str, r: SettingRange| match v {
         Some(v) if !r.holds(v) => Err(format!("{field} must be between {} and {}", r.min, r.max)),
@@ -103,60 +163,6 @@ pub fn validate_gateway_settings(s: &GatewaySettings) -> Result<(), String> {
     Ok(())
 }
 
-/// POST a budget alert to the configured alert webhook, off the request path.
-pub async fn send_alert(state: &AppState, payload: serde_json::Value) {
-    let Some(url) = state.router.overrides().gateway.alert_webhook_url else { return };
-    tokio::spawn(async move {
-        static CLIENT: once_cell::sync::Lazy<reqwest::Client> = once_cell::sync::Lazy::new(|| {
-            reqwest::Client::builder()
-                .timeout(std::time::Duration::from_secs(5))
-                .build()
-                .unwrap_or_default()
-        });
-        let event = payload.get("type").and_then(|v| v.as_str()).unwrap_or("budget.alert").to_string();
-        if let Err(e) = CLIENT.post(&url).header("x-litegen-event", event).json(&payload).send().await {
-            tracing::warn!(error = %e, "budget alert webhook failed");
-        }
-    });
-}
-
-/// Give a first-seen end user the gateway's default budget, if one is set.
-pub async fn ensure_default_end_user_limits(
-    state: &AppState,
-    store: &dyn ManagementStore,
-    org_id: &str,
-    end_user_id: &str,
-) -> Result<(), sqlx::Error> {
-    let gateway = state.router.overrides().gateway;
-    let Some(max) = gateway.default_end_user_max_budget_usd else { return Ok(()) };
-    let entity_id = end_user_entity_id(org_id, end_user_id);
-    if store.get_limits(EntityType::EndUser, &entity_id).await?.is_some() {
-        return Ok(());
-    }
-    let now = Utc::now();
-    let duration = gateway.default_end_user_budget_duration.clone();
-    let reset = super::budget::initial_reset_at(duration.as_deref(), now).unwrap_or(None);
-    store
-        .upsert_limits(&EntityLimits {
-            entity_type: EntityType::EndUser,
-            entity_id,
-            org_id: Some(org_id.to_string()),
-            max_budget_usd: Some(max),
-            soft_budget_usd: None,
-            budget_duration: if reset.is_some() { duration } else { None },
-            spend_usd: 0.0,
-            budget_reset_at: reset,
-            soft_budget_alerted_at: None,
-            allowed_models: None,
-            max_parallel_requests: None,
-            rpm_limit: None,
-            metadata: None,
-            created_at: now,
-            updated_at: now,
-        })
-        .await
-}
-
 // ─── Routes ──────────────────────────────────────────────────────────────────
 
 const STRATEGIES: &[&str] = &["fallback", "weighted_round_robin", "lowest_cost", "lowest_latency"];
@@ -165,25 +171,34 @@ pub fn known_provider(name: &str) -> bool {
     IMAGE_PROVIDERS.contains(&name) || VIDEO_PROVIDERS.contains(&name) || MODEL3D_PROVIDERS.contains(&name)
 }
 
-pub fn validate_routes(routes: &[RouteSpec]) -> Result<(), String> {
+/// Why `routes` can't be used, if they can't: the first fault, by its place
+/// in `list`, the name the caller knows the list by. The numbers have wide
+/// ranges, which leave out only what couldn't work: a timeout of 0 answers
+/// every request 504, and a weight is a share of a list litegen builds.
+pub fn validate_routes(list: &str, routes: &[RouteSpec]) -> Result<(), String> {
     for (i, r) in routes.iter().enumerate() {
         if r.model.trim().is_empty() {
-            return Err(format!("routes[{i}].model must not be empty"));
+            return Err(format!("{list}[{i}].model must not be empty"));
         }
+        let at = format!("{list}[{i}] ('{}')", r.model);
         if r.deployments.is_empty() {
-            return Err(format!("routes[{i}] ('{}') needs at least one deployment", r.model));
+            return Err(format!("{at} needs at least one deployment"));
         }
         for d in &r.deployments {
             if !known_provider(&d.provider) {
-                return Err(format!("routes[{i}] ('{}'): unknown provider '{}'", r.model, d.provider));
+                return Err(format!("{at}: unknown provider '{}'", d.provider));
             }
-            if d.weight == 0 {
-                return Err(format!("routes[{i}] ('{}'): weight must be at least 1", r.model));
+            for (field, value, min, max) in
+                [("weight", u64::from(d.weight), 1, 10_000), ("max_retries", u64::from(d.max_retries), 0, 100), ("timeout_seconds", d.timeout_seconds, 1, 86_400)]
+            {
+                if !(min..=max).contains(&value) {
+                    return Err(format!("{at}: {field} must be between {min} and {max}, not {value}"));
+                }
             }
         }
         if let Some(s) = r.strategy.as_deref() {
             if !STRATEGIES.contains(&s) {
-                return Err(format!("routes[{i}] ('{}'): strategy must be one of {}", r.model, STRATEGIES.join(", ")));
+                return Err(format!("{at}: strategy must be one of {}", STRATEGIES.join(", ")));
             }
         }
     }
@@ -198,6 +213,7 @@ pub fn route_spec_to_config(r: &RouteSpec) -> ModelRouteConfig {
             .iter()
             .map(|d| DeploymentConfig {
                 provider: d.provider.clone(),
+                model: d.model.clone(),
                 weight: d.weight,
                 max_retries: d.max_retries,
                 timeout_seconds: d.timeout_seconds,
@@ -205,10 +221,8 @@ pub fn route_spec_to_config(r: &RouteSpec) -> ModelRouteConfig {
             })
             .collect(),
         strategy: r.strategy.clone(),
-        cache: r.cache_enabled.map(|enabled| CacheRouteConfig {
-            enabled,
-            ttl_seconds: r.cache_ttl_seconds.unwrap_or(3600),
-        }),
+        cache: (r.cache_enabled.is_some() || r.cache_ttl_seconds.is_some())
+            .then_some(CacheRouteConfig { enabled: r.cache_enabled, ttl_seconds: r.cache_ttl_seconds }),
     }
 }
 
@@ -220,6 +234,7 @@ pub fn route_config_to_spec(r: &ModelRouteConfig) -> RouteSpec {
             .iter()
             .map(|d| RouteDeployment {
                 provider: d.provider.clone(),
+                model: d.model.clone(),
                 weight: d.weight,
                 max_retries: d.max_retries,
                 timeout_seconds: d.timeout_seconds,
@@ -227,8 +242,8 @@ pub fn route_config_to_spec(r: &ModelRouteConfig) -> RouteSpec {
             })
             .collect(),
         strategy: r.strategy.clone(),
-        cache_enabled: r.cache.as_ref().map(|c| c.enabled),
-        cache_ttl_seconds: r.cache.as_ref().map(|c| c.ttl_seconds),
+        cache_enabled: r.cache.as_ref().and_then(|c| c.enabled),
+        cache_ttl_seconds: r.cache.as_ref().and_then(|c| c.ttl_seconds),
     }
 }
 
@@ -253,6 +268,14 @@ pub fn validate_runtime_model(state: &AppState, m: &ModelSchema) -> Result<(), S
     };
     if !supported.contains(&m.provider.as_str()) {
         return Err(format!("provider '{}' has no {:?} adapter", m.provider, m.media_type).to_lowercase());
+    }
+    if let Some(setting) = &m.needs_setting {
+        let listed: Vec<String> =
+            crate::proxy::registry::provider_catalog().into_iter().filter(|p| p.name == m.provider).flat_map(|p| p.settings).map(|f| f.key).collect();
+        if !listed.contains(setting) {
+            let has = if listed.is_empty() { "none".to_string() } else { listed.join(", ") };
+            return Err(format!("needs_setting '{setting}' is no setting of provider '{}', which has {has}", m.provider));
+        }
     }
     if TABLE_ROUTED_PROVIDERS.contains(&m.provider.as_str()) {
         return Err(format!(
@@ -296,8 +319,12 @@ fn open_sealed(state: &AppState, stored: &StoredProviderConfig) -> Result<Sealed
     serde_json::from_slice(&plain).map_err(|e| e.to_string())
 }
 
-pub fn parse_settings(stored: &StoredProviderConfig) -> ProviderSettings {
-    serde_json::from_str(&stored.settings_json).unwrap_or_default()
+/// A stored config's settings as its `settings_json` keeps them. One this
+/// version can't read is an error, as [`stored_row`]'s is: read as nothing
+/// set, its key would go to the vendor's own host, and a provider switched off
+/// would be on.
+pub fn parse_settings(stored: &StoredProviderConfig) -> Result<ProviderSettings, String> {
+    serde_json::from_str(&stored.settings_json).map_err(|e| format!("the settings of its provider_configs row {}", unread(&e)))
 }
 
 /// A stored config's keys, and its settings with each credential as set:
@@ -306,7 +333,7 @@ pub fn parse_settings(stored: &StoredProviderConfig) -> ProviderSettings {
 /// version before 2026-11-15).
 pub fn open_config(state: &AppState, stored: &StoredProviderConfig) -> Result<(ProviderSecrets, ProviderSettings), String> {
     let Sealed { keys, extra_headers, api_base, options } = open_sealed(state, stored)?;
-    let mut settings = parse_settings(stored);
+    let mut settings = parse_settings(stored)?;
     if let (Some(headers), Some(values)) = (settings.extra_headers.as_mut(), &extra_headers) {
         for (name, value) in headers.iter_mut() {
             if let Some(v) = values.get(name) {
@@ -419,7 +446,8 @@ fn keeps_plain_credentials(settings: &ProviderSettings) -> bool {
 /// plain text when they are to be encrypted, or some encrypted when they are
 /// to be stored as set.
 fn stored_otherwise(row: &StoredProviderConfig, encrypt: bool) -> bool {
-    let settings = parse_settings(row);
+    // What can't be read is left as it is.
+    let Ok(settings) = parse_settings(row) else { return false };
     if encrypt { keeps_plain_credentials(&settings) } else { keeps_redacted(&settings) }
 }
 
@@ -475,7 +503,7 @@ pub async fn store_configs_after_save(state: &AppState, store: &dyn ManagementSt
     let mut again = Vec::new();
     for _ in 0..3 {
         again.extend(store_configs_as(state, store, encrypt, None).await?);
-        let stands = encrypts_credentials(&load_gateway_settings(store).await?);
+        let stands = stored_encrypts(store).await?;
         if stands == encrypt {
             break;
         }
@@ -534,13 +562,19 @@ pub async fn apply_provider(state: &AppState, store: &dyn ManagementStore, name:
         state.router.registry.unregister_provider(name).await;
         return Ok(false);
     }
+    if stored.is_some() {
+        remember_stored(state, name);
+    }
     let effective = effective_config(env.as_ref(), &secrets, &settings);
     let instance = crate::proxy::registry::build_instance_config(&effective);
-    if !effective.enabled || (name != "mock" && !instance.credentials.any_present()) {
-        state.router.registry.unregister_provider(name).await;
-        return Ok(false);
-    }
-    Ok(state.router.registry.configure_provider(name, instance).await)
+    Ok(state.router.registry.set_provider(name, instance, effective.enabled).await)
+}
+
+/// Record that provider `name` follows a stored row here, as one never seen
+/// unless a refresh has seen it: the next refresh applies the row again, which
+/// changes nothing, or finds it gone and goes back to the env config.
+fn remember_stored(state: &AppState, name: &str) {
+    state.router.applied_runtime().providers.entry(name.to_string()).or_insert(DateTime::<Utc>::MIN_UTC);
 }
 
 /// `api_base` as the admin API and the audit log show it: with [`REDACTED`]
@@ -575,22 +609,28 @@ pub fn shown_options(options: &serde_json::Value) -> serde_json::Value {
     }
 }
 
-/// `…a1b2` for a secret, never more than its last four characters.
-pub fn key_hint(secret: &str) -> Option<String> {
-    let chars: Vec<char> = secret.chars().collect();
-    if chars.len() < 8 {
-        return Some("…".to_string());
-    }
-    Some(format!("…{}", chars[chars.len() - 4..].iter().collect::<String>()))
+// The engine names a vendor's keys by it too (engine boundary, D6); kept at this path for its callers.
+pub use crate::providers::key_hint;
+
+/// The [`key_hint`] a provider's keys are shown by, that of the one that
+/// serves: a pool goes before a single key, and is known by its first.
+pub fn keys_hint(api_key: Option<&str>, api_keys: Option<&str>, key_id: Option<&str>) -> Option<String> {
+    let pool = api_keys.and_then(|pool| crate::providers::parse_api_keys(pool).into_iter().next()).map(|first| first.key);
+    pool.as_deref().or(api_key.filter(|key| !key.is_empty())).or(key_id).and_then(key_hint)
 }
 
 /// The masked admin view of provider `name`.
 pub async fn provider_view(state: &AppState, store: &dyn ManagementStore, name: &str) -> Result<ProviderConfigView, String> {
     let stored = store.get_provider_config(name).await.map_err(|e| e.to_string())?;
     let env = env_config(state, name);
+    // The hint a row keeps is for one whose keys no longer decrypt: it is
+    // still shown, as what is stored.
+    let mut hint = None;
     let (secrets, settings) = match &stored {
-        // A view must render even if the secret no longer decrypts.
-        Some(s) => open_config(state, s).unwrap_or_else(|_| (ProviderSecrets::default(), parse_settings(s))),
+        Some(s) => open_config(state, s).unwrap_or_else(|_| {
+            hint = s.display_hint.clone();
+            (ProviderSecrets::default(), parse_settings(s).unwrap_or_default())
+        }),
         None => (ProviderSecrets::default(), ProviderSettings::default()),
     };
     let effective = effective_config(env.as_ref(), &secrets, &settings);
@@ -599,12 +639,7 @@ pub async fn provider_view(state: &AppState, store: &dyn ManagementStore, name: 
     if VIDEO_PROVIDERS.contains(&name) { modalities.push("video".to_string()); }
     if MODEL3D_PROVIDERS.contains(&name) { modalities.push("model3d".to_string()); }
     let active = state.router.registry.registered_config(name).await.is_some();
-    let secret = effective
-        .api_key
-        .clone()
-        .filter(|s| !s.is_empty())
-        .or_else(|| effective.api_keys.as_deref().and_then(|k| k.split(',').next()).map(|k| k.split(':').next().unwrap_or(k).to_string()))
-        .or_else(|| effective.key_id.clone());
+    let serving = keys_hint(effective.api_key.as_deref(), effective.api_keys.as_deref(), effective.key_id.as_deref());
     let mut header_names: Vec<String> = effective.extra_headers.keys().cloned().collect();
     header_names.sort();
     Ok(ProviderConfigView {
@@ -612,8 +647,8 @@ pub async fn provider_view(state: &AppState, store: &dyn ManagementStore, name: 
         modalities,
         active,
         source: if stored.is_some() { "runtime" } else if env.is_some() { "env" } else { "none" }.to_string(),
-        key_hint: stored.as_ref().and_then(|s| s.display_hint.clone()).or_else(|| secret.as_deref().and_then(key_hint)),
-        has_secret: secret.is_some() || effective.key_secret.is_some(),
+        has_secret: serving.is_some() || effective.key_secret.is_some(),
+        key_hint: hint.or(serving),
         api_base: effective.api_base.as_deref().map(shown_api_base),
         region: effective.region.clone(),
         credentials_extra: effective.credentials_extra.clone(),
@@ -640,12 +675,13 @@ pub fn all_provider_names() -> Vec<&'static str> {
 // ─── Boot and refresh ────────────────────────────────────────────────────────
 
 /// What this replica has applied of the stored runtime models and provider
-/// configs: each id with the `updated_at` of the row it applied. Boot and
-/// [`refresh`] write it, and nothing else does, so it never claims more than
-/// they applied. A row that does not validate is recorded as seen too, though
-/// none of it is served, so it is not parsed and warned about again until it
-/// changes. A save made on this replica through the API is not in it until the
-/// next refresh re-applies that row, which changes nothing.
+/// configs: each id with the `updated_at` of the row it applied. Only boot and
+/// [`refresh`] write that time, so it never claims more than they applied. A
+/// row that does not validate is recorded as seen too, though none of it is
+/// served, so it is not parsed and warned about again until it changes. Of a
+/// save made on this replica through the API, a model is not in it, and a
+/// provider is in it as never seen ([`remember_stored`]), until the next
+/// refresh re-applies that row, which changes nothing.
 ///
 /// That is also how a refresh that raced such a save heals. If it applied an
 /// older row after the save's own apply, the record holds the older
@@ -674,33 +710,74 @@ fn not_applied_warning_due(provider: &str) -> bool {
 /// what differs from what this replica runs, so a change saved on another
 /// replica reaches this one (`docs/gateway-settings.md`): the gateway
 /// settings, the runtime routes, runtime models, disabled models and provider
-/// configs. Whether anything changed. On an error what is in force stays.
+/// configs. Whether anything changed. Where one can't be read, what is in
+/// force of it stays, the others still apply, and the answer is the error.
 /// It also empties the cache's local tier if another replica cleared the
 /// cache (`GenerationCache::sync_epoch`), which is not counted as a change.
 pub async fn refresh(state: &AppState) -> Result<bool, sqlx::Error> {
     // First, and whatever the database says: a cache cleared on another
     // replica is emptied here too (the event for it can be lost).
     state.router.cache.sync_epoch().await;
+    // The clock file links go by: this replica's own drifts.
+    state.router.link_signer.keep_time_with(&*state.db).await;
     let Some(store) = state.db.management() else { return Ok(false) };
-    // Each part runs even when an earlier one changed something.
-    let mut changed = sync_gateway(state, store).await?;
-    changed |= sync_models(state, store).await?;
-    changed |= sync_model_states(state, store).await?;
-    changed |= sync_providers(state, store).await?;
-    Ok(changed)
+    let parts = [
+        sync_gateway(state, store).await,
+        sync_models(state, store).await,
+        sync_model_states(state, store).await,
+        sync_providers(state, store).await,
+    ];
+    parts.into_iter().try_fold(false, |changed, part| Ok(changed | part?))
 }
 
-/// The gateway settings and the runtime routes. Whether they changed.
+/// How long [`catch_up`] waits. With the database away each read of a refresh
+/// takes half a minute, and what is in force is what an operator looks at just
+/// then.
+const CATCH_UP_WITHIN: Duration = Duration::from_secs(5);
+
+/// [`refresh`], before an operator is shown what is stored or changes it. A page
+/// saves on one replica and reads from another: shown what stood there before,
+/// it would put that back with its next save. One that is cut short is taken up
+/// by the next.
+pub async fn catch_up(state: &AppState) {
+    in_time(refresh(state)).await;
+}
+
+/// [`catch_up`] for whoever goes by the gateway's settings alone.
+pub async fn catch_up_with_settings(state: &AppState) {
+    if let Some(store) = state.db.management() {
+        in_time(sync_gateway(state, store)).await;
+    }
+}
+
+async fn in_time(reading: impl std::future::Future<Output = Result<bool, sqlx::Error>>) {
+    match tokio::time::timeout(CATCH_UP_WITHIN, reading).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(e)) => tracing::warn!(error = %e, "what other replicas saved can't be read; going by what this one has"),
+        Err(_) => tracing::warn!("what other replicas saved can't be read in time; going by what this one has"),
+    }
+}
+
+/// The gateway settings and the runtime routes, each by itself. Whether they
+/// changed.
 async fn sync_gateway(state: &AppState, store: &dyn ManagementStore) -> Result<bool, sqlx::Error> {
     // Read before the database: a save that lands during the read wins.
     let version = state.router.overrides_version();
-    let gateway = load_gateway_settings(store).await?;
-    let model_routes = load_routes(store).await?.map(|r| r.iter().map(route_spec_to_config).collect::<Vec<_>>());
+    let (gateway, routes) = (load_gateway_settings(store).await, load_routes(store).await);
     let current = state.router.overrides();
-    if current.gateway == gateway && current.model_routes == model_routes {
-        return Ok(false);
+    let mut next = current.clone();
+    let mut unread = None;
+    match gateway {
+        Ok(gateway) => next.gateway = gateway,
+        Err(e) => unread = Some(e),
     }
-    Ok(state.router.set_overrides_unless_changed(version, crate::proxy::router::RuntimeOverrides { model_routes, gateway }))
+    match routes {
+        Ok(routes) => next.model_routes = routes.map(|r| r.iter().map(route_spec_to_config).collect()),
+        Err(e) => unread = unread.or(Some(e)),
+    }
+    let differs = current.gateway != next.gateway || current.model_routes != next.model_routes;
+    let changed = differs && state.router.set_overrides_unless_changed(version, next);
+    unread.map_or(Ok(changed), Err)
 }
 
 /// The runtime models: a row new or changed since this replica applied it is
@@ -717,7 +794,7 @@ async fn sync_models(state: &AppState, store: &dyn ManagementStore) -> Result<bo
     // committed before the read below, and is swept only if the row is gone
     // since. Taken after the read, it could hold a model whose row the read
     // missed, and sweep it until the next tick.
-    let served: Vec<String> = state.registry.runtime_models().into_iter().map(|m| m.id).collect();
+    let served: Vec<String> = state.registry.runtime_models().iter().map(|m| m.id.clone()).collect();
     let rows = store.list_runtime_models().await?;
     #[cfg(test)]
     state.router.pause_after_sync_read("runtime_models").await;
@@ -763,12 +840,11 @@ async fn sync_model_states(state: &AppState, store: &dyn ManagementStore) -> Res
 
 /// Provider configs: one whose row is new or changed since this replica applied
 /// it, or whose row is gone, goes through [`apply_provider`] again, which also
-/// handles the deleted row (the env config, or out of service). A provider
-/// this replica configured itself and no row backs any more is swept the same
-/// way, for the reason [`sync_models`] gives.
+/// handles the deleted row (the env config, or out of service).
 async fn sync_providers(state: &AppState, store: &dyn ManagementStore) -> Result<bool, sqlx::Error> {
-    let rows = store.list_provider_configs().await?;
+    // Read before the rows: a save made here meanwhile has a row they lack.
     let applied = state.router.applied_runtime().providers.clone();
+    let rows = store.list_provider_configs().await?;
     let stored: HashSet<&str> = rows.iter().map(|r| r.provider.as_str()).collect();
     let mut changed = false;
 
@@ -778,14 +854,7 @@ async fn sync_providers(state: &AppState, store: &dyn ManagementStore) -> Result
             changed = true;
         }
     }
-
-    let mut gone: Vec<&str> = applied.keys().map(String::as_str).filter(|name| !stored.contains(name)).collect();
-    for name in all_provider_names() {
-        if !stored.contains(name) && !applied.contains_key(name) && env_config(state, name).is_none() && state.router.registry.registered_config(name).await.is_some() {
-            gone.push(name);
-        }
-    }
-    for name in gone {
+    for name in applied.keys().filter(|name| !stored.contains(name.as_str())) {
         if reapply_provider(state, store, name).await {
             state.router.applied_runtime().providers.remove(name);
             changed = true;
@@ -858,7 +927,7 @@ where
             }
             // A refresh that panics is logged by the guard, and the next tick
             // (or event) refreshes again.
-            let Some(refreshed) = crate::supervise::guarded("a runtime configuration refresh", refresh()).await else { continue };
+            let Some(refreshed) = crate::supervise::Loop::SETTINGS.round(refresh()).await else { continue };
             match refreshed {
                 Ok(true) => tracing::info!("runtime configuration refreshed from the database; changes applied"),
                 Ok(false) => {}
@@ -956,7 +1025,7 @@ fn runtime_model_of(state: &AppState, row: &StoredRuntimeModel) -> Option<ModelS
 pub async fn provider_credentials_notice(state: &AppState, store: &dyn ManagementStore, encrypt: bool) -> Result<(), sqlx::Error> {
     let rows = store.list_provider_configs().await?;
     let named = |keeps: fn(&ProviderSettings) -> bool| -> Vec<String> {
-        rows.iter().filter(|r| keeps(&parse_settings(r))).map(|r| r.provider.clone()).collect()
+        rows.iter().filter(|r| parse_settings(r).is_ok_and(|s| keeps(&s))).map(|r| r.provider.clone()).collect()
     };
     let (plain, redacted) = (named(keeps_plain_credentials), named(keeps_redacted));
     let keyed = state.secrets_key.is_some();
@@ -1008,8 +1077,39 @@ pub async fn provider_credentials_notice(state: &AppState, store: &dyn Managemen
     Ok(())
 }
 
-/// Apply everything the management API stored to a freshly built gateway.
-/// Invalid rows are logged and skipped; they never stop the server starting.
+/// Say it in the log when whoever signs up can spend without end on the
+/// gateway's vendor accounts: they own an organization, whose limits are theirs
+/// to set, and the operator set none for those that have none. A start says it,
+/// and so does every change of the settings or of a vendor's key that leaves it
+/// so: the next start may be weeks away.
+pub async fn warn_of_sign_ups_without_a_budget(state: &AppState) {
+    if let Some(warning) = sign_ups_without_a_budget(state).await {
+        tracing::warn!("{warning}");
+    }
+}
+
+async fn sign_ups_without_a_budget(state: &AppState) -> Option<String> {
+    let open = state.mode == Mode::Hosted && (state.allow_password || !state.oauth.enabled_providers().is_empty());
+    if !open || state.router.default_budget(EntityType::OrgCap).is_some() {
+        return None;
+    }
+    let mut vendors = state.router.registry.configured_provider_names().await;
+    vendors.retain(|name| name != "mock");
+    (!vendors.is_empty()).then(|| {
+        format!(
+            "anyone can sign up here and generate on the gateway's own vendor keys ({}) with no budget of yours to hold them: an \
+             organization's limits are its Owner's to change. Set default_org_max_budget_usd (PUT /v1/admin/settings, or litegen.yaml): \
+             the most each organization may spend on them, or 0 for only what runs on a vendor key of its own",
+            vendors.join(", ")
+        )
+    })
+}
+
+/// Apply everything the management API stored to a freshly built gateway. A
+/// model that doesn't hold up is logged and left out, and a provider whose row
+/// can't be applied is logged and out of service. Settings or routes that
+/// can't be read are an error, and the start is refused (`main.rs`): nothing
+/// is in force yet that could stay.
 pub async fn apply_at_boot(state: &AppState) -> Result<BootReport, sqlx::Error> {
     let Some(store) = state.db.management() else { return Ok(BootReport::default()) };
     let mut report = BootReport::default();
@@ -1049,9 +1149,21 @@ pub async fn apply_at_boot(state: &AppState) -> Result<BootReport, sqlx::Error> 
                 report.provider_configs += 1;
                 state.router.applied_runtime().providers.insert(row.provider.clone(), row.updated_at);
             }
-            Err(e) => tracing::warn!(provider = %row.provider, error = %e, "runtime provider config not applied"),
+            // What it says, its host and its switch included, can't be told,
+            // so the vendor isn't called on the config file's settings either.
+            Err(e) => {
+                tracing::error!(
+                    provider = %row.provider,
+                    error = %e,
+                    "this provider's stored config can't be applied, so the provider is out of service: give this replica the \
+                     LITEGEN__SECRETS_KEY it was saved with, or delete it (DELETE /v1/admin/providers/{{name}}) to go back to the config file's"
+                );
+                remember_stored(state, &row.provider);
+                state.router.registry.set_unreadable(&row.provider).await;
+            }
         }
     }
+    warn_of_sign_ups_without_a_budget(state).await;
     Ok(report)
 }
 
@@ -1105,6 +1217,38 @@ mod tests {
         assert!(refreshes.load(Ordering::SeqCst) >= 3, "the sync stopped at the panic (task finished: {finished})");
     }
 
+    /// With the database away each of a refresh's reads waits half a minute for
+    /// a connection, one after the other. What is in force is what an operator
+    /// looks at just then, so their page waits for a few seconds of it.
+    #[tokio::test]
+    async fn what_this_replica_has_is_shown_soon_while_the_database_is_away() {
+        let db = Arc::new(crate::db::sqlite::SqliteDatabase::connect("sqlite::memory:").await.unwrap());
+        let cache = Arc::new(crate::proxy::cache::GenerationCache::new(&crate::config::CacheGlobalConfig::default()));
+        let router = crate::proxy::router::ProxyRouter::new(Arc::new(crate::proxy::registry::ProviderRegistry::new()), cache, Arc::new(crate::config::AppConfig::default()));
+        let state = AppState {
+            router: Arc::new(router),
+            db: db.clone(),
+            master_key: None,
+            registry: Arc::new(crate::capabilities::CapabilityRegistry::from_yaml_strs(&[]).unwrap()),
+            materializer: Arc::new(crate::proxy::materializer::Materializer::new()),
+            rate_limiter: Arc::new(crate::api::middleware::rate_limit::RateLimiter::new()),
+            in_flight: Arc::new(crate::api::middleware::backpressure::InFlightLimit::new(1)),
+            oauth: Default::default(),
+            mode: crate::config::Mode::SingleTenant,
+            secrets_key: None,
+            dev: Default::default(),
+            allow_password: true,
+        };
+        let mut taken = Vec::new();
+        for _ in 0..10 {
+            taken.push(db.pool().readers().acquire().await.unwrap());
+        }
+        tokio::time::pause();
+        let began = tokio::time::Instant::now();
+        catch_up(&state).await;
+        assert!(began.elapsed() <= Duration::from_secs(6), "{:?}", began.elapsed());
+    }
+
     #[tokio::test]
     async fn work_given_to_finish_even_if_dropped_outlives_a_dropped_caller() {
         use std::sync::atomic::{AtomicBool, Ordering};
@@ -1134,7 +1278,7 @@ mod tests {
     fn spec(model: &str, provider: &str) -> RouteSpec {
         RouteSpec {
             model: model.into(),
-            deployments: vec![RouteDeployment { provider: provider.into(), weight: 1, max_retries: 2, timeout_seconds: 60, rpm_limit: 0 }],
+            deployments: vec![RouteDeployment { provider: provider.into(), model: None, weight: 1, max_retries: 2, timeout_seconds: 60, rpm_limit: 0 }],
             strategy: None,
             cache_enabled: None,
             cache_ttl_seconds: None,
@@ -1152,18 +1296,18 @@ mod tests {
 
     #[test]
     fn route_validation_names_the_problem() {
-        assert!(validate_routes(&[spec("openai/*", "openai")]).is_ok());
-        assert!(validate_routes(&[spec("", "openai")]).unwrap_err().contains("model"));
-        assert!(validate_routes(&[spec("x", "nope")]).unwrap_err().contains("unknown provider 'nope'"));
+        assert!(validate_routes("routes", &[spec("openai/*", "openai")]).is_ok());
+        assert!(validate_routes("routes", &[spec("", "openai")]).unwrap_err().contains("model"));
+        assert!(validate_routes("routes", &[spec("x", "nope")]).unwrap_err().contains("unknown provider 'nope'"));
         let mut r = spec("x", "openai");
         r.strategy = Some("random".into());
-        assert!(validate_routes(&[r]).unwrap_err().contains("strategy"));
+        assert!(validate_routes("routes", &[r]).unwrap_err().contains("strategy"));
         let mut r = spec("x", "openai");
         r.deployments.clear();
-        assert!(validate_routes(&[r]).unwrap_err().contains("deployment"));
+        assert!(validate_routes("routes", &[r]).unwrap_err().contains("deployment"));
         let mut r = spec("x", "openai");
         r.deployments[0].weight = 0;
-        assert!(validate_routes(&[r]).unwrap_err().contains("weight"));
+        assert!(validate_routes("routes", &[r]).unwrap_err().contains("weight"));
     }
 
     #[test]
@@ -1172,8 +1316,11 @@ mod tests {
         let bad = |s: GatewaySettings| validate_gateway_settings(&s).unwrap_err();
         assert!(bad(GatewaySettings { cost_markup_percent: Some(-1.0), ..Default::default() }).contains("markup"));
         assert!(bad(GatewaySettings { alert_webhook_url: Some("ftp://x".into()), ..Default::default() }).contains("alert_webhook_url"));
-        assert!(bad(GatewaySettings { default_end_user_max_budget_usd: Some(-2.0), ..Default::default() }).contains("default_end_user"));
-        assert!(bad(GatewaySettings { default_end_user_budget_duration: Some("soon".into()), ..Default::default() }).contains("budget_duration"));
+        assert!(bad(GatewaySettings { default_end_user_max_budget_usd: Some(Some(-2.0)), ..Default::default() }).contains("default_end_user"));
+        assert!(bad(GatewaySettings { default_end_user_budget_duration: Some(Some("soon".into())), ..Default::default() }).contains("budget_duration"));
+        assert!(bad(GatewaySettings { default_org_max_budget_usd: Some(Some(f64::NAN)), ..Default::default() }).contains("default_org_max_budget_usd"));
+        assert!(bad(GatewaySettings { default_org_budget_duration: Some(Some("soon".into())), ..Default::default() }).contains("budget_duration"));
+        assert!(validate_gateway_settings(&GatewaySettings { default_org_max_budget_usd: Some(Some(0.0)), default_org_budget_duration: Some(Some("30d".into())), ..Default::default() }).is_ok());
         assert!(bad(GatewaySettings { storage_access_signed_url_ttl_seconds: Some(59), ..Default::default() }).contains("storage_access_signed_url_ttl_seconds"));
         assert!(bad(GatewaySettings { storage_access_signed_url_ttl_seconds: Some(604_801), ..Default::default() }).contains("604800"));
         assert!(validate_gateway_settings(&GatewaySettings { storage_access_signed_url_ttl_seconds: Some(60), ..Default::default() }).is_ok());

@@ -1,41 +1,58 @@
 use super::*;
+use crate::api::errors::{missing_permission, retry_later};
 
 /// GET /health — Health check for all providers.
 ///
-/// Checks each provider configured with the gateway's own keys, side by
-/// side, and reports what each vendor answered. It reads the deployment's
-/// own state, so it takes the master key, or, in single-tenant mode, the
-/// `read` scope in the deployment's org.
+/// Asks each vendor about each of the gateway's own keys, side by side, with a
+/// request that costs nothing, and reports what it answered. A vendor may take
+/// the key and make nothing all the same: `circuits` is what kept failing and is
+/// left alone now, and each provider's `recent` how many of the last 15 minutes'
+/// requests failed. It reads the deployment's own state, so it takes the master
+/// key, or, in single-tenant mode, the `read` scope in the deployment's org.
 #[utoipa::path(
     get,
     path = "/health",
     responses(
-        (status = 200, description = "Every provider answered healthy, or none is configured with the gateway's own keys: one entry per provider and modality, each checked with the gateway's own keys", body = HealthResponse),
+        (status = 200, description = "Every provider answered healthy and nothing is left alone, or none is configured with the gateway's own keys: one entry per provider and modality, each checked with the gateway's own keys", body = HealthResponse),
         (status = 403, description = "Provider health covers the gateway's own vendor keys, so it is the deployment's: the master key, or, in single-tenant mode, the `read` scope in the deployment's org", body = ErrorResponse),
-        (status = 503, description = "`status: degraded`: at least one provider answered unhealthy. The same report as the 200, with what each vendor answered", body = HealthResponse),
+        (status = 503, description = "`status: degraded`: at a provider no key of the gateway's can be used (it is refused, its account has no credit, or the vendor couldn't be asked), or something kept failing and is left alone (`circuits`). The same report as the 200, with what each vendor answered", body = HealthResponse),
     ),
     tag = "System"
 )]
 pub async fn health_check(
     State(state): State<Arc<AppState>>,
 ) -> impl IntoResponse {
-    let health = state.router.registry.health_check_all().await;
-    let all_healthy = health.iter().all(|h| h.healthy);
-    let status_code = if all_healthy || health.is_empty() {
-        StatusCode::OK
-    } else {
-        StatusCode::SERVICE_UNAVAILABLE
-    };
+    let router = &state.router;
+    let recent = tokio::time::timeout(PING_WAIT, state.db.recent_requests(RECENT_MINUTES));
+    let (mut providers, circuits, recent) = tokio::join!(router.registry.health_check_all(), router.open_circuits(), recent);
+    let recent = recent.unwrap_or(Err(sqlx::Error::PoolTimedOut)).map_err(|e| tracing::warn!(error = %e, "the request log could not be read for the health report")).ok();
+    for provider in &mut providers {
+        let at_rest = router.gateways_keys_at_rest(&provider.provider).await;
+        for (key, rest) in provider.keys.iter_mut().zip(at_rest) {
+            key.left_alone = rest.map(|rest| KeyLeftAlone { why: rest.why, for_seconds: u64::try_from(rest.left.as_millis()).unwrap_or(u64::MAX).div_ceil(1000) });
+        }
+        provider.recent = recent.as_ref().map(|recent| {
+            let its_own = recent.iter().find(|of| of.provider == provider.provider && of.media_type == provider.modality.as_str());
+            let count = |count: i64| u64::try_from(count).unwrap_or_default();
+            RecentRequests { minutes: RECENT_MINUTES, requests: its_own.map_or(0, |of| count(of.requests)), failed: its_own.map_or(0, |of| count(of.failed)) }
+        });
+    }
+    let healthy = circuits.is_empty() && providers.iter().all(|provider| provider.healthy);
     let body = HealthResponse {
-        status: if all_healthy { "healthy".to_string() } else { "degraded".to_string() },
-        providers: health,
+        status: if healthy { "healthy" } else { "degraded" }.to_string(),
+        providers,
+        circuits,
+        version: VersionInfo { version: crate::version::VERSION.to_string(), commit: crate::version::COMMIT.to_string() },
         cache: CacheStatus {
-            enabled: state.router.settings().cache.enabled,
-            entries: state.router.cache.entry_count().await,
+            enabled: router.settings().cache.enabled,
+            entries: router.cache.entry_count().await,
         },
     };
-    (status_code, Json(body))
+    (if healthy { StatusCode::OK } else { StatusCode::SERVICE_UNAVAILABLE }, Json(body))
 }
+
+/// How far back the health report counts requests.
+const RECENT_MINUTES: u32 = 15;
 
 /// GET /health/live — Simple liveness probe.
 #[utoipa::path(
@@ -50,27 +67,32 @@ pub async fn liveness() -> impl IntoResponse {
     Json(LivenessResponse { status: "ok".to_string() })
 }
 
+/// How long the health routes wait for the database.
+const PING_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// GET /health/ready — Readiness probe.
 /// Returns 200 when the DB is reachable (the instance can accept requests).
 /// Provider availability is resolved per-request — globally configured creds OR
 /// org-scoped BYO credentials — so it does NOT gate readiness. No vendor is
 /// called: the body lists the providers configured with the gateway's own
 /// keys, by name, and `GET /health` checks them.
-/// Returns 503 only when the DB is unreachable. No auth required.
+/// Returns 503 only when the DB doesn't answer within 5 s. No auth required.
 /// Live: `curl https://app.litegen.ai/api/health/ready`
 #[utoipa::path(
     get,
     path = "/health/ready",
     responses(
         (status = 200, description = "Service is ready: the database answered. No vendor is asked, so a slow vendor never fails readiness", body = ReadinessResponse),
-        (status = 503, description = "Service is not ready", body = ReadinessResponse),
+        (status = 503, description = "Send requests elsewhere: the database didn't answer (`not_ready`), or this replica was told to stop (`stopping`) and still serves for `server.drain_delay_secs`", body = ReadinessResponse),
     ),
     tag = "System"
 )]
 pub async fn readiness(
     State(state): State<Arc<AppState>>,
 ) -> impl IntoResponse {
-    let db_ok = state.db.ping().await.is_ok();
+    // A probe waits some seconds, and the pool half a minute: whoever is told
+    // nothing in time doesn't know that it is the database.
+    let db_ok = tokio::time::timeout(PING_WAIT, state.db.ping()).await.is_ok_and(|answer| answer.is_ok());
 
     // Readiness gates on the DB only: provider availability is resolved
     // per-request (global config OR org-scoped BYO credentials), so an empty
@@ -78,21 +100,42 @@ pub async fn readiness(
     // fine. Nor does it ask a vendor (P1, code review 2026-11-11): an
     // anonymous probe would spend the operator's keys, and a slow vendor
     // would fail a probe with a short timeout.
+    let status = match (crate::shutdown::announced(), db_ok) {
+        (true, _) => "stopping",
+        (false, true) => "ready",
+        (false, false) => "not_ready",
+    };
     let body = ReadinessResponse {
-        status: if db_ok { "ready".to_string() } else { "not_ready".to_string() },
+        status: status.to_string(),
         checks: ReadinessChecks {
             db: db_ok,
             providers: state.router.registry.configured_provider_names().await,
         },
     };
 
-    let status_code = if db_ok {
+    let status_code = if status == "ready" {
         StatusCode::OK
     } else {
         StatusCode::SERVICE_UNAVAILABLE
     };
 
-    (status_code, Json(serde_json::to_value(body).unwrap()))
+    (status_code, Json(body))
+}
+
+/// Whether `ctx` may empty the response cache. It is one cache for every
+/// tenant, so in hosted mode only the platform admin may (a tenant, whether a
+/// person or a key, must not wipe the others' answers); in single-tenant mode
+/// the deployment's own people and keys. MCP asks this too, so it offers
+/// `clear_cache` to exactly those the route lets through.
+pub(crate) fn may_clear_cache(ctx: &crate::api::middleware::KeyContext, mode: crate::config::Mode) -> bool {
+    use crate::api::middleware::{acts_in_default_org, is_platform_admin, person_holds};
+    if ctx.user.is_some() {
+        // A person holds cache:clear as `person_holds` judges it, which
+        // `GET /v1/auth/me` serves: from the single-tenant deployment's
+        // own org, never in hosted mode.
+        return person_holds(mode, ctx, crate::auth::permissions::Permission::CacheClear);
+    }
+    is_platform_admin(ctx) || (mode == crate::config::Mode::SingleTenant && acts_in_default_org(ctx))
 }
 
 /// DELETE /v1/cache — Clear the generation cache.
@@ -110,32 +153,8 @@ pub async fn clear_cache(
     State(state): State<Arc<AppState>>,
     OptionalKeyContext(key_ctx): OptionalKeyContext,
 ) -> impl IntoResponse {
-    // The cache is a single PROCESS-GLOBAL instance shared across all tenants, so
-    // a full flush evicts every tenant's entries. In hosted mode that makes it a
-    // platform-admin operation: a tenant principal (session user OR bearer key)
-    // must not be able to wipe other tenants' cached generations. In single-tenant
-    // mode there is only one tenant, so the per-role cache:clear gate suffices.
-    // (A scoped per-tenant clear is a follow-up; keys are hashed so a prefix sweep
-    // isn't available today.)
-    if let Some(ctx) = key_ctx.as_ref() {
-        let allowed = if ctx.user.is_some() {
-            // A person holds cache:clear as `person_holds` judges it, which
-            // `GET /v1/auth/me` serves: from the single-tenant deployment's
-            // own org, never in hosted mode.
-            crate::api::middleware::person_holds(state.mode, ctx, crate::auth::permissions::Permission::CacheClear)
-        } else {
-            match state.mode {
-                crate::config::Mode::Hosted => ctx.key_id.is_none(),
-                // The cache is the deployment's: cleared from the default
-                // org, by one of its admin-scope keys or the master key.
-                crate::config::Mode::SingleTenant => {
-                    crate::api::middleware::acts_in_default_org(ctx) || crate::api::middleware::is_platform_admin(ctx)
-                }
-            }
-        };
-        if !allowed {
-            return forbidden_perm_resp("cache:clear");
-        }
+    if key_ctx.as_ref().is_some_and(|ctx| !may_clear_cache(ctx, state.mode)) {
+        return missing_permission("cache:clear");
     }
     // Clear, then tell the other replicas to empty their local tiers (without
     // Redis the announcement does nothing, and there are no other replicas).
@@ -162,25 +181,21 @@ pub async fn clear_cache(
 /// The 503 for a `DELETE /v1/cache` that emptied this replica's cache but not
 /// the shared one.
 fn cache_clear_incomplete() -> axum::response::Response {
-    (
-        StatusCode::SERVICE_UNAVAILABLE,
-        [("retry-after", "1")],
-        Json(serde_json::json!({ "error": {
-            "message": "Only this replica's cache was emptied. The shared cache in Redis could not be cleared, so the \
-                        other replicas keep their answers. Retry once Redis answers.",
-            "type": "cache_clear_incomplete",
-            "code": "cache_clear_incomplete"
-        } })),
-    )
-        .into_response()
+    let message = "Only this replica's cache was emptied. The shared cache in Redis could not be cleared, so the \
+                   other replicas keep their answers. Retry once Redis answers.";
+    retry_later(StatusCode::SERVICE_UNAVAILABLE, "cache_clear_incomplete", message, 1)
 }
 
 // ─── OpenAPI Specification ──────────────────────────────────────────────────
 
-/// GET /openapi.json — Serve the OpenAPI specification.
-pub async fn openapi_spec() -> impl IntoResponse {
+/// GET /openapi.json — Serve the OpenAPI specification. Its megabyte of text
+/// is made once: anybody may ask for it, as often as they like.
+pub async fn openapi_spec(headers: axum::http::HeaderMap) -> impl IntoResponse {
+    use crate::api::packed::Kept;
     use utoipa::OpenApi;
-    Json(crate::api::openapi::ApiDoc::openapi())
+    static TEXT: std::sync::OnceLock<Kept> = std::sync::OnceLock::new();
+    let text = TEXT.get_or_init(|| Kept::new(crate::api::openapi::ApiDoc::openapi().to_json().expect("the OpenAPI document serialises"), "application/json"));
+    text.answer(&headers, "no-cache")
 }
 
 #[cfg(test)]
@@ -195,31 +210,17 @@ mod health_tests {
     use crate::proxy::cache::GenerationCache;
     use crate::proxy::registry::ProviderRegistry;
     use crate::proxy::router::ProxyRouter;
-    use crate::proxy::storage::LocalStore;
-    use crate::proxy::materializer::{Materializer, MaterializeError, TempStorage};
+    use crate::proxy::materializer::Materializer;
     use crate::api::middleware::rate_limit::RateLimiter;
-    use bytes::Bytes;
-
-    struct NoopStorage;
-    #[async_trait::async_trait]
-    impl TempStorage for NoopStorage {
-        async fn put(&self, key: &str, _bytes: Bytes, _ct: &str) -> Result<String, MaterializeError> {
-            Ok(format!("local://{}", key))
-        }
-        async fn delete(&self, _key: &str) -> Result<(), MaterializeError> { Ok(()) }
-    }
 
     async fn build_state_with_real_db() -> Arc<AppState> {
         let db = Arc::new(SqliteDatabase::connect("sqlite::memory:").await.expect("in-memory db"));
         let registry = Arc::new(ProviderRegistry::new());
         let config = Arc::new(AppConfig::default());
         let cache = Arc::new(GenerationCache::new(&CacheGlobalConfig::default()));
-        let image_store = Arc::new(LocalStore);
-        let router = Arc::new(ProxyRouter::new(registry, cache, config, image_store));
-        let materializer = Arc::new(Materializer::new(Arc::new(NoopStorage), reqwest::Client::new()));
-        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        p.pop(); p.push("models");
-        let cap_registry = Arc::new(CapabilityRegistry::from_dir(&p).expect("models"));
+        let router = Arc::new(ProxyRouter::new(registry, cache, config));
+        let materializer = Arc::new(Materializer::new());
+        let cap_registry = Arc::new(CapabilityRegistry::shipped());
         Arc::new(AppState {
             router, db, master_key: None, registry: cap_registry, materializer,
             rate_limiter: Arc::new(RateLimiter::new()),
@@ -308,7 +309,7 @@ mod health_tests {
             api_base: Some(format!("{}/v1", vendor.uri())),
             ..Default::default()
         };
-        assert!(state.router.registry.configure_provider("openai", cfg).await);
+        assert!(state.router.registry.set_provider("openai", cfg, true).await);
         let req = Request::builder().method("GET").uri("/health/ready").body(Body::empty()).unwrap();
         let resp = build_health_router(state).oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
@@ -341,12 +342,9 @@ mod health_tests {
 
         let config = Arc::new(AppConfig::default());
         let cache = Arc::new(GenerationCache::new(&CacheGlobalConfig::default()));
-        let image_store = Arc::new(LocalStore);
-        let router = Arc::new(ProxyRouter::new(provider_registry, cache, config, image_store));
-        let materializer = Arc::new(Materializer::new(Arc::new(NoopStorage), reqwest::Client::new()));
-        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        p.pop(); p.push("models");
-        let cap_registry = Arc::new(CapabilityRegistry::from_dir(&p).expect("models"));
+        let router = Arc::new(ProxyRouter::new(provider_registry, cache, config));
+        let materializer = Arc::new(Materializer::new());
+        let cap_registry = Arc::new(CapabilityRegistry::shipped());
 
         let state = Arc::new(AppState {
             router, db, master_key: None, registry: cap_registry, materializer,
@@ -400,9 +398,6 @@ mod health_tests {
         ) -> Result<crate::providers::GenerationOutput, crate::providers::ProviderError> {
             Err(crate::providers::ProviderError::RequestFailed { message: "down".into(), status_code: None, provider_error: None, retryable: false })
         }
-        async fn estimate_cost(&self, model: &crate::capabilities::ModelSchema, _r: &crate::types::ImageGenerationRequest) -> Result<crate::types::CostEstimate, crate::providers::ProviderError> {
-            Ok(crate::providers::build_cost_estimate(model.pricing.base_cost_usd, 0.0, crate::types::CostSource::Estimated, None))
-        }
         async fn check_key(&self) -> crate::providers::KeyCheck {
             crate::providers::KeyCheck::refused("the vendor refused the key")
         }
@@ -440,7 +435,9 @@ mod health_tests {
         assert_eq!(answers[1].1["status"], "degraded", "{}", answers[1].1);
         let mut answered: Vec<&str> = statuses.clone();
         answered.sort_unstable();
-        assert_eq!(documented.keys().map(String::as_str).collect::<Vec<_>>(), answered, "documented: {documented:?}");
+        // The 401 is the sign-in's, before the handler: tests/api/access_api.rs asks every operation for it.
+        let its_own: Vec<&str> = documented.keys().map(String::as_str).filter(|status| *status != "401").collect();
+        assert_eq!(its_own, answered, "documented: {documented:?}");
         for (status, body) in &answers {
             let schema = documented[status]["content"]["application/json"]["schema"]["$ref"].as_str().unwrap_or_default();
             let reads = match schema.trim_start_matches("#/components/schemas/") {

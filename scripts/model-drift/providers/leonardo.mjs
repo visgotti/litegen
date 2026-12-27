@@ -169,6 +169,9 @@ export default {
   },
   // POST v1/generations takes the UUID in a free-form `modelId`, so its schema never names it.
   typingsFrom: { 'leonardo/diffusion-xl': ['generations'] },
+  unpublishedPrices: Object.fromEntries(
+    ['diffusion-xl', 'motion2', 'veo3.1', 'veo3.1-fast', 'kling2.5'].map((id) => [`leonardo/${id}`, 'Leonardo shows API prices only in its logged-in calculator: the row holds an estimate (known-gaps.md)']),
+  ),
   sources: [
     v1Endpoint('image-to-video', 'createimagetovideogeneration', '/generations-image-to-video', (spec) =>
       openapiModelIds(spec, { paths: ['/generations-image-to-video'] }),
@@ -237,11 +240,11 @@ export default {
       id: 'VEO3FAST',
       reason: 'Veo 3 Fast retired June 29, 2026 (Deprecations & Changes page); the v1 pages still list it',
     },
-    { id: 'MOTION2FAST', reason: 'skipped 2026-09-11: each needs a per-model mapping; unmapped names become Lightning XL' },
-    // Platform image models (names from the model-ids snapshot). The image
-    // adapter passes only leonardo/diffusion-xl through a mapping; any other
-    // catalog name would silently generate with Lightning XL.
+    // Motion 2.0 Fast, then the platform image models (names from the model-ids
+    // snapshot). Most would need an arm in the adapter as well: a row without
+    // one is refused, never made with another model.
     ...[
+      'MOTION2FAST',
       '7b592283-e8a7-4c5a-9ba6-d18c31f258b9', // Lucid Origin
       '05ce0082-2d80-4a2d-8653-4d1c85e2418e', // Lucid Realism
       '28aeddf8-bd19-4803-80fc-79602d1a9989', // FLUX.1 Kontext
@@ -258,6 +261,6 @@ export default {
       'f1929ea3-b169-4c18-a16c-5d58b4292c69', // RPG v5
       'b63f7119-31dc-4540-969b-2a9df997e173', // SDXL 0.9
       'd69c8273-6b17-4a30-a13e-d6637ae1c644', // 3D Animation Style
-    ].map((id) => ({ id, reason: 'skipped 2026-09-11: each needs a per-model mapping; unmapped names become Lightning XL' })),
+    ].map((id) => ({ id, reason: 'skipped 2026-12-23: Leonardo shows API prices only in its logged-in calculator, so no quote could be right; carried once it publishes them, as the v2 lineup' })),
   ],
 };

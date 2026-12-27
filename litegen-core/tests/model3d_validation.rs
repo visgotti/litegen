@@ -12,9 +12,9 @@ use litegen::types::*;
 // naming them explicitly resolves the rustc `ambiguous_glob_imports`
 // future-incompat warning, which is slated to become a hard error.
 use litegen::capabilities::{MediaType, ModelPricing};
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
-fn schema_with(params: HashMap<String, ParamSpec>) -> ModelSchema {
+fn schema_with(params: BTreeMap<String, ParamSpec>) -> ModelSchema {
     ModelSchema {
         id: "mock/mesh-3d".into(),
         provider: "mock".into(),
@@ -25,6 +25,7 @@ fn schema_with(params: HashMap<String, ParamSpec>) -> ModelSchema {
         display_name: "Mock Mesh 3D".into(),
         description: String::new(),
         docs_url: None,
+        needs_setting: None,
         pricing: ModelPricing { base_cost_usd: 0.0, variable_pricing: Vec::new() },
         capabilities: ModelCapabilityFlags { text_to_3d: true, ..Default::default() },
         prompt: PromptSpec { required: true, min_length: None, max_length: None, required_for_text_to_video: false },
@@ -56,7 +57,7 @@ fn req(strict: bool) -> Model3dGenerationRequest {
         symmetry: None, topology: None, rig: None,
         skeleton: None, joint_naming: None, height_m: None,
         source_model: None,
-        animations: None, fps: None, fbx_color_space: None, fbx_light_units: None, usd_light_units: None, dae_morphs: None, usdz_root: None, usd_clips: None, format_source: None,output_packages: None, ktx2_textures: None,
+        animations: None, fps: None, fbx_color_space: None, fbx_light_units: None, fbx_encoding: None, usd_light_units: None, dae_morphs: None, usdz_root: None, usd_clips: None, format_source: None,output_packages: None, ktx2_textures: None,
         texture_resolution: None, keep_uvs: None,
         ground: None, center: None,
     }
@@ -102,7 +103,7 @@ fn formats_param(values: &[&str], max_items: Option<usize>) -> ParamSpec {
 /// 0 is the same as 1.
 #[test]
 fn more_than_one_mesh_per_request_is_refused() {
-    let schema = schema_with(HashMap::new());
+    let schema = schema_with(BTreeMap::new());
     for strict in [true, false] {
         let mut r = req(strict);
         r.base.n = 3;
@@ -122,7 +123,7 @@ fn more_than_one_mesh_per_request_is_refused() {
 
 #[test]
 fn a_format_the_model_cannot_emit_is_rejected_in_both_modes() {
-    let schema = schema_with(HashMap::from([
+    let schema = schema_with(BTreeMap::from([
         ("output_formats".to_string(), formats_param(&["glb", "obj"], Some(2))),
     ]));
     for strict in [true, false] {
@@ -144,7 +145,7 @@ fn max_items_bounds_what_the_provider_must_produce_not_what_may_be_asked_for() {
     // container per job. That no longer caps the CALLER, because obj/stl/ply are
     // derived locally from the one glb — which is the whole point of local
     // conversion. Four deliverables, one vendor job.
-    let schema = schema_with(HashMap::from([
+    let schema = schema_with(BTreeMap::from([
         ("output_formats".to_string(), formats_param(&["glb"], Some(1))),
     ]));
     let mut r = req(true);
@@ -154,7 +155,7 @@ fn max_items_bounds_what_the_provider_must_produce_not_what_may_be_asked_for() {
 
     // But a container we CANNOT derive has to come from the vendor itself, so
     // glb + blend genuinely is two jobs and a scalar-field vendor cannot do it.
-    let schema = schema_with(HashMap::from([
+    let schema = schema_with(BTreeMap::from([
         ("output_formats".to_string(), formats_param(&["glb", "blend"], Some(1))),
     ]));
     let mut r = req(true);
@@ -168,7 +169,7 @@ fn max_items_bounds_what_the_provider_must_produce_not_what_may_be_asked_for() {
 fn a_derivable_format_is_accepted_even_when_the_model_does_not_emit_it() {
     // The GLB-only vendor case — fal, Replicate. Without this,
     // `output_formats` on exactly those models could only ever mean ["glb"].
-    let schema = schema_with(HashMap::from([
+    let schema = schema_with(BTreeMap::from([
         ("output_formats".to_string(), formats_param(&["glb"], None)),
     ]));
     let mut r = req(true);
@@ -187,7 +188,7 @@ fn a_derivable_format_is_accepted_even_when_the_model_does_not_emit_it() {
 
 #[test]
 fn an_explicitly_empty_list_is_rejected_rather_than_read_as_unset() {
-    let schema = schema_with(HashMap::from([
+    let schema = schema_with(BTreeMap::from([
         ("output_formats".to_string(), formats_param(&["glb"], Some(1))),
     ]));
     let mut r = req(true);
@@ -199,7 +200,7 @@ fn an_explicitly_empty_list_is_rejected_rather_than_read_as_unset() {
 
 #[test]
 fn the_superseded_scalar_spelling_folds_into_the_plural() {
-    let schema = schema_with(HashMap::from([
+    let schema = schema_with(BTreeMap::from([
         ("output_formats".to_string(), formats_param(&["glb", "obj"], Some(2))),
     ]));
     let mut r = req(true);
@@ -212,7 +213,7 @@ fn the_superseded_scalar_spelling_folds_into_the_plural() {
 
 #[test]
 fn sending_both_spellings_keeps_the_plural_and_reports_the_scalar_dropped() {
-    let schema = schema_with(HashMap::from([
+    let schema = schema_with(BTreeMap::from([
         ("output_formats".to_string(), formats_param(&["glb", "obj"], Some(2))),
     ]));
     let mut r = req(true);
@@ -227,7 +228,7 @@ fn sending_both_spellings_keeps_the_plural_and_reports_the_scalar_dropped() {
 
 #[test]
 fn formats_are_case_folded_and_deduplicated() {
-    let schema = schema_with(HashMap::from([
+    let schema = schema_with(BTreeMap::from([
         ("output_formats".to_string(), formats_param(&["glb", "obj"], Some(2))),
     ]));
     let mut r = req(true);
@@ -245,7 +246,7 @@ fn formats_are_case_folded_and_deduplicated() {
 fn an_oversized_format_list_is_refused_before_it_is_walked() {
     // The de-duplication is quadratic; a body-sized list of distinct strings
     // used to pin a runtime worker for hours. It must now fail fast.
-    let schema = schema_with(HashMap::from([
+    let schema = schema_with(BTreeMap::from([
         ("output_formats".to_string(), formats_param(&["glb", "obj"], None)),
     ]));
     let mut r = req(true);
@@ -266,7 +267,7 @@ fn an_oversized_format_list_is_refused_before_it_is_walked() {
 fn a_legacy_scalar_spec_still_validates_the_plural_request() {
     // A catalog that has not migrated yet: the model declares the old scalar
     // `output_format`, and a client sends the new plural field.
-    let schema = schema_with(HashMap::from([
+    let schema = schema_with(BTreeMap::from([
         ("output_format".to_string(), str_param(&["glb", "obj"])),
     ]));
     let mut r = req(true);
@@ -283,7 +284,7 @@ fn a_legacy_scalar_spec_still_validates_the_plural_request() {
 
 #[test]
 fn a_model_with_no_format_spec_drops_in_lax_and_errors_in_strict() {
-    let schema = schema_with(HashMap::new());
+    let schema = schema_with(BTreeMap::new());
 
     let mut r = req(false);
     r.output_formats = Some(vec!["obj".into()]);
@@ -302,7 +303,7 @@ fn a_model_with_no_format_spec_drops_in_lax_and_errors_in_strict() {
 fn resolution_never_yields_an_empty_promise() {
     // Whatever the model declares and the caller omits, something must be
     // promised — an empty set would make the completion guard a no-op.
-    let declared = schema_with(HashMap::from([
+    let declared = schema_with(BTreeMap::from([
         ("output_formats".to_string(), formats_param(&["glb", "obj"], Some(2))),
     ]));
     assert_eq!(declared.resolve_output_formats(None), vec!["glb".to_string()]);
@@ -311,14 +312,14 @@ fn resolution_never_yields_an_empty_promise() {
         vec!["obj".to_string()],
     );
 
-    let undeclared = schema_with(HashMap::new());
+    let undeclared = schema_with(BTreeMap::new());
     assert_eq!(undeclared.resolve_output_formats(None), vec!["glb".to_string()]);
     assert_eq!(undeclared.resolve_output_formats(Some(&[])), vec!["glb".to_string()]);
 }
 
 #[test]
 fn lax_mode_drops_unsupported_params_instead_of_erroring() {
-    let schema = schema_with(HashMap::new()); // model supports nothing
+    let schema = schema_with(BTreeMap::new()); // model supports nothing
     let mut r = req(false);
     r.target_polycount = Some(5000);
     r.pbr = Some(true);
@@ -337,7 +338,7 @@ fn lax_mode_drops_unsupported_params_instead_of_erroring() {
 
 #[test]
 fn strict_mode_rejects_an_unsupported_param() {
-    let schema = schema_with(HashMap::new());
+    let schema = schema_with(BTreeMap::new());
     let mut r = req(true);
     r.target_polycount = Some(5000);
     let err = validate_model3d(&schema, r).unwrap_err();
@@ -347,7 +348,7 @@ fn strict_mode_rejects_an_unsupported_param() {
 
 #[test]
 fn supported_params_pass_through_untouched() {
-    let schema = schema_with(HashMap::from([
+    let schema = schema_with(BTreeMap::from([
         ("target_polycount".to_string(), int_param(100, 300_000)),
         ("topology".to_string(), str_param(&["triangle", "quad"])),
         ("output_format".to_string(), str_param(&["glb", "obj"])),
@@ -376,7 +377,7 @@ fn supported_params_pass_through_untouched() {
 fn out_of_range_polycount_is_rejected_even_in_lax_mode() {
     // A declared param with a bad VALUE is a client error in both modes — only
     // UNSUPPORTED params get the lax drop.
-    let schema = schema_with(HashMap::from([
+    let schema = schema_with(BTreeMap::from([
         ("target_polycount".to_string(), int_param(100, 300_000)),
     ]));
     let mut r = req(false);
@@ -388,7 +389,7 @@ fn out_of_range_polycount_is_rejected_even_in_lax_mode() {
 
 #[test]
 fn enum_mismatch_on_topology_is_rejected() {
-    let schema = schema_with(HashMap::from([
+    let schema = schema_with(BTreeMap::from([
         ("topology".to_string(), str_param(&["triangle", "quad"])),
     ]));
     let mut r = req(true);
@@ -400,14 +401,14 @@ fn enum_mismatch_on_topology_is_rejected() {
 #[test]
 fn multiview_roles_are_accepted_when_the_model_declares_them() {
     // Mode is inferred, not passed: `view-*` refs mean multiview-to-3D.
-    let mut schema = schema_with(HashMap::new());
+    let mut schema = schema_with(BTreeMap::new());
     schema.ref_inputs = Some(RefInputSpec {
         max_total: 4,
         default_role: Some("init".into()),
         provider_format: RefProviderFormat::Base64,
         data_uri: true,
         view_order: Vec::new(),
-        roles: HashMap::from([
+        roles: BTreeMap::from([
             ("init".to_string(), RefRoleSpec { required: false, min_count: 0, max_count: 1, convention: None, native_grow: false, timing: None, time_step_s: None, max_time_s: None, needs_first_frame: false, not_with: Vec::new() }),
             ("view-front".to_string(), RefRoleSpec { required: false, min_count: 0, max_count: 1, convention: None, native_grow: false, timing: None, time_step_s: None, max_time_s: None, needs_first_frame: false, not_with: Vec::new() }),
             ("view-back".to_string(), RefRoleSpec { required: false, min_count: 0, max_count: 1, convention: None, native_grow: false, timing: None, time_step_s: None, max_time_s: None, needs_first_frame: false, not_with: Vec::new() }),
@@ -427,7 +428,7 @@ fn multiview_roles_are_accepted_when_the_model_declares_them() {
 /// means its vendor takes the views as one ordered list.
 fn multiview_schema(view_order: &[&str]) -> ModelSchema {
     let role = || RefRoleSpec { required: false, min_count: 0, max_count: 1, convention: None, native_grow: false, timing: None, time_step_s: None, max_time_s: None, needs_first_frame: false, not_with: Vec::new() };
-    let mut schema = schema_with(HashMap::new());
+    let mut schema = schema_with(BTreeMap::new());
     schema.ref_inputs = Some(RefInputSpec {
         max_total: 5,
         default_role: Some("init".into()),
@@ -481,7 +482,7 @@ fn views_a_vendor_takes_as_one_ordered_list_cannot_skip_one() {
 
 #[test]
 fn prompt_is_still_required() {
-    let schema = schema_with(HashMap::new());
+    let schema = schema_with(BTreeMap::new());
     let mut r = req(true);
     r.base.prompt = "   ".into();
     let err = validate_model3d(&schema, r).unwrap_err();
@@ -497,10 +498,7 @@ fn prompt_is_still_required() {
 // them fails here, before it can be billed.
 
 fn catalog() -> CapabilityRegistry {
-    let mut dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    dir.pop();
-    dir.push("models");
-    CapabilityRegistry::from_dir(&dir).expect("the shipped catalog loads")
+    CapabilityRegistry::shipped()
 }
 
 fn real(id: &str) -> ModelSchema {
@@ -535,7 +533,8 @@ fn every_3d_param() -> Vec<(&'static str, Setter, IsSet)> {
         ("pbr", |r| r.pbr = Some(true), |r| r.pbr.is_some()),
         ("rig", |r| r.rig = Some(true), |r| r.rig.is_some()),
         ("target_polycount", |r| r.target_polycount = Some(5000), |r| r.target_polycount.is_some()),
-        ("symmetry", |r| r.symmetry = Some("auto".into()), |r| r.symmetry.is_some()),
+        // Not "auto", which asks for nothing and is left out.
+        ("symmetry", |r| r.symmetry = Some("on".into()), |r| r.symmetry.is_some()),
         ("topology", |r| r.topology = Some("quad".into()), |r| r.topology.is_some()),
         ("skeleton", |r| r.skeleton = Some("humanoid".into()), |r| r.skeleton.is_some()),
         ("joint_naming", |r| r.joint_naming = Some("vrm".into()), |r| r.joint_naming.is_some()),
@@ -968,7 +967,7 @@ fn a_vendor_field_outside_the_allowlist_is_refused_in_strict_mode() {
 // ─── source_model (3D doc §3A) ───────────────────────────────────────────────
 
 fn rig_schema() -> ModelSchema {
-    let mut s = schema_with(HashMap::from([(
+    let mut s = schema_with(BTreeMap::from([(
         "source_model".to_string(),
         ParamSpec::SourceModel(ParamSpecSourceModel { formats: vec!["glb".into()], ..Default::default() }),
     )]));
@@ -993,7 +992,7 @@ fn rig_req(src: Option<SourceRef>) -> Model3dGenerationRequest {
 
 #[test]
 fn source_model_is_refused_in_strict_and_dropped_in_lax_where_undeclared() {
-    let schema = schema_with(HashMap::new());
+    let schema = schema_with(BTreeMap::new());
     let mut strict = req(true);
     strict.source_model = Some(source(SourceKind::Generation, "litegen-3d-x", None));
     let err = validate_model3d(&schema, strict).unwrap_err();
@@ -1059,7 +1058,7 @@ fn a_humanoid_naming_scheme_on_another_skeleton_is_refused() {
 /// though litegen's own placement stops at 10,000 m.
 #[test]
 fn a_model_declared_height_with_no_ceiling_still_meets_litegens() {
-    let mut params = HashMap::new();
+    let mut params = BTreeMap::new();
     params.insert(
         "height_m".to_string(),
         ParamSpec::Float(ParamSpecFloat { min: Some(0.1), max: None, default: None, values: vec![], label: None, description: None }),
@@ -1077,7 +1076,7 @@ fn a_model_declared_height_with_no_ceiling_still_meets_litegens() {
 /// and completed with none (Meshy's adapter refuses at submit).
 #[test]
 fn an_animate_model_needs_a_clip() {
-    let mut schema = schema_with(HashMap::new());
+    let mut schema = schema_with(BTreeMap::new());
     schema.task = ModelTask::Animate;
     let e = validate_model3d(&schema, req(true)).unwrap_err();
     assert_eq!((e.code.as_str(), e.param.as_deref()), ("param_required", Some("animations")));

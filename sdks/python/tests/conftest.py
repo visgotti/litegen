@@ -9,6 +9,8 @@ Skips cleanly if the debug binary isn't built. Build it with:
 from __future__ import annotations
 
 import base64
+import contextlib
+import itertools
 import os
 import pathlib
 import socket
@@ -19,6 +21,8 @@ import uuid
 
 import httpx
 import pytest
+
+from .clients import both, pauses  # noqa: F401  (fixtures, for every suite)
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
 BINARY = REPO_ROOT / "litegen-core" / "target" / "debug" / "litegen"
@@ -96,6 +100,17 @@ def base_url():
         proc.kill()
 
 
+_addresses = itertools.count(1)
+
+
+def an_address() -> dict[str, str]:
+    """The header a proxy in front of litegen adds, naming a visitor with an
+    address of their own: sign-in requests are limited per address, and these
+    suites sign dozens of people up within seconds."""
+    n = next(_addresses)
+    return {"X-Forwarded-For": f"198.18.{n // 250}.{n % 250 + 1}"}
+
+
 def unique_email(tag: str = "it") -> str:
     return f"{tag}-{uuid.uuid4().hex[:12]}@example.com"
 
@@ -123,6 +138,12 @@ class Owner:
 
 @pytest.fixture
 def owner(base_url):
+    with new_owner(base_url) as signed_up:
+        yield signed_up
+
+
+@contextlib.contextmanager
+def new_owner(base_url):
     """Sign up a fresh hosted owner and return clients for session, Bearer, and raw access.
 
     The session auth dance (signup → cookie → CSRF) is done with raw httpx, then
@@ -131,7 +152,7 @@ def owner(base_url):
     """
     from litegen._generated.client import AuthenticatedClient, Client
 
-    hc = httpx.Client(base_url=base_url, follow_redirects=False, timeout=30)
+    hc = httpx.Client(base_url=base_url, headers=an_address(), follow_redirects=False, timeout=30)
     email = unique_email("owner")
     r = hc.post("/v1/auth/signup", json={"email": email, "password": PASSWORD, "org_name": "IT Org"})
     assert r.status_code == 200, f"signup failed: {r.status_code} {r.text}"

@@ -11,10 +11,7 @@ use litegen::capabilities::schema::ParamSpec;
 use litegen::capabilities::CapabilityRegistry;
 
 fn registry() -> CapabilityRegistry {
-    let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    p.pop();
-    p.push("models");
-    CapabilityRegistry::from_dir(&p).expect("load models/")
+    CapabilityRegistry::shipped()
 }
 
 fn aspect_ratios(reg: &CapabilityRegistry, id: &str) -> Vec<String> {
@@ -117,8 +114,7 @@ fn no_retired_model_ids_are_advertised() {
         ("google/veo-3.1-generate-preview", "Google shut down the Veo 3.1 previews 2026-10-22; successor gemini-omni-1.1-flash (Interactions API, not carried)"),
         ("google/veo-3.1-fast-generate-preview", "Google shut down the Veo 3.1 previews 2026-10-22; successor gemini-omni-1.1-flash (Interactions API, not carried)"),
         ("google/veo-3.1-lite-generate-preview", "Google shut down the Veo 3.1 previews 2026-10-22; successor gemini-omni-1.1-flash (Interactions API, not carried)"),
-        // 2026-11-16 model-drift run (.superpowers/sdd/2026-11-16-drift/ledger.md):
-        // fal's registry answers 404 "Endpoint(s) not found" for both endpoints,
+        // The model-drift run of 2026-11-16: fal's registry answers 404 "Endpoint(s) not found" for both endpoints,
         // and their queue OpenAPI, model pages and llms.txt are gone too.
         // @see https://api.fal.ai/v1/models?endpoint_id=fal-ai/aura-flow (HTTP 404, 2026-11-16)
         // @see https://fal.ai/models/fal-ai/stable-diffusion-v35-medium/llms.txt (HTTP 404, 2026-11-16)
@@ -179,10 +175,12 @@ fn no_retired_model_ids_are_advertised() {
 
 /// Carried models whose vendor has announced a shutdown date: (catalog id,
 /// shutdown date, what happens). They stay advertised while the vendor still
-/// serves them; from the day after the date, `models_past_their_announced_shutdown_are_removed`
-/// fails until the row is removed from `models/*.yaml` (and its entry from
-/// `scripts/model-drift/providers/<p>.mjs`) and the id moves to
-/// `no_retired_model_ids_are_advertised`. The weekly `/model-drift` run adds
+/// serves them; from the day after the date the server serves them no more, by
+/// itself, and `scripts/model-drift/retired.mjs`, which the Audit workflow runs
+/// each morning, asks for the row's removal from `models/*.yaml` (and its entry's
+/// from `scripts/model-drift/providers/<p>.mjs`); the id then moves to
+/// `no_retired_model_ids_are_advertised`. No test here asks for it: on a
+/// vendor's date nobody's change is wrong. The weekly `/model-drift` run adds
 /// entries here as vendors announce shutdowns.
 const SCHEDULED_SHUTDOWNS: &[(&str, &str, &str)] = &[
     // @see https://ai.google.dev/gemini-api/docs/deprecations
@@ -228,38 +226,95 @@ fn every_replacement_is_a_catalog_model() {
     }
 }
 
-/// Strictly after the shutdown date: on the date itself the vendor still serves it.
-fn overdue(today: chrono::NaiveDate, shutdown: &str) -> bool {
-    let date = chrono::NaiveDate::parse_from_str(shutdown, "%Y-%m-%d")
-        .unwrap_or_else(|e| panic!("shutdown date {shutdown:?} is not YYYY-MM-DD: {e}"));
-    today > date
-}
+/// Names a page or an example gives that are no model of the catalog, on purpose.
+const NO_MODEL: &[&str] = &[
+    // Made up: what an unknown model gets, and where a reader's own goes.
+    "openai/gpt-image-9",
+    "openai/my-image-model",
+    "openai/my-model",
+    // The runbook tells what an upgrade took out.
+    "tokenhub/yt-video-2.0",
+];
 
+/// Every model named by the README, the documentation, the site, the dashboard,
+/// the SDKs with their pages and examples, the example config and the API's own
+/// document is one the catalog serves and no vendor has given up: those are the
+/// ids a newcomer copies. So the pages change the day a vendor's announcement
+/// reaches the row, not the day the first example stops working.
 #[test]
-fn overdue_starts_the_day_after_the_shutdown_date() {
-    let d = |s: &str| chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap();
-    assert!(!overdue(d("2026-09-14"), "2026-09-15"));
-    assert!(!overdue(d("2026-09-15"), "2026-09-15"));
-    assert!(overdue(d("2026-09-16"), "2026-09-15"));
-    assert!(overdue(d("2027-01-01"), "2026-12-31"));
-}
-
-#[test]
-fn models_past_their_announced_shutdown_are_removed() {
+fn every_model_a_page_or_an_example_names_is_one_that_goes_on() {
+    use std::collections::{BTreeMap, BTreeSet};
+    use utoipa::OpenApi;
     let reg = registry();
-    let today = chrono::Utc::now().date_naive();
-    let still_advertised: Vec<String> = SCHEDULED_SHUTDOWNS
+    let vendors: BTreeSet<&str> = reg.all().map(|m| m.provider.as_str()).collect();
+    let mut named: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut read = |place: &str, text: &str| {
+        // `providers/openai/…`, `@openai/agents` and `tokenhub/kling-*` are other names, so the characters they add count as part of one.
+        for word in text.split(|c: char| !(c.is_ascii_alphanumeric() || "/._:-@*".contains(c))) {
+            let word = word.trim_end_matches(['.', ':', '-']);
+            let Some((vendor, name)) = word.split_once('/') else { continue };
+            if vendors.contains(vendor) && !name.is_empty() && !name.contains(['/', '@', '*']) && !NO_MODEL.contains(&word) {
+                named.entry(word.to_string()).or_default().insert(place.to_string());
+            }
+        }
+    };
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let mut folders = ["docs", "sdks/typescript", "sdks/python", "apps/landing/src", "apps/landing/messages", "dashboard/src"].map(|f| root.join(f)).to_vec();
+    let mut files = vec![root.join("README.md"), root.join("litegen.example.yaml")];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).unwrap_or_else(|e| panic!("{}: {e}", folder.display())).flatten() {
+            let (path, name) = (entry.path(), entry.file_name().to_string_lossy().into_owned());
+            if path.is_dir() {
+                // What is installed, built or a test's, and docs/superpowers, which tells how things were.
+                let skipped = ["node_modules", "dist", "generated", "_generated", "__pycache__", "test", "tests", "__tests__", "superpowers"];
+                if !name.starts_with('.') && !skipped.contains(&name.as_str()) {
+                    folders.push(path);
+                }
+            } else if [".md", ".ts", ".tsx", ".js", ".mjs", ".py", ".json", ".yaml"].iter().any(|end| name.ends_with(end))
+                && !name.contains(".test.")
+                // Written from the API's document, which is read below, or from the catalog: every model, and when it stops.
+                && !name.contains(".generated.")
+                && !["_schemas.py", "providers.md", "CHANGELOG.md", "package-lock.json"].contains(&name.as_str())
+            {
+                files.push(path);
+            }
+        }
+    }
+    for file in &files {
+        read(&file.strip_prefix(root).unwrap().to_string_lossy(), &std::fs::read_to_string(file).unwrap_or_else(|e| panic!("{}: {e}", file.display())));
+    }
+    read("the OpenAPI document", &serde_json::to_string(&litegen::api::openapi::ApiDoc::openapi()).unwrap());
+    let wrong: Vec<String> = named
         .iter()
-        .filter(|(id, date, _)| overdue(today, date) && reg.get(id).is_some())
-        .map(|(id, date, why)| format!("  {id}: shut down {date} ({why})"))
+        .filter_map(|(id, places)| {
+            let why = match reg.get(id) {
+                None => "is not in the catalog".to_string(),
+                Some(m) => match (&m.retires_at, &m.deprecated_at) {
+                    (Some(date), _) => format!("stops on {date}"),
+                    (None, Some(date)) => format!("is deprecated since {date}"),
+                    (None, None) => return None,
+                },
+            };
+            Some(format!("  {id} {why}: {}", places.iter().cloned().collect::<Vec<_>>().join(", ")))
+        })
         .collect();
-    assert!(
-        still_advertised.is_empty(),
-        "models past their vendor shutdown date are still advertised. Remove each from \
-         models/*.yaml and scripts/model-drift/providers/<p>.mjs, then move it from \
-         SCHEDULED_SHUTDOWNS to no_retired_model_ids_are_advertised:\n{}",
-        still_advertised.join("\n")
-    );
+    assert!(named.len() > 20 && files.len() > 100, "{} models in {} files", named.len(), files.len());
+    assert!(wrong.is_empty(), "name a model that goes on, or add a made-up name to NO_MODEL:\n{}", wrong.join("\n"));
+}
+
+/// Whatever the API has a task for, a vendor's model does: one that only the
+/// mock does is a route a caller can test with and never use.
+#[test]
+fn every_task_is_done_by_a_vendors_model() {
+    use litegen::capabilities::{MediaType, ModelTask};
+    let reg = registry();
+    let undone: Vec<String> = [MediaType::Image, MediaType::Video, MediaType::Model3d]
+        .into_iter()
+        .flat_map(|media| ModelTask::ALL.into_iter().filter(move |task| task.allowed_for(media)).map(move |task| (media, task)))
+        .filter(|(media, task)| !reg.all().any(|m| m.provider != "mock" && (m.media_type, m.task) == (*media, *task)))
+        .map(|(media, task)| format!("{} {}", media.as_str(), task.as_str()))
+        .collect();
+    assert!(undone.is_empty(), "tasks that no vendor's model does: {undone:?}");
 }
 
 /// Once a scheduled model is removed, its entry must move to the retired list,
@@ -306,8 +361,8 @@ fn replacement_models_are_advertised() {
 
 /// Runway's `/v1/text_to_image` `ratio` enum has no true 3:2 pair, so `3:2`
 /// and `2:3` must not be advertised. (That the adapter only ever *emits* enum
-/// members is covered by `resolve_ratio_only_ever_returns_enum_members`, which
-/// calls the real function rather than duplicating its table here.)
+/// members is covered by `every_gen4_shape_is_one_runway_makes`, which calls
+/// the real function rather than duplicating its table here.)
 #[test]
 fn runway_image_does_not_advertise_unmappable_ratios() {
     let reg = registry();
@@ -610,7 +665,10 @@ fn every_other_row_whose_vendor_takes_frames_or_references_keeps_them_apart() {
         // fal's FLUX 3.1: image-to-video takes the opening frame, reference-to-video the references.
         "fal/flux-3.1-video",
         "fal/flux-3.1-video-fast",
-        // The models fal resells: each has an endpoint for frames and another for references, but Kling's, below.
+        // Kling 4.5 Preview: "Reference images cannot be provided together with a first frame or a last frame."
+        "kling/video-kling-v4-5-preview",
+        "fal/kling-video-v4.5-preview",
+        // The models fal resells: each has an endpoint for frames and another for references, but Kling's others, below.
         "fal/seedance-2.6",
         "fal/seedance-2.6-flash",
         "fal/seedance-2.5",
@@ -2087,6 +2145,7 @@ fn every_extra_a_price_reads_is_typed() {
         ("fal/kling-video-v4", "hdr", "bool"),
         ("fal/krea-3", "reasoning_level", "string"),
         ("fal/meshy-v7.5", "geometry_resolution", "string"),
+        ("fal/nano-banana-2", "enable_image_search", "bool"),
         ("fal/nano-banana-2", "enable_web_search", "bool"),
         ("fal/nano-banana-2", "thinking_level", "string"),
         ("fal/nano-banana-pro", "enable_web_search", "bool"),
@@ -2297,7 +2356,9 @@ fn every_allowlisted_extra_is_typed_or_named_untyped() {
     // hdr on HappyWan Prime's two there; safety_tolerance on FLUX's edit, there and at BFL; audio_setting on HappyHorse's;
     // preserve_audio on Bria's eraser; user on xAI's edit; watermark on Alibaba's four and dynamic_range on Prime's two.
     // 2026-12-23: −1 typed for the retired fal/recraft-v2 (style_id).
-    assert_eq!((typed, untyped), (208 + 3 - 2 + 10 - 1 + 38 + 15 + 29 + 9 + 16 + 70 + 27 + 22 + 115 + 25 - 3 - 1 + 5 + 31 + 29 + 6 + 20 + 65 + 41 + 19 - 1, 47 + 1 - 3 + 14 + 1 + 2 - 4 + 1), "typed and untyped allowlist entries");
+    // 2026-12-27: +1 typed for fal/nano-banana-2's enable_image_search, which has a price now, and +3 for Hi3D's two
+    // splits: level, part and joint.
+    assert_eq!((typed, untyped), (208 + 3 - 2 + 10 - 1 + 38 + 15 + 29 + 9 + 16 + 70 + 27 + 22 + 115 + 25 - 3 - 1 + 5 + 31 + 29 + 6 + 20 + 65 + 41 + 19 - 1 + 1 + 3, 47 + 1 - 3 + 14 + 1 + 2 - 4 + 1), "typed and untyped allowlist entries");
 }
 
 /// Every model says what it does: an agent chooses from `list_models` by its
@@ -2377,6 +2438,45 @@ fn vidu_q2_pro_duration_and_resolution_hold_on_every_endpoint() {
         vec!["540p".to_string(), "720p".to_string(), "1080p".to_string()],
         "viduq2-pro resolutions"
     );
+}
+
+/// A Vidu Q2 clip costs what Vidu charges for each of its seconds: the first,
+/// the second where it has a price of its own, and every later one. Credits are
+/// $0.005.
+/// @see <https://platform.vidu.com/docs/pricing.md> (2026-12-23) — "Image-to-video & First-last frame | Q2-pro | 540P | 8
+///   credits for the 1st second, 10 credits for the 2nd second, +5 credits/second starting from the 3rd second"
+#[test]
+fn a_vidu_q2_clip_costs_what_vidu_charges_for_each_of_its_seconds() {
+    let reg = registry();
+    let (text, frame, reference) = (&[][..], &["first_frame"][..], &["reference"][..]);
+    let mut wrong = Vec::new();
+    for (id, roles, resolution, [first, second, later]) in [
+        ("vidu/viduq2-turbo", frame, "540p", [6, 2, 2]),
+        ("vidu/viduq2-turbo", frame, "720p", [8, 10, 10]),
+        ("vidu/viduq2-turbo", frame, "1080p", [35, 10, 10]),
+        ("vidu/viduq2-pro", frame, "540p", [8, 10, 5]),
+        ("vidu/viduq2-pro", frame, "720p", [15, 10, 10]),
+        ("vidu/viduq2-pro", frame, "1080p", [55, 15, 15]),
+        ("vidu/viduq2-pro-fast", frame, "720p", [8, 2, 2]),
+        ("vidu/viduq2-pro-fast", frame, "1080p", [16, 4, 4]),
+        ("vidu/viduq2", text, "540p", [10, 2, 2]),
+        ("vidu/viduq2", text, "720p", [15, 5, 5]),
+        ("vidu/viduq2", text, "1080p", [20, 10, 10]),
+        ("vidu/viduq2-pro", reference, "540p", [20, 5, 5]),
+        ("vidu/viduq2-pro", reference, "720p", [30, 5, 5]),
+        ("vidu/viduq2-pro", reference, "1080p", [85, 10, 10]),
+    ] {
+        let row = reg.get(id).unwrap_or_else(|| panic!("{id} missing"));
+        let Some(ParamSpec::Int(length)) = row.params.get("duration_seconds") else { panic!("{id}: no length") };
+        for seconds in length.min.unwrap()..=length.max.unwrap() {
+            let credits: i64 = (1..=seconds).map(|second_no| match second_no { 1 => first, 2 => second, _ => later }).sum();
+            let (got, want) = (quote_with_roles(&reg, id, serde_json::json!({ "resolution": resolution, "duration_seconds": seconds }), roles), credits as f64 * 0.005);
+            if (got - want).abs() > 1e-9 {
+                wrong.push(format!("{id} {roles:?} {resolution}, {seconds} s: ${got:.3}; Vidu charges {credits} credits, ${want:.3}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 // ─── PixVerse: vendor facts re-read 2026-09-11 (model-drift) ────────────────
@@ -3992,6 +4092,180 @@ fn a_larger_gpt_image_2_5_or_2_6_is_priced_as_openais_calculator_prices_a_square
     }
 }
 
+/// Vendors that bill by the token bill the text they are sent. A short prompt
+/// is a hundredth of a cent, in a row's base price. The longest a row takes
+/// can cost more than its image, so each such row charges the tokens past a
+/// prompt's first 1,000 at the rate its vendor's page gives for text input, in
+/// USD per 1M tokens:
+///
+/// - OpenAI: "gpt-image-2.6-sunburst | Text | $5.00", and the same for each other
+///   model of its table.
+/// - Google, "Input price": "$1.50 (text/image/video)" for Nano Banana 3 and 2.1,
+///   "$0.50 (text/image)", "$0.25 (text/image/video)", "$0.30 (text / image)" and,
+///   for 3 Pro Image, "$2.00 (text/image)".
+/// - MiniMax: "Input Text $ / M tokens … $2.30" for both H3-Image models.
+/// - fal, for the models it resells: GPT Image "Text tokens (per 1M): $5.00 input",
+///   Nano Banana 3 and 2.1 "$1.764 input", Lite "$0.3125 input", MAI-Image-2.7 "$5 per
+///   million text input tokens" and its Flash "$1.75", MiniMax H3 Image "$2.30 per 1M
+///   input text tokens" and "$23 per 10 million", and Gemini Omni Flash 1.2 "input
+///   tokens at a rate of $1.50 per million tokens (tokens of text / image / video)".
+///
+/// @see <https://developers.openai.com/api/docs/pricing.md> (2026-12-26)
+/// @see <https://aistudio.google.com/docs/pricing> (2026-12-26)
+/// @see <https://platform.minimax.io/docs/pricing/overview.md> (2026-12-26)
+/// @see <https://fal.ai/models/{endpoint}/llms.txt> (2026-12-26), each row's `docs_url`
+#[test]
+fn a_model_billed_by_the_token_charges_for_a_long_prompt() {
+    use litegen::capabilities::pricing::{unit_price_usd, PriceFacts};
+    const PER_MILLION: &[(&str, f64)] = &[
+        ("openai/gpt-image-2", 5.0),
+        ("openai/gpt-image-2.5-sunburst", 5.0),
+        ("openai/gpt-image-2.5-flare", 5.0),
+        ("openai/gpt-image-2.6-sunburst", 5.0),
+        ("openai/gpt-image-2.6-flare", 5.0),
+        ("google/gemini-nano-banana-3", 1.5),
+        ("google/gemini-nano-banana-2.1", 1.5),
+        ("google/gemini-3.1-flash-image", 0.5),
+        ("google/gemini-3.1-flash-lite-image", 0.25),
+        ("google/gemini-3-pro-image", 2.0),
+        ("google/gemini-2.5-flash-image", 0.3),
+        ("minimax/MiniMax-H3-Image", 2.3),
+        ("minimax/MiniMax-H3-Image-Highspeed", 2.3),
+        ("fal/gpt-image-2", 5.0),
+        ("fal/gpt-image-2.5-sunburst", 5.0),
+        ("fal/gpt-image-2.5-flare", 5.0),
+        ("fal/gpt-image-2.6-sunburst", 5.0),
+        ("fal/gpt-image-2.6-flare", 5.0),
+        ("fal/nano-banana-3", 1.764),
+        ("fal/nano-banana-2.1", 1.764),
+        ("fal/nano-banana-lite", 0.3125),
+        ("fal/mai-image-2.7", 5.0),
+        ("fal/mai-image-2.7-flash", 1.75),
+        ("fal/minimax-h3-image", 2.3),
+        ("fal/minimax-h3-image-highspeed", 2.3),
+        ("fal/gemini-omni-flash-1.2", 1.5),
+        ("fal/gemini-omni-flash-1.2-extend-video", 1.5),
+        ("fal/gemini-omni-flash-1.2-edit-video", 1.5),
+    ];
+    let reg = registry();
+    let price = |m: &litegen::capabilities::ModelSchema, bytes: usize, asked: &serde_json::Value| {
+        let mut req = serde_json::json!({ "model": m.id, "prompt": "a".repeat(bytes) });
+        req.as_object_mut().unwrap().extend(asked.as_object().unwrap().clone());
+        let base: litegen::types::BaseGenerationRequest = serde_json::from_value(req.clone()).unwrap();
+        unit_price_usd(m, &PriceFacts::new(m, &base, &req))
+    };
+    let mut wrong = Vec::new();
+    for (id, rate) in PER_MILLION {
+        let m = reg.get(id).unwrap_or_else(|| panic!("{id} missing"));
+        // On top of whatever the rest of the request comes to.
+        let resolution = m.string_default("resolution").map(str::to_string);
+        for asked in [serde_json::json!({}), serde_json::json!({ "resolution": resolution, "quality": "low", "size": "1536x1024" })] {
+            let more = price(m, 12_000, &asked) - price(m, 4_000, &asked);
+            if (more - 2_000.0 * rate / 1e6).abs() > 1e-9 {
+                wrong.push(format!("{id} {asked}: 2,000 tokens more cost ${more:.7}, at ${rate} per 1M ${:.7}", 2_000.0 * rate / 1e6));
+            }
+        }
+        let long = price(m, 4_000, &serde_json::json!({})) - price(m, 1, &serde_json::json!({}));
+        assert!(long.abs() < 1e-12, "{id}: the first 1,000 are in its base price");
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    // Any other free text such a row takes would be a way past the rule: what
+    // the fact counts (`negative_prompt`, a `system_prompt`), or a label no
+    // model reads.
+    const COUNTED_OR_UNREAD: &[&str] = &["negative_prompt", "extra.system_prompt", "extra.user", "extra.safety_identifier"];
+    for (id, _) in PER_MILLION {
+        use litegen::capabilities::ParamSpec;
+        let m = reg.get(id).unwrap();
+        let extras = m.extra_params.iter().map(|(k, spec)| (format!("extra.{k}"), spec));
+        for (name, spec) in m.params.iter().map(|(k, spec)| (k.clone(), spec)).chain(extras) {
+            let free = match spec {
+                ParamSpec::String(s) => s.enum_values.is_empty() && s.pattern.is_none(),
+                ParamSpec::Layout(_) | ParamSpec::AnimationList(_) => true,
+                _ => false,
+            };
+            assert!(!free || COUNTED_OR_UNREAD.contains(&name.as_str()), "{id} takes text in {name}, which its price doesn't count");
+        }
+        assert!(m.extra_allowlist.iter().all(|k| m.extra_params.contains_key(k)), "{id}: an extra with no type may hold any text");
+    }
+    // No other row counts a prompt, and none of OpenAI's and Google's own does without.
+    for m in reg.all().filter(|m| m.provider != "mock") {
+        let counts = m.pricing.variable_pricing.iter().any(|r| r.per_item.as_deref() == Some("prompt_tokens_over_1000"));
+        let listed = PER_MILLION.iter().any(|(id, _)| *id == m.id);
+        assert_eq!(counts, listed, "{}", m.id);
+        let by_the_token = ["openai", "google"].contains(&m.provider.as_str()) && m.prompt.max_length != Some(0);
+        assert!(listed || !by_the_token, "{} is billed by the token: what does its text cost?", m.id);
+    }
+}
+
+/// OpenAI and Google bill the images a request sends as well as the
+/// one it gets, by the token, and the rows charged for the second only: an
+/// edit with 16 images cost the operator some 15 times what it was sold for.
+///
+/// - OpenAI publishes the rate ("$8.00" per 1M image input tokens) and no count
+///   (its calculator "estimates output costs only"). fal's page for the same
+///   models works out "about $0.008" an image to 1024x1024 and "about $0.012" at
+///   3840x2160, and the quote can't see which: $0.012, as on fal's rows. Nobody
+///   names a price for a mask.
+/// - Google counts 1,120 tokens an image on Gemini 3 ("`unspecified` (Default) |
+///   1120"), at each model's input rate, and "560 tokens or $0.0011 per image"
+///   on 3 Pro Image. 2.5 Flash Image counts 258 a tile of 768x768: four of them.
+///
+/// @see <https://developers.openai.com/api/docs/pricing.md> (2026-12-23)
+/// @see <https://fal.ai/models/openai/gpt-image-2.5/flare/edit> (2026-12-23)
+/// @see <https://aistudio.google.com/docs/media-resolution> (2026-12-23)
+/// @see <https://aistudio.google.com/docs/pricing> (2026-12-23)
+#[test]
+fn a_model_billed_by_the_token_charges_for_the_images_it_is_sent() {
+    use litegen::capabilities::pricing::{unit_price_usd, PriceFacts};
+    /// The row, one image's price, and a mask's.
+    const EACH: &[(&str, f64, f64)] = &[
+        ("openai/gpt-image-2", 0.012, 0.0),
+        ("openai/gpt-image-2.5-sunburst", 0.012, 0.0),
+        ("openai/gpt-image-2.5-flare", 0.012, 0.0),
+        ("openai/gpt-image-2.6-sunburst", 0.012, 0.0),
+        ("openai/gpt-image-2.6-flare", 0.012, 0.0),
+        ("google/gemini-nano-banana-3", 0.00168, 0.00168),
+        ("google/gemini-nano-banana-2.1", 0.00168, 0.0),
+        ("google/gemini-3.1-flash-image", 0.00056, 0.0),
+        ("google/gemini-3.1-flash-lite-image", 0.00028, 0.0),
+        ("google/gemini-3-pro-image", 0.0011, 0.0),
+        ("google/gemini-2.5-flash-image", 0.00031, 0.0),
+    ];
+    let reg = registry();
+    let mut priced: Vec<&str> = EACH.iter().map(|(id, ..)| *id).collect();
+    // An upscale takes exactly one image, whose price is in its base.
+    let mut billed: Vec<&str> = reg.all().filter(|m| ["openai", "google"].contains(&m.provider.as_str()) && m.ref_inputs.is_some() && !m.id.ends_with("-upscale")).map(|m| m.id.as_str()).collect();
+    priced.sort_unstable();
+    billed.sort_unstable();
+    assert_eq!(billed, priced, "every row of the two that takes images");
+
+    for (id, each, mask) in EACH {
+        let m = reg.get(id).unwrap();
+        let price = |roles: &[&str], params: serde_json::Value| {
+            let refs: Vec<_> = roles.iter().map(|role| serde_json::json!({ "type": "url", "value": "https://x/a.png", "role": role })).collect();
+            let base: litegen::types::BaseGenerationRequest = serde_json::from_value(serde_json::json!({ "model": id, "prompt": "x", "reference_images": refs })).unwrap();
+            unit_price_usd(m, &PriceFacts::new(m, &base, &params))
+        };
+        let refs = m.ref_inputs.as_ref().unwrap();
+        let several = if refs.roles.contains_key("reference") { ["init", "reference", "reference"] } else { ["init"; 3] };
+        // At any size, quality or tier: the output's price moves, an input's doesn't.
+        for params in [serde_json::json!({}), serde_json::json!({ "size": "1536x1024", "quality": "low" }), serde_json::json!({ "quality": "high", "resolution": "2K" })] {
+            let (none, one, three) = (price(&[], params.clone()), price(&several[..1], params.clone()), price(&several, params.clone()));
+            assert!((one - none - each).abs() < 1e-9, "{id} {params}: one image adds {}", one - none);
+            assert!((three - none - 3.0 * each).abs() < 1e-9, "{id} {params}: three images add {}", three - none);
+            if refs.roles.contains_key("mask") {
+                let masked = price(&["init", "mask"], params.clone());
+                assert!((masked - one - mask).abs() < 1e-9, "{id} {params}: a mask adds {}", masked - one);
+            }
+        }
+        // A box litegen draws as the mask is sent as one.
+        if m.params.contains_key("region") && *mask > 0.0 {
+            let boxed = price(&["init"], serde_json::json!({ "region": { "x": 0.1, "y": 0.1, "w": 0.5, "h": 0.5 } }));
+            assert!((boxed - price(&["init"], serde_json::json!({})) - mask).abs() < 1e-9, "{id}: a region adds its mask");
+        }
+    }
+}
+
 // ─── bfl: 2026-09-11 drift decisions applied ────────────────────────────────
 
 /// FLUX.2 [max] (`POST /v1/flux-2-max`) takes the same `Flux2Inputs` body as
@@ -4837,13 +5111,14 @@ fn kling_current_image_rows_are_carried_with_their_documented_contract() {
 /// - Kling 4.0 Flash (new 2026-11-04): 4.0 at `720p` only, `3` … `20` s, from a
 ///   first frame only.
 /// - Kling 4.5 Preview (new 2026-12-15): `480p`, `1080p`, `3` … `45` s (default
-///   30), first and last frame, no reference images, "up to 22,000 characters"
-///   for non-English input, $0.246 a second at 1080p.
+///   30), first and last frame or, since 2026-12-25, "up to 9 reference images",
+///   "up to 22,000 characters" for non-English input, $0.246 a second at 1080p.
 ///
 /// @see <https://kling.ai/document-api/api/video/3-0-turbo/text-to-video.md> (2026-12-23)
 /// @see <https://kling.ai/document-api/api/video/4-0/text-to-video.md> (2026-12-23)
 /// @see <https://kling.ai/document-api/api/video/4-0-flash/text-to-video.md> (2026-12-23)
 /// @see <https://kling.ai/document-api/api/video/4-5-preview/text-to-video.md> (2026-12-23)
+/// @see <https://kling.ai/document-api/api/video/4-5-preview/image-to-video.md> (2026-12-27)
 /// @see <https://kling.ai/document-api/pricing/base/video.md> (2026-12-23)
 #[test]
 fn kling_3_0_turbo_and_4_x_are_carried_with_their_documented_contract() {
@@ -4853,7 +5128,7 @@ fn kling_3_0_turbo_and_4_x_are_carried_with_their_documented_contract() {
         ("kling/video-kling-v3-turbo", (3, 15, 5), &["1080p", "720p"][..], "720p", &["16:9", "1:1", "9:16"][..], &["first_frame"][..], 2500, 0.56),
         ("kling/video-kling-v4", (3, 30, 10), &["1080p", "4k", "720p"][..], "1080p", wide, &["first_frame", "last_frame", "reference"][..], 11000, 2.35),
         ("kling/video-kling-v4-flash", (3, 20, 10), &["720p"][..], "720p", wide, &["first_frame", "reference"][..], 11000, 0.94),
-        ("kling/video-kling-v4-5-preview", (3, 45, 30), &["1080p", "480p"][..], "1080p", wide, &["first_frame", "last_frame"][..], 22000, 7.38),
+        ("kling/video-kling-v4-5-preview", (3, 45, 30), &["1080p", "480p"][..], "1080p", wide, &["first_frame", "last_frame", "reference"][..], 22000, 7.38),
     ] {
         let schema = reg.get(id).unwrap_or_else(|| panic!("{id} missing"));
         assert!(schema.capabilities.text_to_video && schema.capabilities.image_to_video, "{id}");
@@ -4879,6 +5154,9 @@ fn kling_3_0_turbo_and_4_x_are_carried_with_their_documented_contract() {
         assert!(!schema.params.contains_key("negative_prompt"), "{id}");
         assert!((schema.pricing.base_cost_usd - price).abs() < 1e-9, "{id}: the default request's price");
     }
+    // "a maximum of two images in total", or up to nine references.
+    let refs = reg.get("kling/video-kling-v4-5-preview").unwrap().ref_inputs.as_ref().unwrap();
+    assert_eq!((refs.max_total, refs.roles["reference"].max_count), (9, 9));
 }
 
 /// Kling 4.0's "`settings.dynamic_range` | string | No | `sdr` | `sdr`, `hdr`"
@@ -5774,7 +6052,7 @@ fn clip_price(reg: &CapabilityRegistry, id: &str, (seconds, width, height): (f64
     req.as_object_mut().unwrap().extend(asked.as_object().expect("fields").clone());
     let valid = validate_video(m, serde_json::from_value(req).unwrap()).unwrap_or_else(|e| panic!("{id} {asked}: {e:?}"));
     let source = litegen::providers::VideoSource {
-        bytes: Default::default(), content_type: "video/mp4".into(), duration_s: seconds, fps: None, width: Some(width), height: Some(height), vendor_job_id: None,
+        bytes: Default::default(), content_type: "video/mp4".into(), duration_s: seconds, fps: None, width: Some(width), height: Some(height),
     };
     let extras = video_extras(m, &valid.request, Some(source));
     request_price_usd(m, &valid.request.base, &serde_json::to_value(&extras).unwrap())
@@ -5787,6 +6065,7 @@ fn clip_price(reg: &CapabilityRegistry, id: &str, (seconds, width, height): (f64
 /// @see <https://docs.grok.com/developers/models/grok-imagine-video>
 /// @see <https://www.alibabacloud.com/help/en/model-studio/model-pricing>
 /// @see <https://docs.bfl.ml/flux_tools/flux_video_edit.md>
+/// @see <https://docs.ltx.io/pricing.md> (2026-12-27)
 #[test]
 fn an_operation_billed_by_its_clip_costs_what_the_vendors_example_says() {
     use litegen::capabilities::pricing::priced_by_source;
@@ -5854,6 +6133,9 @@ fn an_operation_billed_by_its_clip_costs_what_the_vendors_example_says() {
         ("fal/luma-ray-3.2-reframe-video", 10.0, HD, json!({ "aspect_ratio": "9:16", "resolution": "1080p" }), 3.60),
         ("fal/luma-ray-3.2-reframe-video", 4.2, HD, json!({ "aspect_ratio": "9:16" }), 0.30),
         ("fal/bria-erase-video", 5.0, HD, json!({}), 0.70),
+        // "Pricing is based on the duration of the input video", however short the window: "$0.10" a second.
+        ("fal/ltx-2.3-retake-video", 10.0, HD, json!({ "time_range": { "start_s": 2, "end_s": 5 } }), 1.00),
+        ("fal/ltx-2.3-retake-video", 4.5, HD, json!({ "time_range": { "start_s": 0, "end_s": 4.5 }, "replace": "audio" }), 0.45),
         // Each second at the source's own size, 480p or up to 720p, and $0.01 a second given.
         ("xai/grok-imagine-edit-video", 6.0, SD, json!({}), 0.36),
         ("xai/grok-imagine-edit-video", 6.0, (480, 854), json!({}), 0.36),
@@ -5957,6 +6239,30 @@ fn an_operation_billed_by_its_clip_takes_what_the_vendor_takes() {
             }
         }
     }
+}
+
+/// LTX-2.3's retake makes a window of a clip again, its picture, its sound or
+/// both, and hands back the whole clip.
+/// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/ltx-2.3/retake-video> (2026-12-27) —
+///   `duration` 2 to 20, `retake_mode`, `prompt` 1 to 5000 characters, required
+/// @see <https://docs.ltx.io/api-documentation/api-reference/async-video-generation/submit-retake.md> (2026-12-27) —
+///   "Minimum frame count: 73 (around 3 seconds at 24fps)"
+/// @see <https://docs.ltx.io/input-formats.md> (2026-12-27) — "Video input is capped at 32 MB on most endpoints.", its
+///   retake being none of those that "accept more"
+#[test]
+fn fal_ltx_retake_takes_a_window_and_the_track_to_make_again() {
+    use litegen::capabilities::ModelTask;
+    use serde_json::json;
+    let reg = registry();
+    let m = reg.get("fal/ltx-2.3-retake-video").expect("fal/ltx-2.3-retake-video");
+    assert_eq!((m.task, m.prompt.required, m.prompt.max_length), (ModelTask::Retake, true, Some(5000)));
+    let Some(ParamSpec::SourceVideo(clip)) = m.params.get("source_video") else { panic!("it takes no clip") };
+    assert_eq!((clip.formats.as_slice(), clip.max_duration_s, clip.max_bytes), (&["mp4".to_string(), "mov".to_string()][..], None, Some(32_000_000)));
+    let shortest = clip.min_duration_s.unwrap();
+    assert!(shortest * 24.0 > 72.9 && shortest * 24.0 < 73.0, "73 frames at 24 a second: {shortest} s");
+    let window = serde_json::to_value(&m.params["time_range"]).unwrap();
+    assert_eq!((&window["min_window_s"], &window["max_window_s"], &window["whole_seconds"]), (&json!(2.0), &json!(20.0), &json!(false)));
+    assert_eq!((enum_values(&reg, &m.id, "replace"), m.string_default("replace")), (vec!["both".to_string(), "video".into(), "audio".into()], Some("both")));
 }
 
 // ─── Timed keyframes (PixelGenie 3D doc §5) ────────────────────────────────
@@ -7479,7 +7785,9 @@ fn ideogram_video_resales_are_carried_with_ideograms_contract() {
 /// (2: + "4:1","1:4","8:1","1:8"), "resolution_tier … 1K, 2K, 4K". Ideogram's
 /// price (rendered): "Nano Banana 2 Generate 1K | US $0.0672", 2K $0.1008, 4K
 /// $0.1512; "Nano Banana Pro Generate 1K | US $0.1344", 2K $0.1344, 4K $0.24.
-/// @see <https://developer.ideogram.ai/openapi/ideogram-api-v2.json> (2026-11-03)
+/// Nano Banana 3 (2026-12-27) also takes a `background`, and an 8K tier, which is
+/// off litegen's scale.
+/// @see <https://developer.ideogram.ai/openapi/ideogram-api-v2.json> (2026-12-27)
 /// @see <https://ideogram.ai/pricing/?pricing_tab=api> (rendered 2026-11-03)
 #[test]
 fn ideogram_resold_nano_banana_rows_are_carried() {
@@ -7488,6 +7796,8 @@ fn ideogram_resold_nano_banana_rows_are_carried() {
         ("ideogram/nano-banana-2", 0.0672, 0.1512, 14),
         // The catalog's `nano_banana_2_1_generation` entries: 0.0336, 0.0504, 0.0756 (2026-12-23).
         ("ideogram/nano-banana-2-1", 0.0336, 0.0756, 14),
+        // The catalog's `nano_banana_3_generation` entries: 0.04, 0.06, 0.12 (2026-12-27).
+        ("ideogram/nano-banana-3", 0.04, 0.12, 14),
         ("ideogram/nano-banana-pro", 0.1344, 0.24, 10),
     ] {
         let m = reg.get(id).unwrap_or_else(|| panic!("{id} missing"));
@@ -7496,7 +7806,10 @@ fn ideogram_resold_nano_banana_rows_are_carried() {
         assert_eq!(enum_values(&reg, id, "resolution"), ["1K", "2K", "4K"], "{id}");
         assert_eq!(aspect_ratios(&reg, id).len(), ratios, "{id}");
         assert_eq!(m.ref_inputs.as_ref().map(|r| r.max_total), Some(10), "{id}");
+        let backgrounds = if id == "ideogram/nano-banana-3" { vec!["transparent", "opaque"] } else { vec![] };
+        assert_eq!(enum_values(&reg, id, "background"), backgrounds, "{id}");
     }
+    assert!((quote_with_roles(&reg, "ideogram/nano-banana-3", serde_json::json!({ "resolution": "2K" }), &["init", "reference"]) - 0.06).abs() < 1e-9);
 }
 
 /// FLUX 3.1 Image, direct (`POST /v1/flux-3.1-image`, `Flux31ImageInputs`) and
@@ -9519,11 +9832,20 @@ type SweepCase<'a> = (String, Vec<&'a str>, String, Vec<(String, serde_json::Val
 
 /// The request fields a TokenHub sweep sets a param through (each has the
 /// param's own name).
-const SWEPT_REQUEST_FIELDS: [&str; 9] = ["aspect_ratio", "audio", "camera", "duration_seconds", "fps", "loop", "negative_prompt", "resolution", "seed"];
+const SWEPT_REQUEST_FIELDS: [&str; 12] =
+    ["aspect_ratio", "audio", "camera", "direction", "duration_seconds", "fps", "loop", "negative_prompt", "replace", "resolution", "seed", "time_range"];
+
+/// The window a sweep gives a retake, which takes nothing without one, where the case names none.
+fn give_a_retake_its_window(m: &litegen::capabilities::ModelSchema, body: &mut serde_json::Value) {
+    if m.task == litegen::capabilities::ModelTask::Retake && body.get("time_range").is_none() {
+        body["time_range"] = serde_json::json!({ "start_s": 1, "end_s": 4 });
+    }
+}
 
 /// The values a sweep sends for a param: an int or float range's ends and
 /// default (or its list), every enum value and aspect ratio, both bools, a
-/// seed's ends, a free string's sample; `None` for a kind it doesn't send.
+/// seed's ends, a free string's sample, the shortest window at a clip's start,
+/// inside it and far into it, and the longest; `None` for a kind it doesn't send.
 fn sweep_values(spec: &ParamSpec) -> Option<Vec<serde_json::Value>> {
     use serde_json::json;
     let mut values: Vec<serde_json::Value> = match spec {
@@ -9534,6 +9856,10 @@ fn sweep_values(spec: &ParamSpec) -> Option<Vec<serde_json::Value>> {
         ParamSpec::AspectRatio(a) => a.allowed.iter().map(|v| json!(v)).collect(),
         ParamSpec::Bool(_) => vec![json!(true), json!(false)],
         ParamSpec::Seed(s) => vec![json!(s.min), json!(s.max)],
+        ParamSpec::TimeRange(window) => {
+            let least = window.min_window_s.unwrap_or(1.0);
+            [(0.0, least), (1.3, 1.3 + least), (25.0, 25.0 + least), (0.0, 20.0)].map(|(start_s, end_s)| json!({ "start_s": start_s, "end_s": end_s })).to_vec()
+        }
         _ => return None,
     };
     let mut seen = Vec::new();
@@ -9568,7 +9894,7 @@ async fn every_request_a_tokenhub_video_row_takes_reaches_tokenhub() {
     use base64::Engine;
     use litegen::providers::video::tokenhub::TokenHubVideoProvider;
     use litegen::providers::{ProviderError, ProviderInstanceConfig, VideoProvider};
-    use litegen::proxy::materializer::{Cleanup, MaterializedRef, MaterializedRefForm, MaterializedRequest};
+    use litegen::proxy::materializer::{MaterializedRef, MaterializedRefForm, MaterializedRequest};
     use serde_json::{json, Value};
     use std::collections::BTreeMap;
     use std::sync::{Arc, Mutex};
@@ -9684,7 +10010,6 @@ async fn every_request_a_tokenhub_video_row_takes_reaches_tokenhub() {
                         .iter()
                         .map(|i| MaterializedRef { role: i.role.clone().unwrap_or_default(), form: MaterializedRefForm::Base64(i.value.clone()), time_s: i.time_s })
                         .collect(),
-                    cleanup: Cleanup::empty(),
                 };
                 // What the quote (and the generation, before it reserves) asks the adapter.
                 let roles: Vec<&str> = r.base.reference_images.iter().filter_map(|i| i.role.as_deref()).collect();
@@ -9818,12 +10143,15 @@ const DIRECT_VIDEO_RULES: &[(&str, &str, &str)] = &[
     ("fal/vidu-q4", "reference", "reference images need a prompt"),
     ("fal/vidu-q3", "first_frame+last_frame", "makes 540p, 720p or 1080p only with a first and a last frame"),
     ("fal/vidu-q3-turbo", "first_frame+last_frame", "makes 540p, 720p or 1080p only with a first and a last frame"),
-    // Grok Imagine's references: 480p and 720p on 1.5, 1 to 10 s on 1.0. Luma's 10 s "requires multi-keyframe input",
-    // and its loop is "Only valid for 5s, standard-dynamic-range generations without an end frame."
+    // Grok Imagine's references: 480p and 720p on 1.5, 1 to 10 s on 1.0. Luma's loop is "Only valid for 5s,
+    // standard-dynamic-range generations without an end frame."; H3 Max's has endpoints of its own, which take a first
+    // frame at most and no audio switch, and list its lengths.
     ("fal/grok-imagine-video-1.5", "reference", "makes 480p or 720p only with reference images"),
     ("fal/grok-imagine-video", "reference", "makes clips of 1 to 10 s with reference images"),
-    ("fal/luma-ray-3.2", "*", "makes 5 s clips only with a first"),
-    ("fal/luma-ray-3.2", "*", "a loop is a 5 s clip with no last frame"),
+    ("fal/luma-ray-3.2", "first_frame+last_frame", "a loop takes no image but a first frame"),
+    ("fal/minimax-h3-max", "*", "a loop takes no image but a first frame"),
+    ("fal/minimax-h3-max", "*", "takes no audio with a loop"),
+    ("fal/minimax-h3-max", "*", "a loop lasts 2.125, 4.25, 6.375, 8.5, 10.625 or 12.75 s"),
     // Kling 2.5 Turbo and 2.6: first-last "Only supports 1080P"; 2.6's native
     // audio "only 1080P".
     ("kling/video-kling-v2-5-turbo", "first_frame+last_frame", "first and last frames need resolution 1080p"),
@@ -9856,6 +10184,15 @@ const DIRECT_VIDEO_RULES: &[(&str, &str, &str)] = &[
     ("runway/grok_imagine_1_5", "reference", "makes at most 720p with reference images"),
     ("runway/happywan_prime", "*", "`dynamicRange: hdr` needs resolution 4k"),
     ("runway/happywan_prime", "*", "a frame takes no 16:9 at 4k"),
+    // Operations on a clip. HappyWan Prime's HDR "Requires 4k resolution", on fal and at Alibaba; a reframe needs the
+    // shape it is for; Wan's edit "truncates from the start", so it makes no more seconds than the clip has. That one
+    // is refused once the clip is read, which a quote whose price doesn't follow the clip doesn't do.
+    ("alibaba/happywan-prime-edit-video", "*", "dynamic_range hdr needs resolution 4K"),
+    ("alibaba/happywan-prime-extend-video", "*", "dynamic_range hdr needs resolution 4K"),
+    ("fal/happy-wan-prime-edit-video", "*", "makes HDR at 4k only"),
+    ("fal/happy-wan-prime-extend-video", "*", "makes HDR at 4k only"),
+    ("fal/luma-ray-3.2-reframe-video", "*", "needs an aspect_ratio"),
+    ("fal/wan-2.7-edit-video", "*", "edits no more than the source has"),
     // vidu2.0 makes only the lengths Vidu prices on each endpoint, and Q4
     // Preview's text and first/last-frame clips are 4 to 15 s at 720p and up;
     // an audio switch is on some endpoints of a model only.
@@ -9874,16 +10211,16 @@ const DIRECT_VIDEO_RULES: &[(&str, &str, &str)] = &[
     ("xai/grok-imagine-video-1.5", "keyframe", "the clip takes its first frame's shape: send no aspect_ratio"),
     ("xai/grok-imagine-video-1.5", "*", "reference_audios is a list of up to 3 of xAI's preset voices"),
     ("xai/grok-imagine-video", "reference", "makes at most 10 s with reference images"),
-    // Alibaba. HappyWan Prime: "You can select `hdr` only when `resolution` is set to `4K`", and
-    // "Image-to-video tasks do not support UHD 4K or DCI 4K output"; Wan 2.7's reference-to-video has a
+    // Alibaba. HappyWan Prime: "You can select `hdr` only when `resolution` is set to `4K`"; Wan 2.7's reference-to-video has a
     // `first_frame` type and no last one, and requires a `prompt`, as PixVerse V6's models of two frames
     // and of references do, the second of "no more than 2048 characters".
     ("alibaba/happywan-prime", "*", "dynamic_range hdr needs resolution 4K"),
-    ("alibaba/happywan-prime", "*", "with a frame it makes no 16:9 at 4K"),
     ("alibaba/wan2.7-video", "*", "reference images go with a first frame, not a last one"),
     ("alibaba/wan2.7-video", "*", "reference images need a prompt"),
     ("alibaba/pixverse-v6", "*", "a last frame or reference images need a prompt"),
     ("alibaba/pixverse-v6", "reference", "with reference images a prompt has at most 2048 characters"),
+    // LTX's retake on fal: `start_time` "0–20".
+    ("fal/ltx-2.3-retake-video", "text", "a retake starts at most 20 s into the clip"),
 ];
 
 /// One request of the direct video sweep: its images' roles (the mode), its
@@ -9900,11 +10237,12 @@ const DIRECT_VIDEO_SWEEP_SKIPS: &[(&str, &str)] = &[
 /// round 3 (catalog-rules): a direct video adapter refuses at submit only
 /// what its `preflight` refuses, in the same words, so nothing the quote
 /// takes is refused after the reservation for a reason the request alone
-/// shows. Every `generate` row of every direct vendor is sent as the TokenHub
+/// shows. Every row of every direct vendor is sent as the TokenHub
 /// sweep sends its rows (each combination of roles, at the defaults, without
 /// and with the longest prompt, with each value of each param and extra, and
 /// each pair of param values; keyframes a 0.5 s apart, and two on one frame
-/// of a 24 fps clock) to a mock vendor that answers every call. A request
+/// of a 24 fps clock; an edit or an extension with a 5 s clip to work on) to a
+/// mock vendor that answers every call. A request
 /// `validate_video` refuses goes nowhere; every other one is refused by the
 /// preflight and by the submit alike, before any call, or reaches the
 /// vendor. The rules seen are DIRECT_VIDEO_RULES: a new one fails until it
@@ -9919,8 +10257,8 @@ async fn a_direct_video_adapter_refuses_at_submit_only_what_its_preflight_refuse
         minimax::MiniMaxVideoProvider, pixverse::PixverseProvider, replicate::ReplicateVideoProvider, runway::RunwayProvider,
         vidu::ViduProvider,
     };
-    use litegen::providers::{ProviderError, ProviderInstanceConfig, VideoProvider};
-    use litegen::proxy::materializer::{Cleanup, MaterializedRef, MaterializedRefForm, MaterializedRequest};
+    use litegen::providers::{ProviderError, ProviderInstanceConfig, VideoProvider, VideoSource};
+    use litegen::proxy::materializer::{MaterializedRef, MaterializedRefForm, MaterializedRequest};
     use serde_json::{json, Value};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
@@ -10004,7 +10342,7 @@ async fn a_direct_video_adapter_refuses_at_submit_only_what_its_preflight_refuse
     let reg = registry();
     let mut rows: Vec<&litegen::capabilities::ModelSchema> = reg
         .all()
-        .filter(|m| m.media_type == MediaType::Video && m.task == litegen::capabilities::ModelTask::Generate)
+        .filter(|m| m.media_type == MediaType::Video)
         .filter(|m| !DIRECT_VIDEO_SWEEP_SKIPS.iter().any(|(vendor, _)| *vendor == m.provider))
         .collect();
     rows.sort_by(|a, b| a.id.cmp(&b.id));
@@ -10023,7 +10361,11 @@ async fn a_direct_video_adapter_refuses_at_submit_only_what_its_preflight_refuse
         let keyframe_spec = ri.and_then(|r| r.roles.get("keyframe"));
         let timed = keyframe_spec.is_some_and(|s| s.timing != Some(KeyframeTiming::Even));
         let step = keyframe_spec.and_then(|s| s.time_step_s).unwrap_or(0.5);
-        let mut names: Vec<&String> = m.params.keys().collect();
+        // What an edit or an extension works on, sent with every request.
+        let clip = m.params.contains_key("source_video").then(|| VideoSource {
+            bytes: b"MP4".to_vec().into(), content_type: "video/mp4".into(), duration_s: 5.0, fps: Some(24.0), width: Some(1280), height: Some(720),
+        });
+        let mut names: Vec<&String> = m.params.keys().filter(|name| *name != "source_video").collect();
         names.sort();
         let mut params: Vec<(String, Vec<Value>)> = Vec::new();
         for name in names {
@@ -10089,18 +10431,22 @@ async fn a_direct_video_adapter_refuses_at_submit_only_what_its_preflight_refuse
                     })
                     .collect::<Vec<_>>(),
             });
+            if clip.is_some() {
+                body["source_video"] = json!({ "type": "url", "value": "https://cdn.example/clip.mp4", "format": "mp4" });
+            }
             for (field, v) in &fields {
                 match field.strip_prefix("extra.") {
                     Some(key) => body["extra"][key] = v.clone(),
                     None => body[field.as_str()] = v.clone(),
                 }
             }
+            give_a_retake_its_window(m, &mut body);
             let req: litegen::types::VideoGenerationRequest = serde_json::from_value(body).unwrap();
             // Refused at validation: never quoted, reserved or sent.
             let Ok(valid) = litegen::api::middleware::validator::validate_video(m, req) else { continue };
             let r = valid.request;
             // As the quote and the generation build them.
-            let extras = litegen::api::middleware::validator::video_extras(m, &r, None);
+            let extras = litegen::api::middleware::validator::video_extras(m, &r, clip.clone());
             // Each image in the form the materializer hands this row's adapter.
             let materialized = MaterializedRequest {
                 refs: r
@@ -10122,7 +10468,6 @@ async fn a_direct_video_adapter_refuses_at_submit_only_what_its_preflight_refuse
                         MaterializedRef { role, form, time_s: img.time_s }
                     })
                     .collect(),
-                cleanup: Cleanup::empty(),
             };
             // What the quote (and the generation, before it reserves) asks the adapter.
             let roles: Vec<&str> = r.base.reference_images.iter().filter_map(|i| i.role.as_deref()).collect();
@@ -10408,13 +10753,13 @@ async fn an_image_adapter_refuses_at_submit_only_what_its_preflight_refuses() {
     use litegen::capabilities::RefProviderFormat;
     use litegen::providers::image::{
         bedrock::BedrockImageProvider, bfl::BflProvider, bytedance::ByteDanceImageProvider, fal::FalProvider, google::GoogleProvider,
-        hunyuan::HunyuanImageProvider, ideogram::IdeogramProvider, kling::KlingImageProvider, leonardo::LeonardoImageProvider,
+        ideogram::IdeogramProvider, kling::KlingImageProvider, leonardo::LeonardoImageProvider,
         luma::LumaImageProvider, minimax::MiniMaxImageProvider, openai::OpenAiProvider, pixellab::PixelLabProvider,
         recraft::RecraftProvider, replicate::ReplicateProvider, runway::RunwayImageProvider, tokenhub::TokenHubImageProvider,
         tripo::TripoImageProvider, vidu::ViduImageProvider,
     };
     use litegen::providers::{ImageProvider, ProviderError, ProviderInstanceConfig};
-    use litegen::proxy::materializer::{Cleanup, MaterializedRef, MaterializedRefForm, MaterializedRequest};
+    use litegen::proxy::materializer::{MaterializedRef, MaterializedRefForm, MaterializedRequest};
     use serde_json::{json, Value};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
@@ -10439,7 +10784,6 @@ async fn an_image_adapter_refuses_at_submit_only_what_its_preflight_refuses() {
             "bytedance" => Box::new(ByteDanceImageProvider::new()),
             "fal" => Box::new(FalProvider::new()),
             "google" => Box::new(GoogleProvider::new()),
-            "hunyuan" => Box::new(HunyuanImageProvider::new()),
             "ideogram" => Box::new(IdeogramProvider::new()),
             "kling" => Box::new(KlingImageProvider::new()),
             "leonardo" => Box::new(LeonardoImageProvider::new()),
@@ -10597,7 +10941,7 @@ async fn an_image_adapter_refuses_at_submit_only_what_its_preflight_refuses() {
             if roles.contains(&"mask") && !refs.iter().any(|r| r.role == "mask") {
                 refs.push(MaterializedRef { form: form(refs.len(), "mask"), role: "mask".into(), time_s: None });
             }
-            let materialized = MaterializedRequest { refs, cleanup: Cleanup::empty() };
+            let materialized = MaterializedRequest { refs };
             let quoted = match provider.preflight(m, &r.base, &extras, &roles) {
                 Ok(()) => None,
                 Err(ProviderError::InvalidRequest(words)) => Some(words),
@@ -10661,7 +11005,7 @@ async fn every_row_whose_adapter_needs_an_expand_requires_one() {
     use litegen::capabilities::RefProviderFormat;
     use litegen::providers::image::{fal::FalProvider, mock::MockProvider, recraft::RecraftProvider};
     use litegen::providers::{ImageExtras, ImageProvider, ProviderError, ProviderInstanceConfig};
-    use litegen::proxy::materializer::{Cleanup, MaterializedRef, MaterializedRefForm, MaterializedRequest};
+    use litegen::proxy::materializer::{MaterializedRef, MaterializedRefForm, MaterializedRequest};
     use serde_json::json;
     use wiremock::{matchers::any, Mock, MockServer, ResponseTemplate};
 
@@ -10693,7 +11037,7 @@ async fn every_row_whose_adapter_needs_an_expand_requires_one() {
             },
             _ => MaterializedRefForm::Base64(base64::engine::general_purpose::STANDARD.encode(&png)),
         };
-        let materialized = MaterializedRequest { refs: vec![MaterializedRef { role: "init".into(), form, time_s: None }], cleanup: Cleanup::empty() };
+        let materialized = MaterializedRequest { refs: vec![MaterializedRef { role: "init".into(), form, time_s: None }] };
         let base: litegen::types::BaseGenerationRequest = serde_json::from_value(json!({ "prompt": "", "model": m.id })).unwrap();
         let extras = ImageExtras {
             vendor_job: Default::default(),
@@ -10753,7 +11097,7 @@ const FAL_RESOLD: &[FalResold] = &[
     ("fal/nano-banana-3", "google/nano-banana-3", &[("init", 14), ("mask", 1)], &[("resolution", &["1K", "2K", "4K"], Some("1K")), PNG_FIRST, CUTOUT], Some(50_000), &["thinking_level", "safety_tolerance", "system_prompt"]),
     ("fal/nano-banana-2.1", "google/nano-banana-2.1", &[("init", 14)], &[("resolution", &["1K", "2K", "4K"], Some("1K")), PNG_FIRST], Some(50_000), &["thinking_level", "safety_tolerance", "system_prompt"]),
     ("fal/nano-banana-lite", "google/nano-banana-lite", &[("init", 14)], &[PNG_FIRST], Some(50_000), &["safety_tolerance", "system_prompt"]),
-    ("fal/nano-banana-2", "fal-ai/nano-banana-2", &[("init", 14)], &[("resolution", &["0.5K", "1K", "2K", "4K"], Some("1K")), PNG_FIRST], Some(50_000), &["enable_web_search", "thinking_level", "safety_tolerance", "system_prompt"]),
+    ("fal/nano-banana-2", "fal-ai/nano-banana-2", &[("init", 14)], &[("resolution", &["0.5K", "1K", "2K", "4K"], Some("1K")), PNG_FIRST], Some(50_000), &["enable_web_search", "enable_image_search", "thinking_level", "safety_tolerance", "system_prompt"]),
     ("fal/nano-banana-pro", "fal-ai/nano-banana-pro", &[("init", 14)], &[("resolution", &["1K", "2K", "4K"], Some("1K")), PNG_FIRST], Some(50_000), &["enable_web_search", "safety_tolerance", "system_prompt"]),
     // "A maximum of 16 images are allowed." `auto` has no price: "the model picks the quality,
     // so the cost can reach the max column".
@@ -10987,13 +11331,15 @@ fn fal_resold_image_prices_are_fals() {
         ("fal/nano-banana-2.1", json!({ "resolution": "4K" }), token(3780.0, 0.0)),
         ("fal/nano-banana-lite", json!({}), lite(0.0)),
         ("fal/nano-banana-lite", json!({ "images": { "init": 14 } }), lite(14.0)),
-        // "$0.08 per image … 2K and 4K outputs will be charged at 1.5 times and 2 times the standard
-        // rate … 0.5K … 0.75 times … web search … an additional $0.015 … high thinking … $0.002".
+        // "$0.06 at 0.5K (512px), $0.08 at 1K, $0.12 at 2K and $0.16 at 4K. Web or image search adds $0.015 per
+        // image, and high thinking adds $0.002 per image."
         ("fal/nano-banana-2", json!({}), 0.08),
         ("fal/nano-banana-2", json!({ "resolution": "0.5K", "images": { "init": 3 } }), 0.06),
         ("fal/nano-banana-2", json!({ "resolution": "2K" }), 0.12),
         ("fal/nano-banana-2", json!({ "resolution": "4K", "extra": { "enable_web_search": true, "thinking_level": "high" } }), 0.16 + 0.015 + 0.002),
-        // "$0.15 per image … 4K outputs will be charged at double the standard rate."
+        ("fal/nano-banana-2", json!({ "extra": { "enable_image_search": true } }), 0.08 + 0.015),
+        ("fal/nano-banana-2", json!({ "extra": { "enable_image_search": true, "enable_web_search": true } }), 0.08 + 0.015),
+        // "$0.15 at 1K and 2K and $0.30 at 4K. If web search is used, an additional $0.015".
         ("fal/nano-banana-pro", json!({ "resolution": "2K" }), 0.15),
         ("fal/nano-banana-pro", json!({ "resolution": "4K", "extra": { "enable_web_search": true } }), 0.30 + 0.015),
         // "$0.03 at 1K or 1.5K, $0.0525 at 2K, or $0.1185 at 4K, plus $0.012 per input image", and
@@ -11274,7 +11620,7 @@ async fn every_request_a_fal_image_row_takes_fits_its_endpoints_schema() {
     use litegen::capabilities::{ModelTask, RefProviderFormat, SegmentationPromptType};
     use litegen::providers::image::fal::FalProvider;
     use litegen::providers::{ImageProvider, ProviderError, ProviderInstanceConfig, SegmentationInput};
-    use litegen::proxy::materializer::{Cleanup, MaterializedRef, MaterializedRefForm, MaterializedRequest};
+    use litegen::proxy::materializer::{MaterializedRef, MaterializedRefForm, MaterializedRequest};
     use serde_json::{json, Value};
     use std::sync::{Arc, Mutex};
     use wiremock::{matchers::any, Mock, MockServer, ResponseTemplate};
@@ -11375,7 +11721,7 @@ async fn every_request_a_fal_image_row_takes_fits_its_endpoints_schema() {
                 if roles.contains(&"mask") && !refs.iter().any(|r| r.role == "mask") {
                     refs.push(MaterializedRef { role: "mask".into(), form: form(refs.len()), time_s: None });
                 }
-                let out = fal.generate(m, &r.base, &extras, &MaterializedRequest { refs, cleanup: Cleanup::empty() }).await;
+                let out = fal.generate(m, &r.base, &extras, &MaterializedRequest { refs }).await;
                 check(format!("{} with {}, {case}", m.id, if images.is_empty() { "no image".to_string() } else { images.join("+") }), format!("{:?}", out.err()));
             }
         }
@@ -11480,7 +11826,7 @@ const FAL_RESOLD_VIDEO: &[FalVideo] = &[
     FalVideo { id: "fal/seedance-2.0-fast", docs: "bytedance/seedance-2.0/fast/text-to-video", seconds: Some((4.0, 15.0, 5.0)), resolutions: &["480p", "720p"], images: (1, 1, 9), ..SEEDANCE_ROW },
     FalVideo { id: "fal/seedance-2.0-mini", docs: "bytedance/seedance-2.0/mini/text-to-video", seconds: Some((4.0, 15.0, 5.0)), resolutions: &["480p", "720p"], images: (1, 1, 9), extras: &["codec"], ..SEEDANCE_ROW },
     FalVideo {
-        id: "fal/kling-video-v4.5-preview", docs: "kling/v4.5-preview/text-to-video", seconds: Some((3.0, 45.0, 10.0)), resolutions: &["480p", "1080p"], resolution: "1080p", ratios: R_KLING, images: (1, 1, 0),
+        id: "fal/kling-video-v4.5-preview", docs: "kling/v4.5-preview/text-to-video", seconds: Some((3.0, 45.0, 10.0)), resolutions: &["480p", "1080p"], resolution: "1080p", ratios: R_KLING, images: (1, 1, 9),
         prompt: (false, true, Some(22000)), ..FAL_VIDEO
     },
     FalVideo { id: "fal/kling-video-v4", docs: "kling/v4/text-to-video", seconds: Some((3.0, 30.0, 5.0)), resolutions: T_VEO, resolution: "1080p", ratios: R_KLING, images: (1, 1, 10), prompt: (false, true, Some(26000)), extras: &["hdr"], ..FAL_VIDEO },
@@ -11548,7 +11894,7 @@ const FAL_RESOLD_VIDEO: &[FalVideo] = &[
     FalVideo { id: "fal/grok-imagine-video", docs: "xai/grok-imagine-video/text-to-video", resolutions: &["480p", "720p"], ratios: &["16:9", "4:3", "3:2", "1:1", "2:3", "3:4", "9:16"], images: (1, 0, 7), audio: None, ..GROK_ROW },
     FalVideo { id: "fal/muse-video-2", docs: "meta/muse-video-2/text-to-video", seconds: Some((4.0, 30.0, 5.0)), resolutions: &["720p"], resolution: "720p", ratios: R_KLING, images: (1, 0, 20), prompt: (true, false, Some(31964)), ..FAL_VIDEO },
     FalVideo {
-        id: "fal/luma-ray-3.2", docs: "luma/agent/ray/v3.2/text-to-video", seconds: Some((5.0, 10.0, 5.0)), only: &[5.0, 10.0], resolutions: &["540p", "720p", "1080p"], resolution: "540p",
+        id: "fal/luma-ray-3.2", docs: "luma/agent/ray/v3.2/text-to-video", seconds: Some((5.0, 5.0, 5.0)), resolutions: &["540p", "720p", "1080p"], resolution: "540p",
         ratios: &["3:4", "4:3", "1:1", "9:16", "16:9", "21:9"], images: (1, 1, 0), prompt: (true, false, Some(6000)), ..FAL_VIDEO
     },
     FalVideo {
@@ -11606,6 +11952,7 @@ const FAL_RESOLD_VIDEO: &[FalVideo] = &[
         prompt: (true, false, Some(6000)), ..CLIP_ROW
     },
     FalVideo { id: "fal/bria-erase-video", docs: "bria/video/erase/prompt", extras: &["preserve_audio"], ..CLIP_ROW },
+    FalVideo { id: "fal/ltx-2.3-retake-video", docs: "fal-ai/ltx-2.3/retake-video", prompt: (true, false, Some(5000)), ..CLIP_ROW },
 ];
 
 /// Each resold video row offers what its fal endpoints take, no more: the
@@ -11664,6 +12011,47 @@ fn fal_resold_video_rows_offer_what_fals_endpoints_take() {
     let videos = reg.for_provider("fal").filter(|m| m.media_type == MediaType::Video).map(|m| m.id.as_str());
     let unlisted: Vec<&str> = videos.filter(|id| !own(id) && !FAL_RESOLD_VIDEO.iter().any(|r| r.id == *id)).collect();
     assert!(unlisted.is_empty(), "not in FAL_RESOLD_VIDEO: {unlisted:?}");
+}
+
+/// Every row that takes a clip says how large it may be (`max_bytes`), and a
+/// larger one is refused before it is read: by the vendor's own limit, or by
+/// litegen's for a clip that goes inline, as a `data:` URI, when the vendor
+/// names a larger one or none.
+/// @see <https://docs.bfl.ml/cookbook/video_edit_recast_continue.md> (2026-12-23) — "mp4 as a public URL or base64, ≤ 50 MB"
+/// @see <https://www.alibabacloud.com/help/en/model-studio/happywan-video-generation-api-reference> (2026-12-23) —
+///   "No more than 200 MB per file."
+/// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=blackforestlabs/flux-3/edit-video> (2026-12-23), and
+///   each other endpoint's, whose words stand beside its row's limit
+#[test]
+fn every_row_that_takes_a_clip_says_how_large_it_may_be() {
+    const INLINE: u64 = 50_000_000;
+    let own = [
+        // "MP4, under 50 MB and under 15 seconds."
+        ("fal/flux-3-extend-video", INLINE - 1),
+        ("fal/flux-3-edit-video", INLINE - 1),
+        // "URL or data URI of the source MP4, at most 50 MiB."
+        ("fal/flux-3-extend-video-draft", 50 * 1024 * 1024),
+        // "Video input is capped at 32 MB on most endpoints."
+        ("fal/ltx-2.3-retake-video", 32_000_000),
+        // litegen stores these with Alibaba first, so they don't go inline.
+        ("alibaba/happywan-edit-video", 200_000_000),
+        ("alibaba/happywan-extend-video", 200_000_000),
+        ("alibaba/happywan-prime-edit-video", 200_000_000),
+        ("alibaba/happywan-prime-extend-video", 200_000_000),
+        // Small, so that a test can send a larger one (video_operations_api).
+        ("mock/priced-edit-video", 1_000_000),
+    ];
+    let reg = registry();
+    let mut rows = 0;
+    for m in reg.all() {
+        let Some(ParamSpec::SourceVideo(clip)) = m.params.get("source_video") else { continue };
+        let most = own.iter().find(|(id, _)| *id == m.id).map_or(INLINE, |(_, most)| *most);
+        // A mock's is its tests' to choose.
+        let says = if m.provider == "mock" { clip.max_bytes.is_some() } else { clip.max_bytes == Some(most) };
+        assert!(says, "{}: {:?}", m.id, clip.max_bytes);
+        rows += 1;
+    }
+    assert_eq!(rows, 42);
 }
 
 /// The source clips the resold operations take, and whether each answers the
@@ -11730,6 +12118,7 @@ fn fal_resold_video_rows_bill_what_fal_charges() {
     type Rates = &'static [(&'static str, f64)];
     let per_second: &[(&str, Value, Rates)] = &[
         ("fal/kling-video-v4.5-preview", json!({}), &[("", 0.246), ("480p", 0.066), ("1080p", 0.246)]),
+        ("fal/kling-video-v4.5-preview", json!({ "reference_images": images(&[("reference", 9)]) }), &[("", 0.246), ("480p", 0.066)]),
         ("fal/kling-video-v4", json!({}), &[("", 0.235), ("720p", 0.157), ("1080p", 0.235), ("4k", 0.549)]),
         ("fal/kling-video-v4", json!({ "extra": { "hdr": true } }), &[("", 0.235 + 0.047), ("1080p", 0.235 + 0.047), ("4k", 0.549 + 0.078)]),
         ("fal/kling-video-v4", json!({ "reference_images": images(&[("first_frame", 1), ("reference", 9)]) }), &[("", 0.235), ("4k", 0.549)]),
@@ -11791,7 +12180,6 @@ fn fal_resold_video_rows_bill_what_fal_charges() {
         ("fal/grok-imagine-video-1.5-lite", json!({}), &[("", 0.03), ("480p", 0.02), ("1080p", 0.14)]),
         ("fal/grok-imagine-video", json!({}), &[("", 0.07), ("480p", 0.05)]),
         ("fal/muse-video-2", json!({ "reference_images": images(&[("reference", 20)]) }), &[("", 0.08)]),
-        ("fal/luma-ray-3.2", json!({}), &[("", 0.10), ("540p", 0.10), ("720p", 0.20), ("1080p", 0.40)]),
         // "For 5s video … $0.72 for 540p, $1.08 for 720p and $2.16 for 1080p. For 10s, $1.44 …"
         ("fal/luma-ray-3.2-edit-video", json!({}), &[("", 0.72 / 5.0), ("720p", 1.08 / 5.0), ("1080p", 2.16 / 5.0)]),
         // "$0.1 for 720p and $0.15 for 1080p per second of output video": the length asked for, whatever the source's.
@@ -11816,6 +12204,10 @@ fn fal_resold_video_rows_bill_what_fal_charges() {
         }
     }
     check("fal/grok-imagine-video-1.5", json!({ "reference_images": images(&[("first_frame", 1), ("last_frame", 1)]) }), 0.84 + 0.02);
+    // A loop: "480p is $0.05/second, 768p is $0.08/second, and 1080p is $0.16/second".
+    for (resolution, rate) in [("480P", 0.05), ("768P", 0.08), ("1080P", 0.16)] {
+        check("fal/minimax-h3-max", json!({ "loop": true, "duration_seconds": 8.5, "resolution": resolution }), 8.5 * rate);
+    }
     check("fal/grok-imagine-video-1.5-lite", json!({ "reference_images": images(&[("first_frame", 1)]) }), 0.18 + 0.01);
     check("fal/grok-imagine-video", json!({ "reference_images": images(&[("first_frame", 1)]), "resolution": "480p" }), 0.302);
     // H3 Max's reference tokens: 4,096 included, then $0.02 per 1,000, at 2,560 an image (its widest accepted shape).
@@ -11837,6 +12229,11 @@ fn fal_resold_video_rows_bill_what_fal_charges() {
         ("fal/kandinsky-6-pro", json!({ "resolution": "1080p" }), 1.53),
         ("fal/kandinsky-6-pro", json!({ "reference_images": images(&[("first_frame", 1)]) }), 1.40),
         ("fal/kandinsky-6-pro", json!({ "reference_images": images(&[("first_frame", 1)]), "resolution": "1080p" }), 1.58),
+        // "For a 5-second video your request will cost $0.15 for 540p, $0.30 for 720p and $1.20 for 1080p", from text and from a
+        // frame alike.
+        ("fal/luma-ray-3.2", json!({}), 0.15),
+        ("fal/luma-ray-3.2", json!({ "resolution": "720p", "loop": true }), 0.30),
+        ("fal/luma-ray-3.2", json!({ "resolution": "1080p" }), 1.20),
         ("fal/luma-ray-3.2", json!({ "reference_images": images(&[("first_frame", 1)]) }), 0.15),
         ("fal/luma-ray-3.2", json!({ "reference_images": images(&[("first_frame", 1), ("last_frame", 1)]), "resolution": "720p" }), 0.30),
         ("fal/luma-ray-3.2", json!({ "reference_images": images(&[("first_frame", 1)]), "resolution": "1080p" }), 1.20),
@@ -12006,7 +12403,7 @@ async fn every_request_a_fal_video_row_takes_fits_its_endpoints_schema() {
     use litegen::capabilities::ModelTask;
     use litegen::providers::video::fal::FalVideoProvider;
     use litegen::providers::{ProviderError, ProviderInstanceConfig, VideoProvider, VideoSource};
-    use litegen::proxy::materializer::{Cleanup, MaterializedRef, MaterializedRefForm, MaterializedRequest};
+    use litegen::proxy::materializer::{MaterializedRef, MaterializedRefForm, MaterializedRequest};
     use serde_json::{json, Value};
     use std::sync::{Arc, Mutex};
     use wiremock::{matchers::any, Mock, MockServer, ResponseTemplate};
@@ -12048,6 +12445,10 @@ async fn every_request_a_fal_video_row_takes_fits_its_endpoints_schema() {
                 cases.push((format!("{name}={v}"), "x".into(), Some((name.clone(), v))));
             }
         }
+        // H3 Max loops at these lengths alone, and its other clips' default isn't one.
+        if m.id == "fal/minimax-h3-max" {
+            cases.extend(["2.125", "4.25", "6.375", "8.5", "10.625", "12.75"].map(|s| (format!("a loop of {s}"), "x".to_string(), None)));
+        }
         for images in &choices {
             for (case, prompt, field) in &cases {
                 let mut body = json!({ "model": m.id, "prompt": prompt, "strict": true, "reference_images": images.iter().enumerate().map(|(i, role)| {
@@ -12065,11 +12466,16 @@ async fn every_request_a_fal_video_row_takes_fits_its_endpoints_schema() {
                     Some((None, name, v)) => body[name.as_str()] = v.clone(),
                     None => {}
                 }
+                if let Some(seconds) = case.strip_prefix("a loop of ") {
+                    body["loop"] = json!(true);
+                    body["duration_seconds"] = json!(seconds.parse::<f64>().unwrap());
+                }
+                give_a_retake_its_window(m, &mut body);
                 // What validation or the preflight refuses is never sent.
                 let Ok(valid) = litegen::api::middleware::validator::validate_video(m, serde_json::from_value(body).unwrap()) else { continue };
                 let r = valid.request;
                 // As long as the longest edit a row makes: one asked for more than its source has is refused.
-                let source = || VideoSource { bytes: b"MP4".to_vec().into(), content_type: "video/mp4".into(), duration_s: 10.0, width: Some(1280), height: Some(720), fps: Some(24.0), vendor_job_id: None };
+                let source = || VideoSource { bytes: b"MP4".to_vec().into(), content_type: "video/mp4".into(), duration_s: 10.0, width: Some(1280), height: Some(720), fps: Some(24.0) };
                 let extras = litegen::api::middleware::validator::video_extras(m, &r, (m.task != ModelTask::Generate).then(source));
                 let picked: Vec<&str> = r.base.reference_images.iter().filter_map(|i| i.role.as_deref()).collect();
                 match fal.preflight(m, &r.base, &extras, &picked) {
@@ -12078,7 +12484,7 @@ async fn every_request_a_fal_video_row_takes_fits_its_endpoints_schema() {
                     Err(e) => panic!("{}: {e:?}", m.id),
                 }
                 let refs = r.base.reference_images.iter().map(|i| MaterializedRef { role: i.role.clone().unwrap(), form: MaterializedRefForm::Url(i.value.clone()), time_s: i.time_s });
-                let materialized = MaterializedRequest { refs: refs.collect(), cleanup: Cleanup::empty() };
+                let materialized = MaterializedRequest { refs: refs.collect() };
                 let name = format!("{} with {} images, {case}", m.id, picked.len());
                 if let Err(e) = fal.generate(m, &r.base, &extras, &materialized).await {
                     wrong.insert(name, format!("not sent: {e:?}"));

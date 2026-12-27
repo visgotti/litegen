@@ -22,12 +22,13 @@
 //! properties when
 //! present, with their layers), embedded or sidecar textures, skin clusters,
 //! blend shapes (an in-between shape becomes a target of its own, weighted
-//! piecewise-linearly from its channel's weight), the active animation
-//! stack's transform and blend-shape curves, and the lights and cameras the
+//! piecewise-linearly from its channel's weight), the transform and
+//! blend-shape curves of every animation stack, a clip each, its layers
+//! blended ("Animation layers"), and the lights and cameras the
 //! models place (below). Warned about and left out: camera switchers and
 //! stereo camera rigs (as empty nodes), area and volume lights, a non-black
 //! ambient light (`GlobalSettings` `AmbientColor`, Ruling R15), NURBS,
-//! patches and curves, other animation stacks and layers, animated properties
+//! patches and curves, animated properties
 //! the scene does not model (a light's or camera's own curves among them),
 //! texture slots with no metallic-roughness equivalent. Refused:
 //! indices out of range, arrays that disagree with their mapping, a cyclic
@@ -106,6 +107,33 @@
 //! and MotionBuilder. Cubic segments are resampled into linear keys: at
 //! least `RESAMPLE_HZ`, halving any piece whose chord strays from the curve
 //! by more than `RESAMPLE_TOLERANCE` of the curve's range.
+//!
+//! # Animation layers
+//!
+//! A stack may have several layers: a walk, breathing on top of it, a hand put
+//! right. Their curves are blended into the stack's one clip, by the rules of
+//! ufbx v0.23.1 (`ufbx.c` L22221-L22251 and L25711-L25817), the one reader
+//! whose blending is checked against what Maya shows:
+//!
+//! - Layers go onto each other in the order the stack lists them. The first
+//!   takes the place of what the model has; its own `Weight` isn't read.
+//! - `BlendMode` 0 adds a layer's values by its `Weight`, 2 mixes them with what
+//!   is before by it, and 1, or any other, puts them in its place whatever the
+//!   weight. `Weight` is a percentage, which may have a curve of its own.
+//! - `RotationAccumulationMode` 0 turns a layer's rotation by its weight and
+//!   puts it after what is before (or, to mix them, slerps between the two), in
+//!   the model's `RotationOrder`; 1 adds or mixes the three angles.
+//! - `ScaleAccumulationMode` 0 multiplies scales, with the weight as a power;
+//!   1 adds or mixes them.
+//! - A curve node with no curve counts, by its defaults: what a layer holds
+//!   still is part of what the others go onto.
+//!
+//! Where the SDK's guide says otherwise (the first layer's weight, the weight of
+//! one that overrides), or says something ufbx doesn't read (`Mute`, `Solo`,
+//! `BlendModeBypass`), a warning names the layer. A path that several layers
+//! move is keyed at every key of any of them, and between them wherever it
+//! bends (`Reader::follow`), as rotations blended by a fading weight do. A stack
+//! of which the first layer alone moves anything is read as that layer.
 //!
 //! A material's notes quote its name clipped to `MAX_QUOTED_NAME`
 //! characters (Ruling A45).
@@ -186,26 +214,30 @@
 
 use super::fbx::{decode_color, malformed, srgb_decode, unsupported, TICKS_PER_SECOND, TICKS_PER_SECOND_2019};
 use super::{FbxColorSpace, LightUnits};
+use super::budget::{Budget, Cost};
+use super::corners::Corners;
 use super::fbx_dom::{split_object_name, ArrayRef, Dom, Prop, RecId, ROOT};
 use super::math::{self, EulerOrder, Mat4};
+use super::names::clip;
 use super::package::{self, Sidecars};
 use super::scene::{
     AlphaMode, AnimPath, Animation, Channel, Image, ImageFormat, Interpolation, Material, MorphTarget, Node,
     Primitive, Sampler, Scene, SceneMesh, Skin, SkinWeights, Texture, TextureRef, Transform, UvTransform, Wrap,
-    MAX_ANIMATION_KEYS, MAX_JOINTS, MAX_MORPH_TARGETS, MAX_NODES, MAX_SCENE_INDICES, MAX_SCENE_VERTICES,
+    MAX_JOINTS, MAX_MORPH_TARGETS, MAX_NODES, MAX_SCENE_VERTICES,
 };
 use super::scene::{Clearcoat, Iridescence, MaterialLayer, Sheen, Specular, Transmission};
 use super::scene::{from_blender_energy, Camera, Light, LightKind, Projection};
 use super::fbx::{reframe, Turn};
 use super::{MeshError, SceneRead};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet};
+use std::rc::Rc;
 
 /// UV sets read per geometry; the scene's own ceiling (see `glb.rs`).
 const MAX_UV_SETS: usize = 8;
 /// Influences kept per vertex. Vendors ship 8–10 (Meshy); 32 is past anything
 /// a skinning shader evaluates, and glTF's reader stops there too.
 const MAX_INFLUENCES: usize = 32;
-use super::scene::MAX_MORPH_VALUES;
 /// Objects in one document.
 const MAX_OBJECTS: usize = 2_000_000;
 /// Rate at which curves whose interpolation the scene cannot express exactly
@@ -235,11 +267,31 @@ const HOLD_EPSILON: f64 = 1.0e-3;
 /// Subdivisions per segment, and keys per channel, before the input is
 /// treated as hostile.
 const MAX_SUBDIVISIONS: usize = 1000;
-/// Matrix compositions spent re-evaluating ancestor chains for nodes whose
-/// animation must go through world space (each sample walks the chain). A
-/// deep rig keyed every frame needs a few million; a hostile chain of
-/// thousands of nodes each keyed thousands of times would need billions.
-const MAX_CHAIN_WORK: usize = 50_000_000;
+/// `Cost::Evaluations` for one node of a chain of ancestors at one time: its
+/// curves evaluated and its matrices composed, for nodes whose animation must
+/// go through world space (each sample walks the chain). So a file may ask for
+/// 50 million of them. A deep rig keyed every frame needs a few million; a
+/// hostile chain of thousands of nodes each keyed thousands of times would need
+/// billions.
+const CHAIN_NODE: usize = 4;
+const CHAINS: &str = "fbx: the animation of nodes that move with the scales or pivots of a chain of others";
+/// How far, in radians, the middle of two keys of a rotation may be from the
+/// one between them, where layers are blended ([`Reader::follow`]).
+const TURN_TOLERANCE: f64 = 1.0e-3;
+const LAYERS: &str = "fbx: the blended animation layers";
+/// `Cost::Visits` for one curve node of the layer a stack plays: what it
+/// drives, its defaults and its curves, looked up again by every stack that
+/// lists the layer.
+const CURVE_NODE: usize = 64;
+const RESAMPLED: &str = "fbx: the resampled animation";
+/// What is made of a time that a node is sampled at, in bytes, beside its place
+/// among the keys ([`Cost::Keys`]): while the channels are built, and of them
+/// once they are. A channel for each of three paths has the time and ten numbers
+/// between them, and there is a list of the times, and one of the numbers, before
+/// it. As measured; `tests/payload_memory.rs` holds it to that.
+const MADE_OF_THREE: (usize, usize) = (80, 52);
+/// The same for one path.
+const MADE_OF_ONE: (usize, usize) = (56, 20);
 
 fn finite3(v: [f64; 3]) -> bool {
     v.iter().all(|c| c.is_finite())
@@ -307,7 +359,7 @@ struct Obj {
 }
 
 /// One edge: the other object's id and the property (for `OP`).
-type Edge = (i64, Option<String>);
+type Edge = (i64, Option<Rc<str>>);
 
 /// A model's static transform, everything that feeds `L`.
 #[derive(Debug, Clone)]
@@ -322,6 +374,9 @@ struct Xf {
     pre: [f64; 3],
     post: [f64; 3],
     order: EulerOrder,
+    /// The order the model states, which its layers are turned in even where
+    /// `RotationActive` is off.
+    stated: EulerOrder,
     inherit: i64,
     /// Geometric transform, applied to this model's own geometry only.
     geo: Mat4,
@@ -339,6 +394,16 @@ impl Xf {
         let post = math::euler_to_quat(rad(self.post), EulerOrder::Xyz);
         let post_inv = [-post[0], -post[1], -post[2], post[3]];
         math::quat_normalize(math::quat_mul(pre, math::quat_mul(rot, post_inv)))
+    }
+
+    /// What `layers` make of one path of the model.
+    fn moves<'c>(&self, path: usize, drives: &'c [Drive], layers: &'c [Blending]) -> Moves<'c> {
+        let (what, rest) = match path {
+            0 => (What::Numbers, self.t),
+            1 => (What::Rotation(self.stated), self.r),
+            _ => (What::Scale, self.s),
+        };
+        Moves { drives, layers, what, rest }
     }
 
     /// `T·Roff·Rp·Rpre·R·Rpost⁻¹·Rp⁻¹·Soff·Sp·S·Sp⁻¹` with the given T, R, S.
@@ -605,13 +670,15 @@ fn bezier_param(x1: f64, x2: f64, u: f64) -> f64 {
     s
 }
 
-/// One decoded animation curve.
-#[derive(Debug, Clone)]
+/// One decoded animation curve, shared by every channel that holds it.
+#[derive(Debug)]
 struct Curve {
     times: Vec<f64>,
     values: Vec<f64>,
     /// Per key, the segment that starts there (the last entry is unused).
     seg: Vec<Seg>,
+    /// Held from each key to the next, all through.
+    constant: bool,
     /// The resampling tolerance: `RESAMPLE_TOLERANCE` of the key range.
     tol: f64,
 }
@@ -630,7 +697,20 @@ impl Curve {
         if t >= self.times[n - 1] {
             return self.values[n - 1];
         }
-        let i = self.times.partition_point(|x| *x <= t).saturating_sub(1).min(n - 2);
+        self.eval_in(self.times.partition_point(|x| *x <= t).saturating_sub(1).min(n - 2), t)
+    }
+
+    /// [`Curve::eval`] for a time no earlier than key `i`, the last at its own
+    /// time: found from there, not by a search.
+    fn eval_from(&self, i: usize, t: f64) -> f64 {
+        match self.times.get(i + 1) {
+            Some(next) if t < *next => self.eval_in(i, t),
+            _ => self.eval(t),
+        }
+    }
+
+    /// The value at `t`, from key `i` up to the next one.
+    fn eval_in(&self, i: usize, t: f64) -> f64 {
         let (t0, t1) = (self.times[i], self.times[i + 1]);
         let (v0, v1) = (self.values[i], self.values[i + 1]);
         // At a key, its own value — even where the segment it starts holds
@@ -684,19 +764,292 @@ impl Curve {
         }
     }
 
-    /// The segment covering the open interval `(a, b)`, if any key pair does.
-    fn seg_over(&self, a: f64, b: f64) -> Option<Seg> {
-        let n = self.times.len();
-        if n < 2 || b <= self.times[0] || a >= self.times[n - 1] {
-            return None;
-        }
-        let i = self.times.partition_point(|x| *x <= a).saturating_sub(1).min(n - 2);
-        Some(self.seg[i])
+    /// The segment from key `i` to the next, which the last key has not.
+    fn seg_from(&self, i: usize) -> Option<Seg> {
+        (i + 1 < self.times.len()).then(|| self.seg[i])
+    }
+}
+
+/// Curves walked together through all of their key times. Each is looked at
+/// where it has a key, and nowhere between.
+struct KeyWalk<'c> {
+    curves: Vec<&'c Curve>,
+    /// The keys still to come, one of each curve, the earliest first.
+    next: BinaryHeap<NextKey>,
+}
+
+/// A curve's next key. Of two, the greater is the earlier, as a heap gives the
+/// greatest first.
+#[derive(PartialEq)]
+struct NextKey {
+    time: f64,
+    curve: usize,
+    key: usize,
+}
+
+impl Eq for NextKey {}
+
+impl Ord for NextKey {
+    fn cmp(&self, other: &Self) -> Ordering {
+        other.time.total_cmp(&self.time).then(other.curve.cmp(&self.curve))
+    }
+}
+
+impl PartialOrd for NextKey {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// A curve where the walk meets it: the key it came from, none at its first,
+/// and the key it is at, the last of those that share the time.
+struct Met {
+    curve: usize,
+    from: Option<usize>,
+    at: usize,
+}
+
+impl<'c> KeyWalk<'c> {
+    /// Each curve once, however often it is listed.
+    fn new(curves: &[&'c Curve]) -> KeyWalk<'c> {
+        let mut listed = HashSet::new();
+        let curves: Vec<&Curve> = curves.iter().copied().filter(|c| !c.times.is_empty() && listed.insert(std::ptr::from_ref(*c))).collect();
+        let next = curves.iter().enumerate().map(|(curve, c)| NextKey { time: c.times[0], curve, key: 0 }).collect();
+        KeyWalk { curves, next }
     }
 
-    fn all_constant(&self) -> bool {
-        self.times.len() < 2 || self.seg[..self.seg.len() - 1].iter().all(|s| matches!(s, Seg::Constant { .. }))
+    /// The time of the next keys.
+    fn upcoming(&self) -> Option<f64> {
+        self.next.peek().map(|n| n.time)
     }
+
+    /// Go on to the next keys: their time, and into `met` the curves that have
+    /// one there.
+    fn step(&mut self, met: &mut Vec<Met>) -> Option<f64> {
+        met.clear();
+        let time = self.upcoming()?;
+        while self.upcoming() == Some(time) {
+            let Some(NextKey { curve, key, .. }) = self.next.pop() else { break };
+            let times = &self.curves[curve].times;
+            let at = key + times[key..].iter().take_while(|t| **t == time).count() - 1;
+            met.push(Met { curve, from: key.checked_sub(1), at });
+            if let Some(&time) = times.get(at + 1) {
+                self.next.push(NextKey { time, curve, key: at + 1 });
+            }
+        }
+        Some(time)
+    }
+}
+
+/// What one layer of a stack has for a path of a node's transform (its
+/// translation, its rotation in degrees or its scale), or for a blend-shape
+/// channel's weight in percent, which is on the first axis alone.
+struct Drive {
+    /// The layer's place among those of the stack that move anything.
+    layer: usize,
+    curves: [Option<Rc<Curve>>; 3],
+    /// What an axis with no curve has, NaN when the file gives none.
+    defaults: [f64; 3],
+}
+
+impl Drive {
+    fn is_keyed(&self) -> bool {
+        self.curves.iter().any(Option::is_some)
+    }
+}
+
+/// What moves a node: for each path (translation, rotation, scale) the layers
+/// that have it, the first of the stack first.
+type Motion = [Vec<Drive>; 3];
+
+/// What `layer` has among `drives`, begun where it has nothing yet: several of
+/// its curve nodes may drive one path, each some of its axes.
+fn of_layer(drives: &mut Vec<Drive>, layer: usize) -> &mut Drive {
+    if drives.last().is_none_or(|d| d.layer != layer) {
+        drives.push(Drive { layer, curves: Default::default(), defaults: [f64::NAN; 3] });
+    }
+    let last = drives.len() - 1;
+    &mut drives[last]
+}
+
+/// How a layer goes onto what the layers before it make together.
+enum Over {
+    /// It is the stack's first: there is nothing before it.
+    Nothing,
+    /// What it says is added, by its weight.
+    Add,
+    /// By its weight it takes the place of what is before it, which passes
+    /// through for the rest.
+    Mix,
+    /// It takes the place of what is before it.
+    Replace,
+}
+
+/// A layer of a stack as it is blended ("Animation layers" in the module doc).
+struct Blending {
+    over: Over,
+    /// From 0 to 1, at any time that `fades` doesn't say another.
+    weight: f64,
+    /// The weight's own curve, in percent.
+    fades: Option<Rc<Curve>>,
+    /// Rotations are turned one after the other, not added angle by angle.
+    turns: bool,
+    /// Scales are multiplied, by the weight as a power, not added.
+    factors: bool,
+}
+
+impl Blending {
+    /// The one layer of a stack.
+    fn alone() -> Blending {
+        Blending { over: Over::Nothing, weight: 1.0, fades: None, turns: false, factors: false }
+    }
+
+    fn is_weighted(&self) -> bool {
+        matches!(self.over, Over::Add | Over::Mix)
+    }
+
+    /// The share of a weight in percent: past 99.999 the whole.
+    fn share(percent: f64) -> f64 {
+        let w = percent / 100.0;
+        if w > 0.99999 { 1.0 } else { w.max(0.0) }
+    }
+
+    fn weight_at(&self, t: f64, step: bool) -> f64 {
+        self.fades.as_ref().map_or(self.weight, |c| Blending::share(c.at(t, step)))
+    }
+
+    /// `below` with this layer's `own` values on it, by `w` of them. An axis of
+    /// which the layer says nothing stays as it is.
+    fn onto(&self, below: [f64; 3], own: [Option<f64>; 3], w: f64, what: What) -> [f64; 3] {
+        let or_else = |other: [f64; 3]| [0, 1, 2].map(|k| own[k].unwrap_or(other[k]));
+        // A power that keeps the sign, and gives all or nothing at the ends.
+        let power = |v: f64, e: f64| if e <= 0.0 { 1.0 } else if e >= 1.0 { v } else { v.abs().powf(e).copysign(v) };
+        let each = |f: &dyn Fn(f64, f64) -> f64, v: [f64; 3]| [f(below[0], v[0]), f(below[1], v[1]), f(below[2], v[2])];
+        match (&self.over, what) {
+            (Over::Nothing | Over::Replace, _) => or_else(below),
+            (Over::Add, What::Rotation(order)) if self.turns => {
+                let more = math::slerp(math::QUAT_IDENTITY, turn_of(or_else([0.0; 3]), order), w);
+                angles_of(math::quat_mul(turn_of(below, order), more), order)
+            }
+            (Over::Mix, What::Rotation(order)) if self.turns => {
+                angles_of(math::slerp(turn_of(below, order), turn_of(or_else(below), order), w), order)
+            }
+            (Over::Add, What::Scale) if self.factors => each(&|b, v| b * power(v, w), or_else([1.0; 3])),
+            (Over::Mix, What::Scale) if self.factors => each(&|b, v| power(b, 1.0 - w) * power(v, w), or_else(below)),
+            (Over::Add, _) => each(&|b, v| b + v * w, or_else([0.0; 3])),
+            (Over::Mix, _) => each(&|b, v| b * (1.0 - w) + v * w, or_else(below)),
+        }
+    }
+}
+
+fn turn_of(degrees: [f64; 3], order: EulerOrder) -> [f64; 4] {
+    math::euler_to_quat(rad(degrees), order)
+}
+
+/// The angles of a turn, in degrees. In gimbal lock two axes are one, and ufbx
+/// gives the whole angle to the last of the order: the next layer may add to
+/// an angle, so it matters which has it.
+fn angles_of(turn: [f64; 4], order: EulerOrder) -> [f64; 3] {
+    let mut e = math::quat_to_euler(turn, order);
+    let [first, middle, last] = order.axes();
+    let up = e[middle].sin();
+    if up.abs() >= 0.999_999_999 {
+        let right_handed = if (middle + 3 - first) % 3 == 1 { 1.0 } else { -1.0 };
+        e[last] -= right_handed * up.signum() * e[first];
+        e[first] = 0.0;
+    }
+    e.map(f64::to_degrees)
+}
+
+/// What the layers of a stack blend.
+#[derive(Clone, Copy)]
+enum What {
+    /// In degrees, about the axes in this order.
+    Rotation(EulerOrder),
+    Scale,
+    /// What is added and mixed number by number: a translation, a weight.
+    Numbers,
+}
+
+/// What all the layers of a stack make of one path, at any time.
+struct Moves<'c> {
+    drives: &'c [Drive],
+    layers: &'c [Blending],
+    what: What,
+    /// What it has where no layer says anything.
+    rest: [f64; 3],
+}
+
+impl<'c> Moves<'c> {
+    fn at(&self, t: f64, step: bool) -> [f64; 3] {
+        self.drives.iter().fold(self.rest, |below, d| {
+            let own = [0, 1, 2].map(|k| match &d.curves[k] {
+                Some(c) => Some(c.at(t, step)),
+                None => Some(d.defaults[k]).filter(|v| v.is_finite()),
+            });
+            let layer = &self.layers[d.layer];
+            layer.onto(below, own, layer.weight_at(t, step), self.what)
+        })
+    }
+
+    /// Every curve it follows, those of the layers' weights among them.
+    fn curves(&self) -> impl Iterator<Item = &'c Curve> + '_ {
+        self.drives.iter().flat_map(|d| {
+            let layer = &self.layers[d.layer];
+            d.curves.iter().flatten().chain(layer.fades.iter().filter(|_| layer.is_weighted())).map(|c| &**c)
+        })
+    }
+
+    /// Whether it may bend where its curves are straight: rotations of several
+    /// layers, scales that are multiplied, and whatever a weight fades.
+    fn bends(&self) -> bool {
+        self.drives.iter().map(|d| &self.layers[d.layer]).filter(|l| l.is_weighted()).any(|l| match self.what {
+            What::Rotation(_) => true,
+            What::Scale => l.factors || l.fades.is_some(),
+            What::Numbers => l.fades.is_some(),
+        })
+    }
+
+    /// How far its layers turn from one time to another, in degrees, each about
+    /// every axis: a whole turn between two keys shows in no angle at them.
+    fn turned(&self, from: f64, to: f64) -> f64 {
+        let curves = self.drives.iter().flat_map(|d| d.curves.iter().flatten());
+        curves.map(|c| (c.eval(to) - c.eval(from)).abs()).sum()
+    }
+
+    /// `Cost::Evaluations` of one look at it.
+    fn looks(&self) -> usize {
+        4 * self.drives.len()
+    }
+}
+
+/// A transform at one time: its translation, its rotation and its scale.
+type Pose = ([f64; 3], [f64; 4], [f64; 3]);
+const AT_REST: Pose = ([0.0; 3], math::QUAT_IDENTITY, [1.0; 3]);
+
+/// An AnimationLayer that has curve nodes, in a stack.
+struct StackLayer {
+    id: i64,
+    /// Its place among all of the stack's layers: ufbx blends the second one
+    /// onto what a model rests at when the first moves nothing.
+    place: usize,
+    nodes: Rc<Vec<i64>>,
+}
+
+/// What an AnimationCurveNode drives.
+enum CurveNode {
+    /// One path of a node's transform, by the curves on its axes: of two on
+    /// one axis, the later. An axis with none has its default, NaN when the
+    /// file gives none.
+    Transform { node: usize, path: usize, curves: [Option<i64>; 3], defaults: [f64; 3] },
+    /// The weight of a blend-shape channel, and its default.
+    Weight { channel: i64, curve: Option<i64>, default: f64 },
+    /// The weight of an AnimationLayer.
+    LayerWeight { layer: i64, curve: Option<i64> },
+    /// A property of an object that the scene does not model.
+    NotModelled { object: i64, property: Rc<str> },
+    /// Nothing that is in the scene.
+    Nothing,
 }
 
 /// The flag bits of `KeyAttrFlags` (the SDK's `FbxAnimCurveDef`).
@@ -1226,15 +1579,6 @@ fn shown(v: f64) -> String {
 /// Characters a note keeps of a name it quotes from the file, then "…"
 /// (Ruling A45): well past any real one.
 const MAX_QUOTED_NAME: usize = 256;
-
-/// A name from the file as a note quotes it: at most [`MAX_QUOTED_NAME`]
-/// characters, then "…".
-fn quoted_name(name: &str) -> String {
-    match name.char_indices().nth(MAX_QUOTED_NAME) {
-        Some((at, _)) => format!("{}…", &name[..at]),
-        None => name.to_string(),
-    }
-}
 
 fn shown3(c: [f64; 3]) -> String {
     format!("({}, {}, {})", shown(c[0]), shown(c[1]), shown(c[2]))
@@ -1803,7 +2147,6 @@ fn blender_exporter(creator: &str) -> bool {
 
 /// Per control point skin influences, compressed-row: control point `cp`'s
 /// influences are `joints[offsets[cp]..offsets[cp + 1]]`.
-#[derive(Debug, Clone, Default)]
 struct Influences {
     offsets: Vec<u32>,
     joints: Vec<u16>,
@@ -1829,7 +2172,6 @@ struct Target {
 }
 
 /// One FBX blend-shape channel, and the scene targets its shapes became.
-#[derive(Debug, Clone)]
 struct BlendChannel {
     id: i64,
     /// Each shape's full weight (a fraction; ascending): the channel weight
@@ -1919,7 +2261,7 @@ struct PrimBuild {
     colors: Vec<[f32; 4]>,
     indices: Vec<u32>,
     cps: Vec<u32>,
-    map: HashMap<CornerKey, u32>,
+    corners: Corners<CornerKey>,
 }
 
 struct Reader<'d, 'a> {
@@ -1960,21 +2302,23 @@ struct Reader<'d, 'a> {
     complex: HashSet<i64>,
     material_map: HashMap<i64, Option<usize>>,
     texture_map: HashMap<i64, Option<usize>>,
+    /// The same as materials refer to it.
+    texture_refs: HashMap<i64, Option<TextureRef>>,
     image_map: HashMap<i64, Option<usize>>,
-    image_bytes: usize,
     uv_names: HashMap<String, u32>,
-    skin_map: HashMap<i64, Option<(usize, Influences)>>,
-    blend_map: HashMap<i64, Option<std::rc::Rc<Blend>>>,
+    skin_map: HashMap<i64, Option<(usize, Rc<Influences>)>>,
+    blend_map: HashMap<i64, Option<Rc<Blend>>>,
     mesh_map: HashMap<(i64, Vec<i64>, [u64; 16]), Option<usize>>,
-    mesh_channels: Vec<(usize, Vec<BlendChannel>)>,
-    curve_cache: HashMap<i64, Option<Curve>>,
+    /// Each mesh with blend shapes, and those.
+    morphed: Vec<(usize, Rc<Blend>)>,
+    /// By blend-shape channel, the places in `morphed` of the meshes it moves.
+    moved_by: HashMap<i64, Vec<usize>>,
+    curve_cache: HashMap<i64, Option<Rc<Curve>>>,
+    curve_nodes: HashMap<i64, Rc<CurveNode>>,
+    /// Each AnimationLayer's curve nodes, in connection order.
+    layers: HashMap<i64, Rc<Vec<i64>>>,
     /// The first BindPose, model id → global matrix; read once, on demand.
-    bind: Option<HashMap<i64, Mat4>>,
-    total_vertices: usize,
-    total_indices: usize,
-    morph_values: usize,
-    anim_keys: usize,
-    chain_work: usize,
+    bind: Option<Rc<HashMap<i64, Mat4>>>,
     non_mesh_geometry: usize,
 }
 
@@ -2026,20 +2370,18 @@ impl<'d, 'a> Reader<'d, 'a> {
             complex: HashSet::new(),
             material_map: HashMap::new(),
             texture_map: HashMap::new(),
+            texture_refs: HashMap::new(),
             image_map: HashMap::new(),
-            image_bytes: 0,
             uv_names: HashMap::new(),
             skin_map: HashMap::new(),
             blend_map: HashMap::new(),
             mesh_map: HashMap::new(),
-            mesh_channels: Vec::new(),
+            morphed: Vec::new(),
+            moved_by: HashMap::new(),
             curve_cache: HashMap::new(),
+            curve_nodes: HashMap::new(),
+            layers: HashMap::new(),
             bind: None,
-            total_vertices: 0,
-            total_indices: 0,
-            morph_values: 0,
-            anim_keys: 0,
-            chain_work: 0,
             non_mesh_geometry: 0,
         }
     }
@@ -2066,12 +2408,29 @@ impl<'d, 'a> Reader<'d, 'a> {
         self.objects.get(&id).map_or(String::new(), |o| o.name.clone())
     }
 
-    fn kids(&self, id: i64) -> &[Edge] {
-        self.children.get(&id).map_or(&[], |v| v.as_slice())
+    /// An object's name as a message quotes it, cut at [`MAX_QUOTED_NAME`]
+    /// characters (Ruling A45): what is read of an object may be read again for
+    /// everything that shares it, and its name may be as long as the file.
+    fn quoted_name(&self, id: i64) -> String {
+        format!("{:?}", clip(self.objects.get(&id).map_or("", |o| o.name.as_str()), MAX_QUOTED_NAME))
     }
 
+    /// What is linked to `id`, to look through.
+    fn kids(&self, id: i64) -> &[Edge] {
+        self.links(self.children.get(&id))
+    }
+
+    /// What `id` is linked to, to look through.
     fn ups(&self, id: i64) -> &[Edge] {
-        self.parents.get(&id).map_or(&[], |v| v.as_slice())
+        self.links(self.parents.get(&id))
+    }
+
+    /// Many may look through one object's links, a skin's say, for every
+    /// geometry it hangs from: each look is paid for, as one through a
+    /// record's children is ([`Dom::children`]).
+    fn links<'s>(&self, links: Option<&'s Vec<Edge>>) -> &'s [Edge] {
+        let links = links.map_or(&[][..], |v| v.as_slice());
+        if self.dom.budget.spend(Cost::Visits, links.len(), "fbx: the links looked through") { links } else { &[] }
     }
 
     /// Objects of `kind` (and, if given, `sub`) connected object-to-object
@@ -2178,7 +2537,7 @@ impl<'d, 'a> Reader<'d, 'a> {
                 };
                 let prop = match kind.as_str() {
                     "OO" => None,
-                    "OP" => Some(props.get(3).and_then(|p| p.as_str()).map(|s| s.into_owned()).unwrap_or_default()),
+                    "OP" => Some(props.get(3).and_then(|p| p.as_str()).map(|s| Rc::from(&*s)).unwrap_or_default()),
                     // Property-to-object and property-to-property links carry
                     // nothing the scene models (constraints, expressions).
                     "PO" | "PP" => {
@@ -2285,6 +2644,7 @@ impl<'d, 'a> Reader<'d, 'a> {
             if order.len() >= MAX_NODES {
                 return Err(unsupported(format!("the scene has more than {MAX_NODES} models")));
             }
+            self.dom.budget.keep(super::budget::NODE, "fbx: the models of the scene")?;
             order.push(m);
             let kids: Vec<i64> = self
                 .kids(m)
@@ -2327,7 +2687,7 @@ impl<'d, 'a> Reader<'d, 'a> {
                 !(uniform && (xf.inherit == 0 || local_unit))
             };
             let transform = if inherit_matters {
-                let inv = math::invert(&pw).ok_or_else(|| malformed(format!("model {:?}'s parent has a singular transform", self.name_of(m))))?;
+                let inv = math::invert(&pw).ok_or_else(|| malformed(format!("model {}'s parent has a singular transform", self.quoted_name(m))))?;
                 Transform::from_matrix(math::mat_mul(&inv, &world))
             } else if xf.has_pivots() {
                 Transform::from_matrix(local)
@@ -2363,7 +2723,7 @@ impl<'d, 'a> Reader<'d, 'a> {
 
     fn read_xf(&mut self, m: i64, pm: &PMap<'a>) -> Result<Xf, MeshError> {
         let props = self.props(pm, "Model");
-        let what = format!("model {:?}", self.name_of(m));
+        let what = format!("model {}", self.quoted_name(m));
         let v = |name: &str, d: [f64; 3]| props.vec3_or(name, d, &what);
         let (t, r, s) = (v("Lcl Translation", [0.0; 3])?, v("Lcl Rotation", [0.0; 3])?, v("Lcl Scaling", [1.0; 3])?);
         let (roff, rp, soff, sp) = (v("RotationOffset", [0.0; 3])?, v("RotationPivot", [0.0; 3])?, v("ScalingOffset", [0.0; 3])?, v("ScalingPivot", [0.0; 3])?);
@@ -2401,7 +2761,8 @@ impl<'d, 'a> Reader<'d, 'a> {
             &math::translation(gt),
             &math::mat_mul(&math::quat_to_mat(math::euler_to_quat(rad(gr), EulerOrder::Xyz)), &math::scaling(gs)),
         );
-        Ok(Xf { t, r, s, roff, rp, soff, sp, pre, post, order, inherit, geo })
+        let stated = euler_order(raw_order).unwrap_or(EulerOrder::Xyz);
+        Ok(Xf { t, r, s, roff, rp, soff, sp, pre, post, order, stated, inherit, geo })
     }
 
     // ── geometry ────────────────────────────────────────────────────────────
@@ -2426,7 +2787,7 @@ impl<'d, 'a> Reader<'d, 'a> {
             // The geometries that draw: polygon meshes and `Line`s.
             let mut drawn: Vec<i64> = Vec::new();
             for g in geoms {
-                let sub = self.sub(g).to_string();
+                let sub = clip(self.sub(g), MAX_QUOTED_NAME).into_owned();
                 match sub.as_str() {
                     "Mesh" | "Line" => drawn.push(g),
                     "Shape" => {}
@@ -2439,7 +2800,7 @@ impl<'d, 'a> Reader<'d, 'a> {
             }
             let Some(&g) = drawn.first() else { continue };
             if drawn.len() > 1 {
-                self.warn("multigeo", format!("model {:?} has {} geometries; only the first was read", self.name_of(m), drawn.len()));
+                self.warn("multigeo", format!("model {} has {} geometries; only the first was read", self.quoted_name(m), drawn.len()));
             }
             let materials = self.kids_of(m, "Material", None);
             let geo = self.xf.get(&m).map_or(math::IDENTITY, |x| x.geo);
@@ -2456,8 +2817,10 @@ impl<'d, 'a> Reader<'d, 'a> {
 
     fn layer(&mut self, el: RecId, data: &str, index_names: &[&str], stride: usize, what: &str) -> Result<Option<Layer>, MeshError> {
         let dom = self.dom;
+        // One of these is a word, or not understood, whose first letters say as
+        // much as all of it would.
         let s = |name: &str| -> Result<String, MeshError> {
-            Ok(dom.child_prop(el, name)?.and_then(|p| p.as_str().map(|s| s.into_owned())).unwrap_or_default())
+            Ok(dom.child_prop(el, name)?.and_then(|p| p.as_str().map(|s| clip(&s, MAX_QUOTED_NAME).into_owned())).unwrap_or_default())
         };
         let mapping_s = s("MappingInformationType")?;
         let reference_s = s("ReferenceInformationType")?;
@@ -2481,7 +2844,7 @@ impl<'d, 'a> Reader<'d, 'a> {
         }
         // Zero for a direction or a coordinate; for a colour its neutral,
         // opaque white, so the corner is not made transparent.
-        let fill = if data == "Colors" { 1.0 } else { 0.0 };
+        let (fill, read_as) = if data == "Colors" { (1.0, "opaque white") } else { (0.0, "zero") };
         let mut bad = 0usize;
         for e in values.chunks_exact_mut(stride) {
             if e.iter().any(|v| !v.is_finite()) {
@@ -2490,7 +2853,6 @@ impl<'d, 'a> Reader<'d, 'a> {
             }
         }
         if bad > 0 {
-            let read_as = if data == "Colors" { "opaque white" } else { "zero" };
             self.warn(&format!("nonfinite-{what}"), format!("{what} has {bad} non-finite element(s); each was read as {read_as}"));
         }
         let index = match reference_s.as_str() {
@@ -2503,7 +2865,18 @@ impl<'d, 'a> Reader<'d, 'a> {
                         break;
                     }
                 }
-                Some(found.ok_or_else(|| malformed(format!("{what} is IndexToDirect but has no index array")))?)
+                let mut found = found.ok_or_else(|| malformed(format!("{what} is IndexToDirect but has no index array")))?;
+                // -1 is how exporters mark a corner with no value here, a face
+                // without texture coordinates say. Each reads as a non-finite
+                // element does, from one such value kept after the others.
+                let none = found.iter().filter(|i| **i < 0).count();
+                if none > 0 {
+                    let after = i32::try_from(values.len() / stride).map_err(|_| unsupported(format!("{what} has {} values", values.len())))?;
+                    found.iter_mut().filter(|i| **i < 0).for_each(|i| *i = after);
+                    values.extend(std::iter::repeat_n(fill, stride));
+                    self.warn(&format!("none-{what}"), format!("{what} index has {none} negative entry(s), for no value; each was read as {read_as}"));
+                }
+                Some(found)
             }
             other => return Err(malformed(format!("{what} reference type {other:?} is not Direct or IndexToDirect"))),
         };
@@ -2517,17 +2890,40 @@ impl<'d, 'a> Reader<'d, 'a> {
         if let Some(m) = self.mesh_map.get(&key) {
             return Ok(*m);
         }
-        let built = if self.sub(g) == "Line" { self.build_lines(g, materials, geo)? } else { self.build_mesh(g, materials, geo)? };
-        let out = built.map(|(mesh, channels)| {
+        let built = if self.sub(g) == "Line" {
+            self.build_lines(g, materials, geo)?.map(|mesh| (mesh, None))
+        } else {
+            self.build_mesh(g, materials, geo)?
+        };
+        let out = built.map(|(mesh, blend)| {
             self.scene.meshes.push(mesh);
             let i = self.scene.meshes.len() - 1;
-            if !channels.is_empty() {
-                self.mesh_channels.push((i, channels));
+            if let Some(blend) = blend {
+                for c in &blend.channels {
+                    self.moved_by.entry(c.id).or_default().push(self.morphed.len());
+                }
+                self.morphed.push((i, blend));
             }
             i
         });
         self.mesh_map.insert(key, out);
         Ok(out)
+    }
+
+    /// `primitives` as a mesh of geometry `g`. A geometry becomes a mesh for
+    /// each set of materials and each geometric transform it is placed with,
+    /// and each of those has its name and its blend shapes' again, any of which
+    /// may be as long as the file.
+    fn mesh_of(&self, g: i64, primitives: Vec<Primitive>, blend: Option<&Blend>) -> Result<SceneMesh, MeshError> {
+        let name = self.objects.get(&g).map_or("", |o| o.name.as_str());
+        let shapes = blend.map_or(0, |b| b.names.iter().map(|n| std::mem::size_of::<String>() + n.len()).sum());
+        self.dom.budget.hold(1, name.len() + shapes, "fbx: the names of the meshes and their blend shapes")?;
+        Ok(SceneMesh {
+            name: Some(name.to_string()).filter(|n| !n.is_empty()),
+            primitives,
+            weights: blend.map_or(Vec::new(), |b| b.defaults.clone()),
+            target_names: blend.map_or(Vec::new(), |b| b.names.clone()),
+        })
     }
 
     /// One Geometry as an IR mesh: control points, polygons (a negative
@@ -2538,10 +2934,9 @@ impl<'d, 'a> Reader<'d, 'a> {
     /// ufbx v0.23.1 `ufbxi_read_mesh` and `ufbxi_read_vertex_element`
     /// (https://github.com/ufbx/ufbx/blob/26a482ae66871d7de36eb722aa060bce95bce274/ufbx.c#L13430-L13807,
     /// #L12737-L12922), and Blender v5.2.3's `blen_read_geom`.
-    fn build_mesh(&mut self, g: i64, materials: &[i64], geo: &Mat4) -> Result<Option<(SceneMesh, Vec<BlendChannel>)>, MeshError> {
+    fn build_mesh(&mut self, g: i64, materials: &[i64], geo: &Mat4) -> Result<Option<(SceneMesh, Option<Rc<Blend>>)>, MeshError> {
         let dom = self.dom;
-        let gname = self.name_of(g);
-        let what = format!("geometry {gname:?}");
+        let what = format!("geometry {}", self.quoted_name(g));
         let Some(rec) = self.rec(g) else { return Ok(None) };
         let Some(va) = dom.child_array(rec, "Vertices")? else { return Ok(None) };
         let Some(pa) = dom.child_array(rec, "PolygonVertexIndex")? else { return Ok(None) };
@@ -2600,11 +2995,7 @@ impl<'d, 'a> Reader<'d, 'a> {
         if triangles == 0 {
             return Ok(None);
         }
-        let new_indices = triangles.saturating_mul(3);
-        if self.total_indices.saturating_add(new_indices) > MAX_SCENE_INDICES {
-            return Err(unsupported(format!("the scene passes {MAX_SCENE_INDICES} indices at {what}")));
-        }
-        self.total_indices += new_indices;
+        dom.budget.charge(Cost::Indices, triangles.saturating_mul(3), format_args!("fbx: {what}"))?;
 
         // Layer elements: the first normal, tangent, binormal and colour
         // element and every UV element, ordered by their typed index.
@@ -2762,9 +3153,8 @@ impl<'d, 'a> Reader<'d, 'a> {
                     key[12 + 2 * k] = uv[k][0].to_bits();
                     key[13 + 2 * k] = uv[k][1].to_bits();
                 }
-                let next = b.positions.len() as u32;
-                let id = *b.map.entry(key).or_insert(next);
-                if id == next {
+                let (id, new) = b.corners.vertex(key, dom.budget, format_args!("fbx: {what}"))?;
+                if new {
                     let pos = [verts[cp * 3], verts[cp * 3 + 1], verts[cp * 3 + 2]];
                     let pos = if baking {
                         let q = math::transform_point_f64(geo, pos);
@@ -2830,13 +3220,13 @@ impl<'d, 'a> Reader<'d, 'a> {
                 format!("{what} has {bad_slots} polygon(s) whose material index names no material; they use the default"),
             );
         }
+        let record = std::mem::size_of::<Primitive>() + ntargets * std::mem::size_of::<MorphTarget>();
+        dom.budget.hold(builds.len(), record, format_args!("fbx: {what}"))?;
         let mut prims = Vec::with_capacity(builds.len());
         for (slot, b) in builds {
             let vcount = b.positions.len();
-            if self.total_vertices.saturating_add(vcount) > MAX_SCENE_VERTICES {
-                return Err(unsupported(format!("the scene passes {MAX_SCENE_VERTICES} vertices at {what}")));
-            }
-            self.total_vertices += vcount;
+            let slots = skin.as_ref().map_or(0, |(_, inf)| vcount.saturating_mul(inf.width));
+            dom.budget.hold(slots, std::mem::size_of::<u16>() + std::mem::size_of::<f32>(), "fbx: the skin weights")?;
             let skin_weights = skin.as_ref().map(|(_, inf)| {
                 let width = inf.width;
                 let mut joints = vec![0u16; vcount * width];
@@ -2853,10 +3243,7 @@ impl<'d, 'a> Reader<'d, 'a> {
             let mut targets = Vec::with_capacity(ntargets);
             if let Some(bl) = &blend {
                 let need = ntargets.saturating_mul(vcount).saturating_mul(3);
-                if self.morph_values.saturating_add(need) > MAX_MORPH_VALUES {
-                    return Err(unsupported(format!("{what}'s blend shapes expand past {MAX_MORPH_VALUES} values")));
-                }
-                self.morph_values += need;
+                dom.budget.charge(Cost::MorphValues, need, format_args!("fbx: {what}'s blend shapes"))?;
                 for t in &bl.targets {
                     let positions: Vec<[f32; 3]> = b
                         .cps
@@ -2900,14 +3287,7 @@ impl<'d, 'a> Reader<'d, 'a> {
                 topology: super::scene::Topology::Triangles,
             });
         }
-        let (weights, names, channels) = match &blend {
-            Some(b) => (b.defaults.clone(), b.names.clone(), b.channels.clone()),
-            None => (Vec::new(), Vec::new(), Vec::new()),
-        };
-        Ok(Some((
-            SceneMesh { name: Some(gname).filter(|n| !n.is_empty()), primitives: prims, weights, target_names: names },
-            channels,
-        )))
+        Ok(Some((self.mesh_of(g, prims, blend.as_deref())?, blend)))
     }
 
     /// One `Line` Geometry as an IR mesh of one lines primitive: `Points`,
@@ -2927,10 +3307,9 @@ impl<'d, 'a> Reader<'d, 'a> {
     /// is skipped and said. The model's geometric transform bakes in as a
     /// mesh's does, and its first material binds as a mesh's single material
     /// does. A Line's layer elements are not read.
-    fn build_lines(&mut self, g: i64, materials: &[i64], geo: &Mat4) -> Result<Option<(SceneMesh, Vec<BlendChannel>)>, MeshError> {
+    fn build_lines(&mut self, g: i64, materials: &[i64], geo: &Mat4) -> Result<Option<SceneMesh>, MeshError> {
         let dom = self.dom;
-        let gname = self.name_of(g);
-        let what = format!("geometry {gname:?}");
+        let what = format!("geometry {}", self.quoted_name(g));
         let Some(rec) = self.rec(g) else { return Ok(None) };
         let Some(pa) = dom.child_array(rec, "Points")? else { return Ok(None) };
         let Some(ia) = dom.child_array(rec, "PointsIndex")? else { return Ok(None) };
@@ -2964,14 +3343,9 @@ impl<'d, 'a> Reader<'d, 'a> {
         // a point named.
         let kept = named.iter().filter(|n| **n).count();
         let new_indices = segments.saturating_mul(2);
-        if self.total_indices.saturating_add(new_indices) > MAX_SCENE_INDICES {
-            return Err(unsupported(format!("the scene passes {MAX_SCENE_INDICES} indices at {what}")));
-        }
-        if self.total_vertices.saturating_add(kept) > MAX_SCENE_VERTICES {
-            return Err(unsupported(format!("the scene passes {MAX_SCENE_VERTICES} vertices at {what}")));
-        }
-        self.total_indices += new_indices;
-        self.total_vertices += kept;
+        dom.budget.fits(Cost::Vertices, kept, format_args!("fbx: {what}"))?;
+        dom.budget.charge(Cost::Indices, new_indices, format_args!("fbx: {what}"))?;
+        dom.budget.charge(Cost::Vertices, kept, format_args!("fbx: {what}"))?;
 
         // Geometric transform: baked into this geometry and nothing else.
         let baking = !is_identity(geo);
@@ -3005,18 +3379,17 @@ impl<'d, 'a> Reader<'d, 'a> {
             targets: Vec::new(),
             topology: super::scene::Topology::Lines,
         };
-        let mesh = SceneMesh { name: Some(gname).filter(|n| !n.is_empty()), primitives: vec![prim], weights: Vec::new(), target_names: Vec::new() };
-        Ok(Some((mesh, Vec::new())))
+        self.mesh_of(g, vec![prim], None).map(Some)
     }
 
     // ── skins ───────────────────────────────────────────────────────────────
 
     /// The IR skin of geometry `g` and its per-control-point influences.
-    fn skin_for(&mut self, g: i64, cps: usize) -> Result<Option<(usize, Influences)>, MeshError> {
+    fn skin_for(&mut self, g: i64, cps: usize) -> Result<Option<(usize, Rc<Influences>)>, MeshError> {
         if let Some(s) = self.skin_map.get(&g) {
             return Ok(s.clone());
         }
-        let out = self.build_skin(g, cps)?;
+        let out = self.build_skin(g, cps)?.map(|(skin, influences)| (skin, Rc::new(influences)));
         self.skin_map.insert(g, out.clone());
         Ok(out)
     }
@@ -3026,7 +3399,7 @@ impl<'d, 'a> Reader<'d, 'a> {
         let skins = self.kids_of(g, "Deformer", Some("Skin"));
         let Some(&skin) = skins.first() else { return Ok(None) };
         if skins.len() > 1 {
-            self.warn(&format!("skins-{g}"), format!("geometry {:?} has {} skins; only the first was read", self.name_of(g), skins.len()));
+            self.warn(&format!("skins-{g}"), format!("geometry {} has {} skins; only the first was read", self.quoted_name(g), skins.len()));
         }
         let clusters = self.kids_of(skin, "Deformer", Some("Cluster"));
         let mut joints: Vec<usize> = Vec::new();
@@ -3034,11 +3407,11 @@ impl<'d, 'a> Reader<'d, 'a> {
         let mut per_cp: Vec<Vec<(u16, f32)>> = Vec::new();
         let mut total = 0usize;
         if self.bind.is_none() {
-            self.bind = Some(self.bind_pose()?);
+            self.bind = Some(Rc::new(self.bind_pose()?));
         }
         let bind = self.bind.clone().unwrap_or_default();
         for c in clusters {
-            let what = format!("cluster {:?}", self.name_of(c));
+            let what = format!("cluster {}", self.quoted_name(c));
             let link = self.kids_of(c, "Model", None).first().copied();
             let Some(node) = link.and_then(|l| self.node_of.get(&l).copied()) else {
                 self.warn(&format!("nolink-{c}"), format!("{what} is linked to no bone; its influences were dropped"));
@@ -3048,6 +3421,7 @@ impl<'d, 'a> Reader<'d, 'a> {
             if joints.len() >= MAX_JOINTS {
                 return Err(unsupported(format!("a skin has more than {MAX_JOINTS} joints")));
             }
+            dom.budget.charge(Cost::SkinEntries, 1, "fbx: the skins")?;
             let matrix = |name: &str| -> Result<Option<Mat4>, MeshError> {
                 let Some(a) = self.array(c, name)? else { return Ok(None) };
                 let v = dom.f64s(&a, &format!("{what} {name}"))?;
@@ -3136,8 +3510,8 @@ impl<'d, 'a> Reader<'d, 'a> {
             self.warn(
                 &format!("unweighted-{g}"),
                 format!(
-                    "{unweighted} control point(s) of geometry {:?} have no skin weight; they follow the skin's first joint",
-                    self.name_of(g)
+                    "{unweighted} control point(s) of geometry {} have no skin weight; they follow the skin's first joint",
+                    self.quoted_name(g)
                 ),
             );
         }
@@ -3151,7 +3525,10 @@ impl<'d, 'a> Reader<'d, 'a> {
             }
             inf.offsets.push(inf.joints.len() as u32);
         }
-        let name = Some(self.name_of(skin)).filter(|n| !n.is_empty());
+        // Any number of geometries may hang from one skin object.
+        let name = self.name_of(skin);
+        dom.budget.hold(1, name.len(), "fbx: the names of the skins")?;
+        let name = Some(name).filter(|n| !n.is_empty());
         self.scene.skins.push(Skin { name, joints, inverse_bind_matrices: ibms, skeleton: None });
         Ok(Some((self.scene.skins.len() - 1, inf)))
     }
@@ -3184,11 +3561,11 @@ impl<'d, 'a> Reader<'d, 'a> {
 
     // ── blend shapes ────────────────────────────────────────────────────────
 
-    fn blend_for(&mut self, g: i64, cps: usize) -> Result<Option<std::rc::Rc<Blend>>, MeshError> {
+    fn blend_for(&mut self, g: i64, cps: usize) -> Result<Option<Rc<Blend>>, MeshError> {
         if let Some(b) = self.blend_map.get(&g) {
             return Ok(b.clone());
         }
-        let out = self.build_blend(g, cps)?.map(std::rc::Rc::new);
+        let out = self.build_blend(g, cps)?.map(Rc::new);
         self.blend_map.insert(g, out.clone());
         Ok(out)
     }
@@ -3198,7 +3575,7 @@ impl<'d, 'a> Reader<'d, 'a> {
         let mut blend = Blend { channels: Vec::new(), names: Vec::new(), defaults: Vec::new(), targets: Vec::new() };
         for bs in self.kids_of(g, "Deformer", Some("BlendShape")) {
             for ch in self.kids_of(bs, "Deformer", Some("BlendShapeChannel")) {
-                let what = format!("blend shape channel {:?}", self.name_of(ch));
+                let what = format!("blend shape channel {}", self.quoted_name(ch));
                 let shapes = self.kids_of(ch, "Geometry", Some("Shape"));
                 if shapes.is_empty() {
                     continue;
@@ -3230,7 +3607,7 @@ impl<'d, 'a> Reader<'d, 'a> {
                     );
                 }
                 if blend.targets.len().saturating_add(keyed.len()) > MAX_MORPH_TARGETS {
-                    return Err(unsupported(format!("geometry {:?} has more than {MAX_MORPH_TARGETS} blend shapes", self.name_of(g))));
+                    return Err(unsupported(format!("geometry {} has more than {MAX_MORPH_TARGETS} blend shapes", self.quoted_name(g))));
                 }
                 let pm = self.p70(ch)?;
                 let pct = match self.props(&pm, "Deformer").f64("DeformPercent") {
@@ -3251,7 +3628,10 @@ impl<'d, 'a> Reader<'d, 'a> {
                 for (k, (pct, shape)) in keyed.iter().enumerate() {
                     let (positions, normals) = self.shape_offsets(*shape, cps, &what, blender.then_some(full.as_slice()))?;
                     // The full-weight shape keeps the channel's name; an
-                    // in-between is named for its weight, in percent.
+                    // in-between is named for its weight, in percent. So a
+                    // channel's name is kept for each of its shapes, and again
+                    // for each geometry it hangs from.
+                    dom.budget.hold(1, cname.len(), "fbx: the names of the blend shapes")?;
                     blend.names.push(if k + 1 == keyed.len() { cname.clone() } else { format!("{cname}@{pct}") });
                     blend.defaults.push(shares[k] as f32);
                     blend.targets.push(Target { positions, normals });
@@ -3308,11 +3688,7 @@ impl<'d, 'a> Reader<'d, 'a> {
             None => None,
         };
         let scale = vertex_weights.filter(|w| w.len() == idx.len() && w.iter().all(|x| x.is_finite()));
-        let charge = cps.saturating_mul(6);
-        if self.morph_values.saturating_add(charge) > MAX_MORPH_VALUES {
-            return Err(unsupported("the blend shapes expand past the morph-target limit"));
-        }
-        self.morph_values += charge;
+        dom.budget.charge(Cost::MorphValues, cps.saturating_mul(6), format_args!("fbx: {what}"))?;
         let mut positions = vec![[0.0f32; 3]; cps];
         let mut normals = dn.as_ref().map(|_| vec![[0.0f32; 3]; cps]);
         for (k, i) in idx.iter().enumerate() {
@@ -3352,7 +3728,7 @@ impl<'d, 'a> Reader<'d, 'a> {
     fn build_material(&mut self, id: i64) -> Result<Material, MeshError> {
         let pm = self.p70(id)?;
         // The notes below quote the name, clipped (Ruling A45).
-        let what = format!("material {:?}", quoted_name(&self.name_of(id)));
+        let what = format!("material {}", self.quoted_name(id));
         let props = self.props(&pm, "Material");
         let color = |name: &str| props.vec3(name).filter(|v| finite3(*v));
         let space = self.colors;
@@ -3555,7 +3931,7 @@ impl<'d, 'a> Reader<'d, 'a> {
         let edges: Vec<Edge> = self.kids(id).to_vec();
         for (tex, prop) in edges {
             let Some(slot) = prop else { continue };
-            let target = match slot.as_str() {
+            let target = match &*slot {
                 "DiffuseColor" | "Diffuse" | "Maya|TEX_color_map" | "Maya|baseColor" | "3dsMax|Parameters|base_color_map"
                 | "3dsMax|main|base_color_map" | "3dsMax|main|baseColorMap" => 0,
                 "NormalMap" | "Maya|TEX_normal_map" | "Maya|normalCamera" | "3dsMax|main|norm_map" | "3dsMax|main|normalMap" => 1,
@@ -3619,7 +3995,18 @@ impl<'d, 'a> Reader<'d, 'a> {
         Ok(m)
     }
 
+    /// Texture `tex` as a material refers to it, read once for all the links
+    /// to it.
     fn texture_ref(&mut self, tex: i64) -> Result<Option<TextureRef>, MeshError> {
+        if let Some(r) = self.texture_refs.get(&tex) {
+            return Ok(r.clone());
+        }
+        let r = self.read_texture_ref(tex)?;
+        self.texture_refs.insert(tex, r.clone());
+        Ok(r)
+    }
+
+    fn read_texture_ref(&mut self, tex: i64) -> Result<Option<TextureRef>, MeshError> {
         let tex = if self.kind(tex) == "LayeredTexture" {
             self.warn("layered", "layered textures were read as their first layer".into());
             match self.kids_of(tex, "Texture", None).first() {
@@ -3686,12 +4073,15 @@ impl<'d, 'a> Reader<'d, 'a> {
             }
         };
         let mut bytes: Option<Vec<u8>> = None;
-        if let Some(v) = video {
-            if let Some(r) = self.rec(v) {
-                match dom.child_prop(r, "Content")? {
-                    Some(Prop::Raw(b)) if !b.is_empty() => bytes = Some(b.to_vec()),
-                    Some(Prop::Str(b)) if !b.is_empty() => {
-                        bytes = Some(decode_base64(&b).ok_or_else(|| malformed("an embedded texture's base64 does not decode"))?)
+        if let Some(content) = video.and_then(|v| self.rec(v)).and_then(|r| dom.child(r, "Content")) {
+            // In text the SDK writes a long file as several strings, each of
+            // them base64 to its own end.
+            for part in dom.props(content)? {
+                match part {
+                    Prop::Raw(b) if !b.is_empty() => bytes.get_or_insert_default().extend_from_slice(b),
+                    Prop::Str(b) if !b.is_empty() => {
+                        let part = decode_base64(&b).ok_or_else(|| malformed("an embedded texture's base64 does not decode"))?;
+                        bytes.get_or_insert_default().extend(part);
                     }
                     _ => {}
                 }
@@ -3710,8 +4100,8 @@ impl<'d, 'a> Reader<'d, 'a> {
             // beside the model (where SDK tools extract `.fbm` folders' files).
             'find: for n in &names {
                 let unified = n.replace('\\', "/");
-                let base = unified.rsplit('/').next().unwrap_or("").to_string();
-                for cand in [package::normalize_relative(&unified), package::normalize_relative(&base)].into_iter().flatten() {
+                let home = self.sidecars.model();
+                for cand in [package::resolve_relative(home, &unified), package::beside(home, &unified)].into_iter().flatten() {
                     if let Some(b) = self.sidecars.get(&cand) {
                         bytes = Some(b);
                         break 'find;
@@ -3735,10 +4125,7 @@ impl<'d, 'a> Reader<'d, 'a> {
                     None
                 }
                 Some(format) => {
-                    self.image_bytes = self.image_bytes.saturating_add(data.len());
-                    if self.image_bytes > super::MAX_INPUT_BYTES {
-                        return Err(unsupported(format!("the textures exceed {} bytes in total", super::MAX_INPUT_BYTES)));
-                    }
+                    self.dom.budget.charge(Cost::Images, data.len(), "fbx: the textures")?;
                     let name = video.map(|v| self.name_of(v)).filter(|n| !n.is_empty());
                     self.scene.images.push(Image { name, format, data });
                     Some(self.scene.images.len() - 1)
@@ -3751,11 +4138,17 @@ impl<'d, 'a> Reader<'d, 'a> {
 
     // ── animation ───────────────────────────────────────────────────────────
 
-    fn curve(&mut self, id: i64) -> Result<Option<Curve>, MeshError> {
+    /// Curve `id` for one more channel that holds it. It is decoded once and
+    /// shared, and its keys count for each: every channel's times are gathered
+    /// from the keys of its curves.
+    fn curve(&mut self, id: i64) -> Result<Option<Rc<Curve>>, MeshError> {
         if let Some(c) = self.curve_cache.get(&id) {
+            if let Some(c) = c {
+                self.dom.budget.charge(Cost::Keys, c.times.len(), "fbx: the animation")?;
+            }
             return Ok(c.clone());
         }
-        let c = self.decode_curve(id)?;
+        let c = self.decode_curve(id)?.map(Rc::new);
         self.curve_cache.insert(id, c.clone());
         Ok(c)
     }
@@ -3779,10 +4172,8 @@ impl<'d, 'a> Reader<'d, 'a> {
         if ticks.is_empty() {
             return Ok(None);
         }
-        self.anim_keys = self.anim_keys.saturating_add(ticks.len());
-        if self.anim_keys > MAX_ANIMATION_KEYS {
-            return Err(unsupported(format!("the animation has more than {MAX_ANIMATION_KEYS} keys")));
-        }
+        dom.budget.charge(Cost::Keys, ticks.len(), "fbx: the animation")?;
+        dom.budget.hold(ticks.len(), 2 * std::mem::size_of::<f64>() + std::mem::size_of::<Seg>(), "fbx: the animation")?;
         if ticks.windows(2).any(|w| w[1] < w[0]) {
             return Err(malformed(format!("{what} key times go backwards")));
         }
@@ -3930,7 +4321,8 @@ impl<'d, 'a> Reader<'d, 'a> {
             .collect();
         let (lo, hi) = values.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), v| (l.min(*v), h.max(*v)));
         let tol = RESAMPLE_TOLERANCE * (hi - lo).max(1e-3);
-        Ok(Some(Curve { times, values, seg, tol }))
+        let constant = seg[..n - 1].iter().all(|s| matches!(s, Seg::Constant { .. }));
+        Ok(Some(Curve { times, values, seg, constant, tol }))
     }
 
     fn animation(&mut self) -> Result<(), MeshError> {
@@ -3939,106 +4331,170 @@ impl<'d, 'a> Reader<'d, 'a> {
         if stacks.is_empty() {
             return Ok(());
         }
-        let has_curves = |r: &Self, stack: i64| {
-            r.kids_of(stack, "AnimationLayer", None).iter().any(|l| !r.kids_of(*l, "AnimationCurveNode", None).is_empty())
-        };
         let active = match dom.child(ROOT, "Documents").and_then(|d| dom.child(d, "Document")) {
             Some(doc) => read_p70(dom, doc)?.get("ActiveAnimStackName").and_then(|v| v.first()).and_then(|p| p.as_str()).map(|s| s.into_owned()),
             None => None,
         };
-        let chosen = stacks
-            .iter()
-            .copied()
-            .find(|s| active.as_deref() == Some(self.name_of(*s).as_str()) && has_curves(self, *s))
-            .or_else(|| stacks.iter().copied().find(|s| has_curves(self, *s)));
-        let Some(active) = chosen else { return Ok(()) };
+        // Those that play something, and its layers.
+        let mut played: Vec<(i64, Vec<StackLayer>)> = Vec::new();
+        for stack in stacks {
+            let layers = self.kids_of(stack, "AnimationLayer", None).into_iter().enumerate();
+            let layers: Vec<StackLayer> = layers.map(|(place, id)| StackLayer { id, place, nodes: self.curve_nodes_of(id) }).filter(|l| !l.nodes.is_empty()).collect();
+            if !layers.is_empty() {
+                played.push((stack, layers));
+            }
+        }
+        if played.is_empty() {
+            return Ok(());
+        }
         // Every stack is a clip: the active one first (what a one-clip
         // container keeps), then the rest in the file's order. FBX writers,
         // ours included, write one stack per clip.
-        let order: Vec<i64> = std::iter::once(active)
-            .chain(stacks.iter().copied().filter(|s| *s != active && has_curves(self, *s)))
-            .collect();
-        for stack in order {
-            self.stack_animation(stack)?;
+        let named = |id: i64| self.obj(id).map(|o| o.name.as_str());
+        let at = played.iter().position(|(s, _)| active.is_some() && named(*s) == active.as_deref()).unwrap_or(0);
+        let first = played.remove(at);
+        // The nodes that hold each mesh, in order.
+        let mut holders: HashMap<usize, Vec<usize>> = HashMap::new();
+        for (n, node) in self.scene.nodes.iter().enumerate() {
+            if let Some(m) = node.mesh {
+                holders.entry(m).or_default().push(n);
+            }
+        }
+        for (stack, layers) in std::iter::once(first).chain(played) {
+            self.stack_animation(stack, &layers, &holders)?;
         }
         Ok(())
     }
 
-    /// One animation stack as one clip.
-    fn stack_animation(&mut self, stack: i64) -> Result<(), MeshError> {
-        let layers = self.kids_of(stack, "AnimationLayer", None);
-        let layers: Vec<i64> = layers.into_iter().filter(|l| !self.kids_of(*l, "AnimationCurveNode", None).is_empty()).collect();
-        let Some(&layer) = layers.first() else { return Ok(()) };
-        if layers.len() > 1 {
-            self.warn("layers", format!("{} animation layers would blend; only the first was carried", layers.len()));
+    /// An AnimationLayer's curve nodes, listed once for all the stacks it is in.
+    fn curve_nodes_of(&mut self, layer: i64) -> Rc<Vec<i64>> {
+        if let Some(l) = self.layers.get(&layer) {
+            return l.clone();
         }
+        let l = Rc::new(self.kids_of(layer, "AnimationCurveNode", None));
+        self.layers.insert(layer, l.clone());
+        l
+    }
+
+    /// What curve node `id` drives and with what, read once for all the layers
+    /// it is in.
+    fn curve_node(&mut self, id: i64) -> Result<Rc<CurveNode>, MeshError> {
+        if let Some(n) = self.curve_nodes.get(&id) {
+            return Ok(n.clone());
+        }
+        let n = Rc::new(self.read_curve_node(id)?);
+        self.curve_nodes.insert(id, n.clone());
+        Ok(n)
+    }
+
+    fn read_curve_node(&self, id: i64) -> Result<CurveNode, MeshError> {
+        let Some((object, Some(property))) = self.ups(id).iter().find(|(_, p)| p.is_some()) else { return Ok(CurveNode::Nothing) };
+        let path = match &**property {
+            "Lcl Translation" => Some(0),
+            "Lcl Rotation" => Some(1),
+            // Assimp's exporter (6.0) names the scale property "Lcl Scale"
+            // — a bug, but an unambiguous one (the curve node is "S", and
+            // three.js, which keys on that name, plays it).
+            "Lcl Scaling" | "Lcl Scale" => Some(2),
+            _ => None,
+        };
+        // Each curve, and what it is connected as.
+        let mut curves = self.kids(id).iter().filter(|(c, _)| self.kind(*c) == "AnimationCurve").filter_map(|(c, p)| Some((*c, p.as_deref()?)));
+        Ok(match (self.kind(*object), path) {
+            ("Model", Some(path)) => {
+                let Some(&node) = self.node_of.get(object) else { return Ok(CurveNode::Nothing) };
+                let own = self.p70(id)?;
+                let props = self.props(&own, "AnimationCurveNode");
+                let defaults = ["d|X", "d|Y", "d|Z"].map(|axis| props.f64(axis).filter(|v| v.is_finite()).unwrap_or(f64::NAN));
+                let mut on = [None; 3];
+                for (c, axis) in curves {
+                    match axis {
+                        "d|X" | "X" => on[0] = Some(c),
+                        "d|Y" | "Y" => on[1] = Some(c),
+                        "d|Z" | "Z" => on[2] = Some(c),
+                        _ => {}
+                    }
+                }
+                CurveNode::Transform { node, path, curves: on, defaults }
+            }
+            ("Deformer", _) if &**property == "DeformPercent" => {
+                let own = self.p70(id)?;
+                let default = self.props(&own, "AnimationCurveNode").f64("d|DeformPercent").filter(|v| v.is_finite()).unwrap_or(f64::NAN);
+                CurveNode::Weight { channel: *object, curve: curves.find(|(_, name)| name.contains("DeformPercent")).map(|(c, _)| c), default }
+            }
+            ("AnimationLayer", _) if &**property == "Weight" => {
+                CurveNode::LayerWeight { layer: *object, curve: curves.find(|(_, name)| name.contains("Weight")).map(|(c, _)| c) }
+            }
+            _ => CurveNode::NotModelled { object: *object, property: property.clone() },
+        })
+    }
+
+    /// One animation stack as one clip. `layers` are those of its layers that
+    /// move anything, `holders` the nodes that hold each mesh.
+    fn stack_animation(&mut self, stack: i64, layers: &[StackLayer], holders: &HashMap<usize, Vec<usize>>) -> Result<(), MeshError> {
+        let dom = self.dom;
+        // A stack of which the first layer alone moves anything plays that
+        // layer, and there is nothing to blend.
+        let blended = layers.iter().any(|l| l.place > 0);
         // Gather curve nodes by what they drive.
-        let mut node_curves: BTreeMap<usize, [[Option<Curve>; 3]; 3]> = BTreeMap::new();
-        let mut node_defaults: HashMap<(usize, usize), [f64; 3]> = HashMap::new();
-        let mut channel_curves: HashMap<i64, Curve> = HashMap::new();
-        let mut unmodelled: BTreeMap<String, usize> = BTreeMap::new();
-        for cn in self.kids_of(layer, "AnimationCurveNode", None) {
-            let target = self.ups(cn).iter().find(|(_, p)| p.is_some()).cloned();
-            let Some((obj, Some(prop))) = target else { continue };
-            let curves: Vec<(i64, String)> = self
-                .kids(cn)
-                .iter()
-                .filter(|(c, p)| p.is_some() && self.kind(*c) == "AnimationCurve")
-                .map(|(c, p)| (*c, p.clone().unwrap_or_default()))
-                .collect();
-            let path = match prop.as_str() {
-                "Lcl Translation" => Some(0usize),
-                "Lcl Rotation" => Some(1),
-                // Assimp's exporter (6.0) names the scale property "Lcl Scale"
-                // — a bug, but an unambiguous one (the curve node is "S", and
-                // three.js, which keys on that name, plays it).
-                "Lcl Scaling" | "Lcl Scale" => Some(2),
-                _ => None,
-            };
-            match (self.kind(obj), path) {
-                ("Model", Some(path)) => {
-                    let Some(&node) = self.node_of.get(&obj) else { continue };
-                    let pm = self.p70(cn)?;
-                    let props = self.props(&pm, "AnimationCurveNode");
-                    let entry = node_curves.entry(node).or_insert([[None, None, None], [None, None, None], [None, None, None]]);
-                    let mut defaults = [f64::NAN; 3];
-                    for (axis, label) in ["d|X", "d|Y", "d|Z"].iter().enumerate() {
-                        defaults[axis] = props.f64(label).filter(|v| v.is_finite()).unwrap_or(f64::NAN);
-                    }
-                    for (c, label) in curves {
-                        let axis = match label.as_str() {
-                            "d|X" | "X" => 0,
-                            "d|Y" | "Y" => 1,
-                            "d|Z" | "Z" => 2,
-                            _ => continue,
-                        };
-                        entry[path][axis] = self.curve(c)?;
-                    }
-                    node_defaults.insert((node, path), defaults);
-                }
-                ("Deformer", _) if prop == "DeformPercent" => {
-                    if let Some((c, _)) = curves.into_iter().find(|(_, l)| l.contains("DeformPercent")) {
-                        if let Some(curve) = self.curve(c)? {
-                            channel_curves.insert(obj, curve);
+        let mut motions: BTreeMap<usize, Motion> = BTreeMap::new();
+        let mut weights: BTreeMap<i64, Vec<Drive>> = BTreeMap::new();
+        let mut fades: HashMap<i64, Option<Rc<Curve>>> = HashMap::new();
+        let mut not_modelled: BTreeMap<String, usize> = BTreeMap::new();
+        for (at, layer) in layers.iter().enumerate() {
+            // Any number of stacks may play one layer, and each looks through it.
+            dom.budget.charge(Cost::Visits, layer.nodes.len().saturating_mul(CURVE_NODE), "fbx: the layers of the animation")?;
+            for &cn in layer.nodes.iter() {
+                match &*self.curve_node(cn)? {
+                    CurveNode::Transform { node, path, curves, defaults } => {
+                        let drive = of_layer(&mut motions.entry(*node).or_default()[*path], at);
+                        for (axis, c) in curves.iter().enumerate().filter_map(|(axis, c)| Some((axis, (*c)?))) {
+                            drive.curves[axis] = self.curve(c)?;
                         }
+                        drive.defaults = *defaults;
                     }
-                }
-                (kind, _) => {
-                    *unmodelled.entry(format!("{prop} of a {kind}")).or_insert(0) += 1;
+                    CurveNode::Weight { channel, curve, default } => {
+                        let drive = of_layer(weights.entry(*channel).or_default(), at);
+                        if let Some(curve) = curve.map(|c| self.curve(c)).transpose()?.flatten() {
+                            drive.curves[0] = Some(curve);
+                        }
+                        drive.defaults[0] = *default;
+                    }
+                    CurveNode::LayerWeight { layer, curve } if blended => {
+                        fades.insert(*layer, curve.map(|c| self.curve(c)).transpose()?.flatten());
+                    }
+                    CurveNode::LayerWeight { .. } | CurveNode::NotModelled { .. } if self.warned.contains("unmodelled") => {}
+                    CurveNode::LayerWeight { .. } => *not_modelled.entry("Weight of a AnimationLayer".into()).or_insert(0) += 1,
+                    CurveNode::NotModelled { object, property } => {
+                        let what = format!("{} of a {}", clip(property, MAX_QUOTED_NAME), clip(self.kind(*object), MAX_QUOTED_NAME));
+                        *not_modelled.entry(what).or_insert(0) += 1;
+                    }
+                    CurveNode::Nothing => {}
                 }
             }
         }
-        if !unmodelled.is_empty() {
-            let list: Vec<String> = unmodelled.iter().map(|(k, n)| format!("{k} ({n})")).collect();
+        let layers = if blended { self.blending(layers, &fades)? } else { vec![Blending::alone()] };
+        if !blended {
+            // What a layer holds still is what the model rests at.
+            motions.values_mut().flatten().for_each(|path| path.retain(Drive::is_keyed));
+            weights.values_mut().for_each(|w| w.retain(Drive::is_keyed));
+        }
+        weights.retain(|_, drives| !drives.is_empty());
+        // Where a clip has a value that no key changes, it is at its first key.
+        let drives = motions.values().flatten().flatten().chain(weights.values().flatten());
+        let first = drives.flat_map(|d| d.curves.iter().flatten()).map(|c| c.times[0]).fold(f64::INFINITY, f64::min);
+        let first = if first.is_finite() { first } else { 0.0 };
+        if !not_modelled.is_empty() {
+            let list: Vec<String> = not_modelled.iter().map(|(k, n)| format!("{k} ({n})")).collect();
             self.warn("unmodelled", format!("animated properties the scene does not model were not carried: {}", list.join(", ")));
         }
         let mut channels: Vec<Channel> = Vec::new();
         // Ancestors whose scale animates make inherit types 0/2 time-dependent.
-        let scale_animated: HashSet<usize> = node_curves.iter().filter(|(_, c)| c[2].iter().any(|x| x.is_some())).map(|(n, _)| *n).collect();
+        let scale_animated: HashSet<usize> = motions.iter().filter(|(_, m)| !m[2].is_empty()).map(|(n, _)| *n).collect();
         // Per model: it, or an ancestor, animates its scale. Remembered along
         // every walk, so a chain is walked once rather than once per node.
         let mut scaled_at_or_above: HashMap<i64, bool> = HashMap::new();
-        for (node, curves) in &node_curves {
+        for (node, motion) in &motions {
             let model = self.model_of_node[*node];
             let mut complex = self.complex.contains(&model);
             if !complex && self.xf.get(&model).is_some_and(|x| x.inherit != 1) {
@@ -4061,54 +4517,61 @@ impl<'d, 'a> Reader<'d, 'a> {
                     }
                     cur = self.model_parent.get(&p).copied();
                 }
+                // Once a stack, however deep its nodes are.
+                dom.budget.charge(Cost::Visits, walked.len(), CHAINS)?;
                 for p in walked {
                     scaled_at_or_above.insert(p, found);
                 }
                 complex = found;
             }
-            let defaults: [[f64; 3]; 3] = [0, 1, 2].map(|k| node_defaults.get(&(*node, k)).copied().unwrap_or([f64::NAN; 3]));
             if complex {
-                channels.extend(self.complex_channels(*node, &node_curves, &node_defaults)?);
+                channels.extend(self.complex_channels(*node, &motions, &layers, first)?);
             } else {
-                channels.extend(self.simple_channels(*node, curves, &defaults)?);
+                channels.extend(self.simple_channels(*node, motion, &layers, first)?);
             }
         }
         // Blend-shape weights, per node holding a mesh that has them.
-        let mut nodes_of_mesh: HashMap<usize, Vec<usize>> = HashMap::new();
-        for (n, node) in self.scene.nodes.iter().enumerate() {
-            if let Some(m) = node.mesh {
-                nodes_of_mesh.entry(m).or_default().push(n);
-            }
-        }
-        for (mi, chans) in self.mesh_channels.clone() {
-            if !chans.iter().any(|c| channel_curves.contains_key(&c.id)) {
-                continue;
-            }
+        let moved: BTreeSet<usize> = weights.keys().filter_map(|c| self.moved_by.get(c)).flatten().copied().collect();
+        for at in moved {
+            let (mi, blend) = &self.morphed[at];
+            let (mi, blend) = (*mi, blend.clone());
+            let chans = &blend.channels;
             let ntargets = self.scene.meshes[mi].weights.len();
-            let curves: Vec<Option<&Curve>> = chans.iter().map(|c| channel_curves.get(&c.id)).collect();
-            let present: Vec<&Curve> = curves.iter().flatten().copied().collect();
-            let step = present.iter().all(|c| c.all_constant());
-            let mut times = self.sample_times(&present, step, None, false)?;
+            // Each channel's weight, in percent, where a layer has it.
+            let moves: Vec<Option<Moves>> = chans
+                .iter()
+                .map(|c| Some(Moves { drives: weights.get(&c.id)?, layers: &layers, what: What::Numbers, rest: [100.0 * c.default, 0.0, 0.0] }))
+                .collect();
+            let present: Vec<&Curve> = moves.iter().flatten().flat_map(Moves::curves).collect();
+            let step = present.iter().all(|c| c.constant);
+            // Every channel's weight at every time, once per node holding the
+            // mesh: asked before anything is sampled, since nothing else
+            // bounds times × channels (1,024 channels and one long cubic
+            // curve asked for 651 MB).
+            let nodes = holders.get(&mi).map_or(&[][..], |v| v.as_slice());
+            let values_at = |times: usize| times.saturating_mul(ntargets).saturating_mul(nodes.len().max(1));
+            const WEIGHTS: &str = "fbx: the blend-shape weight animation";
+            let fits = |times: usize| dom.budget.fits(Cost::MorphValues, values_at(times), WEIGHTS);
+            let mut times = if present.is_empty() { vec![first] } else { self.sample_times(&present, step, None, false, &fits)? };
+            for weight in moves.iter().flatten().filter(|w| !step && w.bends()) {
+                let pose = |t: f64| (weight.at(t, false), AT_REST.1, AT_REST.2);
+                times = self.follow(times, weight.looks(), &pose, &|_, _| 0.0, &fits)?;
+            }
             if !step {
                 // In-between shares bend where the channel weight passes a
                 // shape's full weight: key those crossings too.
                 let mut extra = Vec::new();
-                // Charged as each crossing is found, not after the search: the
-                // search is bounded only by sample pairs x full weights, far
-                // past the key budget, and every crossing costs a 48-step
-                // bisection.
-                let budget = MAX_ANIMATION_KEYS.saturating_sub(self.anim_keys);
-                for (c, curve) in chans.iter().zip(&curves) {
-                    let Some(curve) = curve.filter(|_| c.full.len() > 1) else { continue };
-                    let w = |t: f64| curve.eval(t) / 100.0;
+                // Charged as each crossing is found, not after the search:
+                // every one costs a 48-step bisection.
+                for (c, weight) in chans.iter().zip(&moves) {
+                    let Some(weight) = weight.as_ref().filter(|_| c.full.len() > 1) else { continue };
+                    let w = |t: f64| weight.at(t, false)[0] / 100.0;
                     for pair in times.windows(2) {
                         let (a, b) = (pair[0], pair[1]);
                         let (wa, wb) = (w(a), w(b));
                         for &bp in &c.full {
                             if (wa - bp) * (wb - bp) < 0.0 {
-                                if extra.len() >= budget {
-                                    return Err(unsupported(format!("the resampled animation passes {MAX_ANIMATION_KEYS} keys")));
-                                }
+                                dom.budget.charge(Cost::Keys, 1, RESAMPLED)?;
                                 let (mut lo, mut hi) = (a, b);
                                 for _ in 0..48 {
                                     let mid = 0.5 * (lo + hi);
@@ -4124,29 +4587,20 @@ impl<'d, 'a> Reader<'d, 'a> {
                     }
                 }
                 if !extra.is_empty() {
-                    self.anim_keys = self.anim_keys.saturating_add(extra.len());
-                    if self.anim_keys > MAX_ANIMATION_KEYS {
-                        return Err(unsupported(format!("the resampled animation passes {MAX_ANIMATION_KEYS} keys")));
-                    }
                     times.extend(extra);
                     times.sort_by(|a, b| a.total_cmp(b));
                     times.dedup();
                 }
             }
-            // Every channel's weight at every time, once per node holding the
-            // mesh: charged before anything is allocated, since nothing else
-            // bounds times × channels (1,024 channels and one long cubic
-            // curve asked for 651 MB).
-            let holders = nodes_of_mesh.get(&mi).map_or(0, Vec::len).max(1);
-            let need = times.len().checked_mul(ntargets).and_then(|v| v.checked_mul(holders)).unwrap_or(usize::MAX);
-            if self.morph_values.saturating_add(need) > MAX_MORPH_VALUES {
-                return Err(unsupported(format!("the blend-shape weight animation expands past {MAX_MORPH_VALUES} values")));
+            dom.budget.charge(Cost::MorphValues, values_at(times.len()), WEIGHTS)?;
+            if moves.iter().flatten().any(|w| w.drives.len() > 1) {
+                let looks: usize = moves.iter().flatten().map(Moves::looks).sum();
+                dom.budget.charge(Cost::Evaluations, times.len().saturating_mul(looks), LAYERS)?;
             }
-            self.morph_values += need;
             let mut values = vec![0.0f32; times.len() * ntargets];
             for (i, t) in times.iter().enumerate() {
-                for (c, curve) in chans.iter().zip(&curves) {
-                    let w = curve.map_or(c.default, |k| k.at(*t, step) / 100.0);
+                for (c, weight) in chans.iter().zip(&moves) {
+                    let w = weight.as_ref().map_or(c.default, |w| w.at(*t, step)[0] / 100.0);
                     for (k, share) in inbetween_weights(&c.full, w).into_iter().enumerate() {
                         if let Some(v) = values.get_mut(i * ntargets + c.first + k) {
                             *v = share as f32;
@@ -4154,7 +4608,8 @@ impl<'d, 'a> Reader<'d, 'a> {
                     }
                 }
             }
-            for &n in nodes_of_mesh.get(&mi).map_or(&[][..], |v| v.as_slice()) {
+            for &n in nodes {
+                self.hold_channel()?;
                 if let Some(ch) = finish_channel(n, AnimPath::Weights, step, &times, values.clone(), ntargets) {
                     channels.push(ch);
                 }
@@ -4167,7 +4622,7 @@ impl<'d, 'a> Reader<'d, 'a> {
             if let Some(lo) = super::pose::start_at_zero(&mut channels) {
                 self.warn(
                     &format!("preroll-{stack}"),
-                    format!("animation stack {:?} starts at {lo}s; it was shifted to start at 0", name.as_deref().unwrap_or("")),
+                    format!("animation stack {} starts at {lo}s; it was shifted to start at 0", self.quoted_name(stack)),
                 );
             }
             self.scene.animations.push(Animation { name, channels });
@@ -4175,52 +4630,92 @@ impl<'d, 'a> Reader<'d, 'a> {
         Ok(())
     }
 
+    /// Pay for the record of one more channel, which its times and values,
+    /// counted as they are made, do not show: one key makes as large a record
+    /// as a thousand.
+    fn hold_channel(&self) -> Result<(), MeshError> {
+        self.dom.budget.hold(1, Channel::RECORD, "fbx: the channels of the animation")
+    }
+
     /// Key times for a set of curves: the union of their keys, plus samples
     /// inside segments the scene cannot interpolate the same way. `euler`
     /// (when given) is the rotation's three curves, for Euler-specific
-    /// subdivision.
+    /// subdivision. `fits` refuses more times than what is made of them may
+    /// have, and is asked as they are found.
+    ///
+    /// Between two times next to each other only the curves with a key at one
+    /// of them can jump, and only those joined by a cubic there bend, so only
+    /// those are looked at: a mesh may have a thousand curves, each keyed at
+    /// ten thousand times of its own.
     fn sample_times(
-        &mut self,
+        &self,
         curves: &[&Curve],
         step: bool,
         euler: Option<&dyn Fn(f64) -> [f64; 3]>,
         arcs: bool,
+        fits: &dyn Fn(usize) -> Result<(), MeshError>,
     ) -> Result<Vec<f64>, MeshError> {
-        let mut u: Vec<f64> = curves.iter().flat_map(|c| c.times.iter().copied()).collect();
-        u.sort_by(|a, b| a.total_cmp(b));
-        u.dedup();
-        if step {
-            return Ok(u);
-        }
-        let mut out = Vec::with_capacity(u.len());
-        for w in u.windows(2) {
-            let (a, b) = (w[0], w[1]);
+        let budget = self.dom.budget;
+        let mut walk = KeyWalk::new(curves);
+        // A curve's keys were counted for the channel that holds it. A node
+        // that moves with others looks at theirs again.
+        let keys = walk.curves.iter().fold(0usize, |n, c| n.saturating_add(c.times.len()));
+        budget.charge(Cost::Visits, keys, RESAMPLED)?;
+        let (building, built) = if arcs { MADE_OF_THREE } else { MADE_OF_ONE };
+        let fits = |times: usize| {
+            budget.fits(Cost::Keys, times, RESAMPLED)?;
+            budget.room(times.saturating_mul(building), RESAMPLED)?;
+            fits(times)
+        };
+        let mut out: Vec<f64> = Vec::new();
+        let (mut here, mut there) = (Vec::new(), Vec::new());
+        let Some(mut a) = walk.step(&mut here) else { return Ok(out) };
+        // The curves that are cubic from `a` on, each with the key it left
+        // last, and the place of each curve among them.
+        let mut cubic: Vec<(&Curve, usize)> = Vec::new();
+        let mut among: Vec<usize> = Vec::new();
+        let mut place: Vec<Option<usize>> = vec![None; walk.curves.len()];
+        loop {
             out.push(a);
+            let Some(b) = walk.step(&mut there) else { break };
+            fits(out.len() + 1)?;
+            if step {
+                (a, here) = (b, std::mem::replace(&mut there, here));
+                continue;
+            }
+            for &Met { curve, at, .. } in &here {
+                if let Some(p) = place[curve].take() {
+                    cubic.swap_remove(p);
+                    among.swap_remove(p);
+                    if let Some(&moved) = among.get(p) {
+                        place[moved] = Some(p);
+                    }
+                }
+                if let Some(Seg::Cubic { .. }) = walk.curves[curve].seg_from(at) {
+                    place[curve] = Some(cubic.len());
+                    cubic.push((walk.curves[curve], at));
+                    among.push(curve);
+                }
+            }
             // Held values inside a linear channel: key them just after a
             // jump to the next key's value, and just before a jump at the
             // next key, so linear interpolation reproduces the hold.
             let eps = HOLD_EPSILON.min((b - a) / 4.0);
-            let held = |next: bool| {
-                curves.iter().any(|c| match c.seg_over(a, b) {
-                    Some(Seg::Constant { next: n }) if n == next => {
-                        if next {
-                            c.eval(a) != c.eval_right(a)
-                        } else {
-                            c.eval(a) != c.eval(b)
-                        }
-                    }
-                    _ => false,
-                })
-            };
-            let (jump_after_a, hold_before_b) = (held(true), held(false));
+            let holds = |curve: usize, key: usize, next: bool| walk.curves[curve].seg_from(key) == Some(Seg::Constant { next });
+            let jump_after_a = here.iter().any(|m| {
+                let values = &walk.curves[m.curve].values;
+                holds(m.curve, m.at, true) && values[m.at] != values[m.at + 1]
+            });
+            let hold_before_b = there.iter().any(|m| {
+                let values = &walk.curves[m.curve].values;
+                m.from.is_some_and(|from| holds(m.curve, from, false) && values[from] != values[m.at])
+            });
             if jump_after_a {
                 out.push(a + eps);
             }
             let mut n = 1usize;
-            for c in curves {
-                if let Some(Seg::Cubic { .. }) = c.seg_over(a, b) {
-                    n = n.max(((b - a) * RESAMPLE_HZ).ceil() as usize);
-                }
+            if !cubic.is_empty() {
+                n = n.max(((b - a) * RESAMPLE_HZ).ceil() as usize);
             }
             if let Some(e) = euler {
                 let (ea, eb) = (e(a), e(b));
@@ -4238,15 +4733,12 @@ impl<'d, 'a> Reader<'d, 'a> {
             let n = n.min(MAX_SUBDIVISIONS);
             // Checked as the list grows, not after: a hostile curve can ask
             // for a thousand samples in each of millions of segments.
-            if self.anim_keys.saturating_add(out.len()).saturating_add(n) > MAX_ANIMATION_KEYS {
-                return Err(unsupported(format!("the resampled animation passes {MAX_ANIMATION_KEYS} keys")));
-            }
-            let cubic: Vec<&Curve> = curves.iter().copied().filter(|c| matches!(c.seg_over(a, b), Some(Seg::Cubic { .. }))).collect();
+            fits(out.len() + n)?;
             let mut prev = a;
             for k in 1..=n {
                 let x = if k == n { b } else { a + (b - a) * k as f64 / n as f64 };
                 if !cubic.is_empty() {
-                    refine(&cubic, prev, x, REFINE_DEPTH, &mut out);
+                    refine(budget, &cubic, prev, x, REFINE_DEPTH, &mut out);
                 }
                 if k < n && x > *out.last().unwrap_or(&a) {
                     out.push(x);
@@ -4259,56 +4751,171 @@ impl<'d, 'a> Reader<'d, 'a> {
                     out.push(h);
                 }
             }
-            if self.anim_keys.saturating_add(out.len()) > MAX_ANIMATION_KEYS {
-                return Err(unsupported(format!("the resampled animation passes {MAX_ANIMATION_KEYS} keys")));
+            fits(out.len())?;
+            (a, here) = (b, std::mem::replace(&mut there, here));
+        }
+        budget.charge(Cost::Keys, out.len(), RESAMPLED)?;
+        budget.keep(out.len().saturating_mul(built), RESAMPLED)?;
+        Ok(out)
+    }
+
+    /// `times`, and between them as many more as it takes to follow a movement
+    /// that isn't straight though its curves are, for what a stack's layers
+    /// make together: at least [`RESAMPLE_HZ`] and [`MULTI_AXIS_STEP_DEG`],
+    /// and a middle more wherever the pose there strays from the one between
+    /// its neighbours, by [`RESAMPLE_TOLERANCE`] of what the movement covers.
+    /// `each` is what one look at `pose` costs, `turned` how far the layers turn
+    /// between two times, and `fits` as for [`Reader::sample_times`].
+    fn follow(
+        &self,
+        times: Vec<f64>,
+        each: usize,
+        pose: &dyn Fn(f64) -> Pose,
+        turned: &dyn Fn(f64, f64) -> f64,
+        fits: &dyn Fn(usize) -> Result<(), MeshError>,
+    ) -> Result<Vec<f64>, MeshError> {
+        let budget = self.dom.budget;
+        let look = |t: f64| budget.charge(Cost::Evaluations, each, LAYERS).map(|()| pose(t));
+        let fits = |times: usize| {
+            budget.fits(Cost::Keys, times, LAYERS)?;
+            budget.room(times.saturating_mul(MADE_OF_THREE.0), LAYERS)?;
+            fits(times)
+        };
+        // What it covers, by its keys and what is halfway between two: a layer
+        // may fade in and out again, and be nothing at either end.
+        let halfway = times.windows(2).map(|w| 0.5 * (w[0] + w[1]));
+        let (mut lo, mut hi) = ([f64::INFINITY; 6], [f64::NEG_INFINITY; 6]);
+        for t in times.iter().copied().chain(halfway) {
+            let (tr, _, sc) = look(t)?;
+            for (k, v) in tr.into_iter().chain(sc).enumerate() {
+                (lo[k], hi[k]) = (lo[k].min(v), hi[k].max(v));
             }
         }
-        if let Some(last) = u.last() {
-            out.push(*last);
+        let tolerance: [f64; 6] = std::array::from_fn(|k| RESAMPLE_TOLERANCE * (hi[k] - lo[k]).max(1e-3));
+        let halfway_is_between = |a: &Pose, m: &Pose, b: &Pose| {
+            let flat = |p: &Pose| [p.0[0], p.0[1], p.0[2], p.2[0], p.2[1], p.2[2]];
+            let (fa, fm, fb) = (flat(a), flat(m), flat(b));
+            let apart = math::quat_dot(math::slerp(a.1, b.1, 0.5), m.1).abs().min(1.0).acos() * 2.0;
+            apart <= TURN_TOLERANCE && (0..6).all(|k| (fm[k] - 0.5 * (fa[k] + fb[k])).abs() <= tolerance[k])
+        };
+        let before = times.len();
+        let mut out: Vec<f64> = Vec::with_capacity(before);
+        let Some(&start) = times.first() else { return Ok(out) };
+        out.push(start);
+        let mut here = (start, look(start)?);
+        // What is left of a span to look at, its end first: a pose there, and
+        // how often it may still be halved.
+        let mut left: Vec<(f64, Pose, u32)> = Vec::new();
+        for w in times.windows(2) {
+            let (from, to) = (w[0], w[1]);
+            // A value that is held up to a jump: nothing is between.
+            let held = to - from <= 2.0 * HOLD_EPSILON;
+            let steps = if held { 1.0 } else { ((to - from) * RESAMPLE_HZ).max(turned(from, to) / MULTI_AXIS_STEP_DEG).ceil().clamp(1.0, MAX_SUBDIVISIONS as f64) };
+            for k in 1..=steps as usize {
+                let t = if k == steps as usize { to } else { from + (to - from) * k as f64 / steps };
+                left.push((t, look(t)?, if held { 0 } else { REFINE_DEPTH }));
+                while let Some((t, there, depth)) = left.pop() {
+                    let m = 0.5 * (here.0 + t);
+                    if depth > 0 && m > here.0 && m < t {
+                        let middle = look(m)?;
+                        if !halfway_is_between(&here.1, &middle, &there) {
+                            left.extend([(t, there, depth - 1), (m, middle, depth - 1)]);
+                            continue;
+                        }
+                    }
+                    if t > here.0 {
+                        out.push(t);
+                    }
+                    here = (t, there);
+                }
+            }
+            fits(out.len() - before.min(out.len()))?;
         }
-        self.anim_keys = self.anim_keys.saturating_add(out.len());
-        if self.anim_keys > MAX_ANIMATION_KEYS {
-            return Err(unsupported(format!("the resampled animation passes {MAX_ANIMATION_KEYS} keys")));
+        budget.charge(Cost::Keys, out.len() - before.min(out.len()), LAYERS)?;
+        budget.keep((out.len() - before.min(out.len())).saturating_mul(MADE_OF_THREE.1), LAYERS)?;
+        Ok(out)
+    }
+
+    /// How each of a stack's `layers` goes onto those before it ("Animation
+    /// layers" in the module doc). `fades` are the layers' own weights, where
+    /// they are keyed.
+    fn blending(&mut self, layers: &[StackLayer], fades: &HashMap<i64, Option<Rc<Curve>>>) -> Result<Vec<Blending>, MeshError> {
+        let mut out = Vec::with_capacity(layers.len());
+        for l in layers {
+            let own = self.p70(l.id)?;
+            let props = self.props(&own, "AnimationLayer");
+            let mode = |name: &str| props.i64(name).unwrap_or(0);
+            let over = match mode("BlendMode") {
+                _ if l.place == 0 => Over::Nothing,
+                0 => Over::Add,
+                2 => Over::Mix,
+                _ => Over::Replace,
+            };
+            let percent = props.f64("Weight").filter(|w| w.is_finite()).unwrap_or(100.0);
+            let layer = Blending {
+                over,
+                weight: Blending::share(percent),
+                fades: fades.get(&l.id).cloned().flatten(),
+                turns: mode("RotationAccumulationMode") == 0,
+                factors: mode("ScaleAccumulationMode") == 0,
+            };
+            // What the SDK's guide says of a layer and ufbx doesn't read, or
+            // reads otherwise.
+            let mut aside = Vec::new();
+            if !layer.is_weighted() && (layer.fades.is_some() || layer.weight < 1.0) {
+                let why = if l.place == 0 { "the first of its stack" } else { "one that overrides those before it" };
+                aside.push(format!("its Weight is not applied, as it is {why}"));
+            }
+            for (name, meant) in [("Mute", "it plays all the same"), ("Solo", "the others play too"), ("BlendModeBypass", "its blend mode holds for every property")] {
+                if mode(name) != 0 {
+                    aside.push(format!("{name} is not carried: {meant}"));
+                }
+            }
+            let label = self.quoted_name(l.id);
+            for what in aside {
+                self.warn(&format!("layer {} {what}", l.id), format!("animation layer {label}: {what}"));
+            }
+            out.push(layer);
         }
         Ok(out)
     }
 
     /// Channels for a node whose IR transform is its FBX local's T, R, S
     /// directly: each path from its own curves.
-    fn simple_channels(&mut self, node: usize, curves: &[[Option<Curve>; 3]; 3], defaults: &[[f64; 3]; 3]) -> Result<Vec<Channel>, MeshError> {
+    fn simple_channels(&mut self, node: usize, motion: &Motion, layers: &[Blending], first: f64) -> Result<Vec<Channel>, MeshError> {
         let model = self.model_of_node[node];
         let Some(xf) = self.xf.get(&model).cloned() else { return Ok(Vec::new()) };
-        let statics = [xf.t, xf.r, xf.s];
         let mut out = Vec::new();
-        for path in 0..3 {
-            let present: Vec<&Curve> = curves[path].iter().flatten().collect();
-            if present.is_empty() {
+        for (path, drives) in motion.iter().enumerate() {
+            let moves = xf.moves(path, drives, layers);
+            let present: Vec<&Curve> = moves.curves().collect();
+            if present.is_empty() && (drives.is_empty() || moves.at(first, true) == moves.rest) {
                 continue;
             }
-            let step = present.iter().all(|c| c.all_constant());
-            let value = |axis: usize, t: f64| -> f64 {
-                match &curves[path][axis] {
-                    Some(c) => c.at(t, step),
-                    None => {
-                        let d = defaults[path][axis];
-                        if d.is_finite() {
-                            d
-                        } else {
-                            statics[path][axis]
-                        }
-                    }
-                }
+            let step = present.iter().all(|c| c.constant);
+            let euler_fn = |t: f64| moves.at(t, step);
+            let euler: Option<&dyn Fn(f64) -> [f64; 3]> = if path == 1 { Some(&euler_fn) } else { None };
+            // Of a blend each look asks every layer: at both ends of what is
+            // between two keys, and at every time there is in the end.
+            let budget = self.dom.budget;
+            let looked_at = |times: usize| match drives.len() {
+                0 | 1 => Ok(()),
+                _ => budget.charge(Cost::Evaluations, times.saturating_mul(moves.looks()), LAYERS),
             };
-            let euler_fn = |t: f64| [value(0, t), value(1, t), value(2, t)];
-            let times = if path == 1 {
-                self.sample_times(&present, step, Some(&euler_fn), false)?
-            } else {
-                self.sample_times(&present, step, None, false)?
-            };
+            looked_at(present.iter().map(|c| 2 * c.times.len()).sum())?;
+            let mut times = if present.is_empty() { vec![first] } else { self.sample_times(&present, step, euler, false, &|_| Ok(()))? };
+            if !step && moves.bends() {
+                let pose = |t: f64| match path {
+                    1 => (AT_REST.0, xf.rotation(moves.at(t, false)), AT_REST.2),
+                    _ => (moves.at(t, false), AT_REST.1, AT_REST.2),
+                };
+                times = self.follow(times, moves.looks(), &pose, &|from, to| if path == 1 { moves.turned(from, to) } else { 0.0 }, &|_| Ok(()))?;
+            }
+            looked_at(times.len())?;
             let mut values = Vec::with_capacity(times.len() * 4);
             let mut prev_q: Option<[f64; 4]> = None;
             for t in &times {
-                let v = [value(0, *t), value(1, *t), value(2, *t)];
+                let v = moves.at(*t, step);
                 match path {
                     1 => {
                         let mut q = xf.rotation(v);
@@ -4322,6 +4929,7 @@ impl<'d, 'a> Reader<'d, 'a> {
                 }
             }
             let ap = [AnimPath::Translation, AnimPath::Rotation, AnimPath::Scale][path];
+            self.hold_channel()?;
             if let Some(ch) = finish_channel(node, ap, step, &times, values, if path == 1 { 4 } else { 3 }) {
                 out.push(ch);
             }
@@ -4332,12 +4940,7 @@ impl<'d, 'a> Reader<'d, 'a> {
     /// Channels for a node whose IR local is derived from world matrices
     /// (pivots, or inherit types that differ from composition): every path,
     /// from every curve that can move it.
-    fn complex_channels(
-        &mut self,
-        node: usize,
-        all: &BTreeMap<usize, [[Option<Curve>; 3]; 3]>,
-        defaults: &HashMap<(usize, usize), [f64; 3]>,
-    ) -> Result<Vec<Channel>, MeshError> {
+    fn complex_channels(&mut self, node: usize, all: &BTreeMap<usize, Motion>, layers: &[Blending], first: f64) -> Result<Vec<Channel>, MeshError> {
         let model = self.model_of_node[node];
         // The node and its ancestors, root first.
         let mut chain = vec![model];
@@ -4350,84 +4953,58 @@ impl<'d, 'a> Reader<'d, 'a> {
             cur = self.model_parent.get(&p).copied();
         }
         chain.reverse();
-        let mut present: Vec<&Curve> = Vec::new();
-        for m in &chain {
-            if let Some(cs) = self.node_of.get(m).and_then(|n| all.get(n)) {
-                present.extend(cs.iter().flatten().flatten());
+        // What each of them moves by, where the clip moves it.
+        let chain: Vec<(&Xf, Option<[Moves<'_>; 3]>)> = chain
+            .iter()
+            .filter_map(|m| {
+                let (xf, motion) = (self.xf.get(m)?, self.node_of.get(m).and_then(|n| all.get(n)));
+                Some((xf, motion.map(|m| [0, 1, 2].map(|path| xf.moves(path, &m[path], layers)))))
+            })
+            .collect();
+        let moves = || chain.iter().filter_map(|(_, m)| m.as_ref()).flatten();
+        let present: Vec<&Curve> = moves().flat_map(Moves::curves).collect();
+        let step = present.iter().all(|c| c.constant);
+        let own = chain.last().and_then(|(_, m)| m.as_ref()).map(|m| &m[1]);
+        let euler_fn = |t: f64| own.map_or([0.0; 3], |r| r.at(t, false));
+        // The chain is walked at every time, and has been once already; of a
+        // blend every layer is asked.
+        let budget = self.dom.budget;
+        let each = chain.iter().map(|(_, m)| CHAIN_NODE * m.iter().flatten().map(|b| b.drives.len()).max().unwrap_or(1).max(1)).fold(0, usize::saturating_add);
+        let walks = |times: usize| times.max(1).saturating_mul(each);
+        let fits = |times: usize| budget.fits(Cost::Evaluations, walks(times), CHAINS);
+        // The node at `t`, as its parent has it, and whether it is sheared there.
+        let at = |t: f64| -> (Pose, bool) {
+            let mut world = math::IDENTITY;
+            let mut parent_world = math::IDENTITY;
+            let mut parent_local = math::IDENTITY;
+            for (xf, moves) in &chain {
+                let local = match moves {
+                    Some([tr, ro, sc]) => xf.local(tr.at(t, step), ro.at(t, step), sc.at(t, step)),
+                    None => xf.local(xf.t, xf.r, xf.s),
+                };
+                parent_world = world;
+                world = fbx_world(&parent_world, &parent_local, &local, xf.inherit);
+                parent_local = local;
             }
-        }
-        let step = present.iter().all(|c| c.all_constant());
-        let rot = all.get(&node);
-        let xf_self = self.xf.get(&model).cloned();
-        let euler_fn = |t: f64| -> [f64; 3] {
-            let base = xf_self.as_ref().map_or([0.0; 3], |x| x.r);
-            let mut e = base;
-            if let Some(cs) = rot {
-                for (k, c) in cs[1].iter().enumerate() {
-                    if let Some(c) = c {
-                        e[k] = c.eval(t);
-                    }
-                }
-            }
-            e
-        };
-        let present_owned: Vec<Curve> = present.iter().map(|c| (*c).clone()).collect();
-        let refs: Vec<&Curve> = present_owned.iter().collect();
-        let times = self.sample_times(&refs, step, Some(&euler_fn), true)?;
-        self.chain_work = self.chain_work.saturating_add(times.len().saturating_mul(chain.len()));
-        if self.chain_work > MAX_CHAIN_WORK {
-            return Err(unsupported(
-                "the animation keys too many nodes whose transforms must be re-evaluated through deep inherit-type chains",
-            ));
-        }
-        let eval_local = |r: &Self, m: i64, t: f64| -> Mat4 {
-            let Some(xf) = r.xf.get(&m) else { return math::IDENTITY };
-            let Some(n) = r.node_of.get(&m) else { return math::IDENTITY };
-            let cs = all.get(n);
-            let comp = |path: usize, stat: [f64; 3]| -> [f64; 3] {
-                let mut v = stat;
-                if let Some(cs) = cs {
-                    for axis in 0..3 {
-                        match &cs[path][axis] {
-                            Some(c) => v[axis] = c.at(t, step),
-                            None => {
-                                if let Some(d) = defaults.get(&(*n, path)).map(|d| d[axis]).filter(|d| d.is_finite()) {
-                                    if cs[path].iter().any(|x| x.is_some()) {
-                                        v[axis] = d;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                v
+            let ir_local = match math::invert(&parent_world) {
+                Some(inv) => math::mat_mul(&inv, &world),
+                None => world,
             };
-            xf.local(comp(0, xf.t), comp(1, xf.r), comp(2, xf.s))
+            (trs_lossy(&ir_local), math::decompose(&ir_local).is_none())
         };
+        let mut times = if present.is_empty() { vec![first] } else { self.sample_times(&present, step, Some(&euler_fn), true, &fits)? };
+        if !step && moves().any(Moves::bends) {
+            times = self.follow(times, each, &|t| at(t).0, &|from, to| own.map_or(0.0, |r| r.turned(from, to)), &fits)?;
+        }
+        budget.charge(Cost::Evaluations, walks(times.len()), CHAINS)?;
         let mut tv = Vec::with_capacity(times.len() * 3);
         let mut rv = Vec::with_capacity(times.len() * 4);
         let mut sv = Vec::with_capacity(times.len() * 3);
         let mut prev_q: Option<[f64; 4]> = None;
         let mut sheared = false;
         for t in &times {
-            let mut world = math::IDENTITY;
-            let mut parent_world = math::IDENTITY;
-            let mut parent_local = math::IDENTITY;
-            let mut local = math::IDENTITY;
-            for m in &chain {
-                local = eval_local(self, *m, *t);
-                let inherit = self.xf.get(m).map_or(1, |x| x.inherit);
-                parent_world = world;
-                world = fbx_world(&parent_world, &parent_local, &local, inherit);
-                parent_local = local;
-            }
-            let _ = local;
-            let ir_local = match math::invert(&parent_world) {
-                Some(inv) => math::mat_mul(&inv, &world),
-                None => world,
-            };
-            sheared |= math::decompose(&ir_local).is_none();
-            let (tr, mut q, sc) = trs_lossy(&ir_local);
+            let ((tr, mut q, sc), shears) = at(*t);
+            sheared |= shears;
             if prev_q.is_some_and(|p| math::quat_dot(p, q) < 0.0) {
                 q = [-q[0], -q[1], -q[2], -q[3]];
             }
@@ -4441,6 +5018,7 @@ impl<'d, 'a> Reader<'d, 'a> {
         }
         let mut out = Vec::new();
         for (path, values, stride) in [(AnimPath::Translation, tv, 3), (AnimPath::Rotation, rv, 4), (AnimPath::Scale, sv, 3)] {
+            self.hold_channel()?;
             if let Some(ch) = finish_channel(node, path, step, &times, values, stride) {
                 out.push(ch);
             }
@@ -4480,7 +5058,7 @@ impl<'d, 'a> Reader<'d, 'a> {
             let light = attributes.iter().find(|a| a.1).map(|a| a.0);
             let camera = attributes.iter().find(|a| !a.1).map(|a| a.0);
             if attributes.len() > usize::from(light.is_some()) + usize::from(camera.is_some()) {
-                let model = quoted_name(&self.name_of(m));
+                let model = clip(&self.name_of(m), MAX_QUOTED_NAME).into_owned();
                 let n = attributes.len();
                 // Keyed by the model, so each such model is named, once.
                 self.warn(&format!("extra-attributes {m}"), format!("model \"{model}\" has {n} light and camera attributes; only its first light and first camera were read"));
@@ -4535,7 +5113,7 @@ impl<'d, 'a> Reader<'d, 'a> {
     fn attribute_label(&self, a: i64, m: i64, kind: &str) -> String {
         let name = self.name_of(a);
         let name = if name.is_empty() { self.name_of(m) } else { name };
-        format!("{kind} \"{}\"", quoted_name(&name))
+        format!("{kind} \"{}\"", clip(&name, MAX_QUOTED_NAME))
     }
 
     /// The scene's index of light attribute `a`, which model `m` places:
@@ -4613,7 +5191,7 @@ impl<'d, 'a> Reader<'d, 'a> {
             let kind = if is_light { "light" } else { "camera" };
             if notes.len() < MAX_NODES {
                 let name = self.name_of(a);
-                let label = if name.is_empty() { format!("{kind} {a}") } else { format!("{kind} \"{}\"", quoted_name(&name)) };
+                let label = if name.is_empty() { format!("{kind} {a}") } else { format!("{kind} \"{}\"", clip(&name, MAX_QUOTED_NAME)) };
                 notes.push(format!("{label} is placed by no model, so it is dropped"));
             } else {
                 more[usize::from(!is_light)] += 1;
@@ -4655,29 +5233,32 @@ impl<'d, 'a> Reader<'d, 'a> {
     }
 }
 
-/// Turn sampled values into a channel: f32 times, collapsed where two
-/// samples land on one f32 instant, and for STEP channels without the keys
-/// that repeat the previous value (they change nothing).
 /// Push the points that split `(p, q)` until, for every curve, the chord of
-/// each piece passes within the curve's tolerance of its midpoint.
-fn refine(curves: &[&Curve], p: f64, q: f64, depth: u32, out: &mut Vec<f64>) {
-    if depth == 0 {
+/// each piece passes within the curve's tolerance of its midpoint. With each
+/// curve comes a key of its own no later than `p`. Each look at a curve is paid
+/// for: a node may move with thousands of others, and past the cap it is not
+/// split any further and the read is refused.
+fn refine(budget: &Budget, curves: &[(&Curve, usize)], p: f64, q: f64, depth: u32, out: &mut Vec<f64>) {
+    if depth == 0 || !budget.spend(Cost::Visits, 3 * curves.len(), RESAMPLED) {
         return;
     }
     let m = 0.5 * (p + q);
     if !(m > p && m < q) {
         return;
     }
-    if curves.iter().all(|c| (c.eval(m) - 0.5 * (c.eval(p) + c.eval(q))).abs() <= c.tol) {
+    if curves.iter().all(|&(c, i)| (c.eval_from(i, m) - 0.5 * (c.eval_from(i, p) + c.eval_from(i, q))).abs() <= c.tol) {
         return;
     }
-    refine(curves, p, m, depth - 1, out);
+    refine(budget, curves, p, m, depth - 1, out);
     if out.last().is_none_or(|l| m > *l) {
         out.push(m);
     }
-    refine(curves, m, q, depth - 1, out);
+    refine(budget, curves, m, q, depth - 1, out);
 }
 
+/// Turn sampled values into a channel: f32 times, collapsed where two
+/// samples land on one f32 instant, and for STEP channels without the keys
+/// that repeat the previous value (they change nothing).
 fn finish_channel(node: usize, path: AnimPath, step: bool, times: &[f64], values: Vec<f32>, stride: usize) -> Option<Channel> {
     if times.is_empty() || stride == 0 || values.len() != times.len() * stride {
         return None;
@@ -4710,7 +5291,9 @@ fn finish_channel(node: usize, path: AnimPath, step: bool, times: &[f64], values
 
 #[cfg(test)]
 mod tests {
+    use super::super::budget::Budget;
     use super::super::package::NoSidecars;
+    use super::super::scene::MAX_SCENE_INDICES;
     use super::*;
     use super::super::fixtures::sweeps::{layer_sweep, span};
 
@@ -4719,7 +5302,7 @@ mod tests {
     /// Decode one curve from an ASCII document of the given version.
     /// `keys` are (seconds, value); `runs` are (flags, [four attributes as
     /// written], key count).
-    fn curve(version: u32, keys: &[(f64, f64)], runs: &[(i32, [&str; 4], usize)]) -> Curve {
+    fn curve(version: u32, keys: &[(f64, f64)], runs: &[(i32, [&str; 4], usize)]) -> Rc<Curve> {
         let times: Vec<String> = keys.iter().map(|(t, _)| ((t * SECOND as f64).round() as i64).to_string()).collect();
         let values: Vec<String> = keys.iter().map(|(_, v)| v.to_string()).collect();
         let flags: Vec<String> = runs.iter().map(|r| r.0.to_string()).collect();
@@ -4734,7 +5317,7 @@ mod tests {
             arr("KeyAttrDataFloat", &data.iter().map(|s| s.to_string()).collect::<Vec<_>>()),
             arr("KeyAttrRefCount", &refs),
         );
-        let dom = super::super::fbx::parse(src.as_bytes()).unwrap_or_else(|e| panic!("{e}"));
+        let dom = super::super::fbx::parse(src.as_bytes(), Budget::leaked()).unwrap_or_else(|e| panic!("{e}"));
         let side = NoSidecars;
         let mut r = Reader::new(&dom, &side);
         r.header().unwrap();
@@ -5785,7 +6368,7 @@ mod tests {
             // dozen record names are leaked.
             WRec { name: Box::leak(Box::<str>::from(name)), props, children, force_null: false }
         }
-        let dom = parse_ascii(src.as_bytes()).unwrap_or_else(|e| panic!("{e}"));
+        let dom = parse_ascii(src.as_bytes(), Budget::leaked()).unwrap_or_else(|e| panic!("{e}"));
         let top: Vec<WRec> = dom.children(ROOT).map(|r| record(&dom, r, false)).collect();
         let mut out = BINARY_MAGIC.to_vec();
         out.extend_from_slice(&[0x1A, 0x00]);
@@ -6004,18 +6587,19 @@ mod tests {
         // The fourth point is named by no segment: it is no vertex of the
         // scene, so it is not charged.
         let src = line_doc("", &line_geometry("Line", &[0., 0., 0., 1., 0., 0., 1., 1., 0., 9., 9., 9.], &[0, 1, -3]), LINE_CONNECTIONS);
-        let dom = super::super::fbx::parse(src.as_bytes()).unwrap_or_else(|e| panic!("{e}"));
         // 2 segments are 4 indices; 3 points named are 3 vertices. What it
-        // builds, with the totals the reader holds after.
+        // builds, with the totals spent after.
         let build = |indices_before: usize, vertices_before: usize| {
+            let budget = Budget::default();
+            budget.charge(Cost::Indices, indices_before, "the geometries before").unwrap();
+            budget.charge(Cost::Vertices, vertices_before, "the geometries before").unwrap();
+            let dom = super::super::fbx::parse(src.as_bytes(), &budget).unwrap_or_else(|e| panic!("{e}"));
             let side = NoSidecars;
             let mut r = Reader::new(&dom, &side);
             r.header().unwrap();
             r.index().unwrap();
-            r.total_indices = indices_before;
-            r.total_vertices = vertices_before;
             let built = r.build_lines(99, &[], &math::IDENTITY).map(|m| m.is_some());
-            (built, r.total_indices, r.total_vertices)
+            (built, budget.spent(Cost::Indices), budget.spent(Cost::Vertices))
         };
         let (built, indices, vertices) = build(MAX_SCENE_INDICES - 4, MAX_SCENE_VERTICES - 3);
         assert_eq!(built, Ok(true));

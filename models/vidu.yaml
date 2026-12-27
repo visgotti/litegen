@@ -166,13 +166,15 @@ models:
       base_cost_usd: 0.275
       # Image-to-video and first-last frame: 720p 15 credits for the first
       # second + 10 a second after; 1080p 55 + 15; 540p 8, 10, then 5 a
-      # second (8 + 5 a second from 2 s on). Reference-to-video: 720p 30 + 5;
-      # 540p 20 + 5; 1080p 85 + 10. As a rate a second plus a fixed part:
+      # second (8 + 5 a second from 2 s on; 1 s is 8). Reference-to-video:
+      # 720p 30 + 5; 540p 20 + 5; 1080p 85 + 10. As a rate a second plus a
+      # fixed part:
       variable_pricing:
         - { per_second_usd: 0.05 }
         - { add_usd: 0.025 }
         - { when: { resolution: 540p }, per_second_usd: 0.025 }
         - { when: { resolution: 540p }, add_usd: 0.04 }
+        - { when: { resolution: 540p, duration_seconds: 1 }, usd: 0.04 }
         - { when: { resolution: 1080p }, per_second_usd: 0.075 }
         - { when: { resolution: 1080p }, add_usd: 0.2 }
         - { when: { references.reference: '*' }, per_second_usd: 0.025 }

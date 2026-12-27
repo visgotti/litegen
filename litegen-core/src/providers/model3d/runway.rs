@@ -30,27 +30,26 @@
 //!   <https://docs.dev.runwayml.com/guides/pricing.md>
 
 use async_trait::async_trait;
-use reqwest::{Client, Method, RequestBuilder};
+use reqwest::{Method, RequestBuilder};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::time::Duration;
 
-use super::download::AssetError;
+use super::download::{Part, ResultFile, ResultFiles};
 use crate::capabilities::ModelSchema;
-use crate::providers::auth::{AuthSpec, ProviderCredentials};
-use crate::providers::image::runway::{cancel_task, runway_uri, submit_task, RUNWAY_VERSION};
+use crate::providers::auth::AuthSpec;
+use crate::providers::image::runway::{cancel_task, made_of, runway_uri, submit_task, RUNWAY_VERSION};
+use crate::providers::vendor_api::VendorApi;
+use crate::providers::vendor_call::{send, with_json, Call};
 use crate::providers::{
-    build_cost_estimate, ApiKeyPool, BaseGenerationRequest, CancelOutcome, Fetch, KeyCheck, Model3dExtras, Model3dFile,
-    Model3dGenerationHandle, Model3dGenerationPollResult, Model3dProvider, Preflight, ProviderError, ProviderInstanceConfig,
+    BaseGenerationRequest, CancelOutcome, Failure, KeyCheck, Model3dExtras, Model3dGenerationHandle,
+    Model3dGenerationPollResult, Model3dProvider, Preflight, ProviderError, ProviderInstanceConfig,
 };
 use crate::proxy::materializer::MaterializedRequest;
 use crate::types::*;
 
 /// Runway's API, the one its images and videos call. `api_base` overrides it.
 const DEFAULT_API_BASE: &str = "https://api.dev.runwayml.com/v1";
-
-/// Largest result pulled down: litegen's mesh reader refuses more anyway.
-const MAX_ASSET_BYTES: u64 = crate::mesh::MAX_INPUT_BYTES as u64;
 
 /// How a model's image-to-mesh request takes its images.
 enum Images {
@@ -140,19 +139,15 @@ fn refusal(mesh: &Mesh, extras: &Model3dExtras) -> Option<String> {
     }
 }
 
-fn poll(status: GenerationStatus, progress: u8, error: Option<String>, files: Vec<Model3dFile>, meta: HashMap<String, Value>) -> Model3dGenerationPollResult {
-    Model3dGenerationPollResult { status, progress, files, error, metadata: meta, stage_context: None, next_stage: None }
+/// The mesh a finished task names, or why it has failed.
+fn files_of(task: &Value) -> Result<Vec<ResultFile>, String> {
+    let url = task["output"][0].as_str().filter(|url| !url.is_empty()).ok_or("Runway's task succeeded with no output")?;
+    Ok(vec![ResultFile::new(Part::Mesh, Some(DEFAULT_MODEL3D_FORMAT), url)])
 }
 
 pub struct RunwayModel3dProvider {
-    config: Option<ProviderInstanceConfig>,
-    key_pool: Option<ApiKeyPool>,
-    auth: AuthSpec,
-    client: Client,
-    /// Result downloads, following no redirects past the public-address check.
-    asset_client: Client,
-    /// Only the tests, whose mock vendor runs on loopback, turn it off.
-    public_assets_only: bool,
+    api: VendorApi,
+    files: ResultFiles,
 }
 
 impl Default for RunwayModel3dProvider {
@@ -162,46 +157,15 @@ impl Default for RunwayModel3dProvider {
 }
 
 impl RunwayModel3dProvider {
-    /// The client for the vendor's API, carrying the operator's `extra_headers`
-    /// (result downloads use their own client and never carry them).
-    fn api_client(extra_headers: &HashMap<String, String>) -> Client {
-        crate::providers::api_client(Duration::from_secs(120), extra_headers)
-    }
-
     pub fn new() -> Self {
         Self {
-            config: None,
-            key_pool: None,
-            auth: AuthSpec::bearer(),
-            client: Self::api_client(&Default::default()),
-            asset_client: crate::util::ssrf::public_only_download_client(Duration::from_secs(600), Duration::from_secs(60)),
-            public_assets_only: true,
+            api: VendorApi::new("runway", DEFAULT_API_BASE, AuthSpec::bearer(), Duration::from_secs(120)),
+            files: ResultFiles::of("Runway"),
         }
-    }
-
-    fn api_base(&self) -> &str {
-        self.config
-            .as_ref()
-            .and_then(|c| c.api_base.as_deref())
-            .unwrap_or(DEFAULT_API_BASE)
-            .trim_end_matches('/')
-    }
-
-    fn creds(&self) -> Result<ProviderCredentials, ProviderError> {
-        let base = self
-            .config
-            .as_ref()
-            .map(|c| c.credentials.clone())
-            .ok_or_else(|| ProviderError::NotConfigured("runway".into()))?;
-        if let Some(pool) = &self.key_pool {
-            return Ok(base.with_api_key(pool.next().to_string()));
-        }
-        Ok(base)
     }
 
     fn request(&self, method: Method, path: &str) -> Result<RequestBuilder, ProviderError> {
-        let builder = self.client.request(method, format!("{}/{path}", self.api_base())).header("X-Runway-Version", RUNWAY_VERSION);
-        crate::providers::auth::apply(&self.auth, &self.creds()?, builder)
+        Ok(self.api.request(method, path)?.header("X-Runway-Version", RUNWAY_VERSION))
     }
 
     /// The mesh model behind a litegen id; `None` for an id with no arm, which
@@ -213,10 +177,7 @@ impl RunwayModel3dProvider {
 
     /// A task as Runway reports it (`GET {base}/tasks/{id}`).
     async fn task(&self, id: &str) -> Result<Value, ProviderError> {
-        let resp = crate::providers::inject_trace_headers(self.request(Method::GET, &format!("tasks/{id}"))?).send().await.map_err(|e| {
-            ProviderError::RequestFailed { message: format!("Runway poll failed: {e}"), status_code: None, provider_error: None, retryable: true }
-        })?;
-        crate::providers::video::read_poll_json(resp, "runway").await
+        send(self.request(Method::GET, &format!("tasks/{id}"))?, "Runway", Call::Free).await?.json()
     }
 
     /// The body of a request, and the endpoint its images choose.
@@ -231,8 +192,7 @@ impl RunwayModel3dProvider {
         let refuse = |why: String| ProviderError::InvalidRequest(format!("{} {why}", model.id));
         let mut images: Vec<(&str, String)> = Vec::new();
         for rf in &materialized.refs {
-            let uri = runway_uri(&rf.form)?.ok_or_else(|| refuse("takes its images as URLs".into()))?;
-            images.push((rf.role.as_str(), uri));
+            images.push((rf.role.as_str(), runway_uri(&rf.form)?));
         }
         let prompt = base.prompt.trim();
         let (endpoint, other_mode, needs) = if images.is_empty() {
@@ -258,7 +218,7 @@ impl RunwayModel3dProvider {
             }
             body[k] = v.clone();
         }
-        body["model"] = json!(crate::providers::wire_model(self.config.as_ref(), &model.id, mesh.wire));
+        body["model"] = json!(self.api.wire_model(&model.id, mesh.wire));
         if images.is_empty() {
             body["promptText"] = json!(base.prompt);
         } else {
@@ -327,17 +287,11 @@ impl Model3dProvider for RunwayModel3dProvider {
     }
 
     fn configure(&mut self, config: ProviderInstanceConfig) {
-        if !config.api_keys.is_empty() {
-            self.key_pool = Some(ApiKeyPool::shared(config.api_keys.clone()));
-        }
-        self.client = Self::api_client(&config.extra_headers);
-        self.config = Some(config);
+        self.api.configure(config);
     }
 
     fn is_configured(&self) -> bool {
-        self.config
-            .as_ref()
-            .is_some_and(|c| self.auth.is_satisfied_by(&c.credentials) || self.key_pool.is_some())
+        self.api.is_configured()
     }
 
     /// Runway has no free check to run; a combination of params it documents
@@ -362,7 +316,7 @@ impl Model3dProvider for RunwayModel3dProvider {
             return Err(ProviderError::InvalidRequest(format!("{} {why}", model.id)));
         }
         let (endpoint, body) = self.body(mesh, model, base, extras, materialized)?;
-        let id = submit_task(self.request(Method::POST, endpoint)?.json(&body)).await?;
+        let id = submit_task(with_json(self.request(Method::POST, endpoint)?, body)).await?;
         Ok(Model3dGenerationHandle { provider_job_id: id, provider: "runway".into(), model: model.id.clone(), stage_context: None })
     }
 
@@ -370,74 +324,35 @@ impl Model3dProvider for RunwayModel3dProvider {
         self.poll_status_gated(handle, &crate::providers::AlwaysFetch).await
     }
 
-    /// On success, `gate` decides whether this observer downloads the mesh,
-    /// or for a job that keeps nothing only checks its link; after a long
-    /// wait for it, the task is read again for a link that has not expired.
     async fn poll_status_gated(
         &self,
         handle: &Model3dGenerationHandle,
         gate: &dyn crate::providers::FetchGate,
     ) -> Result<Model3dGenerationPollResult, ProviderError> {
         let id = &handle.provider_job_id;
-        let meta: HashMap<String, Value> = HashMap::from([("provider".to_string(), json!("runway")), ("task_id".to_string(), json!(id))]);
-        let failed = |why: String| poll(GenerationStatus::Failed, 100, Some(why), Vec::new(), meta.clone());
         let task = self.task(id).await?;
-        match task["status"].as_str() {
-            Some("SUCCEEDED") => {}
-            Some("PENDING") => return Ok(poll(GenerationStatus::Pending, 0, None, Vec::new(), meta)),
+        let meta = HashMap::from([("provider".to_string(), json!("runway")), ("task_id".to_string(), json!(id))]);
+        let failed = |why: Failure| Model3dGenerationPollResult::failed(why, meta.clone());
+        Ok(match task["status"].as_str() {
+            Some("PENDING") => Model3dGenerationPollResult::at(GenerationStatus::Pending, 0, meta),
             // RUNNING `progress` is a fraction: "minimum": 0, "maximum": 1.
             Some("RUNNING" | "THROTTLED") => {
                 let progress = (task["progress"].as_f64().unwrap_or(0.5) * 100.0).round().clamp(1.0, 99.0) as u8;
-                return Ok(poll(GenerationStatus::Processing, progress, None, Vec::new(), meta));
+                Model3dGenerationPollResult::at(GenerationStatus::Processing, progress, meta)
             }
-            Some(state @ ("FAILED" | "CANCELLED")) => {
-                let why = task["failure"].as_str().or_else(|| task["failureCode"].as_str()).unwrap_or("no reason given");
-                return Ok(failed(format!("Runway task {}: {why}", state.to_ascii_lowercase())));
-            }
-            other => return Ok(failed(crate::providers::video::unknown_state_message("runway", other))),
-        }
-        let output = |task: &Value| task["output"][0].as_str().filter(|u| !u.is_empty()).map(str::to_string);
-        let Some(mut url) = output(&task) else {
-            return Ok(failed("Runway task succeeded with no output".into()));
-        };
-        let answer = gate.ask().await;
-        match answer {
-            Fetch::StandAside => {
-                let mut aside = poll(GenerationStatus::Completed, 100, None, Vec::new(), meta);
-                crate::proxy::model3d_deliver::stand_aside(&mut aside);
-                return Ok(aside);
-            }
-            Fetch::Go { waited } | Fetch::LinksOnly { waited } if waited >= crate::providers::REFRESH_LINKS_AFTER => {
-                if let Some(fresh) = output(&self.task(id).await?) {
-                    url = fresh;
+            Some("SUCCEEDED") => match files_of(&task) {
+                Ok(named) => {
+                    let again = async { Ok::<_, ProviderError>(files_of(&self.task(id).await?).ok()) };
+                    return self.files.deliver(gate, named, again, meta).await;
                 }
+                Err(why) => failed(why.into()),
+            },
+            Some(ended @ ("FAILED" | "CANCELLED")) => {
+                let why = task["failure"].as_str().or_else(|| task["failureCode"].as_str()).unwrap_or("no reason given");
+                failed(Failure::new(format!("Runway's task {}: {why}", ended.to_ascii_lowercase()), made_of(&task)))
             }
-            Fetch::Go { .. } | Fetch::LinksOnly { .. } => {}
-        }
-        // Keeping nothing, the link is the answer: checked, not downloaded.
-        let links_only = matches!(answer, Fetch::LinksOnly { .. });
-        let got = match super::download::fetch_or_check(&self.asset_client, &url, MAX_ASSET_BYTES, self.public_assets_only, "runway", links_only).await {
-            Ok(got) => got,
-            Err(AssetError::Transient(e)) => return Err(e),
-            Err(AssetError::Gone(why)) => return Ok(failed(format!("Runway's mesh could not be downloaded: {why}"))),
-        };
-        let file = Model3dFile {
-            kind: Model3dAssetKind::Mesh,
-            format: DEFAULT_MODEL3D_FORMAT.to_string(),
-            content_type: crate::store::model3d_content_type(DEFAULT_MODEL3D_FORMAT, &got.content_type).to_string(),
-            bytes: got.bytes,
-            polycount: None,
-            width: None,
-            height: None,
-            manifest: None,
-            source_url: Some(url),
-            size_bytes: got.size_bytes,
-        };
-        Ok(poll(GenerationStatus::Completed, 100, None, vec![file], meta))
-    }
-
-    async fn estimate_cost(&self, model: &ModelSchema, _request: &Model3dGenerationRequest) -> Result<CostEstimate, ProviderError> {
-        Ok(build_cost_estimate(model.pricing.base_cost_usd, 0.0, CostSource::Estimated, None))
+            other => failed(crate::providers::video::unknown_state_message("runway", other).into()),
+        })
     }
 
     /// Cancel a task that has not finished ([`cancel_task`]).
@@ -447,22 +362,20 @@ impl Model3dProvider for RunwayModel3dProvider {
     }
 
     async fn check_key(&self) -> KeyCheck {
-        crate::providers::image::runway::KEY_QUESTION.ask(&self.client, self.api_base(), &self.auth, self.creds()).await
+        self.api.check_key(&crate::providers::image::runway::KEY_QUESTION).await
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::proxy::materializer::{Cleanup, MaterializedRef, MaterializedRefForm};
+    use crate::providers::Fetch;
+    use crate::proxy::materializer::{MaterializedRef, MaterializedRefForm};
     use wiremock::matchers::{header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     fn catalog() -> crate::capabilities::CapabilityRegistry {
-        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        p.pop();
-        p.push("models");
-        crate::capabilities::CapabilityRegistry::from_dir(&p).unwrap()
+        crate::capabilities::CapabilityRegistry::shipped()
     }
 
     fn schema(id: &str) -> ModelSchema {
@@ -476,7 +389,7 @@ mod tests {
             api_base: Some(format!("{}/v1", server.uri())),
             ..Default::default()
         });
-        p.public_assets_only = false;
+        p.files.public_only = false;
         p
     }
 
@@ -497,7 +410,6 @@ mod tests {
                 .iter()
                 .map(|role| MaterializedRef { role: role.to_string(), form: MaterializedRefForm::Url(format!("https://example.com/{role}.png")), time_s: None })
                 .collect(),
-            cleanup: Cleanup::empty(),
         }
     }
 

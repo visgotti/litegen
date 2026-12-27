@@ -396,6 +396,11 @@ Ultra: untextured=2184000 texture_4k=2472000 texture_8k=2616000
 resolution_tier=1K: 0.0336 USD
 resolution_tier=2K: 0.0504 USD
 resolution_tier=4K: 0.0756 USD
+## entries: nano_banana_3_generation
+resolution_tier=1K: 0.04 USD
+resolution_tier=2K: 0.06 USD
+resolution_tier=4K: 0.12 USD
+resolution_tier=8K: 0.35 USD
 ## entries: seedream_5_5_generation
 input_images=0 output_size=above_2_61_mp: 0.035 USD
 input_images=0 output_size=up_to_2_61_mp: 0.02 USD

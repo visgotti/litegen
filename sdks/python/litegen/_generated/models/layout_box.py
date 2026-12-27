@@ -12,10 +12,10 @@ class LayoutBox:
     origin): the output's size may not be known yet.
 
         Attributes:
-            h (float):
-            w (float):
-            x (float):
-            y (float):
+            h (float): Its height.
+            w (float): Its width.
+            x (float): Its left edge.
+            y (float): Its top edge.
     """
 
     h: float

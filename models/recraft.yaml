@@ -842,10 +842,9 @@ models:
       zdr: { kind: bool }
     tags: [text-to-image, styled, vector]
 
-  # PixelGenie L8. POST /v1/images/removeBackground: image_url (JSON) or file
-  # (multipart); response_format url | b64_json | multipart; image_format webp
-  # (lossless, the default) | png. "The input image must be PNG, JPG, WEBP, or
-  # SVG, under 20 MB, up to 16 MP, with sides between 256 and 4096 px."
+  # PixelGenie L8. POST /v1/images/removeBackground, sent as the tools below
+  # are; it takes no prompt and no model. "The input image must be PNG, JPG,
+  # WEBP, or SVG, under 20 MB, up to 16 MP, with sides between 256 and 4096 px."
   # Answers {created, credits, image: {image_id, url | b64_json}}.
   # @see https://www.recraft.ai/docs/api-reference/tools/remove-background.md (read 2026-10-30)
   - id: recraft/remove-background
@@ -867,7 +866,7 @@ models:
     ref_inputs:
       max_total: 1
       default_role: init
-      provider_format: { form: multipart, field_map: { init: file } }
+      provider_format: { form: base64 }
       roles:
         init: { required: true, min_count: 1, max_count: 1 }
     extra_allowlist: [zdr]
@@ -876,11 +875,10 @@ models:
     tags: [background-removal]
 
   # PixelGenie 3D doc §4 (P2), task background_swap. POST
-  # /v1/images/replaceBackground: image (multipart) or image_url, prompt
+  # /v1/images/replaceBackground, sent as the tools below are: prompt
   # (required, "Up to 1,000 characters"), model recraftv3 | recraftv3_vector,
-  # style, n, negative_prompt, response_format, image_format webp (lossless,
-  # the default) | png. Answers {created, credits, data: [{image_id, url |
-  # b64_json}]}.
+  # style, n, negative_prompt. Answers {created, credits, data: [{image_id, url
+  # | b64_json}]}.
   # @see https://www.recraft.ai/docs/api-reference/tools/background.md (read 2026-10-30)
   - id: recraft/replace-background
     provider: recraft
@@ -902,7 +900,7 @@ models:
     ref_inputs:
       max_total: 1
       default_role: init
-      provider_format: { form: multipart, field_map: { init: image } }
+      provider_format: { form: base64 }
       roles:
         init: { required: true, min_count: 1, max_count: 1 }
     extra_allowlist: [style, zdr]

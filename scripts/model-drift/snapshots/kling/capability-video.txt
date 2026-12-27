@@ -21,6 +21,7 @@
 | Capability | Kling 4.5 Preview | Kling 4.0 | Kling 4.0 Flash | Kling 3.0 Turbo | Kling 3.0 | Kling 3.0 Omni | Kling O1 | Kling 2.6 | Kling 2.5 Turbo |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | First/Last Frame | Supported | Supported | Supported: First frame only | Supported: First frame only | Supported | Not Supported | Not Supported | Supported: Only supports 1080p silent videos | Supported: Only supports 1080p |
+| Multi-Image Reference | Supported | Not Supported | Not Supported | Not Supported | Not Supported | Not Supported | Not Supported | Not Supported | Not Supported |
 | Multi-Keyframes | Not Supported | Supported | Not Supported | Not Supported | - | Not Supported | - | Not Supported | - |
 | Voice Reference | Not Supported | Not Supported | Not Supported | Not Supported | Not Supported | Not Supported | Not Supported | Supported: Audio-enabled video only supports 1080p | - |
 | Single/Multi-shot Video Generation | Supported | Supported | Supported | Supported | Supported | Not Supported | Not Supported | Supported: Single-shot only | Supported: Single-shot only |

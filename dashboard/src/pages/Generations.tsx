@@ -1,232 +1,175 @@
-import React, { useEffect, useState, useCallback } from 'react';
-import { client } from '../sdk-client';
-import type { Generation, PaginatedResponse } from '@litegen/sdk';
-import { useAutoRefresh } from '../hooks/useAutoRefresh';
-import ModelPreview from '../components/ModelPreview';
-import { assetsOf, previewOf } from '../components/model3d-assets';
-import { httpStatusOf } from '../components/generation-output';
+import { useState, type ReactNode } from 'react';
+import { Link } from 'react-router-dom';
+import type { Generation } from '@litegen/sdk';
+import CopyButton from '../components/CopyButton';
+import ErrorBanner from '../components/ErrorBanner';
+import FilterBar from '../components/FilterBar';
+import GenerationOutput from '../components/GenerationOutput';
+import GenerationThumb from '../components/GenerationThumb';
+import ListHead from '../components/ListHead';
+import OwnOnly from '../components/OwnOnly';
+import Pager from '../components/Pager';
+import Table, { Apart } from '../components/Table';
+import When from '../components/When';
+import { useConfirm } from '../components/confirm';
+import { POLL_INTERVAL_MS, checkAllDeleted, deleteTarget, filesDeleted, isRunning, promptOf } from '../components/generation-output';
+import { MEDIA, STATUSES, keyChoices, mediaName, shortId } from '../components/requests';
 import { showToast } from '../components/toast-store';
-import { formatCost } from '../components/model-detail';
+import { useCan } from '../components/useCan';
+import { useTenant } from '../context/tenant';
+import { rangeEnd, rangeStart } from '../dates';
+import { statusOf } from '../errors';
+import { useAction } from '../hooks/useAction';
+import { useListFilters } from '../hooks/useListFilters';
+import { useLive } from '../hooks/useLive';
+import { useLoad } from '../hooks/useLoad';
+import { useUsed } from '../hooks/useUsed';
+import { formatCost } from '../money';
+import { readGenerations } from '../reads';
+import { client } from '../sdk-client';
 
-const ACTIVE_STATUSES = new Set(['pending', 'processing']);
+const PER_PAGE = 25;
 
-function StatusBadge({ id, status }: { id: string; status: string }) {
-  return (
-    <span
-      data-testid={`gen-status-${id}`}
-      className={`status-badge ${status}`}
-    >
-      {status}
-    </span>
-  );
-}
-
-/** Inline media for a generation: <img> for images, <video> for video, the
- *  full 3D inspector for meshes. `thumb` renders the small in-row preview —
- *  always a flat 2D image, never a GL canvas per row. */
-export function MediaPreview({ g, thumb }: { g: Generation; thumb?: boolean }) {
-  // A 3D row is checked before the result_url guard: its media lives in
-  // metadata.assets, and a completed row with no mesh at all must reach the
-  // inspector's contract-violation state rather than render nothing.
-  if (g.media_type === 'model3d' && g.status === 'completed') {
-    const assets = assetsOf(g);
-    if (thumb) {
-      const poster = previewOf(assets)?.url;
-      return poster
-        ? <img src={poster} alt="" loading="lazy" data-testid={`gen-thumb-${g.id}`}
-               style={{ width: 48, height: 48, objectFit: 'cover', borderRadius: 4, display: 'block' }} />
-        : <span title="3D result" aria-label="3d">🧊</span>;
-    }
-    return (
-      <div style={{ marginBottom: 12 }}>
-        <ModelPreview assets={assets} testId={`gen-media-${g.id}`} />
-      </div>
-    );
-  }
-
-  if (g.status !== 'completed' || !g.result_url) {
-    return thumb ? <span style={{ color: '#8b949e' }}>—</span> : null;
-  }
-  const style = { maxWidth: '100%', maxHeight: 480, marginBottom: 12, display: 'block', borderRadius: 6 } as const;
-
-  const isVideo = g.media_type === 'video';
-  if (thumb) {
-    if (isVideo) return <span title="video result" aria-label="video">🎬</span>;
-    return (
-      <img src={g.result_url} alt="" loading="lazy" data-testid={`gen-thumb-${g.id}`}
-           style={{ width: 48, height: 48, objectFit: 'cover', borderRadius: 4, display: 'block' }} />
-    );
-  }
-  return isVideo
-    ? <video controls src={g.result_url} data-testid={`gen-media-${g.id}`} style={style} />
-    : <img src={g.result_url} alt={g.model} loading="lazy" data-testid={`gen-media-${g.id}`} style={style} />;
-}
-
+/** What the application's callers made, newest first; read again while any of it still runs. */
 export default function Generations() {
-  const [data, setData] = useState<PaginatedResponse<Generation> | null>(null);
-  const [page, setPage] = useState(1);
-  const [error, setError] = useState('');
-  const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
-  const [cancelling, setCancelling] = useState<Set<string>>(new Set());
+  const can = useCan();
+  const { who } = useTenant();
+  const mayEither = (what: string) => can(`${what}:any`) || can(`${what}:own`);
+  const list = useListFilters(['status', 'media_type', 'model', 'key_id', 'end_user', 'from', 'to']);
+  const asked = { ...list.applied, from: rangeStart(list.applied.from), to: rangeEnd(list.applied.to) };
+  const live = useLive('generations');
+  const made = useLoad(JSON.stringify([asked, list.page]), signal => readGenerations({ ...asked, page: list.page, per_page: PER_PAGE }, signal),
+    page => (page?.data.some(g => isRunning(g.status)) ? POLL_INTERVAL_MS : live.again?.()));
+  const used = useUsed();
+  const keys = useLoad(mayEither('key:read') ? 'keys' : null, signal => client.keys.list(signal));
+  const change = useAction();
+  const confirm = useConfirm();
+  const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
 
-  const load = useCallback((p: number) => {
-    client.generations.list({ page: p, per_page: 25 })
-      .then(d => { setData(d); setPage(p); })
-      .catch(e => setError(e.message));
-  }, []);
+  const toggle = (id: string) => setOpen(shown => {
+    const next = new Set(shown);
+    if (!next.delete(id)) next.add(id);
+    return next;
+  });
 
-  useEffect(() => { load(1); }, [load]);
-
-  const hasActive = data?.data.some(g => ACTIVE_STATUSES.has(g.status)) ?? false;
-
-  useAutoRefresh(() => load(page), 3000, hasActive);
-
-  const toggleExpand = (id: string) => {
-    setExpandedIds(prev => {
-      const next = new Set(prev);
-      if (next.has(id)) {
-        next.delete(id);
-      } else {
-        next.add(id);
-      }
-      return next;
-    });
+  const act = async (g: Generation, fn: () => Promise<unknown>, done?: string) => {
+    await change.run(fn, { done, on: g.id });
+    made.reload(); // after a refusal too: the list may be what was out of date
   };
-
-  const handleCancel = async (id: string) => {
-    setCancelling(prev => new Set(prev).add(id));
+  const cancel = (g: Generation) => act(g, async () => {
     try {
-      await client.generations.cancel(id);
-      load(page);
-    } catch (e: unknown) {
-      // A cancel that fails is about one row, never the page: keep the list.
-      // 409 is the routine race — the job (video or 3D) reached a terminal
-      // state between the last refresh and the click — so refresh to show the
-      // state it actually ended in, and say why the cancel did not apply.
-      if (httpStatusOf(e) === 409) {
-        showToast('It finished before the cancel arrived, so there was nothing left to cancel.', 'warning');
-        load(page);
-      } else {
-        showToast(`Cancel failed: ${(e as Error).message}`, 'error');
-      }
-    } finally {
-      setCancelling(prev => {
-        const next = new Set(prev);
-        next.delete(id);
-        return next;
-      });
+      const { vendor_cancelled } = await client.generations.cancel(g.id);
+      showToast(vendor_cancelled ? 'Cancelled, and refunded' : 'Cancelled, and refunded. The vendor did not take the cancel, so the job may still run there.');
+    } catch (e) {
+      // The routine race: it ended between the last look and the press.
+      if (statusOf(e) !== 409) throw e;
+      showToast('It finished before the cancel arrived, so there was nothing left to cancel.');
+    }
+  });
+  const revokeLinks = async (g: Generation) => {
+    const yes = await confirm({
+      title: 'Revoke the links to these files?',
+      body: 'Every link litegen signed for this generation’s files until now stops working, wherever it was sent. The files stay, and new links work.',
+      action: 'Revoke links',
+    });
+    if (yes) void act(g, () => client.generations.revokeLinks(g.id), 'Links revoked');
+  };
+  const deleteFiles = async (g: Generation) => {
+    if (await confirm({ title: 'Delete files and prompt?', body: deleteTarget(g.id, null).confirm, action: 'Delete files' })) {
+      void act(g, async () => checkAllDeleted(await client.generations.delete(g.id)), 'Files and request deleted');
     }
   };
 
-  if (error) return <div className="alert alert-error">{error}</div>;
-  if (!data) return <div className="loading">Loading generations...</div>;
+  // An API key is shown its application's generations, and opens the files of its own; everybody else opens what they see.
+  const opensFiles = (g: Generation) => who?.kind === 'person' || !who?.id || who.id === g.key_id;
+
+  const { key_id } = list.applied;
+  const choices = keyChoices(keys.data ?? []);
+  const byKey = key_id && !choices.some(c => c.value === key_id) ? [...choices, { value: key_id, label: shortId(key_id) }] : choices;
 
   return (
     <div>
-      <h2 className="page-title">Generations</h2>
-
-      <div className="table-container">
-        <table data-testid="gen-table">
-          <thead>
-            <tr>
-              <th>ID</th>
-              <th>Model</th>
-              <th>Preview</th>
-              <th>Status</th>
-              <th>Cost</th>
-              <th>Created</th>
-              <th>Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            {data.data.length === 0 && (
-              <tr>
-                <td colSpan={7} style={{ textAlign: 'center', color: '#8b949e' }}>
-                  No generations yet
-                </td>
-              </tr>
-            )}
-            {data.data.map(g => (
-              <React.Fragment key={g.id}>
-                <tr
-                  data-testid={`gen-row-${g.id}`}
-                  style={{ cursor: 'pointer' }}
-                >
-                  <td
-                    data-testid={`gen-expand-${g.id}`}
-                    onClick={() => toggleExpand(g.id)}
-                    title="Click to expand"
-                    style={{ fontFamily: 'monospace', fontSize: 12, maxWidth: 160, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
-                  >
-                    {expandedIds.has(g.id) ? '▼ ' : '▶ '}{g.id}
-                  </td>
-                  <td><code style={{ fontSize: 12 }}>{g.model}</code></td>
-                  <td
-                    onClick={() => toggleExpand(g.id)}
-                    title="Click to expand"
-                    style={{ cursor: 'pointer' }}
-                  >
-                    <MediaPreview g={g} thumb />
-                  </td>
-                  <td><StatusBadge id={g.id} status={g.status} /></td>
-                  <td>{formatCost(g.cost_usd ?? 0)}</td>
-                  <td style={{ fontSize: 12, whiteSpace: 'nowrap' }}>
-                    {new Date(g.created_at).toLocaleString()}
-                  </td>
-                  <td>
-                    {ACTIVE_STATUSES.has(g.status) && (
-                      <button
-                        data-testid={`gen-cancel-${g.id}`}
-                        className="btn btn-danger"
-                        style={{ fontSize: 12, padding: '4px 10px' }}
-                        disabled={cancelling.has(g.id)}
-                        onClick={() => handleCancel(g.id)}
-                      >
-                        {cancelling.has(g.id) ? 'Cancelling…' : 'Cancel'}
-                      </button>
-                    )}
-                  </td>
-                </tr>
-                {expandedIds.has(g.id) && (
-                  <tr className="gen-detail-row" key={`${g.id}-detail`}>
-                    <td colSpan={7} data-testid={`gen-detail-${g.id}`}>
-                      <MediaPreview g={g} />
-                      <pre>{JSON.stringify(g, null, 2)}</pre>
-                    </td>
-                  </tr>
-                )}
-              </React.Fragment>
-            ))}
-          </tbody>
-        </table>
-      </div>
-
-      {data.total_pages > 1 && (
-        <div className="pagination">
-          <button
-            data-testid="gen-pagination-prev"
-            className="btn btn-secondary"
-            disabled={page <= 1}
-            onClick={() => load(page - 1)}
-          >
-            Previous
-          </button>
-          <span
-            data-testid="gen-pagination-info"
-            style={{ padding: '8px 12px', color: '#8b949e' }}
-          >
-            Page {page} of {data.total_pages}
-          </span>
-          <button
-            data-testid="gen-pagination-next"
-            className="btn btn-secondary"
-            disabled={page >= data.total_pages}
-            onClick={() => load(page + 1)}
-          >
-            Next
-          </button>
-        </div>
+      <ListHead title="Generations" testid="gen" live={live} onRefresh={made.reload} />
+      <FilterBar testid="gen" list={list} filters={[
+        { name: 'status', label: 'Status', choices: ['processing', ...STATUSES] },
+        { name: 'media_type', label: 'Type', choices: MEDIA },
+        { name: 'model', label: 'Model', choices: can('org:read') ? used.data?.models ?? [] : undefined },
+        byKey.length > 0 && { name: 'key_id', label: 'API key', choices: byKey },
+        { name: 'end_user', label: 'End user' },
+        { name: 'from', label: 'From', when: true },
+        { name: 'to', label: 'To', when: true },
+      ]} />
+      <OwnOnly all={can('generation:read:any')} what="generations" />
+      <ErrorBanner error={used.error} testid="gen-used-error" onRetry={used.reload} />
+      <ErrorBanner error={keys.error} testid="gen-keys-error" onRetry={keys.reload} />
+      <ErrorBanner error={made.error} testid="gen-error" onRetry={made.reload} />
+      <ErrorBanner error={change.error} testid="gen-action-error" />
+      {made.loading && <div className="loading">Loading generations…</div>}
+      {made.data && (
+        <>
+          <Table testid="gen-table" rows={made.data.data} idOf={g => g.id} rowTestid={g => `gen-row-${g.id}`} busy={made.pending}
+            empty={Object.values(list.applied).some(Boolean) ? 'No generation matches these filters.' : list.page > 1 ? 'No generations on this page.' : 'No generations yet'}
+            opens={{ onPress: g => toggle(g.id), label: g => `Details of ${g.id}`, testid: g => `gen-expand-${g.id}`, expanded: g => open.has(g.id) }}
+            columns={[
+              { head: 'Preview', cell: g => <span className="gen-preview"><span aria-hidden>{open.has(g.id) ? '▼' : '▶'}</span><GenerationThumb g={g} small={opensFiles(g)} /></span> },
+              {
+                head: 'Prompt',
+                share: 55,
+                cell: g => (
+                  <>
+                    <span title={promptOf(g) || undefined}>{promptOf(g) || <span className="mg-muted">{g.left_out?.length ? 'a long one: open to see' : 'no prompt'}</span>}</span>
+                    {g.status === 'failed' && g.error_message && <span className="said-no" title={g.error_message}>{g.error_message}</span>}
+                  </>
+                ),
+              },
+              { head: 'Model', share: 35, cell: g => <><code title={g.model}>{g.model}</code><span className="mg-muted mg-small">{mediaName(g.media_type)} · {g.provider}</span></> },
+              { head: 'Status', cell: g => <span className={`status-badge ${g.status}`} data-testid={`gen-status-${g.id}`}>{g.status}</span> },
+              { head: 'Cost', className: 'nowrap', cell: g => formatCost(g.cost_usd) },
+              { head: 'Created', cell: g => <When at={g.created_at} /> },
+              mayEither('generation:cancel') && made.data.data.some(g => isRunning(g.status)) && {
+                head: 'Actions',
+                cell: g => isRunning(g.status) && (
+                  <Apart>
+                    <button type="button" className="btn btn-danger btn-small" data-testid={`gen-cancel-${g.id}`} disabled={change.busy} onClick={() => void cancel(g)}>
+                      {change.busyOn === g.id ? 'Cancelling…' : 'Cancel'}
+                    </button>
+                  </Apart>
+                ),
+              },
+            ]}
+            detail={g => (
+              <div data-testid={`gen-detail-${g.id}`}>
+                <InFull row={g}>
+                  <Link className="btn btn-secondary btn-small" data-testid={`gen-log-${g.id}`} to={`/logs?log=${encodeURIComponent(g.id)}`}>Its request</Link>
+                  <CopyButton small text={g.id} what="its id" label="Copy id" testid={`gen-copy-id-${g.id}`} />
+                  {!isRunning(g.status) && !filesDeleted(g) && mayEither('generation:delete') && (
+                    <>
+                      <button type="button" className="btn btn-secondary btn-small" data-testid={`gen-revoke-links-${g.id}`} disabled={change.busy} onClick={() => void revokeLinks(g)}>Revoke links</button>
+                      <button type="button" className="btn btn-danger btn-small" data-testid={`gen-delete-files-${g.id}`} disabled={change.busy} onClick={() => void deleteFiles(g)}>Delete files</button>
+                    </>
+                  )}
+                </InFull>
+              </div>
+            )} />
+          <Pager testid="gen-pagination" page={list.page} pages={made.data.total_pages} total={`${made.data.total.toLocaleString()} generations`} onPage={list.goTo} />
+        </>
       )}
     </div>
+  );
+}
+
+/** One generation, all of it: what its row in the list leaves out is read with it, and again whenever the row is another. `children` are its buttons. */
+function InFull({ row, children }: { row: Generation; children: ReactNode }) {
+  const whole = useLoad(row.left_out?.length ? JSON.stringify(row) : null, signal => client.generations.get(row.id, signal));
+  const g = whole.data ?? row;
+  const prompt = promptOf(g);
+  return (
+    <>
+      <ErrorBanner error={whole.error} testid={`gen-whole-error-${row.id}`} onRetry={whole.reload} />
+      {prompt && <p className="gen-prompt" data-testid={`gen-prompt-${row.id}`}>{prompt}</p>}
+      <GenerationOutput generation={g} mediaTestId={`gen-media-${row.id}`} />
+      <div className="mg-actions">{children}</div>
+      <pre className="code-box">{JSON.stringify(g, null, 2)}</pre>
+    </>
   );
 }

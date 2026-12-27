@@ -28,7 +28,7 @@ class ImageGenerationResponse:
             model (str): The model that was used.
             provider (str): The provider that handled the request.
             metadata (Union['ImageGenerationResponseMetadataType0', None, Unset]): The request's `metadata`, as sent.
-            usage (Union['UsageInfo', None, Unset]):
+            usage (Union['UsageInfo', None, Unset]): Cost information.
     """
 
     created: int

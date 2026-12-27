@@ -14,10 +14,16 @@ pub fn exposed_response_headers() -> Vec<HeaderName> {
     let litegen = [
         "x-litegen-dropped-params",
         "x-litegen-conversion-losses",
+        "x-litegen-conversion-warnings",
+        "x-litegen-truncated",
+        "x-litegen-cache",
         "x-ratelimit-limit",
         "x-ratelimit-remaining",
         "x-ratelimit-reset",
         "idempotent-replayed",
+        "preference-applied",
+        "x-should-retry",
+        "x-request-id",
     ];
     [header::CONTENT_DISPOSITION, header::RETRY_AFTER].into_iter().chain(litegen.map(HeaderName::from_static)).collect()
 }
@@ -96,12 +102,18 @@ mod tests {
         for h in [
             "x-litegen-dropped-params",
             "x-litegen-conversion-losses",
+            "x-litegen-conversion-warnings",
+            "x-litegen-truncated",
+            "x-litegen-cache",
+            "preference-applied",
             "x-ratelimit-limit",
             "x-ratelimit-remaining",
             "x-ratelimit-reset",
             "retry-after",
+            "x-should-retry",
             "idempotent-replayed",
             "content-disposition",
+            "x-request-id",
         ] {
             assert!(exposed.iter().any(|e| e == h), "{h} not in {exposed:?}");
         }

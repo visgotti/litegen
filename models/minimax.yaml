@@ -129,6 +129,10 @@ models:
         - { when: { references: 14 }, add_usd: 0.0836 }
         - { when: { references: 15 }, add_usd: 0.0912 }
         - { when: { references: 16 }, add_usd: 0.0988 }
+        # The prompt past its first 1,000 tokens: "MiniMax-H3-Image Standard | $2.30" per 1M of
+        # "Input Text".
+        # @see https://platform.minimax.io/docs/pricing/overview.md (2026-12-26)
+        - { add_per_item_usd: 0.0000023, per_item: prompt_tokens_over_1000 }
     capabilities: { text_to_image: true, image_to_image: true }
     # "up to 32000 characters (counted as Unicode characters, excluding leading
     # and trailing whitespace); an empty or whitespace-only prompt returns 400."
@@ -219,6 +223,10 @@ models:
         - { when: { references: 14 }, add_usd: 0.11 }
         - { when: { references: 15 }, add_usd: 0.12 }
         - { when: { references: 16 }, add_usd: 0.13 }
+        # The prompt past its first 1,000 tokens: "MiniMax-H3-Image-Highspeed Highspeed | $2.30" per 1M of
+        # "Input Text".
+        # @see https://platform.minimax.io/docs/pricing/overview.md (2026-12-26)
+        - { add_per_item_usd: 0.0000023, per_item: prompt_tokens_over_1000 }
     capabilities: { text_to_image: true, image_to_image: true }
     # "up to 32000 characters (counted as Unicode characters, excluding leading
     # and trailing whitespace); an empty or whitespace-only prompt returns 400."

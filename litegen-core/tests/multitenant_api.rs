@@ -21,31 +21,15 @@ use litegen::config::{AppConfig, CacheGlobalConfig, DevFlags, Mode};
 use litegen::db::sqlite::SqliteDatabase;
 use litegen::db::DatabaseStore;
 use litegen::proxy::cache::GenerationCache;
-use litegen::proxy::materializer::{MaterializeError, Materializer, TempStorage};
+use litegen::proxy::materializer::Materializer;
 use litegen::proxy::registry::ProviderRegistry;
 use litegen::proxy::router::ProxyRouter;
-use litegen::proxy::storage::{ImageStore, LocalStore};
 
-use bytes::Bytes;
 use serde_json::{json, Value};
 
 const MASTER_KEY: &str = "test-master";
 const MOCK_MODEL: &str = "mock/image-gen";
 const PASSWORD: &str = "correct-horse-battery"; // >= 12 chars
-
-// ─── Temp storage that does nothing (mirrors the NoopStorage in unit tests) ───
-
-struct NoopStorage;
-
-#[async_trait::async_trait]
-impl TempStorage for NoopStorage {
-    async fn put(&self, key: &str, _bytes: Bytes, _ct: &str) -> Result<String, MaterializeError> {
-        Ok(format!("local://{}", key))
-    }
-    async fn delete(&self, _key: &str) -> Result<(), MaterializeError> {
-        Ok(())
-    }
-}
 
 // ─── Test app: real server on a real port + fresh DB ───────────────────────────
 
@@ -77,7 +61,7 @@ async fn spawn_app_with_providers(extra_providers: &[(&str, Value)]) -> TestApp 
 }
 
 /// Like [`spawn_app`] but with `secrets_key: None` — exercises the
-/// `secrets_not_configured` error path in storage/credential handlers.
+/// `secrets_key_missing` error path in storage/credential handlers.
 async fn spawn_app_no_secrets() -> TestApp {
     spawn_app_cfg(&[], None).await
 }
@@ -127,19 +111,15 @@ async fn spawn_app_cfg_with(extra_providers: &[(&str, Value)], secrets_key: Opti
 
     let config = Arc::new(app_config);
     let cache = Arc::new(GenerationCache::new(&CacheGlobalConfig::default()));
-    let image_store: Arc<dyn ImageStore> = Arc::new(LocalStore);
-    let router = Arc::new(ProxyRouter::new(provider_registry, cache, config, image_store));
+    let router = Arc::new(ProxyRouter::new(provider_registry, cache, config));
 
-    let materializer = Arc::new(Materializer::new(Arc::new(NoopStorage), reqwest::Client::new()));
+    let materializer = Arc::new(Materializer::new());
 
     // Shipped capability registry lives at <repo>/models, i.e. CARGO_MANIFEST_DIR
     // (litegen-core) with the last component popped, then `models`. Mirrors the
     // `build_test_state()` recipe in src/api/handlers/mod.rs.
-    let mut models_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    models_dir.pop();
-    models_dir.push("models");
     let cap_registry =
-        Arc::new(CapabilityRegistry::from_dir(&models_dir).expect("load shipped models"));
+        Arc::new(CapabilityRegistry::shipped());
 
     let state = Arc::new(AppState {
         router,
@@ -714,13 +694,12 @@ async fn hosted_master_key_cannot_read_tenant_data() {
 // The non-zero-cost `mock/expensive-image` model (base_cost_usd = $5.00 on the
 // credential-free `mock` provider) lets us exercise the real quota path:
 //   * `generate_image` RESERVES the estimated cost against the key BEFORE
-//     dispatch (`reserve_tokens`: an atomic conditional charge), then settles to
+//     dispatch (an atomic conditional charge), then settles to
 //     the actual cost on success. A request whose cost would exceed the
 //     remaining quota is rejected 402 up front — a single oversized request can
 //     no longer slip through and overspend.
-//   * A subsequent request with no quota left is also rejected (either by the
-//     reservation, or by the pre-flight `tokens_used >= token_quota` check in
-//     `handle_db_key`).
+//   * A subsequent request with no quota left is rejected before anything it
+//     names is read (`enforce::admit`).
 // With token_quota = $5.00, exactly one $5 generation fits (0 + 5 ≤ 5); the
 // second identical request cannot reserve ($5 + $5 > $5) and is rejected 402.
 
@@ -1019,6 +998,8 @@ async fn cross_tenant_webhook_deliveries_404() {
     // Org B (separate org/session) tries to read A's key's deliveries → 404.
     let mut b = Client::new(&app.base);
     signup(&mut b, &unique_email("cwd-b"), "CwdOrgB").await;
+    let one = b.get(&format!("/v1/keys/{a_key_id}/webhook-deliveries/wh-1")).await;
+    assert_eq!((one.status, one.body["error"]["code"].as_str()), (404, Some("key_not_found")), "nor one of them");
     let cross = b.get(&format!("/v1/keys/{a_key_id}/webhook-deliveries")).await;
     assert_eq!(
         cross.status, 404,
@@ -1255,6 +1236,225 @@ async fn a_model_is_available_only_where_its_provider_can_serve_the_caller() {
     assert_eq!(available(&after.body, "fal/flux-dev"), Some(false), "but not fal");
 }
 
+// ─── A provider the operator turned off ──────────────────────────────
+//
+// `enabled: false` "takes the provider out of service until re-enabled": for an
+// org with its own key too. Every generation and quote is refused as an
+// unconfigured provider's is, saying that it was turned off, and no model of it
+// is available. The mock stands in for a vendor here; an org may store a key
+// for it as for any other.
+#[tokio::test]
+async fn a_provider_the_operator_turned_off_serves_no_org_on_its_own_key() {
+    let app = spawn_app_with_providers(&[("mock", json!({ "enabled": false }))]).await;
+    let mut c = Client::new(&app.base);
+    let (_app_id, secret) = signup_app_and_key(&mut c, "turned-off").await;
+    let org_id = first_org_id(&mut c).await;
+    let csrf = c.csrf().await;
+    let stored = c
+        .post_with(
+            &format!("/v1/orgs/{org_id}/provider-credentials"),
+            json!({ "provider": "mock", "credentials": { "api_key": "ORGKEY" } }),
+            &[("x-csrf-token", &csrf)],
+        )
+        .await;
+    assert_eq!(stored.status, 200, "store provider credential failed: {:?}", stored.body);
+
+    let mut bearer = Client::new(&app.base);
+    let auth = format!("Bearer {secret}");
+    let models = bearer.get_with("/v1/models?provider=mock", &[("authorization", &auth)]).await;
+    let listed = models.body["data"].as_array().expect("models");
+    assert!(!listed.is_empty() && listed.iter().all(|m| m["is_available"] == false), "{listed:?}");
+
+    let pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    for (route, body) in [
+        ("/v1/images/generations", json!({ "model": MOCK_MODEL, "prompt": "x" })),
+        ("/v1/images/cost", json!({ "model": MOCK_MODEL, "prompt": "x" })),
+        ("/v1/images/segmentations", json!({ "model": "mock/segment-image", "image": pixel, "prompts": [{ "type": "box", "x": 0, "y": 0, "w": 1, "h": 1 }] })),
+        ("/v1/videos/generations", json!({ "model": "mock/video-gen", "prompt": "x" })),
+        ("/v1/videos/cost", json!({ "model": "mock/video-gen", "prompt": "x" })),
+        ("/v1/models3d/generations", json!({ "model": "mock/mesh-3d", "prompt": "x" })),
+        ("/v1/models3d/cost", json!({ "model": "mock/mesh-3d", "prompt": "x" })),
+    ] {
+        let r = bearer.post_with(route, body, &[("authorization", &auth)]).await;
+        assert_eq!((r.status, r.body["error"]["code"].as_str()), (400, Some("provider_not_configured")), "{route}: {:?}", r.body);
+        let message = r.body["error"]["message"].as_str().unwrap_or_default();
+        assert!(message.contains("'mock'") && message.contains("turned it off"), "{route}: {message}");
+    }
+}
+
+// ─── A model that needs a setting beside its provider's key ───────────────────
+//
+// Luma Ray 2 on Bedrock writes its clip to a bucket of the account that pays
+// (`s3_output_uri`), and Alibaba serves HappyWan on the key's own workspace
+// alone (`workspace_id`). With a key that has no such thing beside it the model
+// can't run: the listing says it isn't available, and the quote and the
+// generation refuse it before anything is reserved, naming the setting and
+// where it goes. The provider's other models run on the key alone.
+
+/// Luma Ray 2 on Bedrock, which needs a bucket.
+const RAY_ON_BEDROCK: &str = "bedrock/luma.ray-v2:0";
+
+/// Keep `credentials` as the org's own for `provider`.
+async fn store_credentials(c: &mut Client, org_id: &str, provider: &str, credentials: Value) {
+    let csrf = c.csrf().await;
+    let stored = c
+        .post_with(&format!("/v1/orgs/{org_id}/provider-credentials"), json!({ "provider": provider, "credentials": credentials }), &[("x-csrf-token", &csrf)])
+        .await;
+    assert_eq!(stored.status, 200, "store the org's {provider} key: {:?}", stored.body);
+}
+
+/// The video model `model` isn't offered, quoted or run, and the refusal says
+/// that it is for want of `setting`, and beside `whose` key.
+async fn lacks_a_setting(bearer: &mut Client, auth: &str, model: &str, setting: &str, whose: &str) {
+    let h = [("authorization", auth)];
+    let list = bearer.get_with("/v1/models", &h).await;
+    assert_eq!(listed_available(&list.body, model), Some(false), "{model} without {setting} beside {whose} key");
+    let usable = bearer.get_with("/v1/models?available=true", &h).await;
+    assert_eq!(listed_available(&usable.body, model), None, "{model} is none to offer");
+    for route in ["/v1/videos/cost", "/v1/videos/generations"] {
+        let r = bearer.post_with(route, json!({ "model": model, "prompt": "a lighthouse at dusk" }), &h).await;
+        assert_eq!((r.status, r.body["error"]["code"].as_str()), (400, Some("provider_not_configured")), "{route} {model}: {:?}", r.body);
+        let message = r.body["error"]["message"].as_str().unwrap_or_default();
+        assert!(message.contains(setting) && message.contains(whose), "{route} {model}: {message}");
+    }
+}
+
+/// `model` is offered, and quoted as a generation would be served.
+async fn is_served(bearer: &mut Client, auth: &str, model: &str) {
+    let h = [("authorization", auth)];
+    let list = bearer.get_with("/v1/models?available=true", &h).await;
+    assert_eq!(listed_available(&list.body, model), Some(true), "{model}");
+    let quote = bearer.post_with("/v1/videos/cost", json!({ "model": model, "prompt": "a lighthouse at dusk" }), &h).await;
+    assert_eq!(quote.status, 200, "{model}: {:?}", quote.body);
+}
+
+#[tokio::test]
+async fn a_model_that_needs_a_setting_is_served_only_on_a_key_that_has_it() {
+    // The gateway holds a key for both vendors, and nothing beside either.
+    let app = spawn_app_with_providers(&[
+        ("bedrock", json!({ "key_id": "AKIAGATEWAY", "key_secret": "s", "region": "us-west-2" })),
+        ("alibaba", json!({ "api_key": "sk-gateway" })),
+    ])
+    .await;
+    let mut c = Client::new(&app.base);
+    let (_app_id, secret) = signup_app_and_key(&mut c, "needs-setting").await;
+    let org_id = first_org_id(&mut c).await;
+    let mut bearer = Client::new(&app.base);
+    let auth = format!("Bearer {secret}");
+    let pair = json!([{ "key_id": "AKIATHEIRS", "key_secret": "s" }]);
+    for (provider, model, other, setting, key, with_it) in [
+        (
+            "bedrock", RAY_ON_BEDROCK, "bedrock/stability.sd3-5-large-v1:0", "s3_output_uri",
+            json!({ "credential_sets": pair }), json!({ "credential_sets": pair, "s3_output_uri": "s3://their-bucket/clips" }),
+        ),
+        (
+            "alibaba", "alibaba/happywan", "alibaba/wan3.0-video", "workspace_id",
+            json!({ "api_key": "sk-theirs" }), json!({ "api_key": "sk-theirs", "workspace_id": "llm-theirs" }),
+        ),
+    ] {
+        let row = bearer.get_with(&format!("/v1/models/{model}"), &[("authorization", &auth)]).await;
+        assert_eq!(row.body["needs_setting"], setting, "the model says what it needs: {:?}", row.body);
+        lacks_a_setting(&mut bearer, &auth, model, setting, "the gateway's own").await;
+        store_credentials(&mut c, &org_id, provider, key).await;
+        lacks_a_setting(&mut bearer, &auth, model, setting, "your organization's own").await;
+        store_credentials(&mut c, &org_id, provider, with_it).await;
+        is_served(&mut bearer, &auth, model).await;
+        let list = bearer.get_with("/v1/models", &[("authorization", &auth)]).await;
+        assert_eq!(listed_available(&list.body, other), Some(true), "the key alone runs {other}");
+    }
+}
+
+/// What stands beside the gateway's key is for the gateway's key. An
+/// organization's own runs on another account, which can't write to the
+/// operator's bucket and has no way into the operator's workspace.
+#[tokio::test]
+async fn the_operators_settings_serve_the_gateways_key_alone() {
+    // The bucket among the options, where litegen.example.yaml puts it.
+    let app = spawn_app_with_providers(&[
+        ("bedrock", json!({ "key_id": "AKIAGATEWAY", "key_secret": "s", "region": "us-west-2", "options": { "s3_output_uri": "s3://operator/clips" } })),
+        ("alibaba", json!({ "api_key": "sk-gateway", "credentials_extra": { "workspace_id": "llm-ours" } })),
+    ])
+    .await;
+    let mut c = Client::new(&app.base);
+    let (_app_id, secret) = signup_app_and_key(&mut c, "operators-setting").await;
+    let org_id = first_org_id(&mut c).await;
+    let mut bearer = Client::new(&app.base);
+    let auth = format!("Bearer {secret}");
+    for (provider, model, setting, key) in [
+        ("bedrock", RAY_ON_BEDROCK, "s3_output_uri", json!({ "credential_sets": [{ "key_id": "AKIATHEIRS", "key_secret": "s" }] })),
+        ("alibaba", "alibaba/happywan", "workspace_id", json!({ "api_keys": [{ "key": "sk-theirs" }], "workspace_id": "  " })),
+    ] {
+        is_served(&mut bearer, &auth, model).await;
+        store_credentials(&mut c, &org_id, provider, key).await;
+        lacks_a_setting(&mut bearer, &auth, model, setting, "your organization's own").await;
+    }
+}
+
+/// Behind the operator's own `api_base` (a proxy, say) no workspace names the
+/// host, whoever's key it is.
+#[tokio::test]
+async fn behind_the_operators_own_address_no_workspace_is_asked_for() {
+    let app = spawn_app_with_providers(&[("alibaba", json!({ "api_key": "sk-gateway", "api_base": "https://proxy.example/api/v1" }))]).await;
+    let mut c = Client::new(&app.base);
+    let (_app_id, secret) = signup_app_and_key(&mut c, "own-address").await;
+    let org_id = first_org_id(&mut c).await;
+    let mut bearer = Client::new(&app.base);
+    let auth = format!("Bearer {secret}");
+    is_served(&mut bearer, &auth, "alibaba/happywan").await;
+    store_credentials(&mut c, &org_id, "alibaba", json!({ "api_key": "sk-theirs" })).await;
+    is_served(&mut bearer, &auth, "alibaba/happywan").await;
+}
+
+/// On a model route each deployment needs what the row it runs needs, and
+/// nothing of the row that was asked for. One that lacks it is passed over
+/// before its vendor is asked, by the quote too, which is for the one that
+/// would run.
+#[tokio::test]
+async fn a_route_counts_a_deployment_only_with_the_setting_its_own_row_needs() {
+    use wiremock::matchers::any;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    let bedrock = MockServer::start().await;
+    Mock::given(any()).respond_with(ResponseTemplate::new(500)).mount(&bedrock).await;
+    let over = |model: &str, deployments: &[(&str, &str)]| litegen::config::ModelRouteConfig {
+        model: model.into(),
+        deployments: deployments
+            .iter()
+            .map(|(provider, row)| litegen::config::DeploymentConfig { provider: (*provider).into(), model: Some((*row).into()), weight: 1, max_retries: 0, timeout_seconds: 30, rpm_limit: 0 })
+            .collect(),
+        strategy: None,
+        cache: None,
+    };
+    let key = json!({ "key_id": "AKIAGATEWAY", "key_secret": "s", "region": "us-west-2", "api_base": bedrock.uri() });
+    let app = spawn_app_cfg_with(&[("bedrock", key)], Some([7u8; 32]), |c| {
+        c.model_routes = vec![
+            over("luma/ray-2", &[("bedrock", RAY_ON_BEDROCK)]),
+            over("luma/ray-flash-2", &[("bedrock", RAY_ON_BEDROCK), ("mock", "mock/video-gen")]),
+            over("alibaba/happywan", &[("mock", "mock/video-gen")]),
+        ];
+    })
+    .await;
+    let mut c = Client::new(&app.base);
+    let (_app_id, secret) = signup_app_and_key(&mut c, "routed-setting").await;
+    let mut bearer = Client::new(&app.base);
+    let auth = format!("Bearer {secret}");
+    let h = [("authorization", auth.as_str())];
+
+    lacks_a_setting(&mut bearer, &auth, "luma/ray-2", "s3_output_uri", "the gateway's own").await;
+    for model in ["luma/ray-flash-2", "alibaba/happywan"] {
+        is_served(&mut bearer, &auth, model).await;
+        let quote = bearer.post_with("/v1/videos/cost", json!({ "model": model, "prompt": "a lighthouse" }), &h).await;
+        assert_eq!(quote.body["breakdown"]["model"], "mock/video-gen", "{model}: the price of the deployment that would run: {:?}", quote.body);
+        let made = bearer.post_with("/v1/videos/generations", json!({ "model": model, "prompt": "a lighthouse" }), &h).await;
+        assert_eq!((made.status, made.body["provider"].as_str()), (200, Some("mock")), "{model}: {:?}", made.body);
+    }
+    // Bedrock hands no link out, which keeping nothing needs. It would take no
+    // job here, so the route isn't refused on its account.
+    let keep_nothing = [("authorization", auth.as_str()), ("x-litegen-keep-outputs", "false")];
+    let made = bearer.post_with("/v1/videos/generations", json!({ "model": "luma/ray-flash-2", "prompt": "a lighthouse" }), &keep_nothing).await;
+    assert_eq!((made.status, made.body["provider"].as_str()), (200, Some("mock")), "{:?}", made.body);
+    assert!(bedrock.received_requests().await.unwrap_or_default().is_empty(), "Bedrock was asked for a clip that has nowhere to go");
+}
+
 // ─── Test: BYO — mock still works with no credential ───────────────────────────
 //
 // The mock provider needs no credential and is registered globally, so the no-cred
@@ -1284,15 +1484,22 @@ async fn mock_generation_still_works_without_cred() {
 
 // ─── Test: BYO — stored app credential reaches the upstream ────────────────────
 //
-// Stand up a `wiremock` upstream that returns a minimal valid DALL-E b64 response.
-// Register `openai` globally pointed at that upstream with a *placeholder* key (so
-// the global instance exists but its key is NOT what we assert on). Store an app
+// Stand up a `wiremock` upstream that returns a minimal valid DALL-E b64 response,
+// and point `openai` at it in the operator's config: once with a placeholder key of
+// the gateway's own, once with no key at all (a vendor each org brings its
+// own key for, reached through the operator's proxy). Store an app
 // provider-credential with `api_key=APPKEY` via the owner session, then generate
 // with the Bearer key requesting `response_format=b64_json` (the b64 path needs no
 // follow-up image fetch). Assert the upstream received `Authorization: Bearer APPKEY`
 // — i.e. the per-app BYO credential, not the platform placeholder, reached upstream.
 #[tokio::test]
 async fn byo_credential_reaches_upstream() {
+    for gateway_key in [Some("PLATFORM_PLACEHOLDER"), None] {
+        an_orgs_key_reaches_the_operators_host(gateway_key).await;
+    }
+}
+
+async fn an_orgs_key_reaches_the_operators_host(gateway_key: Option<&str>) {
     use base64::Engine as _;
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -1309,12 +1516,10 @@ async fn byo_credential_reaches_upstream() {
         .mount(&upstream)
         .await;
 
-    // openai registered globally → its api_base points at the wiremock upstream.
-    // The placeholder api_key keeps `init_from_config` from skipping the provider;
-    // the per-app BYO credential overrides it per request.
+    // The operator's settings for openai: its api_base is the wiremock upstream.
     let openai_cfg = json!({
         "enabled": true,
-        "api_key": "PLATFORM_PLACEHOLDER",
+        "api_key": gateway_key,
         "api_base": format!("{}/v1/images/generations", upstream.uri()),
     });
     let app = spawn_app_with_providers(&[("openai", openai_cfg)]).await;
@@ -1388,7 +1593,7 @@ async fn a_routes_other_vendor_never_receives_the_orgs_key() {
     let app = spawn_app_cfg_with(&[("openai", openai_cfg)], Some([7u8; 32]), |c| {
         c.model_routes = vec![litegen::config::ModelRouteConfig {
             model: "fal/flux-schnell".into(),
-            deployments: vec![litegen::config::DeploymentConfig { provider: "openai".into(), weight: 1, max_retries: 0, timeout_seconds: 30, rpm_limit: 0 }],
+            deployments: vec![litegen::config::DeploymentConfig { provider: "openai".into(), model: None, weight: 1, max_retries: 0, timeout_seconds: 30, rpm_limit: 0 }],
             strategy: None,
             cache: None,
         }];
@@ -1431,25 +1636,25 @@ async fn a_routes_other_vendor_never_receives_the_orgs_key() {
 }
 
 // Registry review #8: the video twin, over HTTP. The org stored a Luma key and
-// the route sends `luma/ray-2` to OpenAI (Sora): the Sora stub must never see
-// the org's Luma key. With no OpenAI key of the org's, the deployment runs on
-// the platform's, as a direct OpenAI request would.
+// the route sends `luma/ray-2` to xAI: the xAI stub must never see
+// the org's Luma key. With no xAI key of the org's, the deployment runs on
+// the platform's, as a direct xAI request would.
 #[tokio::test]
 async fn a_video_routes_other_vendor_never_receives_the_orgs_key() {
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    let sora = MockServer::start().await;
+    let xai = MockServer::start().await;
     Mock::given(method("POST"))
-        .and(path("/v1/videos"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": "video_1", "status": "queued", "model": "sora-2" })))
-        .mount(&sora)
+        .and(path("/v1/videos/generations"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "request_id": "video_1" })))
+        .mount(&xai)
         .await;
-    let openai_cfg = json!({ "enabled": true, "api_key": "PLATFORM_OPENAI_KEY", "api_base": format!("{}/v1", sora.uri()) });
-    let app = spawn_app_cfg_with(&[("openai", openai_cfg)], Some([7u8; 32]), |c| {
+    let xai_cfg = json!({ "enabled": true, "api_key": "PLATFORM_XAI_KEY", "api_base": format!("{}/v1", xai.uri()) });
+    let app = spawn_app_cfg_with(&[("xai", xai_cfg)], Some([7u8; 32]), |c| {
         c.model_routes = vec![litegen::config::ModelRouteConfig {
             model: "luma/ray-2".into(),
-            deployments: vec![litegen::config::DeploymentConfig { provider: "openai".into(), weight: 1, max_retries: 0, timeout_seconds: 30, rpm_limit: 0 }],
+            deployments: vec![litegen::config::DeploymentConfig { provider: "xai".into(), model: None, weight: 1, max_retries: 0, timeout_seconds: 30, rpm_limit: 0 }],
             strategy: None,
             cache: None,
         }];
@@ -1474,17 +1679,17 @@ async fn a_video_routes_other_vendor_never_receives_the_orgs_key() {
     let r = bearer
         .post_with("/v1/videos/generations", json!({ "model": "luma/ray-2", "prompt": "a lighthouse" }), &[("authorization", &bearer_hdr)])
         .await;
-    assert_eq!(r.status, 200, "the route's OpenAI deployment took the video: {} {:?}", r.status, r.body);
+    assert_eq!(r.status, 200, "the route's xAI deployment took the video: {} {:?}", r.status, r.body);
 
-    let sent: Vec<String> = sora
+    let sent: Vec<String> = xai
         .received_requests()
         .await
         .unwrap_or_default()
         .iter()
         .map(|q| q.headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("").to_string())
         .collect();
-    assert!(!sent.iter().any(|a| a.contains("ORG_LUMA_KEY")), "the org's Luma key reached another vendor (OpenAI): {sent:?}");
-    assert_eq!(sent, ["Bearer PLATFORM_OPENAI_KEY"], "with no OpenAI key of the org's, the platform's, as a direct request");
+    assert!(!sent.iter().any(|a| a.contains("ORG_LUMA_KEY")), "the org's Luma key reached another vendor (xAI): {sent:?}");
+    assert_eq!(sent, ["Bearer PLATFORM_XAI_KEY"], "with no xAI key of the org's, the platform's, as a direct request");
 }
 
 // A routed video job records the vendor account of the credential its
@@ -1499,7 +1704,7 @@ async fn a_routed_video_job_records_the_account_its_deployment_ran_on() {
     let app = spawn_app_cfg_with(&[], Some([7u8; 32]), |c| {
         c.model_routes = vec![litegen::config::ModelRouteConfig {
             model: "luma/ray-2".into(),
-            deployments: vec![litegen::config::DeploymentConfig { provider: "mock".into(), weight: 1, max_retries: 0, timeout_seconds: 30, rpm_limit: 0 }],
+            deployments: vec![litegen::config::DeploymentConfig { provider: "mock".into(), model: None, weight: 1, max_retries: 0, timeout_seconds: 30, rpm_limit: 0 }],
             strategy: None,
             cache: None,
         }];
@@ -1543,7 +1748,7 @@ async fn a_late_routed_image_records_the_account_its_deployment_ran_on() {
     let app = spawn_app_cfg_with(&[], Some([7u8; 32]), |c| {
         c.model_routes = vec![litegen::config::ModelRouteConfig {
             model: "replicate/flux-schnell".into(),
-            deployments: vec![litegen::config::DeploymentConfig { provider: "mock".into(), weight: 1, max_retries: 0, timeout_seconds: 0, rpm_limit: 0 }],
+            deployments: vec![litegen::config::DeploymentConfig { provider: "mock".into(), model: None, weight: 1, max_retries: 0, timeout_seconds: 0, rpm_limit: 0 }],
             strategy: None,
             cache: None,
         }];
@@ -1599,7 +1804,7 @@ async fn a_late_routed_image_records_the_account_its_deployment_ran_on() {
 fn one_deployment(model: &str, provider: &str) -> litegen::config::ModelRouteConfig {
     litegen::config::ModelRouteConfig {
         model: model.into(),
-        deployments: vec![litegen::config::DeploymentConfig { provider: provider.into(), weight: 1, max_retries: 0, timeout_seconds: 30, rpm_limit: 0 }],
+        deployments: vec![litegen::config::DeploymentConfig { provider: provider.into(), model: None, weight: 1, max_retries: 0, timeout_seconds: 30, rpm_limit: 0 }],
         strategy: None,
         cache: None,
     }
@@ -1727,15 +1932,21 @@ async fn keeping_nothing_on_a_route_asks_the_deployments_that_would_take_the_job
     use wiremock::matchers::any;
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    // Veo (Google) hands a video over as bytes, with no link to hand out.
-    let veo = MockServer::start().await;
+    // Bedrock leaves a video in a bucket that only its key reads: no link to hand out.
+    let bedrock = MockServer::start().await;
     Mock::given(any())
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "name": "models/veo/operations/op1" })))
-        .mount(&veo)
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "invocationArn": "arn:aws:bedrock:us-west-2:123456789012:async-invoke/a" })))
+        .mount(&bedrock)
         .await;
-    let google = json!({ "enabled": true, "api_key": "PLATFORM_GOOGLE_KEY", "api_base": veo.uri() });
-    let app = spawn_app_cfg_with(&[("google", google)], Some([7u8; 32]), |c| {
-        c.model_routes = vec![one_deployment("mock/video-gen", "google"), one_deployment("luma/ray-2", "google")];
+    let key = json!({ "key_id": "AKIAGATEWAY", "key_secret": "s", "api_base": bedrock.uri(), "options": { "s3_output_uri": "s3://operator/clips" } });
+    let app = spawn_app_cfg_with(&[("bedrock", key)], Some([7u8; 32]), |c| {
+        c.model_routes = ["mock/video-gen", "luma/ray-2"]
+            .map(|model| {
+                let mut route = one_deployment(model, "bedrock");
+                route.deployments[0].model = Some(RAY_ON_BEDROCK.into());
+                route
+            })
+            .into();
     })
     .await;
     let mut c = Client::new(&app.base);
@@ -1744,7 +1955,7 @@ async fn keeping_nothing_on_a_route_asks_the_deployments_that_would_take_the_job
     let auth = format!("Bearer {secret}");
     let keep_nothing = [("authorization", auth.as_str()), ("x-litegen-keep-outputs", "false")];
 
-    // mock's own vendor hands out links, but the route sends the job to Veo;
+    // mock's own vendor hands out links, but the route sends the job to Bedrock;
     // luma's own vendor isn't served at all.
     for model in ["mock/video-gen", "luma/ray-2"] {
         let r = bearer.post_with("/v1/videos/generations", json!({ "model": model, "prompt": "a lighthouse" }), &keep_nothing).await;
@@ -1754,11 +1965,11 @@ async fn keeping_nothing_on_a_route_asks_the_deployments_that_would_take_the_job
             "{model}: keeping nothing is refused up front, as its route's deployment hands out no link: {:?}",
             r.body
         );
-        assert!(veo.received_requests().await.unwrap_or_default().is_empty(), "{model}: the request reached the vendor");
+        assert!(bedrock.received_requests().await.unwrap_or_default().is_empty(), "{model}: the request reached the vendor");
     }
     // Keeping, the route's deployment takes it.
     let kept = bearer.post_with("/v1/videos/generations", json!({ "model": "luma/ray-2", "prompt": "a lighthouse" }), &[("authorization", auth.as_str())]).await;
-    assert_eq!((kept.status, kept.body["provider"].as_str()), (200, Some("google")), "{:?}", kept.body);
+    assert_eq!((kept.status, kept.body["provider"].as_str()), (200, Some("bedrock")), "{:?}", kept.body);
 }
 
 // ─── Test: provider catalog drives the dashboard credential form ───────────────
@@ -1784,19 +1995,15 @@ async fn provider_catalog_lists_bearer_and_signing_field_shapes() {
     assert_eq!(openai["fields"][0]["key"], json!("key"));
     assert_eq!(openai["fields"][0]["secret"], json!(true));
 
-    // Signing provider: key_id/key_secret/region, submitted under `credential_sets`.
-    let bedrock = entry("bedrock").expect("bedrock present in catalog");
-    assert_eq!(bedrock["pool_field"], json!("credential_sets"));
-    assert_eq!(bedrock["auth_scheme"], json!("aws_sigv4"));
-    let field_keys: Vec<String> = bedrock["fields"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|f| f["key"].as_str().unwrap().to_string())
-        .collect();
-    assert!(field_keys.contains(&"key_id".to_string()));
-    assert!(field_keys.contains(&"key_secret".to_string()));
-    assert!(field_keys.contains(&"region".to_string()));
+    // Signing providers: key_id and key_secret, submitted under
+    // `credential_sets`, and a region where the vendor has several (Bedrock's
+    // models all run in one).
+    for (name, scheme, keys) in [("bedrock", "aws_sigv4", json!(["key_id", "key_secret"])), ("hunyuan", "tencent_tc3", json!(["key_id", "key_secret", "region"]))] {
+        let signing = entry(name).unwrap_or_else(|| panic!("{name} present in catalog"));
+        assert_eq!((&signing["pool_field"], &signing["auth_scheme"]), (&json!("credential_sets"), &json!(scheme)), "{name}");
+        let asked: Vec<&str> = signing["fields"].as_array().unwrap().iter().map(|f| f["key"].as_str().unwrap()).collect();
+        assert_eq!(json!(asked), keys, "{name}");
+    }
 }
 
 // ─── Test: BYO weighted multi-key rotates across requests to the upstream ──────
@@ -2022,7 +2229,7 @@ async fn app_storage_uploads_generation_to_per_app_bucket() {
         .mount(&s3)
         .await;
 
-    let app = spawn_app_with_local_buckets().await; // global image_store is LocalStore (b64 fallback)
+    let app = spawn_app_with_local_buckets().await;
     let mut c = Client::new(&app.base);
     let (app_id, secret) = signup_app_and_key(&mut c, "stg-upload").await;
     let csrf = c.csrf().await;
@@ -2081,7 +2288,7 @@ async fn app_storage_uploads_generation_to_per_app_bucket() {
 
 #[tokio::test]
 async fn unconfigured_app_falls_back_to_global_store() {
-    let app = spawn_app().await; // global LocalStore => b64 inline
+    let app = spawn_app().await;
     let mut c = Client::new(&app.base);
     let (_app_id, secret) = signup_app_and_key(&mut c, "stg-nofb").await;
 
@@ -2095,8 +2302,10 @@ async fn unconfigured_app_falls_back_to_global_store() {
         )
         .await;
     assert_eq!(r.status, 200, "{:?}", r.body);
-    assert!(r.body["data"][0]["b64_json"].is_string(), "expected b64 fallback: {:?}", r.body);
-    assert!(r.body["data"][0]["url"].is_null(), "expected no url: {:?}", r.body);
+    assert!(r.body["data"][0]["b64_json"].is_string(), "inline, with no object storage: {:?}", r.body);
+    // The default asks for a URL: the file litegen keeps itself has one.
+    let url = r.body["data"][0]["url"].as_str().unwrap_or_default();
+    assert!(url.contains("/v1/") && !url.contains("amazonaws"), "litegen's own store: {:?}", r.body);
 }
 
 #[tokio::test]
@@ -2406,7 +2615,7 @@ async fn a_bucket_that_cant_be_used_does_not_hold_up_files_in_litegens_store() {
 // ─── BYO app storage: secrets_key required for PUT ───────────────────────────
 //
 // When the server is started without a `secrets_key`, the PUT handler must
-// return 400 `secrets_not_configured` immediately (it cannot encrypt credentials
+// return 400 `secrets_key_missing` immediately (it cannot encrypt credentials
 // without the key). The error lives at `body["error"]["code"]` per the `err()`
 // helper in orgs.rs.
 
@@ -2427,7 +2636,7 @@ async fn app_storage_put_requires_secrets_key() {
     assert_eq!(put.status, 400, "expected 400 without secrets key: {:?}", put.body);
     // Error code is nested at body["error"]["code"] per the orgs.rs `err()` helper.
     let code = put.body["error"]["code"].as_str().unwrap_or("");
-    assert_eq!(code, "secrets_not_configured", "unexpected error body: {:?}", put.body);
+    assert_eq!(code, "secrets_key_missing", "unexpected error body: {:?}", put.body);
 }
 
 // ─── Roles match the README (review 2026-11-11 SEC-STORAGECRED, NEW 1–3) ─────
@@ -2798,7 +3007,9 @@ async fn a_3d_generation_completed_by_the_clients_poll_lands_in_the_apps_bucket(
     }
     assert_eq!(last["status"], "completed", "{last}");
     let mesh = last["assets"].as_array().expect("assets").iter().find(|a| a["kind"] == "mesh").expect("a mesh");
-    assert_eq!(mesh["url"], format!("https://cdn.example.test/litegen/3d/{id}/model.glb"));
+    let url = mesh["url"].as_str().unwrap();
+    let key = url.strip_prefix("https://cdn.example.test/").expect(url);
+    assert!(key.starts_with(&format!("litegen/3d/{id}/model-")) && key.ends_with(".glb"), "{url}");
 
     let puts: Vec<String> = s3
         .received_requests()
@@ -2807,7 +3018,7 @@ async fn a_3d_generation_completed_by_the_clients_poll_lands_in_the_apps_bucket(
         .iter()
         .map(|r| r.url.path().to_string())
         .collect();
-    assert!(puts.contains(&format!("/mesh-bucket/litegen/3d/{id}/model.glb")), "mesh not in the app's bucket: {puts:?}");
+    assert!(puts.contains(&format!("/mesh-bucket/{key}")), "mesh not in the app's bucket: {puts:?}");
     assert!(puts.iter().all(|p| p.starts_with("/mesh-bucket/litegen/3d/")), "every asset goes to the app's bucket: {puts:?}");
     // Re-hosted through the guarded client, presigned (security fix 1, round 2).
     for r in s3.received_requests().await.expect("recorded requests") {

@@ -16,12 +16,16 @@ class AppAccessOverrides:
     """One app's own settings; `null` uses the gateway's value.
 
     Attributes:
-        keep_outputs (Union[None, Unset, bool]):
+        keep_outputs (Union[None, Unset, bool]): `false` keeps nothing: answers carry the vendor's own link, or the
+            image
+            itself.
         mode (Union[AccessMode, None, Unset]):
         owner_scope (Union[None, OwnerScope, Unset]):
-        retention_days (Union[None, Unset, int]):
+        retention_days (Union[None, Unset, int]): Days after which kept files are deleted; 0 keeps them until somebody
+            deletes
+            them.
         signed_links (Union[None, SignedLinks, Unset]):
-        signed_url_ttl_seconds (Union[None, Unset, int]):
+        signed_url_ttl_seconds (Union[None, Unset, int]): How long a signed link works, in seconds.
     """
 
     keep_outputs: Union[None, Unset, bool] = UNSET

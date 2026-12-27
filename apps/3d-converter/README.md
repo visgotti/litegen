@@ -1,8 +1,9 @@
 # 3D converter (apps/3d-converter)
 
 A browser tool that converts 3D models between glb, gltf, obj, stl, ply, 3mf,
-dae, fbx, usdz, usda and usdc, and shows the model before and after. It is planned
-for tools.litegen.ai/3d-converter.
+dae, fbx, usdz, usda and usdc, and shows the model before and after. With
+`LITEGEN_DEPLOY_CONVERTER=true` in the deploy's env file, `node deploy.js web`
+puts it into the website, at `/3d-converter/`, and the site links it.
 
 Everything happens in the browser. The conversion is
 [`@litegen/3d-converter`](../../packages/3d-converter/js/README.md), litegen's

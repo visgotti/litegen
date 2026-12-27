@@ -6,9 +6,10 @@ use std::collections::HashMap;
 use crate::capabilities::ModelSchema;
 use crate::proxy::materializer::{MaterializedRefForm, MaterializedRequest};
 use crate::providers::auth::{sigv4, AuthSpec, ProviderCredentials};
+use crate::providers::vendor_call::{ask_for_file, clip_within, job_id, passing, send, Answer, Call};
 use crate::providers::{
-    BaseGenerationRequest, CredentialPool, KeyCheck, ProviderError, ProviderInstanceConfig, VideoExtras,
-    VideoGenerationHandle, VideoGenerationPollResult, VideoProvider, build_cost_estimate,
+    BaseGenerationRequest, CredentialPool, Failure, KeyCheck, ProviderError, ProviderInstanceConfig, VideoExtras,
+    VideoGenerationHandle, VideoGenerationPollResult, VideoProvider,
 };
 use crate::types::*;
 
@@ -30,8 +31,8 @@ use crate::types::*;
 /// @see <https://docs.aws.amazon.com/AmazonS3/latest/API/sig-v4-header-based-auth.html> (2026-11-10)
 ///   Verbatim: "The x-amz-content-sha256 header is required for all AWS Signature Version 4 requests."
 ///
-/// Nova Reel, which this adapter built before, reached end of life on
-/// 2026-09-30 ("Models that have reached EOL",
+/// Amazon's own Nova Reel isn't served: it reached end of life on 2026-09-30
+/// ("Models that have reached EOL",
 /// <https://docs.aws.amazon.com/bedrock/latest/userguide/model-lifecycle-legacy.md>).
 pub struct BedrockVideoProvider {
     config: Option<ProviderInstanceConfig>,
@@ -46,10 +47,6 @@ pub struct BedrockVideoProvider {
 /// there too ("the bucket exists in the same region as your Bedrock service").
 /// @see <https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-luma-ai-ray2.md> (2026-11-10)
 const RAY_REGION: &str = "us-west-2";
-
-/// The most a finished video may weigh when read back ("Generated videos
-/// range from 5-50 MB").
-const MAX_VIDEO_BYTES: usize = 1024 * 1024 * 1024;
 
 /// The sha256 of an empty body: an S3 GET's `x-amz-content-sha256`.
 const EMPTY_SHA256: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
@@ -139,12 +136,6 @@ impl BedrockVideoProvider {
         self.config.as_ref().and_then(|c| c.options.as_ref()).and_then(|o| o.get(key)).and_then(|v| v.as_str()).map(str::to_string)
     }
 
-    /// Where the output goes: the operator's `s3_output_uri` option, else the
-    /// credential's (a BYO credential's `s3_output_uri` field).
-    fn s3_output_uri(&self, creds: &ProviderCredentials) -> Option<String> {
-        self.option("s3_output_uri").or_else(|| creds.extra.get("s3_output_uri").cloned())
-    }
-
     /// The URL of an object (or, with no key, the bucket) in `region`:
     /// virtual-hosted, or path-style for a bucket whose dots would break the
     /// TLS name, or under the `s3_api_base` option (an S3-compatible proxy, or
@@ -193,22 +184,13 @@ impl BedrockVideoProvider {
         // Its own client: the operator's extra_headers are for Bedrock's API.
         // No redirects: the signature and any session token travel in
         // `x-amz-*` headers, which a redirect to another host would carry.
-        let mut req = Client::builder()
-            .timeout(std::time::Duration::from_secs(300))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|e| ProviderError::RequestFailed { message: e.to_string(), status_code: None, provider_error: None, retryable: true })?
+        let mut req = crate::util::ssrf::no_redirect_client_with_timeout(std::time::Duration::from_secs(300))
             .get(url)
             .header("x-amz-content-sha256", EMPTY_SHA256);
         for (k, v) in &signed {
             req = req.header(k, v);
         }
-        req.send().await.map_err(|e| ProviderError::RequestFailed {
-            message: format!("S3 read failed: {}", e.without_url()),
-            status_code: None,
-            provider_error: None,
-            retryable: true,
-        })
+        ask_for_file(req, "S3").await
     }
 
     /// A finished job's MP4, read back from the caller's bucket: at
@@ -216,54 +198,36 @@ impl BedrockVideoProvider {
     /// prefix. `Ok(Err(reason))` when the job is done but litegen may not read
     /// its output (a verdict: asking again won't help); a passing failure (a
     /// 5xx, a dropped connection) is a retryable error.
-    async fn read_output(&self, creds: &ProviderCredentials, region: &str, out: &S3Location) -> Result<Result<Vec<u8>, String>, ProviderError> {
-        let unreadable = |status: u16| {
+    async fn read_output(&self, creds: &ProviderCredentials, region: &str, out: &S3Location, spool: &std::path::Path) -> Result<Result<crate::providers::SpooledVideo, String>, ProviderError> {
+        let unreadable = |status: reqwest::StatusCode| {
+            let status = status.as_u16();
             format!("Bedrock finished, but litegen may not read its output under {out} (S3 answered HTTP {status}): grant the credential s3:GetObject and s3:ListBucket on that bucket")
         };
-        let passing = |status: reqwest::StatusCode| status.is_server_error() || matches!(status.as_u16(), 408 | 429);
         let key = if out.prefix.is_empty() { "output.mp4".to_string() } else { format!("{}/output.mp4", out.prefix) };
-        let mut resp = self.s3_get(creds, region, self.s3_url(region, &out.bucket, &key)?).await?;
-        if matches!(resp.status().as_u16(), 403 | 404) {
+        let mut file = self.s3_get(creds, region, self.s3_url(region, &out.bucket, &key)?).await?;
+        if matches!(file.status().as_u16(), 403 | 404) {
             // Not there (or, without s3:ListBucket, "403" for a missing key): list the prefix.
             let mut list = self.s3_url(region, &out.bucket, "")?;
             list.query_pairs_mut().append_pair("list-type", "2").append_pair("prefix", &if out.prefix.is_empty() { String::new() } else { format!("{}/", out.prefix) });
-            let listed = self.s3_get(creds, region, list).await?;
-            let status = listed.status();
-            if passing(status) {
-                return Err(ProviderError::RequestFailed { message: format!("S3 list answered HTTP {}", status.as_u16()), status_code: Some(status.as_u16()), provider_error: None, retryable: true });
+            let listed = Answer::of(self.s3_get(creds, region, list).await?, "S3", Call::Free).await?;
+            if passing(listed.status) {
+                return Err(listed.failed());
             }
-            if !status.is_success() {
-                return Ok(Err(unreadable(status.as_u16())));
+            if !listed.status.is_success() {
+                return Ok(Err(unreadable(listed.status)));
             }
-            let xml = listed.text().await.unwrap_or_default();
-            let Some(found) = listed_keys(&xml).into_iter().find(|k| k.ends_with(".mp4")) else {
+            let Some(found) = listed_keys(&listed.text).into_iter().find(|k| k.ends_with(".mp4")) else {
                 return Ok(Err(format!("Bedrock finished, but no .mp4 is under {out}")));
             };
             if !found.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.~/".contains(&b)) {
                 return Ok(Err(format!("Bedrock's output key {found:?} under {out} is not one litegen can read")));
             }
-            resp = self.s3_get(creds, region, self.s3_url(region, &out.bucket, &found)?).await?;
+            file = self.s3_get(creds, region, self.s3_url(region, &out.bucket, &found)?).await?;
         }
-        let status = resp.status();
-        if passing(status) {
-            return Err(ProviderError::RequestFailed { message: format!("S3 read answered HTTP {}", status.as_u16()), status_code: Some(status.as_u16()), provider_error: None, retryable: true });
+        if !file.status().is_success() && !passing(file.status()) {
+            return Ok(Err(unreadable(file.status())));
         }
-        if !status.is_success() {
-            return Ok(Err(unreadable(status.as_u16())));
-        }
-        let mut bytes = Vec::new();
-        while let Some(chunk) = resp.chunk().await.map_err(|e| ProviderError::RequestFailed {
-            message: format!("S3 read broke off: {}", e.without_url()),
-            status_code: None,
-            provider_error: None,
-            retryable: true,
-        })? {
-            if bytes.len() + chunk.len() > MAX_VIDEO_BYTES {
-                return Ok(Err(format!("Bedrock's output under {out} is over {MAX_VIDEO_BYTES} bytes")));
-            }
-            bytes.extend_from_slice(&chunk);
-        }
-        Ok(Ok(bytes))
+        clip_within(file, "S3", super::MAX_VIDEO_BYTES, spool).await.map(Ok)
     }
 }
 
@@ -280,9 +244,7 @@ impl VideoProvider for BedrockVideoProvider {
     }
 
     fn configure(&mut self, config: ProviderInstanceConfig) {
-        if !config.credentials.credential_sets.is_empty() {
-            self.cred_pool = Some(CredentialPool::shared(config.credentials.credential_sets.clone()));
-        }
+        self.cred_pool = CredentialPool::of(&config.credentials);
         self.client = Self::api_client(&config.extra_headers);
         self.config = Some(config);
     }
@@ -291,6 +253,15 @@ impl VideoProvider for BedrockVideoProvider {
         self.config
             .as_ref()
             .is_some_and(|c| self.auth.is_satisfied_by(&c.credentials) || self.cred_pool.is_some())
+    }
+
+    /// The bucket's address can't be read as one. (Without any, only the
+    /// models that need it can't run.)
+    fn settings_fault(&self) -> Option<String> {
+        let uri = self.config.as_ref()?.setting("s3_output_uri")?;
+        S3Location::parse(uri).is_none().then(|| {
+            format!("bedrock `s3_output_uri` must be s3://<bucket>[/<prefix>], a lowercase bucket name and a prefix of letters, digits and - _ . ~ / only; got {uri:?}")
+        })
     }
 
     /// What Ray 2 cannot make, refused before anything is quoted, reserved
@@ -319,18 +290,18 @@ impl VideoProvider for BedrockVideoProvider {
             .ok_or_else(|| ProviderError::ModelNotSupported { model: model.id.clone(), provider: "bedrock".into() })?;
         let creds = self.creds()?;
         // The quote asked the same before anything was reserved.
-        let roles: Vec<&str> = materialized.refs.iter().map(|r| r.role.as_str()).collect();
+        let roles = materialized.roles();
         self.preflight(model, base, extras, &roles)?;
-        let s3_uri = self.s3_output_uri(&creds).ok_or_else(|| {
-            ProviderError::InvalidRequest(
-                "bedrock video writes its output to your S3 bucket: set `s3_output_uri` (s3://bucket/prefix in us-west-2) on the credential or in the provider's options".into(),
+        // The quote and the generation route refuse a key without a bucket
+        // first, by the row's `needs_setting`.
+        let s3_uri = self.config.as_ref().and_then(|c| c.setting("s3_output_uri")).ok_or_else(|| {
+            ProviderError::NotConfigured(
+                "bedrock video writes its output to an S3 bucket of the key's account: set `s3_output_uri` (s3://bucket/prefix in us-west-2) beside the key, or the gateway's own in the provider's options".into(),
             )
         })?;
-        // Checked here, before Bedrock runs a job litegen could not read back.
-        if S3Location::parse(&s3_uri).is_none() {
-            return Err(ProviderError::InvalidRequest(format!(
-                "bedrock `s3_output_uri` must be s3://<bucket>[/<prefix>], a lowercase bucket name and a prefix of letters, digits and - _ . ~ / only; got {s3_uri:?}"
-            )));
+        // Before Bedrock runs a job litegen could not read back.
+        if let Some(why) = self.settings_fault() {
+            return Err(ProviderError::NotConfigured(why));
         }
 
         // "keyframes – (object) Define start (frame0) and/or end (frame1) keyframes".
@@ -376,25 +347,8 @@ impl VideoProvider for BedrockVideoProvider {
         for (k, v) in &signed {
             req = req.header(k, v);
         }
-        let resp = crate::providers::inject_trace_headers(req.body(body_bytes))
-            .send()
-            .await
-            .map_err(|e| ProviderError::RequestFailed {
-                message: format!("Bedrock async-invoke failed: {e}"),
-                status_code: e.status().map(|s| s.as_u16()),
-                provider_error: None,
-                retryable: crate::providers::may_resend_after(&e, true),
-            })?;
-        // The status first (a gateway's 5xx page is retried), and a 429's
-        // `Retry-After` reaches the retry policy.
-        let data = crate::providers::read_vendor_json(resp, "Bedrock").await?;
-        let arn = data["invocationArn"].as_str().ok_or_else(|| ProviderError::RequestFailed {
-            message: "Bedrock response missing invocationArn".to_string(),
-            status_code: None,
-            provider_error: Some(data.clone()),
-            retryable: false,
-        })?;
-        Ok(VideoGenerationHandle { provider_job_id: arn.to_string(), provider: "bedrock".to_string(), model: model.id.clone() })
+        let data = send(req.body(body_bytes), "Bedrock", Call::Billed).await?.json()?;
+        Ok(VideoGenerationHandle { provider_job_id: job_id(&data, "/invocationArn", "Bedrock")?, provider: "bedrock".to_string(), model: model.id.clone() })
     }
 
     /// `GET /async-invoke/{arn}` in the job's Region; a Completed job's MP4
@@ -425,16 +379,9 @@ impl VideoProvider for BedrockVideoProvider {
         for (k, v) in &signed {
             req = req.header(k, v);
         }
-        let resp = crate::providers::inject_trace_headers(req).send().await.map_err(|e| ProviderError::RequestFailed {
-            message: e.to_string(),
-            status_code: None,
-            provider_error: None,
-            retryable: true,
-        })?;
-        // A 4xx is the answer (a 404 is a job that can't be found), a 5xx is asked again.
-        let data = super::read_poll_json(resp, "bedrock").await?;
+        let data = send(req, "Bedrock", Call::Free).await?.json()?;
 
-        let done = |status, error: Option<String>| VideoGenerationPollResult {
+        let done = |status, error: Option<Failure>| VideoGenerationPollResult {
             status,
             progress: 100,
             video_url: None,
@@ -449,40 +396,28 @@ impl VideoProvider for BedrockVideoProvider {
             Some("InProgress") => Ok(VideoGenerationPollResult { progress: 50, ..done(GenerationStatus::Processing, None) }),
             Some("Failed") => Ok(done(
                 GenerationStatus::Failed,
-                Some(data["failureMessage"].as_str().unwrap_or("Bedrock failed the job without a message").to_string()),
+                Some(Failure::by_vendor(data["failureMessage"].as_str().unwrap_or("Bedrock failed the job without a message"))),
             )),
             Some("Completed") => {
                 let Some(out) = data["outputDataConfig"]["s3OutputDataConfig"]["s3Uri"].as_str().and_then(S3Location::parse) else {
-                    return Ok(done(GenerationStatus::Failed, Some(format!("Bedrock finished without an S3 location litegen can read: {}", data["outputDataConfig"]))));
+                    return Ok(done(GenerationStatus::Failed, Some(format!("Bedrock finished without an S3 location litegen can read: {}", data["outputDataConfig"]).into())));
                 };
                 if gate.ask().await == crate::providers::Fetch::StandAside {
                     return Ok(super::standing_aside());
                 }
                 // The bucket "exists in the same region as your Bedrock service".
-                match self.read_output(&creds, &region, &out).await? {
-                    Ok(bytes) => Ok(VideoGenerationPollResult {
-                        video_data: Some(bytes),
+                match self.read_output(&creds, &region, &out, &gate.spool_dir()).await? {
+                    Ok(clip) => Ok(VideoGenerationPollResult {
+                        video_data: Some(clip.into()),
                         content_type: Some("video/mp4".into()),
                         ..done(GenerationStatus::Completed, None)
                     }),
-                    Err(reason) => Ok(done(GenerationStatus::Failed, Some(reason))),
+                    // Made, and out of litegen's reach.
+                    Err(reason) => Ok(done(GenerationStatus::Failed, Some(reason.into()))),
                 }
             }
             other => Ok(super::unknown_state("bedrock", other)),
         }
-    }
-
-    async fn estimate_cost(
-        &self,
-        model: &ModelSchema,
-        _request: &VideoGenerationRequest,
-    ) -> Result<CostEstimate, ProviderError> {
-        Ok(build_cost_estimate(
-            model.pricing.base_cost_usd,
-            0.0,
-            CostSource::Estimated,
-            Some(json!({ "model": model.id })),
-        ))
     }
 
     /// The video lands in the caller's private bucket: no link to hand out.
@@ -498,7 +433,7 @@ impl VideoProvider for BedrockVideoProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::proxy::materializer::{Cleanup, MaterializedRef};
+    use crate::proxy::materializer::MaterializedRef;
     use wiremock::matchers::{method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -507,10 +442,7 @@ mod tests {
     const EMPTY_SHA256: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
     fn ref_schema(id: &str) -> crate::capabilities::ModelSchema {
-        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        p.pop();
-        p.push("models");
-        crate::capabilities::CapabilityRegistry::from_dir(&p).expect("load").get(id).expect("model").clone()
+        crate::capabilities::CapabilityRegistry::shipped().get(id).expect("model").clone()
     }
 
     /// A credential naming us-east-1, to show Ray 2 is called in us-west-2 anyway.
@@ -555,12 +487,11 @@ mod tests {
                     time_s: None,
                 })
                 .collect(),
-            cleanup: Cleanup::empty(),
         }
     }
 
     fn none() -> MaterializedRequest {
-        MaterializedRequest { refs: vec![], cleanup: Cleanup::empty() }
+        MaterializedRequest { refs: vec![] }
     }
 
     async fn accepting_server() -> MockServer {
@@ -573,6 +504,45 @@ mod tests {
         server
     }
 
+    /// Bedrock writes the clip to a bucket of the account that pays,
+    /// so an org's own AWS key writes to the bucket stored with it. The
+    /// operator's option names one of the operator's buckets: it serves the
+    /// operator's key alone, and an org's key without a bucket is refused
+    /// before any call.
+    #[tokio::test]
+    async fn an_orgs_own_key_never_writes_to_the_operators_bucket() {
+        let server = accepting_server().await;
+        let key = |id: &str, bucket: Option<&str>| ProviderCredentials {
+            key_id: Some(id.into()),
+            key_secret: Some("secretkey".into()),
+            extra: bucket.map(|b| ("s3_output_uri".to_string(), b.to_string())).into_iter().collect(),
+            ..Default::default()
+        };
+        let operators = ProviderInstanceConfig {
+            api_base: Some(server.uri()),
+            options: Some(json!({ "s3_output_uri": "s3://operator-bucket/clips/" })),
+            credentials: key("AKIDOPERATOR", None),
+            ..Default::default()
+        };
+        let submit = |config: ProviderInstanceConfig| async move {
+            let mut p = BedrockVideoProvider::new();
+            p.configure(config);
+            p.generate(&ref_schema(RAY), &make_base("a whale in space"), &extras(None, None, 5.0, None), &none()).await
+        };
+        submit(operators.with_credentials(key("AKIDORG", Some("s3://org-bucket/clips/")))).await.expect("the org's own bucket");
+        submit(operators.clone()).await.expect("the operator's");
+        let refused = submit(operators.with_credentials(key("AKIDORG", None))).await.expect_err("no bucket of its own");
+        assert!(matches!(&refused, ProviderError::NotConfigured(why) if why.contains("s3_output_uri") && !why.contains("operator-bucket")), "{refused:?}");
+        let sent: Vec<(bool, Value)> = server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| (r.headers["authorization"].to_str().unwrap().contains("AKIDORG"), sent_body(r)["outputDataConfig"]["s3OutputDataConfig"]["s3Uri"].clone()))
+            .collect();
+        assert_eq!(sent, [(true, json!("s3://org-bucket/clips/")), (false, json!("s3://operator-bucket/clips/"))]);
+    }
+
     fn sent_body(r: &wiremock::Request) -> Value {
         serde_json::from_slice(&r.body).unwrap()
     }
@@ -581,10 +551,7 @@ mod tests {
     /// rather than run as another model.
     #[test]
     fn every_catalog_row_resolves_and_an_unknown_id_does_not() {
-        let mut dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        dir.pop();
-        dir.push("models");
-        let catalog = crate::capabilities::CapabilityRegistry::from_dir(&dir).unwrap();
+        let catalog = crate::capabilities::CapabilityRegistry::shipped();
         let rows: Vec<_> = catalog.for_provider("bedrock").filter(|m| m.media_type == crate::capabilities::MediaType::Video).collect();
         assert!(!rows.is_empty());
         for m in rows {
@@ -665,7 +632,7 @@ mod tests {
                 .generate(&schema, &make_base("x"), &extras(None, None, 5.0, None), &none())
                 .await
                 .unwrap_err();
-            assert!(matches!(err, ProviderError::InvalidRequest(_)), "{uri:?}: {err:?}");
+            assert!(matches!(&err, ProviderError::NotConfigured(why) if why.contains("s3_output_uri")), "{uri:?}: {err:?}");
         }
         let mut other = schema.clone();
         other.id = "bedrock/amazon.nova-reel-v1:1".into();
@@ -727,7 +694,7 @@ mod tests {
             .mount(&s3).await;
         let poll = make_provider(&bedrock.uri(), &s3.uri(), Some("s3://my-bucket/litegen/")).poll_status(&handle()).await.unwrap();
         assert_eq!(poll.status, GenerationStatus::Completed);
-        assert_eq!(poll.video_data.as_deref(), Some(b"MP4BYTES".as_slice()));
+        assert_eq!(poll.video_data.map(|clip| clip.read()).as_deref(), Some(b"MP4BYTES".as_slice()));
         assert_eq!((poll.video_url, poll.content_type.as_deref(), poll.progress), (None, Some("video/mp4"), 100));
 
         let asked = bedrock.received_requests().await.unwrap();
@@ -782,13 +749,28 @@ mod tests {
             .respond_with(ResponseTemplate::new(200).set_body_bytes(b"CLIP".to_vec()))
             .mount(&s3).await;
         let poll = make_provider(&bedrock.uri(), &s3.uri(), Some("s3://my-bucket/litegen/")).poll_status(&handle()).await.unwrap();
-        assert_eq!((poll.status, poll.video_data.as_deref()), (GenerationStatus::Completed, Some(b"CLIP".as_slice())));
+        assert_eq!((poll.status, poll.video_data.map(|clip| clip.read()).as_deref()), (GenerationStatus::Completed, Some(b"CLIP".as_slice())));
 
         let locked = MockServer::start().await;
         Mock::given(method("GET")).respond_with(ResponseTemplate::new(403).set_body_string("<Error><Code>AccessDenied</Code></Error>")).mount(&locked).await;
         let poll = make_provider(&bedrock.uri(), &locked.uri(), Some("s3://my-bucket/litegen/")).poll_status(&handle()).await.unwrap();
         assert_eq!(poll.status, GenerationStatus::Failed);
         assert!(poll.error.as_deref().is_some_and(|e| e.contains("s3:GetObject") && e.contains("s3://my-bucket/litegen/abc123")), "{:?}", poll.error);
+    }
+
+    /// A listing of the bucket that breaks off doesn't say what is
+    /// in it: the poll asks again, and never ends the finished job.
+    #[tokio::test]
+    async fn a_listing_that_breaks_off_is_asked_for_again() {
+        let bedrock = MockServer::start().await;
+        Mock::given(method("GET")).respond_with(ResponseTemplate::new(200).set_body_json(completed("s3://my-bucket/litegen/abc123"))).mount(&bedrock).await;
+        let s3 = crate::providers::vendor_call::raw_vendor(|head| match head.starts_with("GET /my-bucket/litegen/abc123/output.mp4") {
+            true => b"HTTP/1.1 404 Not Found\r\nconnection: close\r\ncontent-length: 0\r\n\r\n".to_vec(),
+            false => b"HTTP/1.1 200 OK\r\ncontent-type: application/xml\r\ncontent-length: 4096\r\n\r\n<ListBucketResult><Contents><Key>litegen/abc".to_vec(),
+        })
+        .await;
+        let got = make_provider(&bedrock.uri(), &s3, Some("s3://my-bucket/litegen/")).poll_status(&handle()).await;
+        assert!(got.as_ref().is_err_and(ProviderError::is_retryable), "{got:?}");
     }
 
     /// Every state Bedrock documents ("InProgress | Completed | Failed"), an

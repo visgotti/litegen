@@ -1,7 +1,10 @@
-// Pure helpers behind the Budgets, End users and Spend pages: turning a
-// limits form into a `LimitsInput`, describing a budget's state, and shaping
-// spend rows for the bar table. Kept free of React so they unit-test in node.
-import type { EntityLimits, LimitsInput, SpendReportRow } from '@litegen/sdk';
+// Pure helpers behind the Budgets and End users pages: turning a limits form
+// into a `LimitsInput`, and describing a budget's state. Kept free of React so
+// they unit-test in node.
+import type { EntityLimits, LimitsInput } from '@litegen/sdk';
+import { statusOf } from '../errors';
+import { numberIn, wholeIn } from '../numbers';
+import type { ListedLimits } from '../reads';
 
 /** Budget windows offered in the editor, in LiteLLM's duration format. */
 export const DURATION_OPTIONS: { value: string; label: string }[] = [
@@ -20,8 +23,8 @@ export interface LimitsForm {
   duration: string;
   rpm: string;
   maxParallel: string;
-  /** Empty = every model allowed. */
-  allowedModels: string[];
+  /** Null allows every model, and a list of none allows none. */
+  allowedModels: string[] | null;
 }
 
 export const EMPTY_FORM: LimitsForm = {
@@ -30,7 +33,7 @@ export const EMPTY_FORM: LimitsForm = {
   duration: '',
   rpm: '',
   maxParallel: '',
-  allowedModels: [],
+  allowedModels: null,
 };
 
 export function formFromLimits(l: EntityLimits | null | undefined): LimitsForm {
@@ -42,7 +45,7 @@ export function formFromLimits(l: EntityLimits | null | undefined): LimitsForm {
     duration: l.budget_duration ?? '',
     rpm: num(l.rpm_limit),
     maxParallel: num(l.max_parallel_requests),
-    allowedModels: l.allowed_models ?? [],
+    allowedModels: l.allowed_models ?? null,
   };
 }
 
@@ -52,26 +55,14 @@ export function formFromLimits(l: EntityLimits | null | undefined): LimitsForm {
  * user sees the problem before the round trip.
  */
 export function limitsFromForm(f: LimitsForm, metadata?: unknown): LimitsInput | string {
-  const money = (raw: string, name: string): number | null | string => {
-    if (raw.trim() === '') return null;
-    const n = Number(raw);
-    if (!Number.isFinite(n) || n < 0) return `${name} must be a non-negative number`;
-    return n;
-  };
-  const count = (raw: string, name: string): number | null | string => {
-    if (raw.trim() === '') return null;
-    const n = Number(raw);
-    if (!Number.isInteger(n) || n < 1) return `${name} must be a whole number of at least 1`;
-    return n;
-  };
-  const max = money(f.maxBudget, 'Max budget');
+  const max = numberIn(f.maxBudget, 'Max budget', { min: 0 });
   if (typeof max === 'string') return max;
-  const soft = money(f.softBudget, 'Soft budget');
+  const soft = numberIn(f.softBudget, 'Soft budget', { min: 0 });
   if (typeof soft === 'string') return soft;
   if (max !== null && soft !== null && soft > max) return 'Soft budget must not exceed the max budget';
-  const rpm = count(f.rpm, 'RPM limit');
+  const rpm = wholeIn(f.rpm, 'RPM limit', { min: 1 });
   if (typeof rpm === 'string') return rpm;
-  const parallel = count(f.maxParallel, 'Max parallel requests');
+  const parallel = wholeIn(f.maxParallel, 'Max parallel requests', { min: 1 });
   if (typeof parallel === 'string') return parallel;
   return {
     max_budget_usd: max,
@@ -79,15 +70,9 @@ export function limitsFromForm(f: LimitsForm, metadata?: unknown): LimitsInput |
     budget_duration: f.duration || null,
     rpm_limit: rpm,
     max_parallel_requests: parallel,
-    allowed_models: f.allowedModels.length > 0 ? [...f.allowedModels] : null,
+    allowed_models: f.allowedModels,
     metadata: (metadata ?? null) as LimitsInput['metadata'],
   };
-}
-
-export function formatUsd(v: number | null | undefined): string {
-  if (v === null || v === undefined) return '—';
-  if (v !== 0 && Math.abs(v) < 0.01) return `$${v.toFixed(4)}`;
-  return `$${v.toFixed(2)}`;
 }
 
 /** Share of the hard budget used, 0–100 (null for an uncapped budget). */
@@ -95,6 +80,20 @@ export function budgetUsedPercent(l: Pick<EntityLimits, 'spend_usd' | 'max_budge
   if (l.max_budget_usd === null || l.max_budget_usd === undefined) return null;
   if (l.max_budget_usd <= 0) return 100;
   return Math.min(100, Math.max(0, (l.spend_usd / l.max_budget_usd) * 100));
+}
+
+/** Which models a limit allows, in few words. */
+export function allowedLabel(models: string[] | null | undefined): string {
+  if (!models) return 'all models';
+  if (models.length === 0) return 'no model';
+  return models.length === 1 ? '1 model' : `${models.length} models`;
+}
+
+/** Which models an allowlist names, in a sentence: the first few of many. */
+export function namedModels(models: readonly string[], most = 5): string {
+  if (models.length === 0) return 'no model';
+  const named = models.length > most ? [...models.slice(0, most - 1), `${models.length - most + 1} more`] : models;
+  return new Intl.ListFormat('en').format(named);
 }
 
 export type BudgetState = 'ok' | 'warning' | 'exhausted' | 'uncapped';
@@ -131,12 +130,12 @@ export function resetsIn(resetAt: string | null | undefined, now: Date = new Dat
   return `resets in ${Math.max(m, 1)}m`;
 }
 
-/** Human label for an entity row in the all-limits table. */
-export function entityLabel(l: Pick<EntityLimits, 'entity_type' | 'entity_id'>, names: Record<string, string> = {}): string {
-  const id = l.entity_type === 'member' || l.entity_type === 'end_user'
-    ? l.entity_id.slice(l.entity_id.indexOf(':') + 1)
-    : l.entity_id;
-  return names[id] ?? id;
+/** Whom a row of the all-limits table holds: by the name the server has for them, else by id. */
+export function entityLabel({ entity_type, entity_id, entity_name }: Pick<ListedLimits, 'entity_type' | 'entity_id' | 'entity_name'>): string {
+  if (entity_type === 'org_cap') return 'set by its operator';
+  const id = entity_type === 'member' || entity_type === 'end_user' ? entity_id.slice(entity_id.indexOf(':') + 1) : entity_id;
+  if (entity_type === 'end_user' && entity_name && entity_name !== id) return `${id} (${entity_name})`;
+  return entity_name ?? id;
 }
 
 /** Treat a 404 as "no limits set"; rethrow anything else. */
@@ -144,48 +143,7 @@ export async function orNull<T>(p: Promise<T>): Promise<T | null> {
   try {
     return await p;
   } catch (e) {
-    if ((e as { status?: number }).status === 404) return null;
+    if (statusOf(e) === 404) return null;
     throw e;
   }
-}
-
-// ─── Spend ───────────────────────────────────────────────────────────────────
-
-export const GROUP_BY_OPTIONS = [
-  { value: 'day', label: 'Day' },
-  { value: 'model', label: 'Model' },
-  { value: 'provider', label: 'Provider' },
-  { value: 'media_type', label: 'Media type' },
-  { value: 'app', label: 'Application' },
-  { value: 'key', label: 'API key' },
-  { value: 'user', label: 'User' },
-  { value: 'end_user', label: 'End user' },
-  { value: 'tag', label: 'Tag' },
-  { value: 'status', label: 'Status' },
-] as const;
-
-export interface SpendBar {
-  label: string;
-  requests: number;
-  failed: number;
-  cost: number;
-  /** Width of the bar, 0–100, relative to the costliest row. */
-  width: number;
-}
-
-export function spendBars(rows: SpendReportRow[], names: Record<string, string> = {}): SpendBar[] {
-  const top = rows.reduce((m, r) => Math.max(m, r.cost_usd), 0);
-  return rows.map(r => ({
-    label: r.group === null || r.group === undefined ? '(none)' : names[r.group] ?? r.group,
-    requests: r.requests,
-    failed: r.failed_requests,
-    cost: r.cost_usd,
-    width: top > 0 ? (r.cost_usd / top) * 100 : 0,
-  }));
-}
-
-/** `YYYY-MM-DD` for `daysAgo` days before `now` (UTC). */
-export function isoDay(daysAgo = 0, now: Date = new Date()): string {
-  const d = new Date(now.getTime() - daysAgo * 86_400_000);
-  return d.toISOString().slice(0, 10);
 }

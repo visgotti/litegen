@@ -26,11 +26,14 @@ class CreateEndUserRequest:
     """Request body for `POST /v1/end-users`.
 
     Attributes:
-        id (str):
-        alias (Union[None, Unset, str]):
-        blocked (Union[Unset, bool]):
-        limits (Union['LimitsInput', None, Unset]):
-        metadata (Union[Unset, Any]):
+        id (str): Your own id for this customer: the one their requests name as the end user.
+        alias (Union[None, Unset, str]): A name to tell them by.
+        blocked (Union[Unset, bool]): Refuse their requests from the start (403 `end_user_blocked`).
+        limits (Union['LimitsInput', None, Unset]): Limits to set in the same call. Left out, the gateway's default
+            budget for
+            end users holds, if there is one.
+        metadata (Union[Unset, Any]): Your own notes on it, as a JSON object of at most 16 KiB. litegen keeps them and
+            reads nothing in them.
     """
 
     id: str

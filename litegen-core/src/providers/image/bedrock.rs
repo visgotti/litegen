@@ -1,17 +1,16 @@
 use async_trait::async_trait;
-use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use reqwest::Client;
-use serde_json::{json, Value};
+use serde_json::json;
 use std::collections::HashMap;
 
 use crate::capabilities::ModelSchema;
-use crate::proxy::materializer::{MaterializedRefForm, MaterializedRequest};
+use crate::proxy::materializer::MaterializedRequest;
 use crate::providers::auth::{sigv4, AuthSpec, ProviderCredentials};
+use crate::providers::vendor_call::{send, Call};
 use crate::providers::{
-    BaseGenerationRequest, CredentialPool, GenerationOutput, ImageExtras,
-    ImageProvider, KeyCheck, ProviderError, ProviderInstanceConfig, build_cost_estimate,
+    BaseGenerationRequest, CredentialPool, Failure, GenerationOutput, ImageExtras,
+    ImageProvider, KeyCheck, Made, ProviderError, ProviderInstanceConfig,
 };
-use crate::types::*;
 
 /// Check an AWS credential, for both Bedrock adapters: list one of the
 /// account's asynchronous jobs at `base`, Bedrock's runtime host, signed for
@@ -72,18 +71,12 @@ pub struct BedrockImageProvider {
 }
 
 impl BedrockImageProvider {
-    /// The client for the vendor's API, carrying the operator's `extra_headers`
-    /// (result downloads use their own client and never carry them).
-    fn api_client(extra_headers: &std::collections::HashMap<String, String>) -> Client {
-        crate::providers::api_client(std::time::Duration::from_secs(180), extra_headers)
-    }
-
     pub fn new() -> Self {
         Self {
             config: None,
             cred_pool: None,
             auth: AuthSpec::AwsSigV4 { service: "bedrock".into(), default_region: "us-east-1".into() },
-            client: Self::api_client(&Default::default()),
+            client: crate::providers::api_client(super::LONGEST_CALL, &Default::default()),
         }
     }
 
@@ -154,7 +147,7 @@ fn stability_model(native: &str) -> Option<Stability> {
 const STABILITY_REGION: &str = "us-west-2";
 
 /// The SD3.5 image-to-image strength sent when none is asked: the field is
-/// required there, and 0.5 is what `StabilityProvider` sends too.
+/// required there.
 const DEFAULT_STRENGTH: f64 = 0.5;
 
 impl Default for BedrockImageProvider {
@@ -170,10 +163,8 @@ impl ImageProvider for BedrockImageProvider {
     }
 
     fn configure(&mut self, config: ProviderInstanceConfig) {
-        if !config.credentials.credential_sets.is_empty() {
-            self.cred_pool = Some(CredentialPool::shared(config.credentials.credential_sets.clone()));
-        }
-        self.client = Self::api_client(&config.extra_headers);
+        self.cred_pool = CredentialPool::of(&config.credentials);
+        self.client = crate::providers::api_client(super::LONGEST_CALL, &config.extra_headers);
         self.config = Some(config);
     }
 
@@ -201,7 +192,7 @@ impl ImageProvider for BedrockImageProvider {
         materialized: &MaterializedRequest,
     ) -> Result<GenerationOutput, ProviderError> {
         // The quote asked the same before anything was reserved.
-        let roles: Vec<&str> = materialized.refs.iter().map(|r| r.role.as_str()).collect();
+        let roles = materialized.roles();
         self.preflight(model, base, extras, &roles)?;
         let native = Self::resolve_model(&model.id);
         let kind = stability_model(native).ok_or_else(|| ProviderError::ModelNotSupported {
@@ -229,10 +220,7 @@ impl ImageProvider for BedrockImageProvider {
         if let Some(format) = extras.output_format.as_deref() {
             body["output_format"] = json!(format);
         }
-        let image = materialized.refs.iter().find_map(|r| match &r.form {
-            MaterializedRefForm::Base64(b64) if r.role == "init" => Some(b64.clone()),
-            _ => None,
-        });
+        let image = materialized.refs.iter().find(|r| r.role == "init").map(|r| r.form.to_base64());
         match (kind, image) {
             // "image-to-image requires the prompt, image, and strength parameters".
             (Stability::Sd35Large, Some(image)) => {
@@ -272,72 +260,25 @@ impl ImageProvider for BedrockImageProvider {
         for (k, v) in &signed {
             req = req.header(k, v);
         }
-        let resp = crate::providers::inject_trace_headers(req.body(body_bytes))
-            .send()
-            .await
-            .map_err(|e| ProviderError::RequestFailed {
-                message: format!("Bedrock request failed: {e}"),
-                status_code: e.status().map(|s| s.as_u16()),
-                provider_error: None,
-                retryable: crate::providers::may_resend_after(&e, true),
-            })?;
-
-        // The status first (a gateway's 5xx page is retried), and a 429's
-        // `Retry-After` reaches the retry policy.
-        let data = crate::providers::read_vendor_json(resp, "Bedrock").await?;
+        let answer = send(req.body(body_bytes), "Bedrock", Call::Billed).await?.json()?;
 
         // "`null` will indicate that the request was successful": anything else
         // is the vendor's refusal ("Filter reason: prompt", …), not sent again.
-        if let Some(reason) = data["finish_reasons"][0].as_str() {
-            return Err(ProviderError::RequestFailed {
-                message: format!("Bedrock {native} refused the request: {reason}"),
-                status_code: None,
-                provider_error: Some(data),
-                retryable: false,
-            });
+        if let Some(reason) = answer["finish_reasons"][0].as_str() {
+            // "Filter reason: output image" is of one it made, and nothing says
+            // that this isn't billed.
+            // @see <https://docs.aws.amazon.com/bedrock/latest/userguide/model-parameters-diffusion-stable-ultra-text-image-request-response.html> (2026-12-26)
+            let made = if reason.contains("output") { Made::Maybe } else { Made::Nothing };
+            return Err(super::failed(Failure::new(format!("Bedrock {native} refused the request: {reason}"), made), &answer));
         }
-        let b64 = data["images"][0].as_str().ok_or_else(|| ProviderError::RequestFailed {
-            message: "Bedrock response missing images[0]".to_string(),
-            status_code: None,
-            provider_error: Some(data.clone()),
-            retryable: false,
-        })?;
-        let bytes = B64.decode(b64).map_err(|e| ProviderError::RequestFailed {
-            message: format!("Failed to decode Bedrock image: {e}"),
-            status_code: None,
-            provider_error: None,
-            retryable: false,
-        })?;
-
-        let mut metadata = HashMap::new();
-        metadata.insert("model".to_string(), Value::String(native.to_string()));
-
-        if let Some(seed) = data["seeds"][0].as_u64() {
+        let b64 = answer["images"][0].as_str().ok_or_else(|| super::failed(super::by_its_list(&answer["images"], "Bedrock response missing images[0]"), &answer))?;
+        let bytes = super::inline_image(b64, "Bedrock")?;
+        let mut metadata = HashMap::from([("model".to_string(), json!(native))]);
+        if let Some(seed) = answer["seeds"][0].as_u64() {
             metadata.insert("seed".to_string(), json!(seed));
         }
-        // The bytes say what they are; else the format asked for (png by default).
-        let content_type = crate::util::content::image_content_type(&bytes).map(str::to_string).unwrap_or_else(|| {
-            match extras.output_format.as_deref() {
-                Some("jpeg") => "image/jpeg",
-                Some("webp") => "image/webp",
-                _ => "image/png",
-            }
-            .to_string()
-        });
-        Ok(GenerationOutput { data: bytes, content_type, metadata, more: Vec::new() })
-    }
-
-    async fn estimate_cost(
-        &self,
-        model: &ModelSchema,
-        _request: &ImageGenerationRequest,
-    ) -> Result<CostEstimate, ProviderError> {
-        Ok(build_cost_estimate(
-            model.pricing.base_cost_usd,
-            0.0,
-            CostSource::Estimated,
-            Some(json!({ "model": model.id })),
-        ))
+        // "output_format … Default png."
+        Ok(super::output(bytes, "image/png", metadata))
     }
 
     async fn check_key(&self) -> KeyCheck {
@@ -348,15 +289,15 @@ impl ImageProvider for BedrockImageProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::proxy::materializer::Cleanup;
+    use crate::types::*;
+    use crate::proxy::materializer::MaterializedRefForm;
+    use base64::{engine::general_purpose::STANDARD as B64, Engine};
+    use serde_json::Value;
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     fn ref_schema(id: &str) -> crate::capabilities::ModelSchema {
-        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        p.pop();
-        p.push("models");
-        crate::capabilities::CapabilityRegistry::from_dir(&p).expect("load").get(id).expect("model").clone()
+        crate::capabilities::CapabilityRegistry::shipped().get(id).expect("model").clone()
     }
 
     /// A credential naming us-east-1, the adapter's default region: the
@@ -439,13 +380,12 @@ mod tests {
     }
 
     fn no_refs() -> MaterializedRequest {
-        MaterializedRequest { refs: vec![], cleanup: Cleanup::empty() }
+        MaterializedRequest { refs: vec![] }
     }
 
     fn init_image() -> MaterializedRequest {
         MaterializedRequest {
             refs: vec![crate::proxy::materializer::MaterializedRef { role: "init".into(), form: MaterializedRefForm::Base64(B64.encode(b"SOURCE")), time_s: None }],
-            cleanup: Cleanup::empty(),
         }
     }
 
@@ -508,13 +448,14 @@ mod tests {
 
     /// A finish reason that is not null ("Filter reason: prompt", "Filter
     /// reason: output image", "Filter reason: input image", "Inference error")
-    /// is the vendor's refusal, not sent again.
+    /// is the vendor's refusal, not sent again. One output was made first.
     #[tokio::test]
     async fn a_filtered_answer_is_a_refusal_with_its_reason() {
-        let server = answering("stability.stable-image-core-v1:1", json!({ "finish_reasons": ["Filter reason: prompt"] })).await;
-        match make_provider(&server.uri()).generate(&ref_schema(CORE), &make_base("x", CORE), &make_extras(), &no_refs()).await {
-            Err(ProviderError::RequestFailed { message, retryable: false, .. }) => assert!(message.contains("Filter reason: prompt"), "{message}"),
-            other => panic!("{other:?}"),
+        for (reason, made) in [("Filter reason: prompt", Made::Nothing), ("Filter reason: output image", Made::Maybe), ("Inference error", Made::Nothing)] {
+            let server = answering("stability.stable-image-core-v1:1", json!({ "finish_reasons": [reason] })).await;
+            let e = make_provider(&server.uri()).generate(&ref_schema(CORE), &make_base("x", CORE), &make_extras(), &no_refs()).await.expect_err(reason);
+            assert!(e.to_string().contains(reason) && !e.is_retryable(), "{e:?}");
+            assert_eq!(e.made(true), made, "{e:?}");
         }
     }
 
@@ -522,10 +463,7 @@ mod tests {
     /// other id is refused before a call (never a default model).
     #[tokio::test]
     async fn every_bedrock_row_is_a_model_this_adapter_speaks() {
-        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        p.pop();
-        p.push("models");
-        let reg = crate::capabilities::CapabilityRegistry::from_dir(&p).expect("load");
+        let reg = crate::capabilities::CapabilityRegistry::shipped();
         let rows: Vec<_> = reg.for_provider("bedrock").filter(|m| m.media_type == crate::capabilities::MediaType::Image).collect();
         assert_eq!(rows.len(), 3);
         for m in rows {

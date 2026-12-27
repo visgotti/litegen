@@ -24,7 +24,11 @@ class ParamSpecAspectRatio:
         allowed (List[str]):
         default (Union[None, Unset, str]):
         description (Union[None, Unset, str]):
-        frames_set_shape (Union[FramesSetShape, None, Unset]):
+        frames_set_shape (Union[FramesSetShape, None, Unset]): A video model whose frame image sets the clip's shape:
+            with a
+            `first_frame`, `last_frame` or `init` image the vendor takes no ratio,
+            so `aspect_ratio` is refused (`param_unsupported`) when `strict` and
+            dropped and named otherwise. Absent: the ratio applies with any image.
         label (Union[None, Unset, str]):
     """
 

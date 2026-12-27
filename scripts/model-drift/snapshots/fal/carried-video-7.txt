@@ -272,6 +272,72 @@
   }
 }
 
+## kling/v4.5-preview/reference-to-video — active image-to-video (spec written for fal-ai/kling-video/v4.5-preview/reference-to-video)
+{
+  "POST /fal-ai/kling-video/v4.5-preview/reference-to-video (application/json)": {
+    "properties": {
+      "aspect_ratio": {
+        "default": "auto",
+        "enum": [
+          "auto",
+          "16:9",
+          "9:16",
+          "1:1",
+          "4:3",
+          "3:4",
+          "21:9"
+        ],
+        "type": "string"
+      },
+      "duration": {
+        "anyOf": [
+          {
+            "maximum": 45,
+            "minimum": 3,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": 10
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "image_urls": {
+        "items": {
+          "_fal_ui_field": "image",
+          "limit_description": "Max file size: 30.0MB, Min width: 300px, Min height: 300px, Min aspect ratio: 0.40, Max aspect ratio: 2.50, Timeout: 20.0s",
+          "type": "string"
+        },
+        "maxItems": 9,
+        "minItems": 1,
+        "type": "array"
+      },
+      "prompt": {
+        "maxLength": 52000,
+        "minLength": 1,
+        "type": "string"
+      },
+      "resolution": {
+        "default": "1080p",
+        "enum": [
+          "480p",
+          "1080p"
+        ],
+        "type": "string"
+      }
+    },
+    "required": [
+      "prompt",
+      "image_urls"
+    ],
+    "type": "object"
+  }
+}
+
 ## kling/v4.5-preview/text-to-video — active text-to-video (spec written for fal-ai/kling-video/v4.5-preview/text-to-video)
 {
   "POST /fal-ai/kling-video/v4.5-preview/text-to-video (application/json)": {
@@ -315,47 +381,6 @@
         "enum": [
           "480p",
           "1080p"
-        ],
-        "type": "string"
-      }
-    },
-    "required": [
-      "prompt"
-    ],
-    "type": "object"
-  }
-}
-
-## kling/v4/flash/text-to-video — active text-to-video (spec written for fal-ai/kling-video/v4/flash/text-to-video)
-{
-  "POST /fal-ai/kling-video/v4/flash/text-to-video (application/json)": {
-    "properties": {
-      "aspect_ratio": {
-        "default": "16:9",
-        "enum": [
-          "16:9",
-          "9:16",
-          "1:1",
-          "4:3",
-          "3:4",
-          "21:9"
-        ],
-        "type": "string"
-      },
-      "duration": {
-        "default": 5,
-        "maximum": 20,
-        "minimum": 3,
-        "type": "integer"
-      },
-      "prompt": {
-        "maxLength": 26000,
-        "type": "string"
-      },
-      "resolution": {
-        "default": "720p",
-        "enum": [
-          "720p"
         ],
         "type": "string"
       }

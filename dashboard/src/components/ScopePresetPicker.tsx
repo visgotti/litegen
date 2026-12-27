@@ -15,9 +15,9 @@ export default function ScopePresetPicker({ preset, canGrantAdmin, onPick, testI
   const hint = preset === 'custom' ? 'Type the scopes: generate, read and/or admin.' : PRESETS[preset].description;
   return (
     <div>
-      <div role="radiogroup" aria-label="Key access" data-testid={testId} style={{ display: 'flex', flexWrap: 'wrap', gap: 12 }}>
+      <div role="radiogroup" aria-label="Key access" className="row-actions" data-testid={testId}>
         {options.map(p => (
-          <label key={p} style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 13, cursor: 'pointer' }}>
+          <label key={p} className="toggle-row">
             <input
               type="radio"
               name={testId}
@@ -30,7 +30,7 @@ export default function ScopePresetPicker({ preset, canGrantAdmin, onPick, testI
           </label>
         ))}
       </div>
-      <div style={{ color: '#8b949e', fontSize: 12, marginTop: 4 }}>{hint}</div>
+      <div className="mg-muted mg-small">{hint}</div>
     </div>
   );
 }

@@ -16,8 +16,7 @@ class CapabilityModelPricing:
     """
     Attributes:
         base_cost_usd (float): The vendor's price for the model's default request.
-        variable_pricing (Union[Unset, List['PriceRule']]): How the price follows the request (3D doc §3G, L14): rules
-            applied in
+        variable_pricing (Union[Unset, List['PriceRule']]): How the price follows the request: rules applied in
             order to a running price that starts at `base_cost_usd`. The quote,
             the quota reservation and the charge all come from them.
     """

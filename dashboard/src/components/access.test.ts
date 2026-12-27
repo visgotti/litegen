@@ -1,6 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import type { AccessSettings } from '@litegen/sdk';
-import { accessBody, describeAccess, type AccessForm } from './access';
+import { accessBody, accessFormOf, describeAccess, type AccessForm, type EffectiveAccess } from './access';
 
 /** Every field left on "use the next layer". */
 const BLANK: AccessForm = { mode: '', ownerScope: '', ttl: '', keepOutputs: '', retentionDays: '', signedLinks: '' };
@@ -47,8 +46,18 @@ describe('accessBody', () => {
   });
 });
 
+describe('accessFormOf', () => {
+  it('shows what is set, and what is not as the next layer’s', () => {
+    expect(accessFormOf({})).toEqual(BLANK);
+    expect(accessFormOf({ mode: null, keep_outputs: null })).toEqual(BLANK);
+    const set = { mode: 'signed', owner_scope: 'org', signed_url_ttl_seconds: 600, keep_outputs: false, retention_days: 0, signed_links: 'litegen' } as const;
+    expect(accessFormOf(set)).toEqual({ mode: 'signed', ownerScope: 'org', ttl: '600', keepOutputs: 'false', retentionDays: '0', signedLinks: 'litegen' });
+    expect(accessBody(accessFormOf(set)).body, 'there and back').toEqual(set);
+  });
+});
+
 describe('describeAccess', () => {
-  const s = (over: Partial<AccessSettings>): AccessSettings => ({ mode: 'public', owner_scope: 'key', signed_url_ttl_seconds: 3600, ...KEPT, ...over });
+  const s = (over: Partial<EffectiveAccess>): EffectiveAccess => ({ mode: 'public', owner_scope: 'key', signed_url_ttl_seconds: 3600, ...KEPT, ...over });
 
   it('says how links work and who may open them', () => {
     expect(describeAccess(s({}))).toBe('public links · file route open to the key that made the file');
@@ -63,5 +72,11 @@ describe('describeAccess', () => {
     expect(describeAccess(s({ retention_days: 30 }))).toBe('public links · file route open to the key that made the file · deleted after 30 days');
     expect(describeAccess(s({ retention_days: 1 }))).toMatch(/deleted after 1 day$/);
     expect(describeAccess(s({ mode: 'signed', signed_links: 'litegen' }))).toBe('signed links by litegen for 1 h · open to the key that made the file');
+  });
+
+  it('says how long the gateway’s own disk keeps what nobody set a time for', () => {
+    expect(describeAccess(s({ local_store_days: 7 }))).toMatch(/ · deleted from this gateway’s disk after 7 days, as nobody has set a time$/);
+    expect(describeAccess(s({ local_store_days: null, retention_days: 0 })), 'somebody chose to keep them, or a bucket has them').not.toMatch(/deleted/);
+    expect(describeAccess(s({ local_store_days: 7, keep_outputs: false })), 'there is nothing to delete').not.toMatch(/deleted/);
   });
 });

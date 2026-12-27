@@ -6,13 +6,12 @@
   "scripts": {
     "dev": "next dev -p 8019",
     "build": "next build",
-    "start": "next start -p 8019",
-    "lint": "next lint",
     "sync-capabilities": "node scripts/sync-capabilities.mjs",
     "sync-openapi": "node scripts/sync-openapi.mjs",
     "sync-models": "node scripts/sync-models.mjs",
     "test:scripts": "node --test scripts/*.test.mjs",
     "test:built": "node --test e2e/*.test.mjs",
+    "test:browser": "playwright test",
     "prebuild": "node scripts/sync-capabilities.mjs && node scripts/sync-openapi.mjs && node scripts/sync-models.mjs"
   },
   "dependencies": {
@@ -24,11 +23,17 @@
     "react-dom": "^19.0.0"
   },
   "devDependencies": {
+    "@playwright/test": "1.60.0",
     "@types/node": "^22.10.5",
     "@types/react": "^19.0.7",
     "@types/react-dom": "^19.0.3",
     "@webgpu/types": "^0.1.70",
     "typescript": "^5.7.3",
     "yaml": "^2.9.0"
+  },
+  "overrides": {
+    "next": {
+      "postcss": "^8.5.23"
+    }
   }
 }

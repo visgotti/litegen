@@ -16,10 +16,12 @@ fn written(scene: &Scene, f: Format, self_contained: bool) -> Package {
         fps: None,
         fbx_color_space: litegen_mesh::FbxColorSpace::Srgb,
         fbx_light_units: litegen_mesh::LightUnits::Photometric,
+        fbx_encoding: litegen_mesh::FbxEncoding::Binary,
         usd_light_units: litegen_mesh::LightUnits::Photometric,
         dae_morphs: litegen_mesh::DaeMorphs::Bake,
         usdz_root: litegen_mesh::UsdzRoot::Usda,
         usd_clips: None,
+        memory: None,
     };
     write_scene(scene, MeshFormat::parse(f.as_str()).unwrap(), opts).unwrap().package
 }
@@ -155,6 +157,42 @@ fn ambiguous_models() {
     let m = Model::read(Input::Files(&mixed), &ReadOptions { from: Some(Format::Glb), ..Default::default() }).unwrap();
     assert_eq!(m.format(), Format::Glb);
     assert_eq!(role_of(&m, "b.glb"), FileRole::Model);
+}
+
+/// Of several files that could be the model it is the one nearest to the top,
+/// as the hosted converter has it: a USD's layers lie below its root. Its
+/// references reach the folders beside its own.
+#[test]
+fn the_model_is_the_one_nearest_to_the_top() {
+    let text = |body: &str| format!("#usda 1.0\n(\n    defaultPrim = \"R\"\n    metersPerUnit = 1\n    upAxis = \"Y\"\n)\n{body}\n").into_bytes();
+    let root = text("def Xform \"R\"\n{\n    def \"Seat\" (\n        prepend references = @../parts/in/seat.usda@\n    )\n    {\n    }\n}");
+    let seat = text(
+        "def Mesh \"R\"\n{\n    int[] faceVertexCounts = [3]\n    int[] faceVertexIndices = [0, 1, 2]\n    point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]\n}",
+    );
+    let files = [
+        InputFile { name: "parts/in/seat.usda".into(), data: seat.into() },
+        InputFile { name: "chair/chair.usda".into(), data: root.into() },
+        InputFile { name: "parts/out/seat.usda".into(), data: b"another".as_slice().into() },
+    ];
+    let m = read(Input::Files(&files)).unwrap();
+    assert_eq!((role_of(&m, "chair/chair.usda"), role_of(&m, "parts/in/seat.usda")), (FileRole::Model, FileRole::Layer));
+    assert_eq!((m.info().unwrap().triangles, m.warnings()), (1, &[][..]));
+}
+
+/// A USDZ and a 3MF are zips: one that is packed in a zip, as `package: zip`
+/// answers with it, is the model in that.
+#[test]
+fn a_packed_usdz_or_3mf_unpacks() {
+    for format in [Format::Usdz, Format::ThreeMf] {
+        let package = written(&fixtures::textured(), format, false);
+        let packed = zip::write_package(&package).unwrap();
+        for from in [None, Some(format)] {
+            let options = ReadOptions { from, ..Default::default() };
+            let m = Model::read(Input::Bytes(&packed), &options).unwrap_or_else(|e| panic!("{format:?} {from:?}: {e}"));
+            assert_eq!((m.format(), m.files().len()), (format, 1));
+            assert_eq!(Model::read(Input::Bytes(&package.files[0].bytes), &options).unwrap().format(), format, "and as it is");
+        }
+    }
 }
 
 #[test]

@@ -551,19 +551,19 @@
   }
 }
 
-## sand-ai/magi-2/image-to-video — active image-to-video (spec written for fal-ai/magi-2/image-to-video)
+## meta/muse-video-2/text-to-video — active text-to-video (spec written for fal-ai/marble-dune/text-to-video)
 {
-  "POST /fal-ai/magi-2/image-to-video (application/json)": {
+  "POST /fal-ai/marble-dune/text-to-video (application/json)": {
     "properties": {
       "aspect_ratio": {
         "default": "16:9",
         "enum": [
-          "21:9",
           "16:9",
-          "4:3",
+          "9:16",
           "1:1",
+          "4:3",
           "3:4",
-          "9:16"
+          "21:9"
         ],
         "type": "string"
       },
@@ -573,31 +573,59 @@
         "minimum": 4,
         "type": "integer"
       },
-      "enable_prompt_expansion": {
+      "prompt": {
+        "maxLength": 32000,
+        "minLength": 1,
+        "type": "string"
+      },
+      "resolution": {
+        "const": "720p",
+        "default": "720p",
+        "enum": [
+          "720p"
+        ],
+        "type": "string"
+      }
+    },
+    "required": [
+      "prompt"
+    ],
+    "type": "object"
+  }
+}
+
+## xai/grok-imagine-video/image-to-video — active image-to-video (spec written for fal-ai/xai/image-to-video)
+{
+  "POST /fal-ai/xai/image-to-video (application/json)": {
+    "properties": {
+      "aspect_ratio": {
         "anyOf": [
           {
-            "type": "boolean"
-          },
-          {
-            "type": "null"
-          }
-        ]
-      },
-      "enable_safety_checker": {
-        "default": true,
-        "type": "boolean"
-      },
-      "end_image_url": {
-        "anyOf": [
-          {
+            "enum": [
+              "auto",
+              "16:9",
+              "4:3",
+              "3:2",
+              "1:1",
+              "2:3",
+              "3:4",
+              "9:16"
+            ],
             "type": "string"
           },
           {
             "type": "null"
           }
-        ]
+        ],
+        "default": "auto"
       },
-      "generate_audio": {
+      "duration": {
+        "default": 6,
+        "maximum": 15,
+        "minimum": 1,
+        "type": "integer"
+      },
+      "enable_safety_checker": {
         "default": true,
         "type": "boolean"
       },
@@ -605,185 +633,77 @@
         "type": "string"
       },
       "prompt": {
-        "anyOf": [
-          {
-            "maxLength": 15000,
-            "type": "string"
-          },
-          {
-            "type": "null"
-          }
-        ]
+        "maxLength": 4096,
+        "type": "string"
       },
-      "seed": {
-        "anyOf": [
-          {
-            "maximum": 4294967295,
-            "minimum": 0,
-            "type": "integer"
-          },
-          {
-            "type": "null"
-          }
-        ]
+      "resolution": {
+        "default": "720p",
+        "enum": [
+          "480p",
+          "720p"
+        ],
+        "type": "string"
       }
     },
     "required": [
+      "prompt",
       "image_url"
     ],
     "type": "object"
   }
 }
 
-## sand-ai/magi-2/reference-to-video — active image-to-video (spec written for fal-ai/magi-2/reference-to-video)
+## xai/grok-imagine-video/reference-to-video — active image-to-video (spec written for fal-ai/xai/reference-to-video)
 {
-  "POST /fal-ai/magi-2/reference-to-video (application/json)": {
+  "POST /fal-ai/xai/reference-to-video (application/json)": {
     "properties": {
       "aspect_ratio": {
         "default": "16:9",
         "enum": [
-          "21:9",
           "16:9",
           "4:3",
+          "3:2",
           "1:1",
+          "2:3",
           "3:4",
           "9:16"
         ],
         "type": "string"
       },
       "duration": {
-        "default": 5,
-        "maximum": 30,
-        "minimum": 4,
+        "default": 8,
+        "maximum": 10,
+        "minimum": 1,
         "type": "integer"
-      },
-      "enable_prompt_expansion": {
-        "anyOf": [
-          {
-            "type": "boolean"
-          },
-          {
-            "type": "null"
-          }
-        ]
       },
       "enable_safety_checker": {
         "default": true,
         "type": "boolean"
       },
-      "generate_audio": {
-        "default": true,
-        "type": "boolean"
-      },
       "prompt": {
-        "anyOf": [
-          {
-            "maxLength": 15000,
-            "type": "string"
-          },
-          {
-            "type": "null"
-          }
-        ]
-      },
-      "reference_audio_urls": {
-        "items": {
-          "type": "string"
-        },
-        "maxItems": 5,
-        "type": "array"
+        "maxLength": 4096,
+        "type": "string"
       },
       "reference_image_urls": {
         "items": {
           "type": "string"
         },
-        "maxItems": 10,
+        "maxItems": 7,
+        "minItems": 1,
         "type": "array"
       },
-      "reference_video_urls": {
-        "items": {
-          "type": "string"
-        },
-        "maxItems": 5,
-        "type": "array"
-      },
-      "seed": {
-        "anyOf": [
-          {
-            "maximum": 4294967295,
-            "minimum": 0,
-            "type": "integer"
-          },
-          {
-            "type": "null"
-          }
-        ]
-      }
-    },
-    "type": "object"
-  }
-}
-
-## sand-ai/magi-2/text-to-video — active text-to-video (spec written for fal-ai/magi-2/text-to-video)
-{
-  "POST /fal-ai/magi-2/text-to-video (application/json)": {
-    "properties": {
-      "aspect_ratio": {
-        "default": "16:9",
+      "resolution": {
+        "default": "480p",
         "enum": [
-          "21:9",
-          "16:9",
-          "4:3",
-          "1:1",
-          "3:4",
-          "9:16"
+          "480p",
+          "720p"
         ],
         "type": "string"
-      },
-      "duration": {
-        "default": 5,
-        "maximum": 30,
-        "minimum": 4,
-        "type": "integer"
-      },
-      "enable_prompt_expansion": {
-        "anyOf": [
-          {
-            "type": "boolean"
-          },
-          {
-            "type": "null"
-          }
-        ]
-      },
-      "enable_safety_checker": {
-        "default": true,
-        "type": "boolean"
-      },
-      "generate_audio": {
-        "default": true,
-        "type": "boolean"
-      },
-      "prompt": {
-        "maxLength": 15000,
-        "minLength": 1,
-        "type": "string"
-      },
-      "seed": {
-        "anyOf": [
-          {
-            "maximum": 4294967295,
-            "minimum": 0,
-            "type": "integer"
-          },
-          {
-            "type": "null"
-          }
-        ]
       }
     },
     "required": [
-      "prompt"
+      "prompt",
+      "reference_image_urls"
     ],
     "type": "object"
   }

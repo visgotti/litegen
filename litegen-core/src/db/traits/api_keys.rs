@@ -1,4 +1,26 @@
 use super::*;
+use crate::management::types::LimitsInput;
+
+/// An API key to make, with all that is set of it from the start.
+#[derive(Clone, Copy)]
+pub struct NewApiKey<'a> {
+    pub org_id: &'a str,
+    pub app_id: &'a str,
+    pub public_id: &'a str,
+    pub name: &'a str,
+    pub key_hash: &'a str,
+    pub key_prefix: &'a str,
+    pub token_quota: Option<f64>,
+    pub rpm_limit: Option<u32>,
+    pub scopes: &'a str,
+    /// `""` is none.
+    pub webhook_url: Option<&'a str>,
+    pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// The person it belongs to, with whom it ends. Without one it is its org's.
+    pub owner_user_id: Option<&'a str>,
+    /// Its limits, and when the window of their budget first ends.
+    pub limits: Option<(&'a LimitsInput, Option<chrono::DateTime<chrono::Utc>>)>,
+}
 
 /// Where the person who made an API key stands in the key's org.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -12,10 +34,42 @@ pub enum KeyOwner {
     Gone,
 }
 
-/// [`ApiKeyStore::lookup_api_key_with_owner`] by its three lookups: the
-/// key, its maker, and the maker's membership. The trait's default, and what
-/// the one-statement overrides must answer alike.
-pub async fn key_owner_by_lookups<D: DatabaseStore + ?Sized>(db: &D, key_hash: &str, null_org: Option<&str>) -> Result<Option<(ApiKey, KeyOwner)>, sqlx::Error> {
+/// A key that is switched on, and what else is known of whoever sends it.
+#[derive(Debug, Clone)]
+pub struct FoundKey {
+    pub key: ApiKey,
+    pub owner: KeyOwner,
+    /// Its organization's, while the gateway's operator has it suspended.
+    pub suspended: Option<Suspension>,
+}
+
+/// What narrows a list of keys. A `None` narrows nothing.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ApiKeyFilter<'a> {
+    /// Only this person's.
+    pub owner: Option<&'a str>,
+    /// Only those that have this in their name, in their public id or in what is
+    /// shown of their secret, in any case.
+    pub q: Option<&'a str>,
+    pub status: Option<KeyStatus>,
+}
+
+/// What switching a key on or off did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeySwitch {
+    /// It is on, or off, as asked.
+    Done,
+    /// It was revoked, which nothing undoes.
+    Revoked,
+    /// Somebody else blocked it, so the person it belongs to can't switch it
+    /// on, unless they are its org's Owner.
+    BlockedByAnother,
+}
+
+/// [`ApiKeyStore::lookup_api_key_with_owner`] by its lookups: the key, its
+/// maker, the maker's membership, and whether its organization is suspended.
+/// The trait's default, and what the one-statement overrides must answer alike.
+pub async fn key_owner_by_lookups<D: DatabaseStore + ?Sized>(db: &D, key_hash: &str, null_org: Option<&str>) -> Result<Option<FoundKey>, sqlx::Error> {
     let Some(key) = db.lookup_api_key_by_hash(key_hash).await? else { return Ok(None) };
     let owner = match key.owner_user_id.as_deref() {
         None => KeyOwner::None,
@@ -27,7 +81,9 @@ pub async fn key_owner_by_lookups<D: DatabaseStore + ?Sized>(db: &D, key_hash: &
             },
         },
     };
-    Ok(Some((key, owner)))
+    let org: Vec<String> = key.org_id.iter().cloned().collect();
+    let suspended = db.suspensions_of(&org).await?.into_values().next();
+    Ok(Some(FoundKey { key, owner, suspended }))
 }
 
 /// What a joined lookup read about a key's maker (`users.is_active` and

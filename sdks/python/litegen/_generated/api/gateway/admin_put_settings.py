@@ -42,6 +42,30 @@ def _parse_response(
         response_400 = ErrorResponse.from_dict(response.json())
 
         return response_400
+    if response.status_code == 401:
+        response_401 = ErrorResponse.from_dict(response.json())
+
+        return response_401
+    if response.status_code == 408:
+        response_408 = ErrorResponse.from_dict(response.json())
+
+        return response_408
+    if response.status_code == 413:
+        response_413 = ErrorResponse.from_dict(response.json())
+
+        return response_413
+    if response.status_code == 415:
+        response_415 = ErrorResponse.from_dict(response.json())
+
+        return response_415
+    if response.status_code == 422:
+        response_422 = ErrorResponse.from_dict(response.json())
+
+        return response_422
+    if response.status_code == 503:
+        response_503 = ErrorResponse.from_dict(response.json())
+
+        return response_503
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
     else:
@@ -64,9 +88,12 @@ def sync_detailed(
     client: Union[AuthenticatedClient, Client],
     body: GatewaySettings,
 ) -> Response[Union[ErrorResponse, GatewaySettingsView]]:
-    """PUT /v1/admin/settings — Replace the gateway settings (markup, budget alert
-    webhook, default end-user budget). An omitted field is cleared, except
-    `encrypt_provider_credentials`, which keeps its stored value.
+    """PUT /v1/admin/settings — Replace the gateway settings (markup, alert
+    webhook, default budgets of organizations and end users). An omitted field
+    is cleared, except `encrypt_provider_credentials` and the default budgets
+    with their windows (`default_org_…`, `default_end_user_…`), which keep their
+    stored values until they are sent: `null` takes a default budget off. A new
+    window for one is refused while no amount is sent or stored with it.
 
     Args:
         body (GatewaySettings): Gateway-wide settings editable at runtime.
@@ -95,9 +122,12 @@ def sync(
     client: Union[AuthenticatedClient, Client],
     body: GatewaySettings,
 ) -> Optional[Union[ErrorResponse, GatewaySettingsView]]:
-    """PUT /v1/admin/settings — Replace the gateway settings (markup, budget alert
-    webhook, default end-user budget). An omitted field is cleared, except
-    `encrypt_provider_credentials`, which keeps its stored value.
+    """PUT /v1/admin/settings — Replace the gateway settings (markup, alert
+    webhook, default budgets of organizations and end users). An omitted field
+    is cleared, except `encrypt_provider_credentials` and the default budgets
+    with their windows (`default_org_…`, `default_end_user_…`), which keep their
+    stored values until they are sent: `null` takes a default budget off. A new
+    window for one is refused while no amount is sent or stored with it.
 
     Args:
         body (GatewaySettings): Gateway-wide settings editable at runtime.
@@ -121,9 +151,12 @@ async def asyncio_detailed(
     client: Union[AuthenticatedClient, Client],
     body: GatewaySettings,
 ) -> Response[Union[ErrorResponse, GatewaySettingsView]]:
-    """PUT /v1/admin/settings — Replace the gateway settings (markup, budget alert
-    webhook, default end-user budget). An omitted field is cleared, except
-    `encrypt_provider_credentials`, which keeps its stored value.
+    """PUT /v1/admin/settings — Replace the gateway settings (markup, alert
+    webhook, default budgets of organizations and end users). An omitted field
+    is cleared, except `encrypt_provider_credentials` and the default budgets
+    with their windows (`default_org_…`, `default_end_user_…`), which keep their
+    stored values until they are sent: `null` takes a default budget off. A new
+    window for one is refused while no amount is sent or stored with it.
 
     Args:
         body (GatewaySettings): Gateway-wide settings editable at runtime.
@@ -150,9 +183,12 @@ async def asyncio(
     client: Union[AuthenticatedClient, Client],
     body: GatewaySettings,
 ) -> Optional[Union[ErrorResponse, GatewaySettingsView]]:
-    """PUT /v1/admin/settings — Replace the gateway settings (markup, budget alert
-    webhook, default end-user budget). An omitted field is cleared, except
-    `encrypt_provider_credentials`, which keeps its stored value.
+    """PUT /v1/admin/settings — Replace the gateway settings (markup, alert
+    webhook, default budgets of organizations and end users). An omitted field
+    is cleared, except `encrypt_provider_credentials` and the default budgets
+    with their windows (`default_org_…`, `default_end_user_…`), which keep their
+    stored values until they are sent: `null` takes a default budget off. A new
+    window for one is refused while no amount is sent or stored with it.
 
     Args:
         body (GatewaySettings): Gateway-wide settings editable at runtime.

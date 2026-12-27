@@ -884,7 +884,7 @@ fn writers_never_see_a_topology_they_cannot_hold() {
     let prepared = |fmt: MeshFormat| fmt.prepare(&points, WriteOptions::default()).unwrap_or_else(|e| panic!("{fmt}: prepare: {e}"));
     assert_eq!(threemf::write_scene(&points).err(), Some(MeshError::Empty));
     assert_eq!(threemf::write_scene(&prepared(MeshFormat::ThreeMf)).err(), Some(MeshError::Empty));
-    assert_eq!(fbx::write_scene(&prepared(MeshFormat::Fbx), 30.0, FbxColorSpace::default(), LightUnits::default()).err(), Some(MeshError::Empty));
+    assert_eq!(fbx::write_scene(&prepared(MeshFormat::Fbx), WriteOptions::default()).err(), Some(MeshError::Empty));
 }
 
 /// FBX's writer, given a scene that `prepare` did not reduce.
@@ -892,7 +892,7 @@ fn writers_never_see_a_topology_they_cannot_hold() {
 #[test]
 #[should_panic(expected = "fbx was given a lines primitive; prepare strips what it cannot hold")]
 fn writers_never_see_a_topology_they_cannot_hold_fbx() {
-    let _ = fbx::write_scene(&fixtures::wire(), 30.0, FbxColorSpace::default(), LightUnits::default());
+    let _ = fbx::write_scene(&fixtures::wire(), WriteOptions::default());
 }
 
 /// A scene with nothing left for the target is refused by name, as

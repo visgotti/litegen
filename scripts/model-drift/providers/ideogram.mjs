@@ -75,6 +75,7 @@ const V2_MODELS = {
   'ideogram/nano-banana-2': 'nano-banana-2',
   'ideogram/nano-banana-2-1': 'nano-banana-2-1',
   'ideogram/nano-banana-pro': 'nano-banana-pro',
+  'ideogram/nano-banana-3': 'nano-banana-3',
   'ideogram/seedream-5-5': 'seedream-5-5',
   'ideogram/p-image-ideogram': 'p-image-ideogram',
   'ideogram/kling-3-standard': 'video/kling-3-standard',
@@ -100,9 +101,9 @@ const v2Typings = (spec, ours) => {
 
 // The price catalog's rates for what we carry, so a price change shows as a
 // changed snapshot: the priced offerings of its image, vector, video and 3D
-// sections (US$ micros), and the `entries` that alone price two resold models.
+// sections (US$ micros), and the `entries` that alone price three resold models.
 const PRICED_SECTIONS = ['image_generation', 'vector_generation', 'video', 'three_d'];
-const PRICED_ENTRIES = ['nano_banana_2_1_generation', 'seedream_5_5_generation'];
+const PRICED_ENTRIES = ['nano_banana_2_1_generation', 'nano_banana_3_generation', 'seedream_5_5_generation'];
 const prices = (catalog) => {
   const lines = [];
   for (const id of PRICED_SECTIONS) {
@@ -167,6 +168,7 @@ export default {
     {
       // The price catalog behind ideogram.ai's pricing page (JSON).
       key: 'prices',
+      prices: true,
       index: true,
       url: 'https://ideogram.ai/api/usage-pricing/catalog',
       expect: 'json',
@@ -177,7 +179,7 @@ export default {
   acknowledged: [
     ...acknowledge('v2 twin of a carried v1 generation (ideogram-v3 / ideogram-v4); the adapter calls v1, whose slug is the mapping', ['ideogram-3', 'ideogram-4']),
     ...acknowledge("v2 twin of v1's character reference, which the ideogram-v3 rows take as their `character` role", ['ideogram-3-character']),
-    ...acknowledge(automatic, ['auto', 'precise-edit/auto', 'remix/auto', 'upscale/auto', 'video/auto', 'video/upscale/auto', '3d/auto']),
+    ...acknowledge(automatic, ['auto', 'precise-edit/auto', 'remix/auto', 'reframe/auto', 'upscale/auto', 'video/auto', 'video/upscale/auto', '3d/auto']),
     // Models Ideogram's v2 resells are carried as Ideogram routes (the user,
     // 2026-11-04: "like how litellm can still use openrouter"); these lack a
     // price litegen can bill.
@@ -201,6 +203,10 @@ export default {
     ...acknowledge(threeD, ['3d/hunyuan-3d-3-1-pro', '3d/hunyuan-3d-3-1-rapid', '3d/meshy-7-5', '3d/seed3d-3', '3d/tripo-3-1']),
     ...acknowledge('not image generation (read 2026-12-23): it reads an image (masks, a caption, layers) and makes none', [
       'segment/sam-3', 'describe/ideogram-3', 'describe/ideogram-4', 'design/layerize/ideogram-3', 'design/layerize/ideogram-4-6',
+    ]),
+    ...acknowledge('one image in and a set of layers out, and an answer has no place for a layer\'s name and order (read 2026-12-27)', [
+      'design/layerize/auto', 'design/layerize/nano-banana-3', 'design/layerize/seedream-5-0-flash', 'design/layerize/seedream-5-0-pro', 'design/layerize/seedream-5-5',
+      'design/layerize-text/ideogram-layerize-1',
     ]),
     ...acknowledge('a finished workflow for ads and product photos, not a model (read 2026-12-23)', ['tool/ad-resizer', 'tool/colorways', 'tool/ghost-mannequin', 'tool/material-swap']),
   ],

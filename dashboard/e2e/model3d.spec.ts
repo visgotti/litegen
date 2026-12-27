@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test';
 import type { APIRequestContext, Locator, Page, Response } from '@playwright/test';
+import { chooseModel } from './support';
 
 // End-to-end coverage for 3D model generation against the real gateway binary
 // (playwright.config.ts webServer) and the mock 3D providers in models/mock.yaml:
@@ -138,7 +139,7 @@ test.describe('3D model generation', () => {
 
     // The 3D mock must be offerable in the Single Mode list — this guards the
     // model list exposing media_type "model3d" through the whole chain.
-    await modelSelect.selectOption(MESH_MODEL);
+    await chooseModel(page, MESH_MODEL);
     // mesh-3d declares no size, so the size control resets to empty.
     await expect(page.getByTestId('playground-size')).toHaveValue('', { timeout: 30_000 });
 
@@ -417,7 +418,8 @@ test.describe('3D model generation', () => {
     const label = row.locator('.pg-param-label');
     await expect(label).toContainText(allParams.target_polycount!.label!);
     await expect(label).not.toContainText('target_polycount');
-    await expect(page.getByTestId('pg-param-target_polycount-applies')).toHaveText('all');
+    // One model takes it: there is nothing to tell apart.
+    await expect(page.getByTestId('pg-param-target_polycount-applies')).toHaveCount(0);
     for (const [name, spec] of Object.entries(allParams)) {
       if (name === 'seed' || !spec.label) continue; // seed has a dedicated control, not a row
       await expect(

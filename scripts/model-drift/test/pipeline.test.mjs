@@ -48,6 +48,21 @@ test('the pipeline checks a copy of the baseline, leaves the baseline as it was,
   assert.match(readFileSync(join(w.outDir, 'review.md'), 'utf8'), /\+ gamma-3/);
 });
 
+test('a priced row nothing watches is a step of the summary, and does not fail the run by itself', async () => {
+  const w = world();
+  const row = '  - id: acme/priced\n    provider: acme\n    media_type: image\n    # $0.17 an image.\n    pricing: { base_cost_usd: 0.17 }\n';
+  writeFileSync(join(w.modelsDir, 'acme.yaml'), readFileSync(join(w.modelsDir, 'acme.yaml'), 'utf8').trimEnd() + '\n' + row);
+  w.definitions[0].models['acme/priced'] = 'beta-2';
+  w.definitions[0].untyped['acme/priced'] = 'fixture';
+  const fetchImpl = async () => ({ status: 200, contentType: 'text/plain', body: 'alpha-1 beta-2' });
+  const r = await runPipeline({ ...w, fetchImpl });
+  assert.deepEqual([r.exitCode, r.quotes.unwatched], [0, ['acme/priced']]);
+  assert.match(r.summary, /prices nothing watches 1[\s\S]*Have 1 prices watched/);
+  w.definitions[0].unpublishedPrices = { 'acme/priced': 'no price page' };
+  const quiet = await runPipeline({ ...w, outDir: `${w.outDir}-2`, fetchImpl });
+  assert.match(quiet.summary, /prices nothing watches 0[\s\S]*Nothing to do/);
+});
+
 test('a broken source puts its repair steps first and exits 2', async () => {
   const w = world();
   const r = await runPipeline({ ...w, fetchImpl: async () => ({ status: 404, contentType: 'text/html', body: '<html>gone</html>' }) });
@@ -119,6 +134,8 @@ export function formatReport() { return 'stub report\\n'; }
 export function repairSteps() { return []; }
 export function loadRegistry() { return new Map(); }
 export function selectProviders() { return []; }
+export function pastShutdown() { return []; }
+export function saysGone() { return ''; }
 `;
 const STUB_QUOTES = `
 export async function checkQuotes() { throw new Error('the CLI cases pass --no-quotes'); }

@@ -2,14 +2,17 @@ use async_trait::async_trait;
 use reqwest::Client;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::time::Duration;
 
 use crate::capabilities::ModelSchema;
 use crate::proxy::materializer::{MaterializedRefForm, MaterializedRequest};
-use crate::providers::auth::{AuthSpec, ProviderCredentials};
-use crate::providers::image::leonardo::{read_create, upload_init_image};
+use crate::providers::auth::AuthSpec;
+use crate::providers::image::leonardo::upload_init_image;
+use crate::providers::vendor_api::VendorApi;
+use crate::providers::vendor_call::{no_job, send, with_json, Call};
 use crate::providers::{
-    ApiKeyPool, BaseGenerationRequest, KeyCheck, ProviderError, ProviderInstanceConfig,
-    VideoExtras, VideoGenerationHandle, VideoGenerationPollResult, VideoProvider, build_cost_estimate,
+    BaseGenerationRequest, Failure, KeyCheck, ProviderError, ProviderInstanceConfig, VideoExtras, VideoGenerationHandle,
+    VideoGenerationPollResult, VideoProvider,
 };
 use crate::types::*;
 
@@ -27,10 +30,7 @@ use crate::types::*;
 /// @see <https://docs.leonardo.ai/v1.0/docs/veo-31>
 ///   Verbatim: "\"resolution\": \"RESOLUTION_1080\", \"duration\":8, ... \"model\": \"VEO3_1\""
 pub struct LeonardoVideoProvider {
-    config: Option<ProviderInstanceConfig>,
-    key_pool: Option<ApiKeyPool>,
-    auth: AuthSpec,
-    client: Client,
+    api: VendorApi,
     /// Start-image uploads to Leonardo's presigned storage URL, without the
     /// operator's extra_headers: a URL from the vendor's answer, so the
     /// client is public-only, follows no redirect and uses no proxy
@@ -47,18 +47,9 @@ pub struct LeonardoVideoProvider {
 const OWNED_FIELDS: &[&str] = &["prompt", "imageId", "imageType", "model", "resolution", "duration", "seed", "negativePrompt"];
 
 impl LeonardoVideoProvider {
-    /// The client for the vendor's API, carrying the operator's `extra_headers`
-    /// (result downloads use their own client and never carry them).
-    fn api_client(extra_headers: &std::collections::HashMap<String, String>) -> Client {
-        crate::providers::api_client(std::time::Duration::from_secs(180), extra_headers)
-    }
-
     pub fn new() -> Self {
         Self {
-            config: None,
-            key_pool: None,
-            auth: AuthSpec::bearer(),
-            client: Self::api_client(&Default::default()),
+            api: VendorApi::new("leonardo", "https://cloud.leonardo.ai/api/rest/v1", AuthSpec::bearer(), Duration::from_secs(180)),
             // The process's shared public-only client for this timeout, not
             // one per instance (P8).
             upload_client: crate::util::ssrf::public_only_client_with_timeout(std::time::Duration::from_secs(180)),
@@ -66,27 +57,8 @@ impl LeonardoVideoProvider {
         }
     }
 
-    fn api_base(&self) -> &str {
-        self.config
-            .as_ref()
-            .and_then(|c| c.api_base.as_deref())
-            .unwrap_or("https://cloud.leonardo.ai/api/rest/v1")
-    }
-
-    fn creds(&self) -> Result<ProviderCredentials, ProviderError> {
-        let base = self
-            .config
-            .as_ref()
-            .map(|c| c.credentials.clone())
-            .ok_or_else(|| ProviderError::NotConfigured("leonardo".into()))?;
-        if let Some(pool) = &self.key_pool {
-            return Ok(base.with_api_key(pool.next().to_string()));
-        }
-        Ok(base)
-    }
-
-    /// Map the litegen model id to a Leonardo motion model enum. Unknown ids
-    /// fall back to MOTION2, so every catalog id needs its own arm.
+    /// Map the litegen model id to a Leonardo motion model enum. An id with no
+    /// arm is refused, so every catalog id needs its own.
     ///
     /// @see <https://docs.leonardo.ai/v1.0/docs/commonly-used-api-values> — Video Model IDs
     fn resolve_model(model_id: &str) -> Option<&'static str> {
@@ -137,17 +109,11 @@ impl VideoProvider for LeonardoVideoProvider {
     }
 
     fn configure(&mut self, config: ProviderInstanceConfig) {
-        if !config.api_keys.is_empty() {
-            self.key_pool = Some(ApiKeyPool::shared(config.api_keys.clone()));
-        }
-        self.client = Self::api_client(&config.extra_headers);
-        self.config = Some(config);
+        self.api.configure(config);
     }
 
     fn is_configured(&self) -> bool {
-        self.config
-            .as_ref()
-            .is_some_and(|c| self.auth.is_satisfied_by(&c.credentials) || self.key_pool.is_some())
+        self.api.is_configured()
     }
 
     async fn generate(
@@ -157,7 +123,6 @@ impl VideoProvider for LeonardoVideoProvider {
         extras: &VideoExtras,
         materialized: &MaterializedRequest,
     ) -> Result<VideoGenerationHandle, ProviderError> {
-        let creds = self.creds()?;
         let leo_model = Self::resolve_model(&model.id).ok_or_else(|| ProviderError::ModelNotSupported { model: model.id.clone(), provider: "leonardo".into() })?;
 
         // The start frame is the request's own image, uploaded here; nothing
@@ -167,9 +132,7 @@ impl VideoProvider for LeonardoVideoProvider {
         let mut image_id: Option<String> = None;
         for r in &materialized.refs {
             if let MaterializedRefForm::MultipartField { bytes, .. } = &r.form {
-                image_id = Some(
-                    upload_init_image(&self.client, &self.upload_client, self.public_assets_only, self.api_base(), &self.auth, &creds, bytes).await?,
-                );
+                image_id = Some(upload_init_image(&self.api, &self.upload_client, self.public_assets_only, bytes).await?);
                 break;
             }
         }
@@ -181,7 +144,7 @@ impl VideoProvider for LeonardoVideoProvider {
             "prompt": base.prompt,
             "imageId": image_id,
             "imageType": "UPLOADED",
-            "model": crate::providers::wire_model(self.config.as_ref(), &model.id, leo_model),
+            "model": self.api.wire_model(&model.id, leo_model),
             "resolution": Self::resolve_resolution(leo_model, extras.resolution.as_deref()),
         });
         // `duration` is documented for Veo and Kling only; Motion 2.0 (and
@@ -208,36 +171,15 @@ impl VideoProvider for LeonardoVideoProvider {
             }
         }
 
-        let url = format!("{}/generations-image-to-video", self.api_base());
-        let builder = crate::providers::auth::apply(
-            &self.auth,
-            &creds,
-            self.client.post(&url).header("Content-Type", "application/json").json(&body),
-        )?;
-        let resp = crate::providers::inject_trace_headers(builder)
-            .send()
-            .await
-            .map_err(|e| ProviderError::RequestFailed {
-                message: format!("Leonardo video request failed: {e}"),
-                status_code: e.status().map(|s| s.as_u16()),
-                provider_error: None,
-                // Only a connection that never opened is safe to retry: a
-                // request that timed out may have been accepted and billed.
-                retryable: e.is_connect(),
-            })?;
-        let submit = read_create(resp, "Leonardo video").await?;
+        let builder = with_json(self.api.post("generations-image-to-video")?, body);
+        let submit = send(builder, "Leonardo", Call::Billed).await?.json()?;
 
         // The generation id appears under one of these job keys depending on model.
         let gen_id = submit["motionVideoGenerationJob"]["generationId"]
             .as_str()
             .or_else(|| submit["sdGenerationJob"]["generationId"].as_str())
             .or_else(|| submit["motionSvdGenerationJob"]["generationId"].as_str())
-            .ok_or_else(|| ProviderError::RequestFailed {
-                message: "Leonardo video response missing generationId".to_string(),
-                status_code: None,
-                provider_error: Some(submit.clone()),
-                retryable: false,
-            })?;
+            .ok_or_else(|| no_job(&submit, "generationId", "Leonardo"))?;
 
         Ok(VideoGenerationHandle {
             provider_job_id: gen_id.to_string(),
@@ -250,19 +192,8 @@ impl VideoProvider for LeonardoVideoProvider {
         &self,
         handle: &VideoGenerationHandle,
     ) -> Result<VideoGenerationPollResult, ProviderError> {
-        let creds = self.creds()?;
-        let url = format!("{}/generations/{}", self.api_base(), handle.provider_job_id);
-        let builder = crate::providers::auth::apply(&self.auth, &creds, self.client.get(&url))?;
-        let resp = crate::providers::inject_trace_headers(builder)
-            .send()
-            .await
-            .map_err(|e| ProviderError::RequestFailed {
-                message: e.to_string(),
-                status_code: None,
-                provider_error: None,
-                retryable: true,
-            })?;
-        let data = super::read_poll_json(resp, "leonardo").await?;
+        let builder = self.api.get(&format!("generations/{}", handle.provider_job_id))?;
+        let data = send(builder, "Leonardo", Call::Free).await?.json()?;
 
         let pk = &data["generations_by_pk"];
         let mut status = match pk["status"].as_str() {
@@ -278,10 +209,10 @@ impl VideoProvider for LeonardoVideoProvider {
         // @see <https://docs.leonardo.ai/v1.0/reference/getgenerationbyid> (2026-10-30)
         let video_url = pk["generated_images"][0]["motionMP4URL"].as_str().map(String::from);
         let error = match status {
-            GenerationStatus::Failed => Some("leonardo generation failed (status FAILED)".to_string()),
+            GenerationStatus::Failed => Some(Failure::by_vendor("leonardo generation failed (status FAILED)")),
             GenerationStatus::Completed if video_url.is_none() => {
                 status = GenerationStatus::Failed;
-                Some("leonardo generation finished with no motionMP4URL".to_string())
+                Some("leonardo generation finished with no motionMP4URL".into())
             }
             _ => None,
         };
@@ -301,28 +232,15 @@ impl VideoProvider for LeonardoVideoProvider {
         })
     }
 
-    async fn estimate_cost(
-        &self,
-        model: &ModelSchema,
-        _request: &VideoGenerationRequest,
-    ) -> Result<CostEstimate, ProviderError> {
-        Ok(build_cost_estimate(
-            model.pricing.base_cost_usd,
-            0.0,
-            CostSource::Estimated,
-            Some(json!({ "model": model.id })),
-        ))
-    }
-
     async fn check_key(&self) -> KeyCheck {
-        crate::providers::image::leonardo::KEY_QUESTION.ask(&self.client, self.api_base(), &self.auth, self.creds()).await
+        self.api.check_key(&crate::providers::image::leonardo::KEY_QUESTION).await
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::proxy::materializer::{Cleanup, MaterializedRef};
+    use crate::proxy::materializer::MaterializedRef;
     use wiremock::matchers::{method, path, path_regex};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -330,10 +248,7 @@ mod tests {
     /// rather than billed as another model.
     #[test]
     fn every_catalog_row_resolves_and_an_unknown_id_does_not() {
-        let mut dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        dir.pop();
-        dir.push("models");
-        let catalog = crate::capabilities::CapabilityRegistry::from_dir(&dir).unwrap();
+        let catalog = crate::capabilities::CapabilityRegistry::shipped();
         for m in catalog.for_provider("leonardo").filter(|m| m.media_type == crate::capabilities::MediaType::Video) {
             assert!(LeonardoVideoProvider::resolve_model(&m.id).is_some(), "{} has no arm", m.id);
         }
@@ -341,10 +256,7 @@ mod tests {
     }
 
     fn ref_schema(id: &str) -> crate::capabilities::ModelSchema {
-        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        p.pop();
-        p.push("models");
-        let r = crate::capabilities::CapabilityRegistry::from_dir(&p).expect("load");
+        let r = crate::capabilities::CapabilityRegistry::shipped();
         r.get(id).expect("model").clone()
     }
 
@@ -516,7 +428,6 @@ mod tests {
                 },
                 time_s: None,
             }],
-            cleanup: Cleanup::empty(),
         }
     }
 
@@ -636,7 +547,7 @@ mod tests {
     // ─── Leonardo audit, 2026-10-30 ─────────────────────────────────────────
 
     fn no_refs() -> MaterializedRequest {
-        MaterializedRequest { refs: vec![], cleanup: Cleanup::empty() }
+        MaterializedRequest { refs: vec![] }
     }
 
     /// #16: `extra` passes Leonardo's own knobs, but never replaces the start
@@ -703,9 +614,9 @@ mod tests {
         }
         // Only the create is slow: the upload before it answers at once.
         let (_slow, mut p) = leonardo(ResponseTemplate::new(200).set_body_json(json!({})).set_delay(std::time::Duration::from_secs(5))).await;
-        p.client = reqwest::Client::builder().timeout(std::time::Duration::from_millis(100)).build().unwrap();
+        p.api.client = reqwest::Client::builder().timeout(std::time::Duration::from_millis(100)).build().unwrap();
         let err = p.generate(&schema, &base, &extras(), &one_start_frame()).await.unwrap_err();
-        assert!(matches!(err, ProviderError::RequestFailed { retryable: false, .. }), "{err:?}");
+        assert!(matches!(err, ProviderError::Lost { .. }), "{err:?}");
     }
 
     /// #13, #25: a poll Leonardo answers with an error is that error; a

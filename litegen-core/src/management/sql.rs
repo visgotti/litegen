@@ -3,16 +3,25 @@
 //! One body, expanded twice by `impl_management_store!`. Static SQL is written
 //! with `?` placeholders and passed through `$sql` (identity for SQLite,
 //! `?` → `$n` for Postgres); dynamic queries use `QueryBuilder`, which numbers
-//! placeholders itself. The only other per-backend pieces are how a calendar
-//! day is extracted from `request_logs.created_at` and how a timestamp is bound
+//! placeholders itself. The only other per-backend pieces are how a day and an
+//! hour are read off `request_logs.created_at` and how a timestamp is bound
 //! against it (SQLite stores that column as `YYYY-MM-DD HH:MM:SS` text).
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 
-use super::store::ManagementStore;
+use super::budget::DefaultBudget;
+use super::reservations_sql::fits;
+use super::store::{BudgetKind, ManagementStore, MAX_SPEND_GROUPS};
 use super::types::*;
-use crate::db::{PostgresDatabase, SqliteDatabase};
+use crate::db::listed::{beginning, listed, names, page_rows, texts, Col, Led as _, Way, MOST_OF_A_PAGE};
+use crate::db::{Listed, PostgresDatabase, SqliteDatabase};
+use crate::types::free_json::FreeJson;
+
+texts! {
+    LimitsRow: metadata;
+    EndUserRow: metadata;
+}
 
 #[derive(sqlx::FromRow)]
 struct LimitsRow {
@@ -25,17 +34,33 @@ struct LimitsRow {
     spend_usd: f64,
     budget_reset_at: Option<DateTime<Utc>>,
     soft_budget_alerted_at: Option<DateTime<Utc>>,
+    hard_budget_alerted_at: Option<DateTime<Utc>>,
     allowed_models: Option<String>,
     max_parallel_requests: Option<i64>,
     rpm_limit: Option<i64>,
     metadata: Option<String>,
+    follows_default: bool,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
+    #[sqlx(default)]
+    left_out: Option<String>,
 }
 
 const LIMITS_COLS: &str = "entity_type, entity_id, org_id, max_budget_usd, soft_budget_usd, budget_duration, \
-    spend_usd, budget_reset_at, soft_budget_alerted_at, allowed_models, max_parallel_requests, rpm_limit, \
-    metadata, created_at, updated_at";
+    spend_usd, budget_reset_at, soft_budget_alerted_at, hard_budget_alerted_at, allowed_models, \
+    max_parallel_requests, rpm_limit, metadata, follows_default, created_at, updated_at";
+
+/// The same in a list. Its allowlist has room for every model there is three
+/// times, and is there however full the page is: without one a row would say that
+/// any model may be used, and one that doesn't fit says that none may.
+const LISTED_LIMITS: [Col; 6] = [
+    Col::As("entity_type, entity_id, org_id, max_budget_usd, soft_budget_usd, spend_usd, budget_reset_at"),
+    Col::name("budget_duration"),
+    Col::As("soft_budget_alerted_at, hard_budget_alerted_at, max_parallel_requests, rpm_limit"),
+    Col::List("allowed_models", 64 * 1024),
+    Col::text("metadata"),
+    Col::As("follows_default, created_at, updated_at"),
+];
 
 fn limits_from_row(r: LimitsRow) -> Option<EntityLimits> {
     Some(EntityLimits {
@@ -48,12 +73,16 @@ fn limits_from_row(r: LimitsRow) -> Option<EntityLimits> {
         spend_usd: r.spend_usd,
         budget_reset_at: r.budget_reset_at,
         soft_budget_alerted_at: r.soft_budget_alerted_at,
+        hard_budget_alerted_at: r.hard_budget_alerted_at,
         allowed_models: r.allowed_models.as_deref().and_then(|s| serde_json::from_str(s).ok()),
         max_parallel_requests: r.max_parallel_requests.and_then(|v| u32::try_from(v).ok()),
         rpm_limit: r.rpm_limit.and_then(|v| u32::try_from(v).ok()),
-        metadata: r.metadata.as_deref().and_then(|s| serde_json::from_str(s).ok()),
+        metadata: r.metadata.and_then(FreeJson::stored),
+        follows_default: r.follows_default,
         created_at: r.created_at,
         updated_at: r.updated_at,
+        entity_name: None,
+        left_out: names(r.left_out),
     })
 }
 
@@ -67,9 +96,19 @@ struct EndUserRow {
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
     last_seen_at: Option<DateTime<Utc>>,
+    #[sqlx(default)]
+    left_out: Option<String>,
 }
 
 const END_USER_COLS: &str = "org_id, end_user_id, alias, blocked, metadata, created_at, updated_at, last_seen_at";
+
+/// The same in a list.
+const LISTED_END_USER: [Col; 4] = [
+    Col::As("org_id, end_user_id, blocked"),
+    Col::name("alias"),
+    Col::text("metadata"),
+    Col::As("created_at, updated_at, last_seen_at"),
+];
 
 fn end_user_from_row(r: EndUserRow) -> EndUser {
     EndUser {
@@ -77,10 +116,11 @@ fn end_user_from_row(r: EndUserRow) -> EndUser {
         org_id: r.org_id,
         alias: r.alias,
         blocked: r.blocked,
-        metadata: r.metadata.as_deref().and_then(|s| serde_json::from_str(s).ok()),
+        metadata: r.metadata.and_then(FreeJson::stored),
         created_at: r.created_at,
         updated_at: r.updated_at,
         last_seen_at: r.last_seen_at,
+        left_out: names(r.left_out),
     }
 }
 
@@ -108,7 +148,11 @@ struct SpendLogRow {
     user_id: Option<String>,
     end_user: Option<String>,
     cache_hit: bool,
+    error: Option<String>,
 }
+
+/// The most bytes that a row of the spend log has of why its request failed.
+pub(crate) const MOST_OF_AN_ERROR: usize = 2048;
 
 #[derive(sqlx::FromRow)]
 struct RuntimeModelRow {
@@ -156,7 +200,7 @@ fn group_column(g: SpendGroupBy) -> &'static str {
         SpendGroupBy::Key => "rl.key_id",
         SpendGroupBy::User => "rl.user_id",
         SpendGroupBy::EndUser => "rl.end_user",
-        SpendGroupBy::Day | SpendGroupBy::Tag => unreachable!("handled by the caller"),
+        SpendGroupBy::Hour | SpendGroupBy::Day | SpendGroupBy::Tag => unreachable!("handled by the caller"),
     }
 }
 
@@ -193,28 +237,81 @@ fn json_opt<T: serde::Serialize>(v: &Option<T>) -> Option<String> {
 }
 
 macro_rules! push_spend_filters {
-    ($qb:expr, $f:expr, $ts:path) => {{
+    ($qb:expr, $db:ty, $f:expr, $ts:path, $way:expr) => {{
         let f = $f;
+        let few = $way == Way::FromTheFew && f.tag.is_some();
+        let and = <$db>::and(few);
         $qb.push(" WHERE 1=1");
-        if let Some(v) = &f.org_id { $qb.push(" AND rl.org_id = ").push_bind(v.clone()); }
-        if let Some(v) = &f.app_id { $qb.push(" AND rl.app_id = ").push_bind(v.clone()); }
-        if let Some(v) = f.from { $qb.push(" AND rl.created_at >= ").push_bind($ts(v)); }
-        if let Some(v) = f.to { $qb.push(" AND rl.created_at <= ").push_bind($ts(v)); }
-        if let Some(v) = &f.key_id { $qb.push(" AND rl.key_id = ").push_bind(v.clone()); }
-        if let Some(v) = &f.user_id { $qb.push(" AND rl.user_id = ").push_bind(v.clone()); }
-        if let Some(v) = &f.end_user { $qb.push(" AND rl.end_user = ").push_bind(v.clone()); }
-        if let Some(v) = &f.model { $qb.push(" AND rl.model = ").push_bind(v.clone()); }
-        if let Some(v) = &f.provider { $qb.push(" AND rl.provider = ").push_bind(v.clone()); }
+        if let Some(v) = &f.id { $qb.push(" AND rl.id = ").push_bind(v.clone()); }
+        if let Some(v) = &f.org_id { $qb.push(and).push("rl.org_id = ").push_bind(v.clone()); }
+        if let Some(v) = &f.app_id { $qb.push(and).push("rl.app_id = ").push_bind(v.clone()); }
+        if let Some(v) = f.from { $qb.push(and).push("rl.created_at >= ").push_bind($ts(v)); }
+        if let Some(v) = f.to { $qb.push(and).push("rl.created_at <= ").push_bind($ts(v)); }
+        if let Some(v) = &f.key_id { $qb.push(and).push("rl.key_id = ").push_bind(v.clone()); }
+        if let Some(v) = &f.user_id { $qb.push(and).push("rl.user_id = ").push_bind(v.clone()); }
+        if let Some(v) = &f.end_user { $qb.push(and).push("rl.end_user = ").push_bind(v.clone()); }
+        if let Some(v) = &f.model { $qb.push(and).push("rl.model = ").push_bind(v.clone()); }
+        if let Some(v) = &f.provider { $qb.push(and).push("rl.provider = ").push_bind(v.clone()); }
+        if let Some(v) = &f.status { $qb.push(and).push("rl.status = ").push_bind(v.clone()); }
         if let Some(v) = &f.tag {
-            $qb.push(" AND EXISTS (SELECT 1 FROM request_log_tags ft WHERE ft.request_id = rl.id AND ft.tag = ")
-                .push_bind(v.clone())
-                .push(")");
+            $qb.push(if few { " AND rl.id IN (SELECT ft.request_id FROM request_log_tags ft WHERE " } else { " AND EXISTS (SELECT 1 FROM request_log_tags ft WHERE ft.request_id = rl.id AND " });
+            $qb.push("ft.tag = ").push_bind(v.clone()).push(")");
         }
     }};
 }
 
+/// Whether a save keeps the window of the limits row `l` it finds.
+const SAME_WINDOW: &str = "l.budget_duration IS NOT DISTINCT FROM excluded.budget_duration";
+
 macro_rules! impl_management_store {
-    ($ty:ty, $db:ty, $sql:path, $ts:path, $day_expr:expr) => {
+    ($ty:ty, $db:ty, $sql:path, $ts:path, $day_expr:expr, $hour_expr:expr) => {
+        impl $ty {
+            /// [`ManagementStore::save_limits`], through the pool or in a transaction.
+            pub(crate) async fn write_limits<'e>(
+                executor: impl sqlx::Executor<'e, Database = $db>,
+                (entity_type, entity_id, org_id): (EntityType, &str, Option<&str>),
+                input: &LimitsInput,
+                reset_at: Option<DateTime<Utc>>,
+                at: DateTime<Utc>,
+            ) -> Result<EntityLimits, sqlx::Error> {
+                // An alert stays recorded while its budget is still reached: a
+                // soft budget raised above the spend, and a hard one raised at
+                // all, alert again.
+                let sql = $sql(&format!(
+                    "INSERT INTO entity_limits AS l (entity_type, entity_id, org_id, max_budget_usd, soft_budget_usd, budget_duration, \
+                         spend_usd, budget_reset_at, allowed_models, max_parallel_requests, rpm_limit, metadata, created_at, updated_at) \
+                     VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?) \
+                     ON CONFLICT (entity_type, entity_id) DO UPDATE SET \
+                         org_id = excluded.org_id, max_budget_usd = excluded.max_budget_usd, soft_budget_usd = excluded.soft_budget_usd, \
+                         budget_duration = excluded.budget_duration, allowed_models = excluded.allowed_models, \
+                         max_parallel_requests = excluded.max_parallel_requests, rpm_limit = excluded.rpm_limit, \
+                         metadata = excluded.metadata, updated_at = excluded.updated_at, follows_default = FALSE, \
+                         spend_usd = CASE WHEN {SAME_WINDOW} THEN l.spend_usd ELSE 0 END, \
+                         budget_reset_at = CASE WHEN {SAME_WINDOW} THEN l.budget_reset_at ELSE excluded.budget_reset_at END, \
+                         soft_budget_alerted_at = CASE WHEN {SAME_WINDOW} AND l.spend_usd >= excluded.soft_budget_usd THEN l.soft_budget_alerted_at END, \
+                         hard_budget_alerted_at = CASE WHEN {SAME_WINDOW} AND excluded.max_budget_usd <= l.max_budget_usd THEN l.hard_budget_alerted_at END \
+                     RETURNING {LIMITS_COLS}"
+                ));
+                let row = sqlx::query_as::<_, LimitsRow>(&sql)
+                    .bind(entity_type.as_str())
+                    .bind(entity_id)
+                    .bind(org_id)
+                    .bind(input.max_budget_usd.flatten())
+                    .bind(input.soft_budget_usd)
+                    .bind(&input.budget_duration)
+                    .bind(reset_at)
+                    .bind(json_opt(&input.allowed_models))
+                    .bind(input.max_parallel_requests.map(i64::from))
+                    .bind(input.rpm_limit.map(i64::from))
+                    .bind(json_opt(&input.metadata))
+                    .bind(at)
+                    .bind(at)
+                    .fetch_one(executor)
+                    .await?;
+                limits_from_row(row).ok_or(sqlx::Error::RowNotFound)
+            }
+        }
+
         #[async_trait]
         impl ManagementStore for $ty {
             // ─── Limits ─────────────────────────────────────────────────
@@ -228,30 +325,98 @@ macro_rules! impl_management_store {
                 Ok(row.and_then(limits_from_row))
             }
 
-            async fn list_limits(&self, org_id: Option<&str>, entity_type: Option<EntityType>) -> Result<Vec<EntityLimits>, sqlx::Error> {
-                let mut qb = sqlx::QueryBuilder::<$db>::new(format!("SELECT {LIMITS_COLS} FROM entity_limits WHERE 1=1"));
-                if let Some(o) = org_id { qb.push(" AND org_id = ").push_bind(o.to_string()); }
-                if let Some(t) = entity_type { qb.push(" AND entity_type = ").push_bind(t.as_str()); }
-                qb.push(" ORDER BY entity_type, entity_id");
+            async fn limits_of_each(&self, of: &[(EntityType, String)]) -> Result<Vec<Option<EntityLimits>>, sqlx::Error> {
+                if of.is_empty() {
+                    return Ok(Vec::new());
+                }
+                let mut qb = sqlx::QueryBuilder::<$db>::new(format!("SELECT {LIMITS_COLS} FROM entity_limits WHERE "));
+                let mut each = qb.separated(" OR ");
+                for (entity_type, entity_id) in of {
+                    each.push("(entity_type = ").push_bind_unseparated(entity_type.as_str());
+                    each.push_unseparated(" AND entity_id = ").push_bind_unseparated(entity_id.as_str()).push_unseparated(")");
+                }
                 let rows: Vec<LimitsRow> = qb.build_query_as().fetch_all(self.pool()).await?;
+                let mut rows: Vec<EntityLimits> = rows.into_iter().filter_map(limits_from_row).collect();
+                let mut row_of = |t: EntityType, id: &str| rows.iter().position(|row| row.entity_type == t && row.entity_id == id).map(|at| rows.swap_remove(at));
+                Ok(of.iter().map(|(t, id)| row_of(*t, id)).collect())
+            }
+
+            async fn list_limits(
+                &self,
+                org_id: Option<&str>,
+                entity_type: Option<EntityType>,
+                without_default: &[EntityType],
+                page: u32,
+                per_page: u32,
+            ) -> Result<(Vec<EntityLimits>, u64), sqlx::Error> {
+                let narrowed = |select: &str| {
+                    let mut qb = sqlx::QueryBuilder::<$db>::new(format!("SELECT {select} FROM entity_limits WHERE 1=1"));
+                    if let Some(o) = org_id { qb.push(" AND org_id = ").push_bind(o.to_string()); }
+                    if let Some(t) = entity_type { qb.push(" AND entity_type = ").push_bind(t.as_str()); }
+                    for t in without_default { qb.push(" AND NOT (follows_default AND entity_type = ").push_bind(t.as_str()).push(")"); }
+                    qb
+                };
+                let (total,): (i64,) = narrowed("COUNT(*)").build_query_as().fetch_one(self.pool()).await?;
+                let mut qb = narrowed(&listed(&LISTED_LIMITS));
+                qb.push(" ORDER BY created_at DESC, entity_type, entity_id LIMIT ")
+                    .push_bind(i64::from(per_page))
+                    .push(" OFFSET ")
+                    .push_bind(crate::api::pagination::offset(page, per_page) as i64);
+                let rows: Vec<LimitsRow> = page_rows(qb.build_query_as().fetch(self.pool()), MOST_OF_A_PAGE).await?;
+                Ok((rows.into_iter().filter_map(limits_from_row).collect(), total.max(0) as u64))
+            }
+
+            async fn limits_of(&self, entity_type: EntityType, entity_ids: &[String]) -> Result<Vec<EntityLimits>, sqlx::Error> {
+                if entity_ids.is_empty() {
+                    return Ok(Vec::new());
+                }
+                let mut qb = sqlx::QueryBuilder::<$db>::new(format!("SELECT {} FROM entity_limits WHERE entity_type = ", listed(&LISTED_LIMITS)));
+                qb.push_bind(entity_type.as_str()).push(" AND entity_id IN (");
+                let mut ids = qb.separated(", ");
+                for id in entity_ids {
+                    ids.push_bind(id.clone());
+                }
+                ids.push_unseparated(")");
+                let rows: Vec<LimitsRow> = page_rows(qb.build_query_as().fetch(self.pool()), MOST_OF_A_PAGE).await?;
                 Ok(rows.into_iter().filter_map(limits_from_row).collect())
             }
 
-            async fn upsert_limits(&self, l: &EntityLimits) -> Result<(), sqlx::Error> {
+            async fn list_organizations(&self, unless_empty: Option<&str>, page: u32, per_page: u32) -> Result<(Vec<(String, Listed<String>)>, u64), sqlx::Error> {
+                let of_all = "FROM organizations o WHERE o.id <> ? OR EXISTS (SELECT 1 FROM organization_members m WHERE m.org_id = o.id)";
+                let left_out = unless_empty.unwrap_or_default();
+                let (total,): (i64,) = sqlx::query_as(&$sql(&format!("SELECT COUNT(*) {of_all}"))).bind(left_out).fetch_one(self.pool()).await?;
+                let columns = listed(&[Col::As("o.id"), Col::name("o.name")]);
+                let sql = $sql(&format!("SELECT {columns} {of_all} ORDER BY o.created_at DESC, o.id LIMIT ? OFFSET ?"));
+                let rows: Vec<(String, String, Option<String>)> = sqlx::query_as(&sql)
+                    .bind(left_out)
+                    .bind(i64::from(per_page))
+                    .bind(crate::api::pagination::offset(page, per_page) as i64)
+                    .fetch_all(self.pool())
+                    .await?;
+                Ok((rows.into_iter().map(|(id, name, cut)| (id, Listed { row: name, left_out: names(cut) })).collect(), total.max(0) as u64))
+            }
+
+            async fn save_limits(
+                &self,
+                entity_type: EntityType,
+                entity_id: &str,
+                org_id: Option<&str>,
+                input: &LimitsInput,
+                reset_at: Option<DateTime<Utc>>,
+                at: DateTime<Utc>,
+            ) -> Result<EntityLimits, sqlx::Error> {
+                Self::write_limits(self.pool(), (entity_type, entity_id, org_id), input, reset_at, at).await
+            }
+
+            async fn insert_limits(&self, l: &EntityLimits) -> Result<bool, sqlx::Error> {
                 let sql = $sql(
                     "INSERT INTO entity_limits (entity_type, entity_id, org_id, max_budget_usd, soft_budget_usd, \
-                     budget_duration, spend_usd, budget_reset_at, soft_budget_alerted_at, allowed_models, \
-                     max_parallel_requests, rpm_limit, metadata, created_at, updated_at) \
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
-                     ON CONFLICT (entity_type, entity_id) DO UPDATE SET \
-                     org_id = excluded.org_id, max_budget_usd = excluded.max_budget_usd, \
-                     soft_budget_usd = excluded.soft_budget_usd, budget_duration = excluded.budget_duration, \
-                     spend_usd = excluded.spend_usd, budget_reset_at = excluded.budget_reset_at, \
-                     soft_budget_alerted_at = excluded.soft_budget_alerted_at, allowed_models = excluded.allowed_models, \
-                     max_parallel_requests = excluded.max_parallel_requests, rpm_limit = excluded.rpm_limit, \
-                     metadata = excluded.metadata, updated_at = excluded.updated_at",
+                     budget_duration, spend_usd, budget_reset_at, soft_budget_alerted_at, hard_budget_alerted_at, \
+                     allowed_models, max_parallel_requests, rpm_limit, metadata, follows_default, created_at, updated_at) \
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+                     ON CONFLICT (entity_type, entity_id) DO NOTHING",
                 );
-                sqlx::query(&sql)
+                let added = sqlx::query(&sql)
                     .bind(l.entity_type.as_str())
                     .bind(&l.entity_id)
                     .bind(&l.org_id)
@@ -261,15 +426,78 @@ macro_rules! impl_management_store {
                     .bind(l.spend_usd)
                     .bind(l.budget_reset_at)
                     .bind(l.soft_budget_alerted_at)
+                    .bind(l.hard_budget_alerted_at)
                     .bind(json_opt(&l.allowed_models))
                     .bind(l.max_parallel_requests.map(i64::from))
                     .bind(l.rpm_limit.map(i64::from))
                     .bind(json_opt(&l.metadata))
+                    .bind(l.follows_default)
                     .bind(l.created_at)
                     .bind(l.updated_at)
                     .execute(self.pool())
                     .await?;
-                Ok(())
+                Ok(added.rows_affected() > 0)
+            }
+
+            async fn follow_default(
+                &self,
+                entity_type: EntityType,
+                entity_id: &str,
+                org_id: &str,
+                default: &DefaultBudget,
+                reset_at: Option<DateTime<Utc>>,
+                at: DateTime<Utc>,
+            ) -> Result<Option<EntityLimits>, sqlx::Error> {
+                // One statement, whether the row is there or not: of two first
+                // requests one makes it, and what either holds on it stays.
+                let sql = $sql(&format!(
+                    "INSERT INTO entity_limits AS l (entity_type, entity_id, org_id, max_budget_usd, budget_duration, budget_reset_at, \
+                         spend_usd, follows_default, created_at, updated_at) \
+                     SELECT ?, ?, o.id, ?, ?, ?, 0, TRUE, ?, ? FROM organizations o WHERE o.id = ? \
+                     ON CONFLICT (entity_type, entity_id) DO UPDATE SET \
+                         max_budget_usd = excluded.max_budget_usd, budget_duration = excluded.budget_duration, updated_at = excluded.updated_at, \
+                         budget_reset_at = CASE WHEN {SAME_WINDOW} THEN l.budget_reset_at ELSE excluded.budget_reset_at END, \
+                         hard_budget_alerted_at = CASE WHEN excluded.max_budget_usd <= l.max_budget_usd THEN l.hard_budget_alerted_at END \
+                     WHERE l.follows_default \
+                     RETURNING {LIMITS_COLS}"
+                ));
+                let row = sqlx::query_as::<_, LimitsRow>(&sql)
+                    .bind(entity_type.as_str())
+                    .bind(entity_id)
+                    .bind(default.max_usd)
+                    .bind(&default.duration)
+                    .bind(reset_at)
+                    .bind(at)
+                    .bind(at)
+                    .bind(org_id)
+                    .fetch_optional(self.pool())
+                    .await?;
+                Ok(row.and_then(limits_from_row))
+            }
+
+            async fn restart_limits(
+                &self,
+                entity_type: EntityType,
+                entity_id: &str,
+                budget_duration: Option<&str>,
+                reset_at: Option<DateTime<Utc>>,
+                at: DateTime<Utc>,
+            ) -> Result<Option<EntityLimits>, sqlx::Error> {
+                let sql = $sql(&format!(
+                    "UPDATE entity_limits SET spend_usd = 0, soft_budget_alerted_at = NULL, hard_budget_alerted_at = NULL, \
+                         budget_reset_at = ?, updated_at = ? \
+                     WHERE entity_type = ? AND entity_id = ? AND budget_duration IS NOT DISTINCT FROM ? \
+                     RETURNING {LIMITS_COLS}"
+                ));
+                let row = sqlx::query_as::<_, LimitsRow>(&sql)
+                    .bind(reset_at)
+                    .bind(at)
+                    .bind(entity_type.as_str())
+                    .bind(entity_id)
+                    .bind(budget_duration)
+                    .fetch_optional(self.pool())
+                    .await?;
+                Ok(row.and_then(limits_from_row))
             }
 
             async fn delete_limits(&self, entity_type: EntityType, entity_id: &str) -> Result<bool, sqlx::Error> {
@@ -285,12 +513,11 @@ macro_rules! impl_management_store {
                 expected_reset_at: Option<DateTime<Utc>>,
                 next_reset_at: Option<DateTime<Utc>>,
             ) -> Result<bool, sqlx::Error> {
-                // `IS` compares NULL-safely on SQLite; Postgres spells it IS NOT DISTINCT FROM.
-                let cmp = if stringify!($db).contains("Postgres") { "IS NOT DISTINCT FROM" } else { "IS" };
-                let sql = $sql(&format!(
-                    "UPDATE entity_limits SET spend_usd = 0, soft_budget_alerted_at = NULL, budget_reset_at = ?, updated_at = ? \
-                     WHERE entity_type = ? AND entity_id = ? AND budget_reset_at {cmp} ?"
-                ));
+                let sql = $sql(
+                    "UPDATE entity_limits SET spend_usd = 0, soft_budget_alerted_at = NULL, hard_budget_alerted_at = NULL, \
+                         budget_reset_at = ?, updated_at = ? \
+                     WHERE entity_type = ? AND entity_id = ? AND budget_reset_at IS NOT DISTINCT FROM ?",
+                );
                 let r = sqlx::query(&sql)
                     .bind(next_reset_at)
                     .bind(Utc::now())
@@ -303,11 +530,10 @@ macro_rules! impl_management_store {
             }
 
             async fn reserve_limits_spend(&self, entity_type: EntityType, entity_id: &str, amount: f64) -> Result<bool, sqlx::Error> {
-                let sql = $sql(
-                    "UPDATE entity_limits SET spend_usd = spend_usd + ? \
-                     WHERE entity_type = ? AND entity_id = ? \
-                     AND (max_budget_usd IS NULL OR spend_usd + ? <= max_budget_usd)",
-                );
+                let sql = $sql(&format!(
+                    "UPDATE entity_limits SET spend_usd = spend_usd + ? WHERE entity_type = ? AND entity_id = ? AND {}",
+                    fits("spend_usd", "?", "max_budget_usd")
+                ));
                 let r = sqlx::query(&sql)
                     .bind(amount)
                     .bind(entity_type.as_str())
@@ -335,11 +561,12 @@ macro_rules! impl_management_store {
                 Ok(row.map(|r| r.0))
             }
 
-            async fn mark_soft_budget_alerted(&self, entity_type: EntityType, entity_id: &str, at: DateTime<Utc>) -> Result<bool, sqlx::Error> {
-                let sql = $sql(
-                    "UPDATE entity_limits SET soft_budget_alerted_at = ? \
-                     WHERE entity_type = ? AND entity_id = ? AND soft_budget_alerted_at IS NULL",
-                );
+            async fn mark_budget_alerted(&self, entity_type: EntityType, entity_id: &str, budget: BudgetKind, at: DateTime<Utc>) -> Result<bool, sqlx::Error> {
+                let mark = match budget {
+                    BudgetKind::Soft => "soft_budget_alerted_at",
+                    BudgetKind::Hard => "hard_budget_alerted_at",
+                };
+                let sql = $sql(&format!("UPDATE entity_limits SET {mark} = ? WHERE entity_type = ? AND entity_id = ? AND {mark} IS NULL"));
                 let r = sqlx::query(&sql).bind(at).bind(entity_type.as_str()).bind(entity_id).execute(self.pool()).await?;
                 Ok(r.rows_affected() > 0)
             }
@@ -351,20 +578,28 @@ macro_rules! impl_management_store {
                 Ok(row.map(end_user_from_row))
             }
 
-            async fn list_end_users(&self, org_id: &str) -> Result<Vec<EndUser>, sqlx::Error> {
-                let sql = $sql(&format!("SELECT {END_USER_COLS} FROM end_users WHERE org_id = ? ORDER BY end_user_id"));
-                let rows = sqlx::query_as::<_, EndUserRow>(&sql).bind(org_id).fetch_all(self.pool()).await?;
-                Ok(rows.into_iter().map(end_user_from_row).collect())
+            async fn list_end_users(&self, org_id: &str, page: u32, per_page: u32) -> Result<(Vec<EndUser>, u64), sqlx::Error> {
+                let sql = $sql("SELECT COUNT(*) FROM end_users WHERE org_id = ?");
+                let (total,): (i64,) = sqlx::query_as(&sql).bind(org_id).fetch_one(self.pool()).await?;
+                let sql = $sql(&format!(
+                    "SELECT {} FROM end_users WHERE org_id = ? ORDER BY created_at DESC, end_user_id LIMIT ? OFFSET ?",
+                    listed(&LISTED_END_USER)
+                ));
+                let rows = sqlx::query_as::<_, EndUserRow>(&sql)
+                    .bind(org_id)
+                    .bind(i64::from(per_page))
+                    .bind(crate::api::pagination::offset(page, per_page) as i64)
+                    .fetch(self.pool());
+                let rows = page_rows(rows, MOST_OF_A_PAGE).await?;
+                Ok((rows.into_iter().map(end_user_from_row).collect(), total.max(0) as u64))
             }
 
-            async fn upsert_end_user(&self, u: &EndUser) -> Result<(), sqlx::Error> {
+            async fn insert_end_user(&self, u: &EndUser) -> Result<bool, sqlx::Error> {
                 let sql = $sql(
                     "INSERT INTO end_users (org_id, end_user_id, alias, blocked, metadata, created_at, updated_at, last_seen_at) \
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?) \
-                     ON CONFLICT (org_id, end_user_id) DO UPDATE SET alias = excluded.alias, blocked = excluded.blocked, \
-                     metadata = excluded.metadata, updated_at = excluded.updated_at, last_seen_at = excluded.last_seen_at",
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (org_id, end_user_id) DO NOTHING",
                 );
-                sqlx::query(&sql)
+                let added = sqlx::query(&sql)
                     .bind(&u.org_id)
                     .bind(&u.id)
                     .bind(&u.alias)
@@ -375,7 +610,45 @@ macro_rules! impl_management_store {
                     .bind(u.last_seen_at)
                     .execute(self.pool())
                     .await?;
-                Ok(())
+                Ok(added.rows_affected() > 0)
+            }
+
+            async fn update_end_user(&self, org_id: &str, end_user_id: &str, change: &UpdateEndUserRequest, at: DateTime<Utc>) -> Result<Option<EndUser>, sqlx::Error> {
+                let sql = $sql(&format!(
+                    "UPDATE end_users SET alias = CASE WHEN ? THEN ? ELSE alias END, blocked = COALESCE(?, blocked), \
+                         metadata = CASE WHEN ? THEN ? ELSE metadata END, updated_at = ? \
+                     WHERE org_id = ? AND end_user_id = ? RETURNING {END_USER_COLS}"
+                ));
+                let row = sqlx::query_as::<_, EndUserRow>(&sql)
+                    .bind(change.alias.is_some())
+                    // An empty alias takes the alias away, as `null` does.
+                    .bind(change.alias.as_ref().and_then(|a| a.as_deref()).filter(|a| !a.is_empty()))
+                    .bind(change.blocked)
+                    .bind(change.metadata.is_some())
+                    .bind(change.metadata.as_ref().and_then(json_opt))
+                    .bind(at)
+                    .bind(org_id)
+                    .bind(end_user_id)
+                    .fetch_optional(self.pool())
+                    .await?;
+                Ok(row.map(end_user_from_row))
+            }
+
+            async fn set_end_user_blocked(&self, org_id: &str, end_user_id: &str, blocked: bool, at: DateTime<Utc>) -> Result<EndUser, sqlx::Error> {
+                let sql = $sql(&format!(
+                    "INSERT INTO end_users (org_id, end_user_id, blocked, created_at, updated_at) VALUES (?, ?, ?, ?, ?) \
+                     ON CONFLICT (org_id, end_user_id) DO UPDATE SET blocked = excluded.blocked, updated_at = excluded.updated_at \
+                     RETURNING {END_USER_COLS}"
+                ));
+                let row = sqlx::query_as::<_, EndUserRow>(&sql)
+                    .bind(org_id)
+                    .bind(end_user_id)
+                    .bind(blocked)
+                    .bind(at)
+                    .bind(at)
+                    .fetch_one(self.pool())
+                    .await?;
+                Ok(end_user_from_row(row))
             }
 
             async fn delete_end_user(&self, org_id: &str, end_user_id: &str) -> Result<bool, sqlx::Error> {
@@ -403,38 +676,12 @@ macro_rules! impl_management_store {
             }
 
             // ─── Spend ──────────────────────────────────────────────────
-            async fn attribute_request_log(&self, request_id: &str, a: &Attribution) -> Result<(), sqlx::Error> {
-                let sql = $sql("UPDATE request_logs SET key_id = ?, user_id = ?, end_user = ? WHERE id = ?");
-                sqlx::query(&sql)
-                    .bind(&a.key_id)
-                    .bind(&a.user_id)
-                    .bind(&a.end_user)
-                    .bind(request_id)
-                    .execute(self.pool())
-                    .await?;
-                if !a.tags.is_empty() {
-                    // A tag hangs off its request's log row (on Postgres, a
-                    // foreign key: migration 037), so a request with no row
-                    // gets none, and one whose row is deleted while it is
-                    // tagged (its org or app deleted) has nothing to tag.
-                    let ins = $sql(
-                        "INSERT INTO request_log_tags (request_id, tag) SELECT ?, ? WHERE EXISTS (SELECT 1 FROM request_logs WHERE id = ?) \
-                         ON CONFLICT (request_id, tag) DO NOTHING",
-                    );
-                    for tag in &a.tags {
-                        match sqlx::query(&ins).bind(request_id).bind(tag).bind(request_id).execute(self.pool()).await {
-                            Ok(_) => {}
-                            Err(sqlx::Error::Database(e)) if e.is_foreign_key_violation() => return Ok(()),
-                            Err(e) => return Err(e),
-                        }
-                    }
-                }
-                Ok(())
-            }
-
-            async fn spend_report(&self, filter: &SpendFilter, group_by: SpendGroupBy) -> Result<Vec<SpendReportRow>, sqlx::Error> {
+            async fn spend_report(&self, filter: &SpendFilter, group_by: SpendGroupBy) -> Result<(Vec<SpendReportRow>, bool), sqlx::Error> {
+                let by_time = matches!(group_by, SpendGroupBy::Hour | SpendGroupBy::Day);
                 let (select, join, order) = match group_by {
-                    SpendGroupBy::Day => (format!("{} AS grp", $day_expr), "", "grp ASC"),
+                    // Latest first, so that the limit keeps those; turned round below.
+                    SpendGroupBy::Hour => (format!("{} AS grp", $hour_expr), "", "grp DESC"),
+                    SpendGroupBy::Day => (format!("{} AS grp", $day_expr), "", "grp DESC"),
                     SpendGroupBy::Tag => (
                         "t.tag AS grp".to_string(),
                         " JOIN request_log_tags t ON t.request_id = rl.id",
@@ -448,31 +695,57 @@ macro_rules! impl_management_store {
                      COALESCE(SUM(rl.cost_usd), 0.0) AS cost \
                      FROM request_logs rl{join}"
                 ));
-                push_spend_filters!(qb, filter, $ts);
-                qb.push(format!(" GROUP BY grp ORDER BY {order} LIMIT 1000"));
-                let rows: Vec<SpendRow> = qb.build_query_as().fetch_all(self.pool()).await?;
-                Ok(rows
+                push_spend_filters!(qb, $db, filter, $ts, Way::FromTheFew);
+                // One more than is listed tells whether any are left out.
+                qb.push(format!(" GROUP BY grp ORDER BY {order} LIMIT {}", MAX_SPEND_GROUPS + 1));
+                let mut rows: Vec<SpendRow> = qb.build_query_as().fetch_all(self.pool()).await?;
+                let truncated = rows.len() > MAX_SPEND_GROUPS;
+                rows.truncate(MAX_SPEND_GROUPS);
+                if by_time {
+                    rows.reverse();
+                }
+                let data = rows
                     .into_iter()
                     .map(|r| SpendReportRow {
                         group: r.grp,
+                        name: None,
                         requests: r.requests.max(0) as u64,
                         failed_requests: r.failed.max(0) as u64,
                         cost_usd: r.cost,
                     })
-                    .collect())
+                    .collect();
+                Ok((data, truncated))
             }
 
-            async fn spend_logs(&self, filter: &SpendFilter, page: u32, per_page: u32) -> Result<(Vec<SpendLogEntry>, u64), sqlx::Error> {
+            async fn spend_totals(&self, filter: &SpendFilter) -> Result<(u64, f64), sqlx::Error> {
+                let mut qb = sqlx::QueryBuilder::<$db>::new("SELECT COUNT(*), COALESCE(SUM(rl.cost_usd), 0.0) FROM request_logs rl");
+                push_spend_filters!(qb, $db, filter, $ts, Way::FromTheFew);
+                let (requests, cost): (i64, f64) = qb.build_query_as().fetch_one(self.pool()).await?;
+                Ok((requests.max(0) as u64, cost))
+            }
+
+            async fn spend_logs(&self, filter: &SpendFilter, errors_of: Option<&str>, page: u32, per_page: u32) -> Result<(Vec<SpendLogEntry>, u64), sqlx::Error> {
                 let mut cq = sqlx::QueryBuilder::<$db>::new("SELECT COUNT(*) FROM request_logs rl");
-                push_spend_filters!(cq, filter, $ts);
+                push_spend_filters!(cq, $db, filter, $ts, Way::FromTheFew);
                 let (total,): (i64,) = cq.build_query_as().fetch_one(self.pool()).await?;
 
                 let offset = crate::api::pagination::offset(page, per_page) as i64;
                 let mut qb = sqlx::QueryBuilder::<$db>::new(
                     "SELECT rl.id, rl.created_at, rl.model, rl.provider, rl.media_type, rl.status, rl.cost_usd, \
-                     rl.latency_ms, rl.org_id, rl.app_id, rl.key_id, rl.user_id, rl.end_user, rl.cache_hit FROM request_logs rl",
+                     rl.latency_ms, rl.org_id, rl.app_id, rl.key_id, rl.user_id, rl.end_user, rl.cache_hit, CASE WHEN ",
                 );
-                push_spend_filters!(qb, filter, $ts);
+                match errors_of {
+                    Some(user) => {
+                        qb.push("rl.user_id = ").push_bind(user.to_string());
+                        qb.push(" OR rl.key_id IN (SELECT id FROM api_keys WHERE owner_user_id = ").push_bind(user.to_string()).push(")");
+                    }
+                    None => {
+                        qb.push("TRUE");
+                    }
+                }
+                // So many characters at most leave the database, and fewer bytes the store.
+                qb.push(format!(" THEN substr(rl.error, 1, {MOST_OF_AN_ERROR}) END AS error FROM request_logs rl"));
+                push_spend_filters!(qb, $db, filter, $ts, Way::to_a_page_of(total));
                 qb.push(" ORDER BY rl.created_at DESC, rl.id DESC LIMIT ")
                     .push_bind(per_page as i64)
                     .push(" OFFSET ")
@@ -506,11 +779,16 @@ macro_rules! impl_management_store {
                         cost_usd: r.cost_usd,
                         latency_ms: r.latency_ms,
                         org_id: r.org_id,
+                        org_name: None,
                         app_id: r.app_id,
+                        app_name: None,
                         key_id: r.key_id,
+                        key_name: None,
                         user_id: r.user_id,
+                        user_email: None,
                         end_user: r.end_user,
                         cache_hit: r.cache_hit,
+                        error: r.error.map(|error| beginning(error, MOST_OF_AN_ERROR)),
                     })
                     .collect();
                 Ok((data, total.max(0) as u64))
@@ -654,13 +932,21 @@ macro_rules! impl_management_store {
     };
 }
 
-impl_management_store!(SqliteDatabase, sqlx::Sqlite, identity_sql, sqlite_ts, "substr(rl.created_at, 1, 10)");
+impl_management_store!(
+    SqliteDatabase,
+    sqlx::Sqlite,
+    identity_sql,
+    sqlite_ts,
+    "substr(rl.created_at, 1, 10)",
+    "strftime('%Y-%m-%dT%H:00:00Z', rl.created_at)"
+);
 impl_management_store!(
     PostgresDatabase,
     sqlx::Postgres,
     pg_sql,
     pg_ts,
-    "to_char(rl.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD')"
+    "to_char(rl.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD')",
+    "to_char(rl.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24\":00:00Z\"')"
 );
 
 #[cfg(test)]

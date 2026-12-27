@@ -12,14 +12,14 @@ class ModelCapabilityFlags:
     """
     Attributes:
         background_removal (Union[Unset, bool]): Takes one `init` image and returns it as an RGBA PNG with the
-            background made transparent (PixelGenie L8).
+            background made transparent.
         image_to_3d (Union[Unset, bool]):
         image_to_image (Union[Unset, bool]):
         image_to_video (Union[Unset, bool]):
         inpainting (Union[Unset, bool]):
         multiview_to_3d (Union[Unset, bool]):
         native_pixel_art (Union[Unset, bool]): Draws native pixel art: its output is at native size, one image pixel
-            per art pixel, and needs no reducing (PixelGenie L16).
+            per art pixel, and needs no reducing.
         text_to_3d (Union[Unset, bool]):
         text_to_image (Union[Unset, bool]):
         text_to_video (Union[Unset, bool]):

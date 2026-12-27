@@ -6,19 +6,28 @@ import httpx
 from ... import errors
 from ...client import AuthenticatedClient, Client
 from ...models.error_response import ErrorResponse
-from ...types import Response
+from ...types import UNSET, Response, Unset
 
 
 def _get_kwargs(
     id: str,
     index: int,
+    *,
+    thumbnail: Union[Unset, bool] = UNSET,
 ) -> Dict[str, Any]:
+    params: Dict[str, Any] = {}
+
+    params["thumbnail"] = thumbnail
+
+    params = {k: v for k, v in params.items() if v is not UNSET and v is not None}
+
     _kwargs: Dict[str, Any] = {
         "method": "get",
         "url": "/v1/generations/{id}/assets/{index}".format(
             id=id,
             index=index,
         ),
+        "params": params,
     }
 
     return _kwargs
@@ -36,6 +45,10 @@ def _parse_response(
     if response.status_code == 307:
         response_307 = cast(Any, None)
         return response_307
+    if response.status_code == 401:
+        response_401 = ErrorResponse.from_dict(response.json())
+
+        return response_401
     if response.status_code == 403:
         response_403 = ErrorResponse.from_dict(response.json())
 
@@ -86,12 +99,14 @@ def sync_detailed(
     index: int,
     *,
     client: Union[AuthenticatedClient, Client],
+    thumbnail: Union[Unset, bool] = UNSET,
 ) -> Response[Union[Any, ErrorResponse]]:
     """GET /v1/generations/{id}/assets/{index} — The bytes of one stored file.
 
     Args:
         id (str):
         index (int):
+        thumbnail (Union[Unset, bool]):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -104,6 +119,7 @@ def sync_detailed(
     kwargs = _get_kwargs(
         id=id,
         index=index,
+        thumbnail=thumbnail,
     )
 
     response = client.get_httpx_client().request(
@@ -118,12 +134,14 @@ def sync(
     index: int,
     *,
     client: Union[AuthenticatedClient, Client],
+    thumbnail: Union[Unset, bool] = UNSET,
 ) -> Optional[Union[Any, ErrorResponse]]:
     """GET /v1/generations/{id}/assets/{index} — The bytes of one stored file.
 
     Args:
         id (str):
         index (int):
+        thumbnail (Union[Unset, bool]):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -137,6 +155,7 @@ def sync(
         id=id,
         index=index,
         client=client,
+        thumbnail=thumbnail,
     ).parsed
 
 
@@ -145,12 +164,14 @@ async def asyncio_detailed(
     index: int,
     *,
     client: Union[AuthenticatedClient, Client],
+    thumbnail: Union[Unset, bool] = UNSET,
 ) -> Response[Union[Any, ErrorResponse]]:
     """GET /v1/generations/{id}/assets/{index} — The bytes of one stored file.
 
     Args:
         id (str):
         index (int):
+        thumbnail (Union[Unset, bool]):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -163,6 +184,7 @@ async def asyncio_detailed(
     kwargs = _get_kwargs(
         id=id,
         index=index,
+        thumbnail=thumbnail,
     )
 
     response = await client.get_async_httpx_client().request(**kwargs)
@@ -175,12 +197,14 @@ async def asyncio(
     index: int,
     *,
     client: Union[AuthenticatedClient, Client],
+    thumbnail: Union[Unset, bool] = UNSET,
 ) -> Optional[Union[Any, ErrorResponse]]:
     """GET /v1/generations/{id}/assets/{index} — The bytes of one stored file.
 
     Args:
         id (str):
         index (int):
+        thumbnail (Union[Unset, bool]):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -195,5 +219,6 @@ async def asyncio(
             id=id,
             index=index,
             client=client,
+            thumbnail=thumbnail,
         )
     ).parsed

@@ -30,6 +30,7 @@
 
 .chip {
   display: inline-flex;
+  flex-wrap: wrap; /* a chip's count goes below its name on a narrow phone */
   align-items: center;
   gap: 9px;
   padding: 9px 12px 9px 9px;
@@ -117,4 +118,9 @@
   padding-left: 18px;
   font-style: italic;
   border-style: dashed;
+}
+
+/* Under the vendors: every model of theirs. */
+.all {
+  margin-top: 28px;
 }

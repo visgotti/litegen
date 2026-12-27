@@ -18,13 +18,15 @@ class SessionInfo:
 
         Attributes:
             created_at (str):
+            current (bool): Whether it is the one this request came with. Revoking it signs you out.
             expires_at (str):
             id (str): SHA-256 fingerprint of the session token (safe to expose; used for revoke).
-            ip (Union[None, Unset, str]):
-            user_agent (Union[None, Unset, str]):
+            ip (Union[None, Unset, str]): The address it was signed in from.
+            user_agent (Union[None, Unset, str]): The browser it was signed in with, as it described itself.
     """
 
     created_at: str
+    current: bool
     expires_at: str
     id: str
     ip: Union[None, Unset, str] = UNSET
@@ -33,6 +35,8 @@ class SessionInfo:
 
     def to_dict(self) -> Dict[str, Any]:
         created_at = self.created_at
+
+        current = self.current
 
         expires_at = self.expires_at
 
@@ -55,6 +59,7 @@ class SessionInfo:
         field_dict.update(
             {
                 "created_at": created_at,
+                "current": current,
                 "expires_at": expires_at,
                 "id": id,
             }
@@ -70,6 +75,8 @@ class SessionInfo:
     def from_dict(cls: Type[T], src_dict: Dict[str, Any]) -> T:
         d = src_dict.copy()
         created_at = d.pop("created_at")
+
+        current = d.pop("current")
 
         expires_at = d.pop("expires_at")
 
@@ -95,6 +102,7 @@ class SessionInfo:
 
         session_info = cls(
             created_at=created_at,
+            current=current,
             expires_at=expires_at,
             id=id,
             ip=ip,

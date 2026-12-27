@@ -5,7 +5,7 @@ use crate::capabilities::ModelSchema;
 use crate::proxy::materializer::MaterializedRequest;
 use crate::providers::{
     BaseGenerationRequest, KeyCheck, ProviderError, ProviderInstanceConfig, VideoExtras,
-    VideoGenerationHandle, VideoGenerationPollResult, VideoProvider, build_cost_estimate,
+    VideoGenerationHandle, VideoGenerationPollResult, VideoProvider,
 };
 use crate::types::*;
 use crate::proxy::materializer::MaterializedRefForm;
@@ -271,7 +271,7 @@ impl VideoProvider for MockVideoProvider {
                 status: GenerationStatus::Completed,
                 progress: 100,
                 video_url: Some(result_url),
-                video_data: global_store().get(&handle.provider_job_id).await,
+                video_data: global_store().get(&handle.provider_job_id).await.map(crate::providers::VideoData::Bytes),
                 content_type: Some("image/gif".into()),
                 error: None,
                 metadata: HashMap::from([
@@ -287,7 +287,7 @@ impl VideoProvider for MockVideoProvider {
             status: GenerationStatus::Completed,
             progress: 100,
             video_url: Some("https://example.com/mock-video.mp4".into()),
-            video_data: Some(generate_visual_video_gif(&handle.model)),
+            video_data: Some(crate::providers::VideoData::Bytes(generate_visual_video_gif(&handle.model))),
             content_type: Some("image/gif".into()),
             error: None,
             metadata: HashMap::from([
@@ -297,27 +297,14 @@ impl VideoProvider for MockVideoProvider {
         })
     }
 
-    async fn estimate_cost(
-        &self,
-        model: &ModelSchema,
-        _request: &VideoGenerationRequest,
-    ) -> Result<CostEstimate, ProviderError> {
-        Ok(build_cost_estimate(
-            model.pricing.base_cost_usd,
-            0.0,
-            CostSource::Estimated,
-            None,
-        ))
-    }
-
     async fn check_key(&self) -> KeyCheck {
         KeyCheck::accepted("Mock video provider always healthy")
     }
 
-    /// A mock job is still running until a poll collects it, and nothing polls
-    /// a cancelled one, so every cancel is taken.
+    /// A mock job is made by the poll that collects it, and nothing polls a
+    /// cancelled one, so every cancel is taken before the job ran.
     async fn cancel(&self, _handle: &VideoGenerationHandle) -> Result<crate::providers::CancelOutcome, ProviderError> {
-        Ok(crate::providers::CancelOutcome::Requested)
+        Ok(crate::providers::CancelOutcome::NeverRan)
     }
 }
 
@@ -327,17 +314,13 @@ mod tests {
     use crate::providers::ProviderInstanceConfig;
 
     fn ref_schema(id: &str) -> crate::capabilities::ModelSchema {
-        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        p.pop();
-        p.push("models");
-        let r = crate::capabilities::CapabilityRegistry::from_dir(&p).expect("load");
+        let r = crate::capabilities::CapabilityRegistry::shipped();
         r.get(id).expect("model").clone()
     }
 
     fn empty_materialized() -> crate::proxy::materializer::MaterializedRequest {
         crate::proxy::materializer::MaterializedRequest {
             refs: vec![],
-            cleanup: crate::proxy::materializer::Cleanup::empty(),
         }
     }
 
@@ -446,7 +429,6 @@ mod tests {
                     time_s: None,
                 },
             ],
-            cleanup: crate::proxy::materializer::Cleanup::empty(),
         };
 
         let base = make_base("blend red to blue", "mock/keyframe-video");
@@ -468,7 +450,6 @@ mod tests {
         // Compare against the no-refs fallback for the same prompt — they must differ.
         let no_refs = MaterializedRequest {
             refs: vec![],
-            cleanup: crate::proxy::materializer::Cleanup::empty(),
         };
         let handle2 = provider.generate(&schema, &base, &extras, &no_refs).await.unwrap();
         let stored2 = crate::providers::video::visual_mock::global_store()
@@ -489,14 +470,14 @@ mod tests {
             duration_seconds: 5.0, aspect_ratio: None, resolution: None, fps: None, extra: None, camera: None,
             audio: None, r#loop: None, source: None, direction: None, time_range: None, replace: None,
         };
-        let materialized = MaterializedRequest { refs: vec![], cleanup: crate::proxy::materializer::Cleanup::empty() };
+        let materialized = MaterializedRequest { refs: vec![] };
         let handle = provider.generate(&schema, &base, &extras, &materialized).await.unwrap();
         for _ in 0..3 {
             let poll = provider.poll_status(&handle).await.unwrap();
             assert_eq!((poll.status, poll.progress), (GenerationStatus::Processing, 50));
             assert!(poll.video_url.is_none() && poll.video_data.is_none());
         }
-        assert_eq!(provider.cancel(&handle).await.unwrap(), crate::providers::CancelOutcome::Requested);
+        assert_eq!(provider.cancel(&handle).await.unwrap(), crate::providers::CancelOutcome::NeverRan);
     }
 
     #[tokio::test]

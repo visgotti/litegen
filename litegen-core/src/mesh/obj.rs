@@ -151,6 +151,13 @@
 //! drops what the reader would refuse. [`losses`] names each. One file has no
 //! MTL, and no layers.
 //!
+//! # What Blender does otherwise
+//!
+//! Its importer takes any `map_Ke` for a glow of strength 1, so a map that
+//! glTF has switched off by a black factor is left out ([`mtl_emission`]); and
+//! it reads no `norm`, so [`losses_in_blender`] names the normal maps it opens
+//! a package without.
+//!
 //! # Colour
 //!
 //! OBJ and MTL predate colour management and say nothing about colour space.
@@ -171,8 +178,11 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
+use super::budget::{Budget, Cost};
+use super::corners::Corners;
 use super::ir::Mesh;
 use super::math::{linear_to_srgb, srgb_to_linear};
+use super::names::{clip, quoted, FreeNames};
 use super::package::{self, NoSidecars, Package, PackageFile, Sidecars};
 use super::scene::{
     AlphaMode, Anisotropy, Clearcoat, Image, ImageFormat, Loss, LossKind, Material, MaterialLayer, Node, Primitive,
@@ -223,15 +233,6 @@ impl Warnings {
             self.list.push(format!("... and {} more warning(s)", self.dropped));
         }
         self.list
-    }
-}
-
-/// A name or path from the files, as a warning quotes it: at most
-/// [`MAX_QUOTED`] characters, then "…".
-fn clip(s: &str) -> String {
-    match s.char_indices().nth(MAX_QUOTED) {
-        Some((at, _)) => format!("{}…", &s[..at]),
-        None => s.to_string(),
     }
 }
 
@@ -306,9 +307,9 @@ fn unsupported(lineno: usize, detail: impl fmt::Display) -> MeshError {
 fn number(tok: &str, lineno: usize, what: &str) -> Result<f32, MeshError> {
     let v: f32 = tok
         .parse()
-        .map_err(|_| malformed(lineno, format_args!("{what} `{tok}` is not a number")))?;
+        .map_err(|_| malformed(lineno, format_args!("{what} {} is not a number", quoted(tok))))?;
     if !v.is_finite() {
-        return Err(malformed(lineno, format_args!("{what} `{tok}` is not a finite number")));
+        return Err(malformed(lineno, format_args!("{what} {} is not a finite number", quoted(tok))));
     }
     Ok(v)
 }
@@ -362,7 +363,7 @@ fn resolve(field: &str, count: usize, lineno: usize, what: &str) -> Result<u32, 
     // plausible one.
     let raw: i64 = field
         .parse()
-        .map_err(|_| malformed(lineno, format_args!("{what} index `{field}` is not an integer")))?;
+        .map_err(|_| malformed(lineno, format_args!("{what} index {} is not an integer", quoted(field))))?;
     let count = i64::try_from(count)
         .map_err(|_| malformed(lineno, format_args!("{what} list is too long to index")))?;
     let zero_based = if raw > 0 {
@@ -406,17 +407,30 @@ fn parse_corner(
     if fields.next().is_some() {
         return Err(malformed(
             lineno,
-            format_args!("face corner `{tok}` has more than three `/`-separated fields"),
+            format_args!("face corner {} has more than three `/`-separated fields", quoted(tok)),
         ));
     }
     Ok(Corner { v, vt, vn })
 }
 
-/// One primitive under construction: the faces, or the segments, or the
-/// points of one object that use one material.
-struct PrimBuild {
-    material: Option<String>,
+/// What sets one primitive apart from another. A mesh is the faces, the lines
+/// and the points of one object, per material, as glTF's primitives are; and,
+/// since a primitive carries uvs and normals for all of its vertices or for
+/// none, per layout, because files do give some faces of a material texture
+/// coordinates and others none.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct Kind {
+    /// The place of its name in [`Parsed::materials`]: a name may be as long
+    /// as the file, and a file may have 100,000 parts of one material.
+    material: Option<usize>,
     topology: Topology,
+    uvs: bool,
+    normals: bool,
+}
+
+/// One primitive under construction.
+struct PrimBuild {
+    kind: Kind,
     positions: Vec<[f32; 3]>,
     uvs: Vec<[f32; 2]>,
     normals: Vec<[f32; 3]>,
@@ -433,25 +447,22 @@ struct PrimBuild {
     /// modelled. Both survive validation and both look like a rendering bug
     /// later. Keying on the full triple splits those corners into separate
     /// vertices, which is what a per-vertex representation means.
-    cache: HashMap<Corner, u32>,
-    /// Fixed by the primitive's first corner: a primitive carries uvs and
-    /// normals for all of its vertices or for none, so its faces have to agree.
-    layout: Option<(bool, bool)>,
+    cache: Corners<Corner>,
 }
 
 struct ObjBuild {
     name: Option<String>,
     prims: Vec<PrimBuild>,
-    /// Which of `prims` holds each material's faces, lines and points (in
-    /// that order): a lookup per statement, which a scan made quadratic
-    /// across 80k `usemtl` lines. Indexed by [`Topology`] so that a lookup
-    /// allocates nothing.
-    by_material: HashMap<Option<String>, [Option<usize>; 3]>,
+    /// Which of `prims` is of each kind: a lookup per statement, which a scan
+    /// made quadratic across 80k `usemtl` lines.
+    by_kind: HashMap<Kind, usize>,
 }
 
 /// Everything the OBJ text itself describes, before materials are resolved.
 struct Parsed {
     objects: Vec<ObjBuild>,
+    /// The names `usemtl` gives, each once, in the order first used.
+    materials: Vec<String>,
     /// Each `mtllib` statement's rest of line, as written (see `read_scene`).
     libraries: Vec<String>,
     /// Whether the `v` lines carried colour (all of them, or none).
@@ -459,49 +470,26 @@ struct Parsed {
     first_name: Option<String>,
     /// Concave faces too large to ear-clip, fanned instead.
     fanned_concave: usize,
+    /// Statements whose corners do not all give what some of them do.
+    uneven: usize,
 }
 
-/// The place of a topology in [`ObjBuild::by_material`]'s slots.
-fn slot(topology: Topology) -> usize {
-    match topology {
-        Topology::Triangles => 0,
-        Topology::Lines => 1,
-        Topology::Points => 2,
-    }
-}
-
-/// The primitive of `obj` that takes `topology` elements in `material`,
-/// started when there is none yet: a mesh is the faces, the lines and the
-/// points of one object, per material, as glTF's primitives are.
-fn primitive_for(
-    obj: &mut ObjBuild,
-    material: &Option<String>,
-    topology: Topology,
-    total_prims: &mut usize,
-    lineno: usize,
-) -> Result<usize, MeshError> {
-    let at = slot(topology);
-    if let Some(pi) = obj.by_material.get(material).and_then(|slots| slots[at]) {
+/// The primitive of `obj` that takes elements of `kind`, started when there
+/// is none yet.
+fn primitive_for(obj: &mut ObjBuild, kind: Kind, budget: &Budget, lineno: usize) -> Result<usize, MeshError> {
+    if let Some(&pi) = obj.by_kind.get(&kind) {
         return Ok(pi);
     }
-    *total_prims += 1;
-    if *total_prims > super::scene::MAX_NODES {
-        return Err(unsupported(
-            lineno,
-            format_args!("more than {} object and material parts", super::scene::MAX_NODES),
-        ));
-    }
-    obj.by_material.entry(material.clone()).or_default()[at] = Some(obj.prims.len());
+    budget.charge(Cost::Primitives, 1, format_args!("obj line {lineno}"))?;
+    obj.by_kind.insert(kind, obj.prims.len());
     obj.prims.push(PrimBuild {
-        material: material.clone(),
-        topology,
+        kind,
         positions: Vec::new(),
         uvs: Vec::new(),
         normals: Vec::new(),
         colors: Vec::new(),
         indices: Vec::new(),
-        cache: HashMap::new(),
-        layout: None,
+        cache: Corners::default(),
     });
     Ok(obj.prims.len() - 1)
 }
@@ -516,101 +504,62 @@ struct Sources<'a> {
     colored: bool,
 }
 
+/// What every corner of one statement gives, as the kind of primitive it
+/// joins: the texture coordinate or normal that only some of them give is
+/// taken off those, and the statement counted in `uneven`.
+fn kind_of(corners: &mut [Corner], material: Option<usize>, topology: Topology, uneven: &mut usize) -> Kind {
+    let (uvs, normals) = (corners.iter().all(|c| c.vt.is_some()), corners.iter().all(|c| c.vn.is_some()));
+    if corners.iter().any(|c| c.vt.is_some() != uvs || c.vn.is_some() != normals) {
+        *uneven += 1;
+        for c in corners.iter_mut() {
+            c.vt = c.vt.filter(|_| uvs);
+            c.vn = c.vn.filter(|_| normals);
+        }
+    }
+    Kind { material, topology, uvs, normals }
+}
+
 /// Give `prim` the vertices of one statement's `corners`, one per distinct
 /// corner, and put their numbers in `slots`, in the order of the corners.
-/// A primitive carries uvs and normals for all of its vertices or for none,
-/// so the corners have to agree with the primitive's first.
 fn intern_corners(
     prim: &mut PrimBuild,
     corners: &[Corner],
     src: &Sources,
-    total_vertices: &mut usize,
+    budget: &Budget,
     slots: &mut Vec<u32>,
     lineno: usize,
 ) -> Result<(), MeshError> {
-    let noun = match prim.topology {
-        Topology::Triangles => "face corner",
-        Topology::Lines => "line vertex",
-        Topology::Points => "point",
-    };
-    for c in corners {
-        let shape = (c.vt.is_some(), c.vn.is_some());
-        match prim.layout {
-            None => prim.layout = Some(shape),
-            // Real files do mix these (a textured group followed by an
-            // untextured one). Within one material of one object we cannot:
-            // the choice is inventing (0,0) for the corners that lack one —
-            // silently wrong texturing — or saying we will not do it.
-            Some(prev) if prev != shape => {
-                return Err(unsupported(
-                    lineno,
-                    format_args!(
-                        "{noun} has (uv, normal) = ({}, {}) but earlier corners of \
-                         this object and material have ({}, {}); the scene cannot carry \
-                         an attribute for only some vertices",
-                        shape.0, shape.1, prev.0, prev.1
-                    ),
-                ))
-            }
-            Some(_) => {}
-        }
-    }
-    let (want_vt, want_vn) = prim.layout.unwrap_or((false, false));
     // Interning is per corner, not per element, so a fan shares its hub vertex
     // instead of emitting it n-2 times.
     slots.clear();
     for c in corners {
-        let idx = match prim.cache.get(c) {
-            Some(existing) => *existing,
-            None => {
-                let idx = u32::try_from(prim.positions.len())
-                    .map_err(|_| unsupported(lineno, "more than 2^32 vertices; the scene indexes with u32"))?;
-                *total_vertices += 1;
-                if *total_vertices > super::scene::MAX_SCENE_VERTICES {
-                    return Err(unsupported(
-                        lineno,
-                        format_args!("more than {} vertices", super::scene::MAX_SCENE_VERTICES),
-                    ));
-                }
-                // `resolve` already bounded every one of these, but the reads
-                // go through `get` so that reordering the resolution later
-                // cannot turn a logic slip into a panic on hostile input.
-                let p = *src
-                    .v
-                    .get(c.v as usize)
-                    .ok_or_else(|| malformed(lineno, "vertex index out of range after resolution"))?;
-                prim.positions.push(p);
-                if src.colored {
-                    let col = *src
-                        .vc
-                        .get(c.v as usize)
-                        .ok_or_else(|| malformed(lineno, "vertex colour out of range"))?;
-                    prim.colors.push(col);
-                }
-                if want_vt {
-                    let t = c
-                        .vt
-                        .and_then(|i| src.vt.get(i as usize))
-                        .ok_or_else(|| malformed(lineno, "texture index out of range"))?;
-                    prim.uvs.push(*t);
-                }
-                if want_vn {
-                    let n = c
-                        .vn
-                        .and_then(|i| src.vn.get(i as usize))
-                        .ok_or_else(|| malformed(lineno, "normal index out of range"))?;
-                    prim.normals.push(*n);
-                }
-                prim.cache.insert(*c, idx);
-                idx
-            }
-        };
+        let (idx, new) = prim.cache.vertex(*c, budget, format_args!("obj line {lineno}"))?;
         slots.push(idx);
+        if !new {
+            continue;
+        }
+        // `resolve` already bounded every one of these, but the reads go
+        // through `get` so that reordering the resolution later cannot turn a
+        // logic slip into a panic on hostile input.
+        let p = src.v.get(c.v as usize).ok_or_else(|| malformed(lineno, "vertex index out of range after resolution"))?;
+        prim.positions.push(*p);
+        if src.colored {
+            let col = src.vc.get(c.v as usize).ok_or_else(|| malformed(lineno, "vertex colour out of range"))?;
+            prim.colors.push(*col);
+        }
+        if prim.kind.uvs {
+            let t = c.vt.and_then(|i| src.vt.get(i as usize)).ok_or_else(|| malformed(lineno, "texture index out of range"))?;
+            prim.uvs.push(*t);
+        }
+        if prim.kind.normals {
+            let n = c.vn.and_then(|i| src.vn.get(i as usize)).ok_or_else(|| malformed(lineno, "normal index out of range"))?;
+            prim.normals.push(*n);
+        }
     }
     Ok(())
 }
 
-fn parse_obj(bytes: &[u8]) -> Result<Parsed, MeshError> {
+fn parse_obj(bytes: &[u8], budget: &Budget) -> Result<Parsed, MeshError> {
     sniff(bytes)?;
     let text = std::str::from_utf8(bytes).map_err(|e| {
         let valid = e.valid_up_to();
@@ -633,8 +582,11 @@ fn parse_obj(bytes: &[u8]) -> Result<Parsed, MeshError> {
     // Whether the first `v` line carried colour; every other one must agree.
     let mut colored: Option<bool> = None;
 
-    let mut objects: Vec<ObjBuild> = vec![ObjBuild { name: None, prims: Vec::new(), by_material: HashMap::new() }];
-    let mut material: Option<String> = None;
+    let mut objects: Vec<ObjBuild> = vec![ObjBuild { name: None, prims: Vec::new(), by_kind: HashMap::new() }];
+    // Each distinct `usemtl` name's number, and the one in force.
+    let mut material_numbers: HashMap<&str, usize> = HashMap::new();
+    let mut materials: Vec<String> = Vec::new();
+    let mut material: Option<usize> = None;
     let mut libraries: Vec<String> = Vec::new();
     let mut first_name: Option<String> = None;
     // Evidence that these bytes really are an OBJ: at least one line whose
@@ -646,11 +598,8 @@ fn parse_obj(bytes: &[u8]) -> Result<Parsed, MeshError> {
     // line is an unknown keyword.
     let mut saw_record = false;
     let mut line_count = 0usize;
-    let mut total_vertices = 0usize;
-    // Counted across the whole file as it is read, so a refusal names the line
-    // that crosses a ceiling and costs nothing past it.
-    let (mut total_indices, mut total_prims) = (0usize, 0usize);
     let mut fanned_concave = 0usize;
+    let mut uneven = 0usize;
     // Scratch, cleared per face rather than reallocated: `f` lines outnumber
     // every other line in the file.
     let mut corners: Vec<Corner> = Vec::new();
@@ -686,7 +635,9 @@ fn parse_obj(bytes: &[u8]) -> Result<Parsed, MeshError> {
                 // Collected, not counted: `tokens.count()` consumes the
                 // iterator without looking at it, so `v 0 0 0 xyzzy` was once
                 // the one place in this reader where a junk token returned Ok.
-                let rest: Vec<&str> = tokens.collect();
+                // Five is one more than any form has: a line may be as long as
+                // the file.
+                let rest: Vec<&str> = tokens.take(5).collect();
                 let this_colored = match rest.len() {
                     // `w` is a rational-surface weight; for polygonal geometry it
                     // is always 1 and means nothing, so it is parsed (to reject
@@ -694,7 +645,7 @@ fn parse_obj(bytes: &[u8]) -> Result<Parsed, MeshError> {
                     0 => false,
                     1 => {
                         rest[0].parse::<f32>().map_err(|_| {
-                            malformed(lineno, format!("w `{}` is not a number", rest[0]))
+                            malformed(lineno, format!("w {} is not a number", quoted(rest[0])))
                         })?;
                         false
                     }
@@ -721,7 +672,7 @@ fn parse_obj(bytes: &[u8]) -> Result<Parsed, MeshError> {
                     n => {
                         return Err(malformed(
                             lineno,
-                            format_args!("`v` takes 3, 4 or 6 components, found {}", n + 3),
+                            format_args!("`v` takes 3, 4 or 6 components, found {}{}", n + 3, if n == 5 { " or more" } else { "" }),
                         ))
                     }
                 };
@@ -784,12 +735,7 @@ fn parse_obj(bytes: &[u8]) -> Result<Parsed, MeshError> {
                 for tok in tokens {
                     // A fan of n corners is 3(n − 2) indices: refused as the
                     // corners arrive, not after a 60M-corner line is held.
-                    if total_indices.saturating_add(corners.len().saturating_sub(1) * 3) > super::scene::MAX_SCENE_INDICES {
-                        return Err(unsupported(
-                            lineno,
-                            format_args!("the faces pass {} indices", super::scene::MAX_SCENE_INDICES),
-                        ));
-                    }
+                    budget.fits(Cost::Indices, corners.len().saturating_sub(1) * 3, format_args!("obj line {lineno}"))?;
                     corners.push(parse_corner(tok, lineno, src_v.len(), src_vt.len(), src_vn.len())?);
                 }
                 if corners.len() < 3 {
@@ -798,22 +744,17 @@ fn parse_obj(bytes: &[u8]) -> Result<Parsed, MeshError> {
                         format_args!("face has {} corners; a polygon needs at least 3", corners.len()),
                     ));
                 }
+                let kind = kind_of(&mut corners, material, Topology::Triangles, &mut uneven);
                 let obj = objects.last_mut().ok_or_else(|| malformed(lineno, "no current object"))?;
-                let pi = primitive_for(obj, &material, Topology::Triangles, &mut total_prims, lineno)?;
+                let pi = primitive_for(obj, kind, budget, lineno)?;
                 let prim = &mut obj.prims[pi];
                 let src = Sources { v: &src_v, vc: &src_vc, vt: &src_vt, vn: &src_vn, colored: colored == Some(true) };
-                intern_corners(prim, &corners, &src, &mut total_vertices, &mut slots, lineno)?;
+                intern_corners(prim, &corners, &src, budget, &mut slots, lineno)?;
                 // A polygon of n corners is n − 2 triangles, fanned when convex
                 // and ear-clipped when not (`polygon`): a fan of a concave face
                 // covers its notch and turns a triangle backwards. three.js's
                 // OBJLoader fans; Blender keeps the n-gon, as authored.
-                total_indices += (slots.len() - 2) * 3;
-                if total_indices > super::scene::MAX_SCENE_INDICES {
-                    return Err(unsupported(
-                        lineno,
-                        format_args!("the faces pass {} indices", super::scene::MAX_SCENE_INDICES),
-                    ));
-                }
+                budget.charge(Cost::Indices, (slots.len() - 2) * 3, format_args!("obj line {lineno}"))?;
                 if slots.len() == 3 {
                     prim.indices.extend_from_slice(&slots);
                 } else {
@@ -845,13 +786,18 @@ fn parse_obj(bytes: &[u8]) -> Result<Parsed, MeshError> {
                                 format_args!("more than {} objects", super::scene::MAX_NODES),
                             ));
                         }
-                        objects.push(ObjBuild { name, prims: Vec::new(), by_material: HashMap::new() })
+                        objects.push(ObjBuild { name, prims: Vec::new(), by_kind: HashMap::new() })
                     }
                 }
             }
             "usemtl" => {
                 let rest = body[kw.len()..].trim();
-                material = (!rest.is_empty()).then(|| rest.to_string());
+                material = (!rest.is_empty()).then(|| {
+                    *material_numbers.entry(rest).or_insert_with(|| {
+                        materials.push(rest.to_string());
+                        materials.len() - 1
+                    })
+                });
             }
             "mtllib" => {
                 // Kept whole: `read_scene` decides between one name with spaces
@@ -869,11 +815,7 @@ fn parse_obj(bytes: &[u8]) -> Result<Parsed, MeshError> {
             // refused), and each statement joins the primitive of its own kind
             // for the material in force, beside the object's faces.
             "l" | "p" => {
-                let (topology, noun, least) = if kw == "l" {
-                    (Topology::Lines, "lines", 2)
-                } else {
-                    (Topology::Points, "points", 1)
-                };
+                let (topology, least) = if kw == "l" { (Topology::Lines, 2) } else { (Topology::Points, 1) };
                 corners.clear();
                 for tok in tokens {
                     // Refused as the corners arrive, like a face's: a segment
@@ -882,12 +824,7 @@ fn parse_obj(bytes: &[u8]) -> Result<Parsed, MeshError> {
                         Topology::Points => corners.len() + 1,
                         _ => corners.len() * 2,
                     };
-                    if total_indices.saturating_add(would_be) > super::scene::MAX_SCENE_INDICES {
-                        return Err(unsupported(
-                            lineno,
-                            format_args!("the {noun} pass {} indices", super::scene::MAX_SCENE_INDICES),
-                        ));
-                    }
+                    budget.fits(Cost::Indices, would_be, format_args!("obj line {lineno}"))?;
                     corners.push(parse_corner(tok, lineno, src_v.len(), src_vt.len(), src_vn.len())?);
                 }
                 if corners.len() < least {
@@ -900,26 +837,21 @@ fn parse_obj(bytes: &[u8]) -> Result<Parsed, MeshError> {
                         },
                     ));
                 }
+                let kind = kind_of(&mut corners, material, topology, &mut uneven);
                 let obj = objects.last_mut().ok_or_else(|| malformed(lineno, "no current object"))?;
-                let pi = primitive_for(obj, &material, topology, &mut total_prims, lineno)?;
+                let pi = primitive_for(obj, kind, budget, lineno)?;
                 let prim = &mut obj.prims[pi];
                 let src = Sources { v: &src_v, vc: &src_vc, vt: &src_vt, vn: &src_vn, colored: colored == Some(true) };
-                intern_corners(prim, &corners, &src, &mut total_vertices, &mut slots, lineno)?;
+                intern_corners(prim, &corners, &src, budget, &mut slots, lineno)?;
+                let before = prim.indices.len();
                 if topology == Topology::Lines {
                     for pair in slots.windows(2) {
                         prim.indices.extend_from_slice(pair);
                     }
-                    total_indices += (slots.len() - 1) * 2;
                 } else {
                     prim.indices.extend_from_slice(&slots);
-                    total_indices += slots.len();
                 }
-                if total_indices > super::scene::MAX_SCENE_INDICES {
-                    return Err(unsupported(
-                        lineno,
-                        format_args!("the {noun} pass {} indices", super::scene::MAX_SCENE_INDICES),
-                    ));
-                }
+                budget.charge(Cost::Indices, prim.indices.len() - before, format_args!("obj line {lineno}"))?;
             }
             "curv" | "curv2" | "surf" | "cstype" | "deg" | "bmat" | "step" | "parm" | "trim"
             | "hole" | "scrv" | "sp" => {
@@ -940,7 +872,7 @@ fn parse_obj(bytes: &[u8]) -> Result<Parsed, MeshError> {
     if !saw_record {
         return Err(not_obj(format!("no OBJ records in {line_count} lines of text")));
     }
-    Ok(Parsed { objects, libraries, has_colors: colored == Some(true), first_name, fanned_concave })
+    Ok(Parsed { objects, materials, libraries, has_colors: colored == Some(true), first_name, fanned_concave, uneven })
 }
 
 // ─── MTL ────────────────────────────────────────────────────────────────────
@@ -1029,11 +961,11 @@ fn parse_map(args: &str) -> Option<MapSpec> {
 fn map_noted(rest: &str, lib: &str, line: usize, kw: &str, warnings: &mut Warnings) -> Option<MapSpec> {
     let spec = parse_map(rest);
     match &spec {
-        None => warnings.push(format!("{} line {line}: `{kw}` names no file; its texture was dropped", clip(lib))),
+        None => warnings.push(format!("{} line {line}: `{kw}` names no file; its texture was dropped", clip(lib, MAX_QUOTED))),
         Some(s) if !s.unknown.is_empty() => warnings.push(format!(
             "{} line {line}: `{kw}` option(s) {} are not known; each was skipped with the numbers after it",
-            clip(lib),
-            clip(&s.unknown.join(", "))
+            clip(lib, MAX_QUOTED),
+            clip(&s.unknown.join(", "), MAX_QUOTED)
         )),
         Some(_) => {}
     }
@@ -1092,7 +1024,7 @@ struct MtlMaterial {
     tf: Option<Statement>,
 }
 
-fn parse_mtl(text: &str, lib: &str, warnings: &mut Warnings) -> Vec<(String, MtlMaterial)> {
+fn parse_mtl(text: &str, lib: &str, warnings: &mut Warnings, budget: &Budget) -> Result<Vec<(String, MtlMaterial)>, MeshError> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut out: Vec<(String, MtlMaterial)> = Vec::new();
     for (i, raw) in text.lines().enumerate() {
@@ -1106,6 +1038,8 @@ fn parse_mtl(text: &str, lib: &str, warnings: &mut Warnings) -> Vec<(String, Mtl
         let kw_lower = kw.to_ascii_lowercase();
         let rest = body[kw.len()..].trim();
         if kw_lower == "newmtl" {
+            // A few bytes of text, and a record of a hundred times that.
+            budget.hold(1, std::mem::size_of::<(String, MtlMaterial)>(), format_args!("{} line {}", clip(lib, MAX_QUOTED), i + 1))?;
             out.push((rest.to_string(), MtlMaterial::default()));
             continue;
         }
@@ -1153,7 +1087,7 @@ fn parse_mtl(text: &str, lib: &str, warnings: &mut Warnings) -> Vec<(String, Mtl
             "map_bump" | "bump" | "map_d" | "disp" | "decal" | "refl" | "map_pr" | "map_pm" | "map_ps" => {
                 warnings.push(format!(
                     "{} line {}: `{kw}` (a {}) has no counterpart in the scene and was dropped",
-                    clip(lib),
+                    clip(lib, MAX_QUOTED),
                     i + 1,
                     match kw_lower.as_str() {
                         "map_bump" | "bump" => "height/bump map",
@@ -1168,7 +1102,7 @@ fn parse_mtl(text: &str, lib: &str, warnings: &mut Warnings) -> Vec<(String, Mtl
             _ => {}
         }
     }
-    out
+    Ok(out)
 }
 
 /// Turn an MTL `-o`/`-s` pair (OBJ's V-up UV space) into the scene's
@@ -1234,7 +1168,7 @@ where
         Ok(v) if v.into().is_finite() => format!("is outside {} to {}", range.start(), range.end()),
         _ => "is not a number".to_string(),
     };
-    warnings.push(format!("{} line {}: {} {why}; {instead}", clip(lib), s.line, s.quoted()));
+    warnings.push(format!("{} line {}: {} {why}; {instead}", clip(lib, MAX_QUOTED), s.line, s.quoted()));
     None
 }
 
@@ -1252,7 +1186,7 @@ fn sheen_colour(s: &Statement, lib: &str, warnings: &mut Warnings) -> Option<[f3
         Some([_, _, _]) => "has a channel outside 0 to 1",
         Some(_) => "is neither one weight nor three colour channels",
     };
-    warnings.push(format!("{} line {}: {} {why}; the sheen was dropped", clip(lib), s.line, s.quoted()));
+    warnings.push(format!("{} line {}: {} {why}; the sheen was dropped", clip(lib, MAX_QUOTED), s.line, s.quoted()));
     None
 }
 
@@ -1298,7 +1232,7 @@ fn read_layers(mat: &mut Material, m: &MtlMaterial, lib: &str, warnings: &mut Wa
                     Ok(v) if v.is_finite() => "is between 0 and 1, which KHR_materials_ior does not allow",
                     _ => "is not a number",
                 };
-                warnings.push(format!("{} line {}: {} {why}; it was left out", clip(lib), s.line, s.quoted()));
+                warnings.push(format!("{} line {}: {} {why}; it was left out", clip(lib, MAX_QUOTED), s.line, s.quoted()));
             }
         }
     }
@@ -1309,13 +1243,14 @@ fn read_layers(mat: &mut Material, m: &MtlMaterial, lib: &str, warnings: &mut Wa
         let channel = |i: usize| s.values.get(i).and_then(|t| t.parse::<f32>().ok()).filter(|v| v.is_finite()).unwrap_or(0.0);
         let weight = (channel(0) + channel(1) + channel(2)) / 3.0;
         if weight > 0.0 {
-            let name = clip(mat.name.as_deref().unwrap_or(""));
-            warnings.push(format!("{} line {}: material {name:?}: {} (transmission) {weight} is not carried", clip(lib), s.line, s.keyword));
+            let name = clip(mat.name.as_deref().unwrap_or(""), MAX_QUOTED);
+            warnings.push(format!("{} line {}: material {name:?}: {} (transmission) {weight} is not carried", clip(lib, MAX_QUOTED), s.line, s.keyword));
         }
     }
 }
 
-/// Resolve a texture statement into the scene, through the sidecars.
+/// Resolve a texture statement into the scene, through the sidecars. A path
+/// of the disk the library was written on means the file of that name.
 fn load_map(
     scene: &mut Scene,
     images: &mut HashMap<String, Option<usize>>,
@@ -1323,27 +1258,32 @@ fn load_map(
     lib_path: &str,
     sidecars: &dyn Sidecars,
     warnings: &mut Warnings,
-) -> Option<TextureRef> {
-    let Some(path) = package::resolve_relative(lib_path, &spec.file) else {
-        warnings.push(format!("texture {:?} points outside the model's files; dropped", clip(&spec.file)));
-        return None;
+    budget: &Budget,
+) -> Result<Option<TextureRef>, MeshError> {
+    let inside = package::resolve_relative(lib_path, &spec.file);
+    let elsewhere = inside.is_none();
+    let outside = || format!("texture {:?} points outside the model's files; dropped", clip(&spec.file, MAX_QUOTED));
+    let Some(path) = inside.or_else(|| package::beside(lib_path, &spec.file)) else {
+        warnings.push(outside());
+        return Ok(None);
     };
     let image = match images.get(&path) {
         Some(i) => *i,
         None => {
             let loaded = match sidecars.get(&path) {
                 None => {
-                    warnings.push(format!("texture {:?} was not supplied; dropped", clip(&path)));
+                    warnings.push(if elsewhere { outside() } else { format!("texture {:?} was not supplied; dropped", clip(&path, MAX_QUOTED)) });
                     None
                 }
                 Some(bytes) => match ImageFormat::sniff(&bytes) {
                     Some(format) => {
+                        budget.charge(Cost::Images, bytes.len(), "obj: the textures")?;
                         let name = path.rsplit('/').next().and_then(|f| f.rsplit_once('.')).map(|(s, _)| s.to_string());
                         scene.images.push(Image { name, format, data: bytes });
                         Some(scene.images.len() - 1)
                     }
                     None => {
-                        warnings.push(format!("texture {:?} is not PNG, JPEG, WebP or KTX2; dropped", clip(&path)));
+                        warnings.push(format!("texture {:?} is not PNG, JPEG, WebP or KTX2; dropped", clip(&path, MAX_QUOTED)));
                         None
                     }
                 },
@@ -1351,19 +1291,25 @@ fn load_map(
             images.insert(path.clone(), loaded);
             loaded
         }
-    }?;
+    };
+    let Some(image) = image else { return Ok(None) };
     let wrap = if spec.clamp { Wrap::ClampToEdge } else { Wrap::Repeat };
     scene.textures.push(Texture {
         name: scene.images[image].name.clone(),
         image,
         sampler: Sampler { wrap_s: wrap, wrap_t: wrap, ..Default::default() },
     });
-    Some(TextureRef { texture: scene.textures.len() - 1, uv_set: 0, transform: mtl_to_transform(spec) })
+    Ok(Some(TextureRef { texture: scene.textures.len() - 1, uv_set: 0, transform: mtl_to_transform(spec) }))
 }
 
 /// Read an OBJ (and the `.mtl` files and textures it names, from `sidecars`).
 pub fn read_scene(bytes: &[u8], sidecars: &dyn Sidecars) -> Result<SceneRead, MeshError> {
-    let parsed = parse_obj(bytes)?;
+    read_scene_within(bytes, sidecars, &Budget::for_input(bytes.len()))
+}
+
+/// [`read_scene`], charged to `budget`.
+pub(super) fn read_scene_within(bytes: &[u8], sidecars: &dyn Sidecars, budget: &Budget) -> Result<SceneRead, MeshError> {
+    let parsed = parse_obj(bytes, budget)?;
     let mut warnings = Warnings::default();
     if parsed.fanned_concave > 0 {
         warnings.push(format!(
@@ -1372,17 +1318,25 @@ pub fn read_scene(bytes: &[u8], sidecars: &dyn Sidecars) -> Result<SceneRead, Me
             super::polygon::MAX_EAR_CLIP
         ));
     }
+    if parsed.uneven > 0 {
+        warnings.push(format!(
+            "{} statement(s) give a texture coordinate or a normal to only some of their corners; it was left off the rest of each",
+            parsed.uneven
+        ));
+    }
     let mut scene = Scene { name: parsed.first_name.clone(), ..Default::default() };
 
-    // Materials, by name, from every library the file names.
-    let mut library: Vec<(String, MtlMaterial, String)> = Vec::new();
+    // Materials, by name, from every library the file names; the first of a
+    // name is the one used.
+    let mut library: HashMap<String, (MtlMaterial, usize)> = HashMap::new();
+    let mut paths: Vec<String> = Vec::new();
     // A statement's rest of line is one file when a file has that name, spaces
     // and all (three.js r170 OBJLoader.js:661 reads it so); otherwise the
     // spec's whitespace-separated list.
     let mut names: Vec<String> = Vec::new();
     for line in &parsed.libraries {
         let whole = line.contains(char::is_whitespace)
-            && package::normalize_relative(line).is_some_and(|p| sidecars.get(&p).is_some());
+            && package::resolve_relative(sidecars.model(), line).is_some_and(|p| sidecars.get(&p).is_some());
         if whole || !line.contains(char::is_whitespace) {
             names.push(line.clone());
         } else {
@@ -1396,36 +1350,45 @@ pub fn read_scene(bytes: &[u8], sidecars: &dyn Sidecars) -> Result<SceneRead, Me
         names.truncate(MAX_MATERIAL_LIBRARIES);
     }
     for lib in &names {
-        let Some(path) = package::normalize_relative(lib) else {
-            warnings.push(format!("material library {:?} points outside the model's files; ignored", clip(lib)));
+        let Some(path) = package::resolve_relative(sidecars.model(), lib) else {
+            warnings.push(format!("material library {:?} points outside the model's files; ignored", clip(lib, MAX_QUOTED)));
             continue;
         };
+        // A library named again has nothing to add.
+        if paths.contains(&path) {
+            continue;
+        }
         match sidecars.get(&path) {
-            None => warnings.push(format!("material library {:?} was not supplied; materials are untextured defaults", clip(&path))),
+            None => warnings.push(format!("material library {:?} was not supplied; materials are untextured defaults", clip(&path, MAX_QUOTED))),
             Some(b) => match String::from_utf8(b) {
                 Ok(text) => {
-                    for (name, m) in parse_mtl(&text, &path, &mut warnings) {
-                        library.push((name, m, path.clone()));
+                    // Its text, and as much again for its materials.
+                    budget.keep(text.len().saturating_mul(2), "obj: the material libraries")?;
+                    for (name, m) in parse_mtl(&text, &path, &mut warnings, budget)? {
+                        library.entry(name).or_insert((m, paths.len()));
                     }
                 }
-                Err(_) => warnings.push(format!("material library {:?} is not UTF-8; ignored", clip(&path))),
+                Err(_) => warnings.push(format!("material library {:?} is not UTF-8; ignored", clip(&path, MAX_QUOTED))),
             },
         }
+        paths.push(path);
     }
-    let mut material_index: HashMap<String, usize> = HashMap::new();
+    let mut material_index: Vec<Option<usize>> = vec![None; parsed.materials.len()];
     let mut images: HashMap<String, Option<usize>> = HashMap::new();
-    let mut material_for = |scene: &mut Scene, name: &str, warnings: &mut Warnings| -> usize {
-        if let Some(i) = material_index.get(name) {
-            return *i;
+    let mut material_for = |scene: &mut Scene, number: usize, warnings: &mut Warnings| -> Result<usize, MeshError> {
+        if let Some(i) = material_index[number] {
+            return Ok(i);
         }
+        let name = parsed.materials[number].as_str();
         let mut mat = Material { name: Some(name.to_string()), metallic: 0.0, roughness: 1.0, ..Default::default() };
-        match library.iter().find(|(n, _, _)| n == name) {
+        match library.get(name) {
             None => {
                 if !parsed.libraries.is_empty() {
-                    warnings.push(format!("material {:?} is not defined in any supplied library", clip(name)));
+                    warnings.push(format!("material {:?} is not defined in any supplied library", clip(name, MAX_QUOTED)));
                 }
             }
-            Some((_, m, lib)) => {
+            Some((m, lib)) => {
+                let lib = paths[*lib].as_str();
                 if let Some(kd) = m.kd {
                     mat.base_color = [srgb_to_linear(kd[0]), srgb_to_linear(kd[1]), srgb_to_linear(kd[2]), 1.0];
                 }
@@ -1448,17 +1411,17 @@ pub fn read_scene(bytes: &[u8], sidecars: &dyn Sidecars) -> Result<SceneRead, Me
                 };
                 mat.metallic = m.pm.unwrap_or(0.0).clamp(0.0, 1.0);
                 if let Some(spec) = &m.map_kd {
-                    mat.base_color_texture = load_map(scene, &mut images, spec, lib, sidecars, warnings);
+                    mat.base_color_texture = load_map(scene, &mut images, spec, lib, sidecars, warnings, budget)?;
                 }
                 if let Some(spec) = &m.map_ke {
-                    mat.emissive_texture = load_map(scene, &mut images, spec, lib, sidecars, warnings);
+                    mat.emissive_texture = load_map(scene, &mut images, spec, lib, sidecars, warnings, budget)?;
                     if mat.emissive == [0.0; 3] {
                         // A map with no factor means the map itself is the glow.
                         mat.emissive = [1.0; 3];
                     }
                 }
                 if let Some(spec) = &m.norm {
-                    mat.normal_texture = load_map(scene, &mut images, spec, lib, sidecars, warnings);
+                    mat.normal_texture = load_map(scene, &mut images, spec, lib, sidecars, warnings, budget)?;
                     mat.normal_scale = spec.bump.unwrap_or(1.0);
                 }
                 read_layers(&mut mat, m, lib, warnings);
@@ -1466,8 +1429,8 @@ pub fn read_scene(bytes: &[u8], sidecars: &dyn Sidecars) -> Result<SceneRead, Me
         }
         scene.materials.push(mat);
         let i = scene.materials.len() - 1;
-        material_index.insert(name.to_string(), i);
-        i
+        material_index[number] = Some(i);
+        Ok(i)
     };
 
     for obj in parsed.objects {
@@ -1476,15 +1439,14 @@ pub fn read_scene(bytes: &[u8], sidecars: &dyn Sidecars) -> Result<SceneRead, Me
             if p.indices.is_empty() {
                 continue;
             }
-            let material = p.material.as_deref().map(|n| material_for(&mut scene, n, &mut warnings));
-            let (has_vt, has_vn) = p.layout.unwrap_or((false, false));
+            let material = p.kind.material.map(|n| material_for(&mut scene, n, &mut warnings)).transpose()?;
             mesh.primitives.push(Primitive {
                 positions: p.positions,
-                normals: has_vn.then_some(p.normals),
-                uvs: if has_vt { vec![p.uvs] } else { Vec::new() },
+                normals: p.kind.normals.then_some(p.normals),
+                uvs: if p.kind.uvs { vec![p.uvs] } else { Vec::new() },
                 colors: parsed.has_colors.then_some(p.colors),
                 indices: p.indices,
-                topology: p.topology,
+                topology: p.kind.topology,
                 material,
                 ..Default::default()
             });
@@ -1577,44 +1539,6 @@ fn safe_name(raw: &str, allow_spaces: bool) -> String {
         .collect()
 }
 
-/// Names handed out so far, and where each base's numbering resumes: a scan
-/// of a list from `_1` for every repeat was cubic (8,000 same-named parts
-/// took 179 s to write).
-#[derive(Default)]
-struct Taken {
-    used: HashSet<String>,
-    next: HashMap<String, usize>,
-}
-
-fn unique(name: String, taken: &mut Taken) -> String {
-    let mut candidate = name.clone();
-    let mut n = taken.next.get(&name).copied().unwrap_or(1);
-    while taken.used.contains(&candidate) {
-        candidate = format!("{name}_{n}");
-        n += 1;
-    }
-    taken.next.insert(name, n);
-    taken.used.insert(candidate.clone());
-    candidate
-}
-
-/// A sidecar path `{base}.{ext}` no earlier one takes, else `{base}_1.{ext}`,
-/// `{base}_2.{ext}`, …: the number goes before the extension, so the file
-/// still opens as what it is. Compared folded, since paths that differ only in
-/// case are one file on macOS and Windows.
-fn unique_file(base: &str, ext: &str, taken: &mut Taken) -> String {
-    let key = base.to_ascii_lowercase();
-    let mut n = taken.next.get(&key).copied().unwrap_or(0);
-    let mut candidate = if n == 0 { format!("{base}.{ext}") } else { format!("{base}_{n}.{ext}") };
-    while taken.used.contains(&candidate.to_ascii_lowercase()) {
-        n += 1;
-        candidate = format!("{base}_{n}.{ext}");
-    }
-    taken.next.insert(key, n);
-    taken.used.insert(candidate.to_ascii_lowercase());
-    candidate
-}
-
 /// Specular exponent for a roughness, Blender's mapping (the inverse of the
 /// reader's).
 fn roughness_to_ns(r: f32) -> f32 {
@@ -1670,11 +1594,21 @@ pub fn prepare(scene: &Scene, opts: super::WriteOptions) -> Result<Scene, MeshEr
                 let mut m = m.clone();
                 mtl_layers(&mut m, &slots);
                 mtl_alpha_and_sides(&mut m);
+                mtl_emission(&mut m);
                 m
             })
             .collect();
         super::pose::degrade_with_materials(scene, materials, &caps)?
     };
+    // OBJ has objects and no nodes, so an object has the name of the node that
+    // places it: a part's label is there (`normalize::name_parts`), and its
+    // mesh may be shared by several, or named by the tool that modelled it.
+    for n in &s.nodes {
+        if let (Some(m), Some(name)) = (n.mesh, n.name.as_ref().filter(|name| !name.is_empty())) {
+            s.meshes[m].name = Some(name.clone());
+        }
+    }
+    one_kind_each(&mut s);
     // An `l` takes `v/vt` and no normal, and a `p` neither (OBJ's grammar):
     // what the statement cannot say is not in the scene the writer encodes,
     // which is the scene the reader gives back. `losses` names it.
@@ -1742,6 +1676,34 @@ pub fn prepare(scene: &Scene, opts: super::WriteOptions) -> Result<Scene, MeshEr
     Ok(s)
 }
 
+/// A part that mixes faces, lines and points as a part for each run of one kind,
+/// which is how [`write_scene`] writes its objects. `s` is flat: every node is a
+/// root that draws a mesh of its own (`pose::bake`).
+fn one_kind_each(s: &mut Scene) {
+    let mixes = |m: &SceneMesh| m.primitives.iter().any(|p| p.topology != m.primitives[0].topology);
+    if !s.meshes.iter().any(mixes) {
+        return;
+    }
+    let meshes = std::mem::take(&mut s.meshes);
+    let nodes = std::mem::take(&mut s.nodes);
+    s.roots.clear();
+    let mut meshes: Vec<Option<SceneMesh>> = meshes.into_iter().map(Some).collect();
+    for node in nodes {
+        let Some(SceneMesh { name, primitives, .. }) = node.mesh.and_then(|m| meshes.get_mut(m)).and_then(Option::take) else { continue };
+        let mut kind = None;
+        for p in primitives {
+            if kind.replace(p.topology) != Some(p.topology) {
+                s.meshes.push(SceneMesh { name: name.clone(), ..Default::default() });
+                let mesh = Some(s.meshes.len() - 1);
+                s.add_root(Node { mesh, children: Vec::new(), ..node.clone() });
+            }
+            if let Some(part) = s.meshes.last_mut() {
+                part.primitives.push(p);
+            }
+        }
+    }
+}
+
 /// Whether `m` binds a map a package's MTL writes: its base-colour, emissive
 /// or normal texture, on the one uv set OBJ holds. [`prepare`] has run
 /// `degrade` by the time it asks, so those are the maps left; [`losses`] asks
@@ -1768,6 +1730,7 @@ fn mtl_mapped_materials(scene: &Scene) -> Vec<bool> {
         .map(|m| {
             let mut m = m.clone();
             mtl_layers(&mut m, &slots);
+            mtl_emission(&mut m);
             m
         })
         .collect();
@@ -1865,6 +1828,16 @@ fn mtl_alpha_and_sides(m: &mut Material) {
     }
     if m.alpha_mode == AlphaMode::Blend && m.drawn_alpha() >= 1.0 {
         m.alpha_mode = AlphaMode::Opaque;
+    }
+}
+
+/// glTF multiplies an emission map by the emissive factor, so under a black
+/// one, its default, the map shows nothing. An MTL's `map_Ke` glows by itself:
+/// Blender gives any the strength 1, whatever `Ke` says, and so does
+/// [`read_scene`] one without a `Ke`. So such a map is left out.
+fn mtl_emission(m: &mut Material) {
+    if m.emissive == [0.0; 3] {
+        m.emissive_texture = None;
     }
 }
 
@@ -2106,6 +2079,23 @@ pub fn losses(scene: &Scene, self_contained: bool) -> Vec<Loss> {
     out
 }
 
+/// What Blender leaves out of the package made of `prepared` ([`prepare`]): a
+/// normal map is written as `norm`, the PBR extension's key, and Blender takes
+/// one from `bump` alone, where other readers expect a height map
+/// (`obj_import_file_reader.cc` L739-L743, v5.2.0).
+pub fn losses_in_blender(prepared: &Scene) -> Vec<Loss> {
+    let written = |r: &TextureRef| prepared.textures.get(r.texture).and_then(|t| prepared.images.get(t.image)).is_some_and(|i| i.format.is_universal());
+    let n = prepared.materials.iter().filter(|m| m.normal_texture.as_ref().is_some_and(written)).count();
+    if n == 0 {
+        return Vec::new();
+    }
+    vec![Loss::new(
+        LossKind::Textures,
+        format!("the normal map of {n} material(s) in Blender"),
+        "obj names a normal map with `norm`, a key Blender's importer does not read, so these open there without it".to_string(),
+    )]
+}
+
 /// `self_contained` writes `model.obj` alone; otherwise `model.mtl` and the
 /// textures come with it, named so that the references resolve when the files
 /// sit side by side.
@@ -2138,7 +2128,7 @@ pub fn write_scene(scene: &Scene, self_contained: bool) -> Result<Package, MeshE
     // OBJ indices are global across the file, so each primitive's indices are
     // offset by the vertices written before it.
     let (mut base_v, mut base_vt, mut base_vn) = (0usize, 0usize, 0usize);
-    let mut used_objects = Taken::default();
+    let mut used_objects = FreeNames::exact();
     let mut last_mesh: Option<*const SceneMesh> = None;
     let mut last_topology: Option<Topology> = None;
     // A file with no MTL names no material but through `usemtl`, and
@@ -2159,7 +2149,7 @@ pub fn write_scene(scene: &Scene, self_contained: bool) -> Result<Package, MeshE
             let safe = safe_name(raw, true);
             if !safe.is_empty() || prims.len() > 1 {
                 let safe = if safe.is_empty() { format!("object_{mi}") } else { safe };
-                let name = unique(safe, &mut used_objects);
+                let name = used_objects.numbered(&safe);
                 put(&mut out, format_args!("o {name}\n"));
             }
         }
@@ -2272,15 +2262,15 @@ pub fn write_scene(scene: &Scene, self_contained: bool) -> Result<Package, MeshE
 /// safe and unique name, then one more, `default`, when `with_default` is set
 /// for the primitives that have no material.
 fn package_material_names(scene: &Scene, with_default: bool) -> Vec<String> {
-    let mut used = Taken::default();
+    let mut used = FreeNames::exact();
     let mut names: Vec<String> = Vec::with_capacity(scene.materials.len() + 1);
     for (i, m) in scene.materials.iter().enumerate() {
         let base = safe_name(m.name.as_deref().unwrap_or(""), false);
         let base = if base.is_empty() { format!("material_{i}") } else { base };
-        names.push(unique(base, &mut used));
+        names.push(used.numbered(&base));
     }
     if with_default {
-        names.push(unique("default".to_string(), &mut used));
+        names.push(used.numbered("default"));
     }
     names
 }
@@ -2291,14 +2281,14 @@ fn write_mtl_text(scene: &Scene, names: &[String]) -> Result<(String, Vec<Packag
     // Textures as files beside the .mtl, one per image, named after it.
     let mut image_files: Vec<Option<String>> = vec![None; scene.images.len()];
     let mut files = Vec::new();
-    let mut used = Taken::default();
+    let mut used = FreeNames::files();
     for (i, im) in scene.images.iter().enumerate() {
         // Only what `losses` does not call dropped (PNG, JPEG) is shipped.
         if !im.format.is_universal() {
             continue;
         }
         let stem = package::safe_file_stem(im.name.as_deref().unwrap_or(""), &format!("texture_{i}"));
-        let name = unique_file(&format!("textures/{stem}"), im.format.extension(), &mut used);
+        let name = used.file(&format!("textures/{stem}"), im.format.extension());
         files.push(PackageFile { path: name.clone(), bytes: im.data.clone() });
         image_files[i] = Some(name);
     }
@@ -3133,19 +3123,40 @@ f 5 6 7
         }
     }
 
+    /// A primitive carries uvs and normals for all of its vertices
+    /// or for none, so faces of one material that differ in them are
+    /// primitives of their own, in the same mesh and with the same material.
+    /// Files that mix them are ordinary (three.js's OBJLoader reads them), and
+    /// one was refused.
     #[test]
-    fn rejects_faces_that_disagree_about_uvs() {
-        let src = "v 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nf 1/1 2/1 3/1\nf 1 2 3\n";
-        match parse(src).unwrap_err() {
-            MeshError::Unsupported(d) => assert!(d.contains("line 6") && d.contains("only some"), "{d}"),
-            e => panic!("{e:?}"),
-        }
+    fn faces_of_one_material_that_differ_in_layout_are_primitives_of_their_own() {
+        let head = "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 1 1 0\nvt 0.25 0.5\nvn 0 0 1\nusemtl red\n";
+        let read = |faces: &str| read_scene(format!("{head}{faces}").as_bytes(), &NoSidecars).unwrap();
+        // (triangles, uvs, normals) of each primitive, in the order met.
+        let shapes = |r: &SceneRead| -> Vec<(usize, usize, bool)> {
+            assert_eq!((r.scene.meshes.len(), r.scene.materials.len()), (1, 1));
+            assert!(r.scene.meshes[0].primitives.iter().all(|p| p.material == Some(0)));
+            r.scene.meshes[0].primitives.iter().map(|p| (p.triangle_count(), p.uvs.len(), p.normals.is_some())).collect()
+        };
+        let r = read("f 1/1 2/1 3/1\nf 2 4 3\nf 1/1 2/1 4/1\n");
+        assert_eq!(shapes(&r), [(2, 1, false), (1, 0, false)]);
+        assert_eq!(r.scene.meshes[0].primitives[0].uvs[0], [[0.25, 0.5]; 4], "the textured faces keep their coordinates");
+        assert_eq!(r.scene.meshes[0].primitives[1].positions, [[1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]]);
+        assert!(r.warnings.is_empty(), "nothing was left out: {:?}", r.warnings);
+        let r = read("f 1//1 2//1 3//1\nf 2 4 3\nf 1/1/1 2/1/1 3/1/1\n");
+        assert_eq!(shapes(&r), [(1, 0, true), (1, 0, false), (1, 1, true)]);
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
     }
 
+    /// Inside one face: only some of its corners give a texture
+    /// coordinate. The face is drawn without, and the read says so.
     #[test]
-    fn rejects_faces_that_disagree_about_normals() {
-        let src = "v 0 0 0\nv 1 0 0\nv 0 1 0\nvn 0 0 1\nf 1//1 2//1 3//1\nf 1 2 3\n";
-        assert!(matches!(parse(src).unwrap_err(), MeshError::Unsupported(_)));
+    fn a_face_whose_own_corners_differ_drops_what_only_some_have_and_says_so() {
+        let src = "v 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvn 0 0 1\nf 1/1/1 2//1 3/1/1\n";
+        let r = read_scene(src.as_bytes(), &NoSidecars).unwrap();
+        let p = &r.scene.meshes[0].primitives[0];
+        assert_eq!((p.triangle_count(), p.uvs.len(), p.normals.as_deref()), (1, 0, Some(&[[0.0, 0.0, 1.0]; 3][..])));
+        assert_eq!(r.warnings, ["1 statement(s) give a texture coordinate or a normal to only some of their corners; it was left off the rest of each"]);
     }
 
     #[test]
@@ -3898,10 +3909,12 @@ f 5 6 7
                 .sum()
         }
 
-        /// The first primitive of the mesh called `name`.
+        /// The first primitive that the node called `name` draws: an object has
+        /// its node's name.
         fn prim_of<'a>(s: &'a Scene, name: &str) -> &'a Primitive {
-            let mesh = s.meshes.iter().find(|m| m.name.as_deref() == Some(name));
-            &mesh.unwrap_or_else(|| panic!("no mesh called {name}")).primitives[0]
+            let node = s.nodes.iter().find(|n| n.name.as_deref() == Some(name));
+            let mesh = node.and_then(|n| n.mesh).unwrap_or_else(|| panic!("no node called {name} draws a mesh"));
+            &s.meshes[mesh].primitives[0]
         }
 
         /// A linear colour from the sRGB bytes-as-fractions a `v` line holds.
@@ -3997,8 +4010,10 @@ f 5 6 7
                 e => panic!("{e:?}"),
             }
             // A line that has them for some corners only cannot carry them
-            // for the rest, as a face cannot.
-            assert!(matches!(refused(&format!("{head}l 1/1 2\n")), MeshError::Unsupported(_)));
+            // for the rest, as a face cannot: it is drawn without, and said.
+            let r = read_ok(&format!("{head}l 1/1 2\n"));
+            assert_eq!((r.scene.meshes[0].primitives[0].indices.len(), r.scene.meshes[0].primitives[0].uvs.len()), (2, 0));
+            assert!(r.warnings.iter().any(|w| w.contains("only some of their corners")), "{:?}", r.warnings);
         }
 
         /// A line or a point takes the material in force, as a face does, and
@@ -4075,7 +4090,7 @@ f 5 6 7
                 let (text, package, _) = written(&wire, self_contained);
                 let secs = sections(&text);
                 let names: Vec<&str> = secs.iter().map(|(n, _)| n.as_str()).collect();
-                assert_eq!(names, ["wire_cube", "wire_loop", "wire_points"], "{ctx}");
+                assert_eq!(names, ["wire_cube_node", "wire_loop_node", "wire_points_node"], "{ctx}");
                 let (cube, ring, dots) = (&secs[0].1, &secs[1].1, &secs[2].1);
                 for (what, sec, f, l, p) in [("the cube", cube, 12, 0, 0), ("the loop", ring, 0, 4, 0), ("the grid", dots, 0, 0, 9)] {
                     assert_eq!((count(sec, "f "), count(sec, "l "), count(sec, "p ")), (f, l, p), "{ctx}: {what}");
@@ -4108,11 +4123,10 @@ f 5 6 7
         }
 
         /// A mesh of mixed primitives is several objects, so that none mixes
-        /// faces with lines or points. Through the converter, `prepare` bakes
-        /// every primitive into a mesh of its own, so each is an `o`; and the
-        /// writer itself, given such a mesh as it stands, shares an `o`
-        /// between a run of one topology and starts another at each change of
-        /// it. The reader gives them back as the meshes they became.
+        /// faces with lines or points: a run of one topology shares an `o`,
+        /// whatever its materials, and each change of it starts another. The
+        /// writer does so by itself, given such a mesh as it stands, and
+        /// `prepare` holds a mesh for each, as the reader gives them back.
         #[test]
         fn a_mesh_that_mixes_topologies_is_split_so_that_no_object_mixes_kinds() {
             let quad = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]];
@@ -4146,15 +4160,12 @@ f 5 6 7
                 let order: Vec<Topology> = back.scene.meshes.iter().flat_map(|m| &m.primitives).map(|p| p.topology).collect();
                 assert_eq!(order, [Topology::Triangles, Topology::Lines, Topology::Triangles, Topology::Points], "{ctx}");
                 assert_eq!(back.scene.meshes.len(), 4, "{ctx}: one mesh per object");
-                // The converter: one object for each primitive.
-                let (text, package, _) = written(&s, self_contained);
-                assert_eq!(
-                    kinds(&text),
-                    named(&[("m", 1, 0, 0), ("m_1", 1, 0, 0), ("m_2", 0, 2, 0), ("m_3", 1, 0, 0), ("m_4", 0, 0, 2)]),
-                    "{ctx}: through the converter"
-                );
-                let back = read_scene(text.as_bytes(), &package.resolver()).expect("read");
-                assert_eq!(back.scene.meshes.len(), 5, "{ctx}: through the converter, one mesh per object");
+                // The converter writes the same, and says so beforehand.
+                let (converted, _, _) = written(&s, self_contained);
+                assert_eq!(kinds(&converted), kinds(&text), "{ctx}: through the converter");
+                let prepared = MeshFormat::Obj.prepare(&s, mesh::WriteOptions { self_contained, ..Default::default() }).expect("prepare");
+                let sizes = |s: &Scene| -> Vec<(Topology, usize)> { s.meshes.iter().map(|m| (m.primitives[0].topology, m.primitives.iter().map(|p| p.indices.len()).sum())).collect() };
+                assert_eq!(sizes(&prepared), sizes(&back.scene), "{ctx}: `prepare` holds what the file does");
             }
         }
 
@@ -4176,7 +4187,7 @@ f 5 6 7
                 }
                 assert_eq!(back.drawable_count(), 12 + 4 + 9, "{ctx}");
                 let bits = |p: &Primitive| -> Vec<u32> { p.positions.iter().flatten().map(|v| v.to_bits()).collect() };
-                for name in ["wire_loop", "wire_points"] {
+                for name in ["wire_loop_node", "wire_points_node"] {
                     let (want, got) = (prim_of(&wire, name), prim_of(&back, name));
                     assert_eq!((got.topology, &got.indices), (want.topology, &want.indices), "{ctx}: {name}");
                     assert_eq!(bits(got), bits(want), "{ctx}: {name}'s positions");
@@ -4196,11 +4207,11 @@ f 5 6 7
             // The package: the cube keeps its material and has no colours of its own.
             let opts = mesh::WriteOptions { self_contained: false, ..Default::default() };
             let prepared = MeshFormat::Obj.prepare(&wire, opts).expect("prepare");
-            let cube = prim_of(&prepared, "wire_cube");
+            let cube = prim_of(&prepared, "wire_cube_node");
             assert_eq!(cube.colors, Some(vec![[1.0; 4]; cube.positions.len()]));
             let (text, package, _) = written(&wire, false);
             let back = read_scene(text.as_bytes(), &package.resolver()).expect("read").scene;
-            let got = prim_of(&back, "wire_cube").colors.clone().expect("the reader gives the cube colours");
+            let got = prim_of(&back, "wire_cube_node").colors.clone().expect("the reader gives the cube colours");
             assert!(got.iter().all(|c| c.iter().all(|v| (v - 1.0).abs() < 1e-6)), "{got:?}");
         }
 
@@ -4222,12 +4233,12 @@ f 5 6 7
             assert_eq!(prepared.materials.len(), back.materials.len(), "prepare holds the default material");
             let names = |s: &Scene| -> Vec<Option<String>> { s.materials.iter().map(|m| m.name.clone()).collect() };
             assert_eq!(names(&prepared), names(&back));
-            for name in ["wire_cube", "wire_loop", "wire_points"] {
+            for name in ["wire_cube_node", "wire_loop_node", "wire_points_node"] {
                 let (want, got) = (prim_of(&prepared, name).material, prim_of(&back, name).material);
                 assert_eq!(want, got, "{name}'s material");
                 assert!(got.is_some(), "{name} names a material");
             }
-            let default = &prepared.materials[prim_of(&prepared, "wire_loop").material.unwrap()];
+            let default = &prepared.materials[prim_of(&prepared, "wire_loop_node").material.unwrap()];
             assert_eq!((default.base_color, default.roughness, default.metallic), ([1.0; 4], 1.0, 0.0));
         }
 
@@ -4252,7 +4263,7 @@ f 5 6 7
                 let kinds = ["faces", "lines", "points"].map(|n| Some(n.to_string()));
                 assert_eq!(names(&back), kinds, "{what}: the reader makes a material of each name");
                 assert_eq!(names(&prepared), names(&back), "{what}: prepare holds the same materials");
-                for name in ["wire_cube", "wire_loop", "wire_points"] {
+                for name in ["wire_cube_node", "wire_loop_node", "wire_points_node"] {
                     let (want, got) = (prim_of(&prepared, name).material, prim_of(&back, name).material);
                     assert_eq!(want, got, "{what}: {name}'s material");
                     assert!(got.is_some(), "{what}: {name} names a material");
@@ -4476,7 +4487,7 @@ f 5 6 7
             // Both are named, once, by primitive.
             let named = |kind: LossKind| -> Vec<&str> { losses.iter().filter(|l| l.kind == kind).map(|l| l.what.as_str()).collect() };
             assert_eq!(named(LossKind::Uvs), ["texture coordinates of 1 point primitive(s)"]);
-            assert_eq!(named(LossKind::Textures), ["texture bindings of 1 point primitive(s)"]);
+            assert_eq!(named(LossKind::Textures), ["texture bindings of 1 point primitive(s)", "the normal map of 1 material(s) in Blender"]);
 
             // A material with no map costs the points nothing: no copy, and
             // nothing named.
@@ -4551,7 +4562,10 @@ f 5 6 7
 
                 let (text, package, losses) = written(&s, false);
                 let named = |kind: LossKind| -> Vec<&str> { losses.iter().filter(|l| l.kind == kind).map(|l| l.what.as_str()).collect() };
-                assert_eq!(named(LossKind::Textures), ["texture bindings of 1 point primitive(s)"], "{ctx}: {losses:?}");
+                // The triangles keep a normal map, for Blender to leave out.
+                let normal_map = with_triangle.then_some("the normal map of 1 material(s) in Blender");
+                let want: Vec<&str> = ["texture bindings of 1 point primitive(s)"].into_iter().chain(normal_map).collect();
+                assert_eq!(named(LossKind::Textures), want, "{ctx}: {losses:?}");
 
                 let back = read_scene(text.as_bytes(), &package.resolver()).expect("read").scene;
                 assert_eq!(back.materials.len(), prepared.materials.len(), "{ctx}");
@@ -4606,7 +4620,7 @@ f 5 6 7
             let text = format!("v 0 0 0\nv 1 0 0\nv 0 1 0\nf {face}\nl{}\np 1\n", " 1".repeat(1_500_001));
             match refused(&text) {
                 MeshError::Unsupported(d) => {
-                    assert!(d.contains("obj line 6") && d.contains("the points pass 12000000 indices"), "{d}");
+                    assert!(d.contains("obj line 6") && d.contains("limit of 12000000 indices"), "{d}");
                 }
                 e => panic!("{e:?}"),
             }
@@ -4646,5 +4660,44 @@ p 5 6 -1
                 let _ = mesh::read_scene(bytes, MeshFormat::Obj, &NoSidecars);
             });
         }
+    }
+
+    /// A material's name is kept once, whatever length it is and
+    /// however many parts use it. Each part had two copies of it.
+    #[test]
+    fn a_material_name_is_kept_once_for_every_part() {
+        let name = "n".repeat(300);
+        let text = format!("v 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl {name}\n{}usemtl b\nf 1 2 3\nusemtl {name}\nf 1 2 3\n", "o a\nf 1 2 3\n".repeat(40));
+        let parsed = parse_obj(text.as_bytes(), &Budget::default()).unwrap();
+        assert_eq!(parsed.materials, [name.as_str(), "b"]);
+        assert_eq!(parsed.objects.len(), 40);
+        let used: Vec<Option<usize>> = parsed.objects.iter().flat_map(|o| &o.prims).map(|p| p.kind.material).collect();
+        assert_eq!(used, [vec![Some(0); 40], vec![Some(1)]].concat(), "the last part goes back to the first name's primitive");
+    }
+
+    /// A `newmtl` line of seven bytes is a record of several hundred,
+    /// so a library's are charged, and one named twice is read once.
+    #[test]
+    fn a_material_library_is_charged_and_read_once() {
+        struct Counted(std::cell::Cell<usize>);
+        impl Sidecars for Counted {
+            fn get(&self, path: &str) -> Option<Vec<u8>> {
+                self.0.set(self.0.get() + 1);
+                (path == "m.mtl").then(|| b"newmtl a\nnewmtl b\nKd 1 0 0\nnewmtl b\nKd 0 1 0\n".to_vec())
+            }
+        }
+        let text = "mtllib m.mtl ./m.mtl m.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl b\nf 1 2 3\n";
+        let read = |cap: usize| {
+            let side = Counted(Default::default());
+            let r = read_scene_within(text.as_bytes(), &side, &Budget::default().capped(Cost::Memory, cap));
+            (r, side.0.get())
+        };
+        let record = std::mem::size_of::<(String, MtlMaterial)>();
+        let (r, asked) = read(3 * record);
+        // Once for the line as one file name, then once for the file.
+        assert_eq!(asked, 2);
+        assert_eq!(r.unwrap().scene.materials[0].base_color, [1.0, 0.0, 0.0, 1.0], "the first of a name is the one used");
+        let e = read(3 * record - 1).0.map(|_| ()).unwrap_err();
+        assert!(matches!(&e, MeshError::Unsupported(m) if m.contains("m.mtl line 4") && m.contains("bytes of memory")), "{e:?}");
     }
 }

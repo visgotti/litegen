@@ -246,11 +246,13 @@ models:
     tags: [background-removal, pixel-art]
 
   # POST /image-to-pixelart: the image (16–2048 px a side) with its size, and
-  # an `output_size`, "Recommended output sizes is 1/4 of the input size",
-  # which litegen asks for when no size is; text_guidance_scale 1–20 (default
-  # 8); `init_image_strength` "0 redraws from scratch using the source only as
-  # guidance; higher values keep more of the source."; `fixer` "Faithful mode."
-  # @see https://api.pixellab.ai/v2/openapi.json (2026-12-23)
+  # an `output_size`, for which litegen asks a quarter of the picture's when no
+  # size is asked (what PixelLab recommended until 2026-12); text_guidance_scale
+  # 1–20 (default 8); `init_image_strength` "0 (recommended) redraws from scratch
+  # using the source only as guidance; higher values keep more of the source,
+  # including its soft edges."; `fixer` "Faithful mode. Stays closer to the source
+  # image", to be used "with init_image_strength at about 50 to 100".
+  # @see https://api.pixellab.ai/v2/openapi.json (2026-12-27)
   - id: pixellab/image-to-pixelart
     provider: pixellab
     media_type: image

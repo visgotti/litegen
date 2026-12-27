@@ -97,6 +97,11 @@ export const PartialApplicability: Story = {
   args: field('rig', { kind: 'bool', default: false, label: 'Auto-rig' }, ['mock/all-params-3d']),
 };
 
+/** Two models that make clips of other lengths: there is none to offer, so each keeps its own. */
+export const NothingInCommon: Story = {
+  args: { ...field('duration_seconds', { kind: 'int', values: [5, 10] }), apart: true },
+};
+
 // ─── The 3D params (shaped like GET /v1/models/{id}) ─────────────────────────
 
 /** `output_formats` as served: `enum_values` is everything a caller may ask

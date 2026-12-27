@@ -18,3 +18,33 @@ impl OrgOwner<'_> {
         }
     }
 }
+
+/// What an id in a list stands for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Named {
+    Key,
+    Person,
+    App,
+    Org,
+    /// By its id in the one organization that is asked about.
+    EndUser,
+}
+
+/// What one of them is called: a key, an app and an org by its name, a person
+/// by their e-mail address, an end user by its alias.
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct NameOf {
+    pub id: String,
+    pub name: String,
+    /// Whose key it is, if it is anybody's.
+    pub owner: Option<String>,
+}
+
+/// Where a person stands in an organization, for a request that acts there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Standing {
+    pub org_id: String,
+    pub role: Role,
+    /// The organization's, while its operator has it suspended.
+    pub suspended: Option<Suspension>,
+}

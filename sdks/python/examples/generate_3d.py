@@ -11,8 +11,8 @@ def main() -> None:
     )
 
     # `generate` returns a handle. Call `.result()` to block until the job is
-    # finished — it submits and polls under the hood, for up to 30 minutes by
-    # default. Every format in `output_formats` is present on a completed job,
+    # finished — it submits and polls under the hood, for up to 2 hours 5
+    # minutes by default. Every format in `output_formats` is present on a completed job,
     # or the job fails.
     final = client.models3d.generate(
         model="fal/hyper3d-rodin",

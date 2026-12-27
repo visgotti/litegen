@@ -51,7 +51,7 @@ hooks:
   - path: hooks/tag_results.mjs    # .js/.mjs/.cjs → node
     runtime: bun                   # optional: python | node | bun
     command: /usr/local/bin/bun    # optional: the executable to run it with
-    routes: [generations, status]  # optional: the route groups it runs on (default: all)
+    routes: [generations, status]  # optional: the route groups it runs on (default: all but jobs)
 ```
 
 | key | meaning | default |
@@ -62,7 +62,7 @@ hooks:
 | `timeout_ms` | How long one call may take. | 2000 |
 | `on_error` | What a failure does, for every hook of the file: `refuse` answers 503, `allow` carries on as if the hook returned nothing. | `pre_call` and `file_access`: `refuse`; `post_call`: `allow` |
 | `env` | Extra environment variables for the hook. | none |
-| `routes` | The route groups whose requests the hook's `pre_call` and `post_call` see: any of `generations`, `cost`, `status`, `convert` and `files` ([which routes are in which](#which-routes-are-hooked)). It doesn't limit `file_access`. | every group |
+| `routes` | The route groups whose requests the hook's `pre_call` and `post_call` see: any of `generations`, `cost`, `status`, `convert`, `files` and `jobs` ([which routes are in which](#which-routes-are-hooked)). It doesn't limit `file_access`. | every group but `jobs` |
 
 | extension | default runtime | also allowed |
 |---|---|---|
@@ -92,17 +92,22 @@ hooks:
 
 ## Which routes are hooked
 
-Exactly the routes an API key needs the `generate` scope for, in five groups.
-A hook runs on every group unless its `routes` names fewer:
+The routes an API key uses to make generations and get at them, in six groups.
+A hook runs on the first five unless its `routes` names others. It runs on
+`jobs` only when `routes` names it, so a hook that must see every generation
+route has to name all six:
 
 | group | route | `pre_call` sees the body? | `post_call` sees the body? |
 |---|---|---|---|
 | `generations` | `POST /v1/images/generations`, `POST /v1/images/segmentations` | yes (JSON, or the multipart `request` part) | yes |
+| `generations` | `POST /v1/images/edits` ([OpenAI's form](openai-sdk.md)) | yes: the form as the `request` litegen makes of it, its pictures under `files`; or its JSON | yes |
 | `generations` | `POST /v1/videos/generations`, `POST /v1/models3d/generations` | yes | yes |
 | `cost` | `POST /v1/images/cost`, `/v1/videos/cost`, `/v1/models3d/cost` (price checks) | yes | yes |
-| `status` | `GET /v1/videos/{id}`, `GET /v1/models3d/{id}` (job status) | no body | yes |
+| `status` | `GET /v1/images/{id}`, `GET /v1/videos/{id}`, `GET /v1/models3d/{id}` (job status) | no body | yes |
 | `convert` | `POST /v1/utils/models3d/convert` | no: the upload streams through unread | no: the converted file streams through; headers only |
 | `files` | `GET /v1/generations/{id}/assets/{index}` (a stored file; also runs `file_access`) | no body | no: the file streams through; headers only |
+| `jobs` | `GET /v1/generations/{id}` (one generation), `PATCH` (cancel it) and `DELETE` | no | yes |
+| `jobs` | `POST /v1/generations/{id}/revoke-links`, `POST /v1/uploads` (a link that takes an input file) | yes, if one is sent | yes |
 
 **Price checks and status polls reach hooks too.** The dashboard's
 Playground asks a `cost` route for the price each time you pause in typing,
@@ -121,6 +126,31 @@ A `pre_call` that does custom auth must keep every group its callers use. A
 request it doesn't see reaches litegen without the key it would inject, and
 litegen answers 401.
 
+**Custom auth usually wants `jobs` too.** Without it, a caller with only your
+token can't cancel or delete a job, revoke its links or upload an input file.
+Nor can they follow an image that runs on after its request
+([async-images.md](async-images.md)): that one is read at
+`GET /v1/generations/{id}` alone, so without `jobs`, tell them not to send
+`Prefer: respond-async`. Name all six groups:
+
+```yaml
+hooks:
+  - path: hooks/custom_auth.py
+    routes: [generations, cost, status, convert, files, jobs]
+```
+
+litegen tells your customers apart only by the key a request comes with. A
+hook that gives them all one key, as the example below does, so lets whoever
+knows a job's id read it, its prompt included, and cancel or delete it; a link
+to a private file holds that id. Give each customer a key of their own, or
+refuse `PATCH` and `DELETE` on `/v1/generations/…` in `pre_call`.
+
+`jobs` isn't in the default because the dashboard uses its routes too, with a
+session instead of a token. A `pre_call` that refuses a request with neither
+your token nor an `authorization` header, as the example below does, then
+refuses the dashboard's page of a generation. Let a request with a
+`litegen_session` cookie through if your team uses the dashboard.
+
 `routes` doesn't limit `file_access`. It runs wherever a stored file is about
 to be read, on the file route and when a request names a stored generation as
 an input, so a rule that keeps customers to their own files covers both ways
@@ -129,9 +159,8 @@ in.
 The file route is hooked so custom auth reaches a stored file, as it does a
 generation ([docs/storage-access.md](storage-access.md)). Every other
 management, read and auth route never reaches a hook: keys, users, orgs,
-admin settings, logs, `GET /v1/generations/{id}`, login and the like.
-A caller on custom auth polls a job through `GET /v1/videos/{id}` or
-`GET /v1/models3d/{id}`, which are hooked. Webhooks don't pass through hooks.
+admin settings, logs, the list of generations, login and the like.
+Webhooks don't pass through hooks.
 
 ## What a hook gets
 
@@ -151,8 +180,8 @@ one to go to and `post_call` doesn't run for it.
 | `method` | `"POST"`, `"GET"` |
 | `path` | `"/v1/images/generations"` |
 | `query` | the raw query string, `""` if none |
-| `headers` | lowercase names to values; a repeated header's values are joined with `", "`; a value that isn't UTF-8 is left out (and kept on the request) |
-| `body` | the JSON body, or a multipart call's `request` part; `null` where the body isn't shown |
+| `headers` | lowercase names to values; a repeated header's values are joined with `", "`; a value with anything but visible ASCII in it (`José`, say) is left out, and kept on the request |
+| `body` | the JSON body, or a multipart call's `request` part, exactly what litegen goes on to run; `null` where the body isn't shown. A multipart body that can't be read, or JSON with more than 50,000 values or U+0000 in it, is refused before any hook runs ([gateway-settings.md](gateway-settings.md#server-limits-set-at-startup)) |
 | `files` | a multipart call's other parts: `{name, filename, content_type, size}` (never their bytes) |
 
 **`response`** (in `post_call`): `{status, headers, body}`. `body` is the
@@ -204,7 +233,7 @@ route. So a customer can't chain another customer's file into their own job.
 A body a `pre_call` changed is validated as the caller's would be. A field
 it adds that the request has no such name for is refused with **400
 `param_unsupported`**, or dropped and named in `X-Litegen-Dropped-Params`
-when the body has `strict: false` (see "Strict requests" in the README).
+when the body has `strict: false` ([what is refused](api.md#what-is-refused)).
 Pass data meant only for your own hooks in a header instead.
 
 A refusal reaches the caller as:
@@ -213,12 +242,16 @@ A refusal reaches the caller as:
 { "error": { "type": "hook_error", "code": "refused_by_hook", "message": "send a valid x-acme-token", "hook": "custom_auth.py" } }
 ```
 
-A failure that refuses is a **503** with `"code": "hook_failed"` and the
-reason in `message`. A request with a body counts against
-`backpressure.max_in_flight` once its body has arrived: with that many
-already counted, a hooked route answers **503 `server_at_capacity`** with
+A failure that refuses is a **503** with `"code": "hook_failed"` and in
+`message` what happened: the hook raised an error, timed out, stopped, or
+answered something litegen can't use. The hook's own words, its traceback and
+what it printed are in litegen's log, never in the answer: they can name hosts,
+paths and secrets that aren't the caller's to see. With as many requests in the
+`pre_call` hooks as `backpressure.max_in_flight` allows, or as many generations
+running behind them, a hooked route answers **503 `server_at_capacity`** with
 `Retry-After: 1` at once, before reading the body, as litegen's own
-backpressure does. A request still sending its body holds only
+backpressure does. The `post_call` hooks are shown as many answers at once, and
+one more waits its turn. A request still sending its body holds only
 the bytes it has sent, so a slow or stalled client blocks no one, and a body
 that takes longer than `server.request_body_timeout_secs` (default 300 s) is
 answered **408 `body_timeout`**. Requests with no body (status reads, files)
@@ -515,8 +548,10 @@ curl -X POST http://localhost:4000/v1/images/generations \
 - **Node and Bun.** Hooks may be `async`. Don't block the event loop: every
   call to that hook waits behind it.
 - **Leave a litegen caller alone.** Return nothing when a request already
-  carries a litegen key, unless your hook means to replace litegen's auth.
-  The dashboard's Playground sends the master key on every generation call.
+  carries a litegen key or session, unless your hook means to replace
+  litegen's auth. The dashboard's Playground is such a caller: a signed-in
+  person's calls carry the `litegen_session` cookie and no `authorization`
+  header, and someone who signed in with an API key sends that key.
 - **Read configuration from the environment.** A hook inherits litegen's
   environment, plus its own `env:`.
 

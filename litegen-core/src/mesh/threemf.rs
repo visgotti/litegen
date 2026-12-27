@@ -46,7 +46,10 @@
 //! because consumers "MAY rearrange the items ... to better pack the build
 //! volume" but "MUST NOT transform [components] relative to each other" (Core
 //! §3.4.3.1, §4.2) — a model's parts must stay where they are. A mesh drawn by
-//! two nodes is one object placed twice, so instancing survives.
+//! two nodes is one object placed twice, so instancing survives. An object is
+//! named for the node it is placed by, where a part's label is; two parts that
+//! share a mesh each get an object of that name around it, since a component has
+//! no name of its own.
 //!
 //! Mirrored placements are written as they are. The spec allows them and puts
 //! the work on the consumer — "When applying a transformation with a negative
@@ -109,11 +112,14 @@ use std::fmt::Write as _;
 
 use super::ir::Mesh;
 use super::math::{self, linear_to_srgb, srgb_to_linear, Mat4};
+use super::budget::{Budget, Cost};
+use super::corners::Corners;
+use super::names::{clip, quoted, FreeNames};
 use super::package::{self, NoSidecars, Package, Sidecars};
 use super::pose;
 use super::scene::{
     AlphaMode, Filter, Image, ImageFormat, Loss, LossKind, Material, Node, Primitive, Sampler, Scene, SceneMesh, Texture,
-    TextureRef, TextureSlot, Transform, Wrap, MAX_NODES, MAX_SCENE_INDICES, MAX_SCENE_VERTICES,
+    TextureRef, TextureSlot, Transform, Wrap, MAX_NODES,
 };
 use super::xml::{self, Element, XmlEvent};
 use super::zip::{self, Archive, Store};
@@ -174,11 +180,9 @@ const Z_UP_TO_Y_UP: Mat4 = [
 const MAX_MODEL_PARTS: usize = 1024;
 /// Resources (objects and property groups) one model part may define.
 const MAX_RESOURCES: usize = MAX_NODES;
-/// Entries across every property group in the package. Each one exists to be
-/// named by a triangle corner, so more than the scene's index ceiling is
-/// nothing a real file needs — and each costs an allocation before any
-/// triangle has been read.
-const MAX_PROPERTIES: usize = MAX_SCENE_INDICES;
+/// Base materials one composite group may mix, and values read of each mix.
+/// A real one names a printer's few materials.
+const MAX_CONSTITUENTS: usize = 1024;
 /// How deeply components may nest. Real assemblies are a few levels deep
 /// (PrusaSlicer refuses past 10); the bound keeps a chain of a million
 /// single-component objects from becoming a million-deep walk.
@@ -187,8 +191,6 @@ const MAX_COMPONENT_DEPTH: usize = 64;
 /// texture, and nothing else (2026-10-12 review, finding 13: 2M `<a/>` in an
 /// 8 KB deflated `.rels` read at 461 MB).
 const MAX_RELS_NODES: usize = 100_000;
-/// Image bytes one package may hand the scene, in total.
-const MAX_IMAGE_BYTES: usize = super::MAX_INPUT_BYTES;
 /// Distinct warnings kept; past this they are counted, not listed.
 const MAX_WARNINGS: usize = 64;
 /// Characters kept of a title or a name, which end up in other files' headers.
@@ -208,22 +210,10 @@ fn not_3mf(detail: impl Into<String>) -> MeshError {
     MeshError::NotThisFormat { expected: MeshFormat::ThreeMf, detail: detail.into() }
 }
 
-fn truncate(s: &str, max: usize) -> &str {
-    match s.char_indices().nth(max) {
-        Some((i, _)) => &s[..i],
-        None => s,
-    }
-}
-
-/// A value from the file, quoted for an error message and bounded.
-fn quoted(s: &str) -> String {
-    format!("{:?}", truncate(s, 40))
-}
-
 /// Strip what XML 1.0 cannot carry (controls, and U+FFFE/U+FFFF, outside its
 /// `Char` production), so a name reads back as it was written.
 fn clean_text(s: &str) -> String {
-    truncate(s, MAX_TEXT)
+    s.char_indices().nth(MAX_TEXT).map_or(s, |(end, _)| &s[..end])
         .chars()
         .filter(|c| (!c.is_control() || matches!(c, '\t' | '\n' | '\r')) && !matches!(c, '\u{FFFE}' | '\u{FFFF}'))
         .collect()
@@ -501,38 +491,25 @@ fn pose_statically(scene: &Scene) -> Result<Scene, MeshError> {
         let world = scene.world_matrices();
         // Instances that share a mesh and its weights share the baked copy.
         let mut morphed: HashMap<(usize, Vec<u32>), usize> = HashMap::new();
+        let mut skins: HashMap<usize, Vec<Mat4>> = HashMap::new();
         for (n, node) in scene.nodes.iter().enumerate() {
             let Some(mi) = node.mesh else { continue };
             let mesh = &scene.meshes[mi];
             let weights = pose.weights.get(n).cloned().unwrap_or_default();
-            let skin = node.skin.and_then(|k| scene.skins.get(k));
-            let skinned = skin.is_some() && mesh.primitives.iter().any(|p| p.skin.is_some());
-            if let (true, Some(skin)) = (skinned, skin) {
-                let joint_mats: Vec<Mat4> = skin
-                    .joints
-                    .iter()
-                    .zip(&skin.inverse_bind_matrices)
-                    .map(|(&j, ibm)| math::mat_mul(&world[j], ibm))
-                    .collect();
+            let skin = node.skin.filter(|_| mesh.primitives.iter().any(|p| p.skin.is_some()));
+            if let Some(k) = skin {
+                let joint_mats = &*skins.entry(k).or_insert_with(|| pose::joint_matrices(&scene.skins[k], &world));
                 let mut prims = Vec::with_capacity(mesh.primitives.len());
                 for p in &mesh.primitives {
                     let (mut positions, _) = pose::morphed(p, &weights);
                     let mut indices = p.indices.clone();
                     match &p.skin {
-                        Some(sw) => {
-                            pose::skin_in_place(&mut positions, None, sw, &joint_mats);
-                            if joint_mats.first().is_some_and(math::is_mirroring) {
-                                flip_winding(&mut indices);
-                            }
-                        }
-                        None => {
-                            for q in positions.iter_mut() {
-                                *q = math::transform_point(&world[n], *q);
-                            }
-                            if math::is_mirroring(&world[n]) {
-                                flip_winding(&mut indices);
-                            }
-                        }
+                        Some(sw) => pose::skin_in_place(&mut positions, None, sw, joint_mats),
+                        None => positions.iter_mut().for_each(|q| *q = math::transform_point(&world[n], *q)),
+                    }
+                    // As `pose::world_primitives` decides it, by the node.
+                    if math::is_mirroring(&world[n]) {
+                        flip_winding(&mut indices);
                     }
                     prims.push(static_primitive(p, positions, indices));
                 }
@@ -799,20 +776,16 @@ fn prune(s: &mut Scene) {
 /// a de-duplicating suffix keeps it within `safe_file_stem`'s 64 characters,
 /// so naming the images a second time changes nothing.
 fn texture_parts(images: &[Image]) -> Vec<(String, String)> {
-    let mut used: Vec<String> = Vec::new();
+    // OPC compares part names without regard to case, and the stem alone is
+    // compared, so two formats of one name are told apart too.
+    let mut used = FreeNames::files();
     images
         .iter()
         .enumerate()
         .map(|(i, im)| {
             let base: String =
                 package::safe_file_stem(im.name.as_deref().unwrap_or(""), &format!("texture_{i}")).chars().take(48).collect();
-            let mut stem = base.clone();
-            let mut n = 1;
-            while used.iter().any(|u| u.eq_ignore_ascii_case(&stem)) {
-                stem = format!("{base}_{n}");
-                n += 1;
-            }
-            used.push(stem.clone());
+            let stem = used.numbered(&base);
             let part = format!("{TEXTURE_FOLDER}/{stem}.{}", im.format.extension());
             (stem, part)
         })
@@ -1095,7 +1068,7 @@ impl Groups {
     }
 }
 
-fn object_out(scene: &Scene, mesh: &SceneMesh, groups: &mut Groups) -> ObjectOut {
+fn object_out(scene: &Scene, mesh: &SceneMesh, name: Option<String>, groups: &mut Groups) -> ObjectOut {
     let looks: Vec<Look> = mesh.primitives.iter().map(|p| look(scene, p)).collect();
     let mixed = looks.iter().any(|l| *l != Look::Plain);
     let mut index: HashMap<[u32; 3], u32> = HashMap::new();
@@ -1138,17 +1111,21 @@ fn object_out(scene: &Scene, mesh: &SceneMesh, groups: &mut Groups) -> ObjectOut
             triangles.push(TriOut { v, prop });
         }
     }
-    ObjectOut { name: mesh.name.clone(), vertices, triangles }
+    ObjectOut { name, vertices, triangles }
 }
 
 /// The model part, and the images it references with their part names.
 fn model_part(s: &Scene) -> Result<(String, Vec<(usize, String)>), MeshError> {
     let world = s.world_matrices();
-    let mut placements: Vec<(usize, Mat4)> = Vec::new();
+    let named = |name: &Option<String>| name.as_deref().map(clean_text).filter(|n| !n.is_empty());
+    // Each part: its mesh, where it stands, and the name of its node.
+    let mut placements: Vec<(usize, Mat4, Option<String>)> = Vec::new();
+    let mut placed = vec![0usize; s.meshes.len()];
     for n in s.topological_order() {
         if let Some(m) = s.nodes[n].mesh {
             if s.meshes[m].primitives.iter().any(|p| p.triangle_count() > 0) {
-                placements.push((m, world[n]));
+                placements.push((m, world[n], named(&s.nodes[n].name)));
+                placed[m] += 1;
             }
         }
     }
@@ -1156,16 +1133,25 @@ fn model_part(s: &Scene) -> Result<(String, Vec<(usize, String)>), MeshError> {
         return Err(MeshError::Empty);
     }
 
-    // One object per mesh, in first-placement order.
+    // One object per mesh, in first-placement order. A part is named for its
+    // node, where its label is. A `<component>` has no name, so a part whose
+    // mesh is placed more than once gets an object of its own around the one
+    // they share, wherever it has a name that the mesh does not say. (Not in a
+    // file that would then hold more placed parts than its reader takes.)
     let mut groups = Groups::default();
     let mut object_of: Vec<Option<usize>> = vec![None; s.meshes.len()];
     let mut objects: Vec<ObjectOut> = Vec::new();
-    for (m, _) in &placements {
+    for (m, _, name) in &placements {
         if object_of[*m].is_none() {
             object_of[*m] = Some(objects.len());
-            objects.push(object_out(s, &s.meshes[*m], &mut groups));
+            let shared = named(&s.meshes[*m].name);
+            let name = if placed[*m] == 1 { name.clone().or(shared) } else { shared };
+            objects.push(object_out(s, &s.meshes[*m], name, &mut groups));
         }
     }
+    let wraps = |(m, _, name): &(usize, Mat4, Option<String>)| placed[*m] > 1 && name.is_some() && *name != named(&s.meshes[*m].name);
+    let wrapped = placements.iter().filter(|p| wraps(p)).count();
+    let wraps = |p: &(usize, Mat4, Option<String>)| placements.len() + wrapped < MAX_NODES && wraps(p);
 
     // Ids, in definition order: property groups, then objects, then the
     // assembly.
@@ -1179,6 +1165,7 @@ fn model_part(s: &Scene) -> Result<(String, Vec<(usize, String)>), MeshError> {
     let color_id = (!groups.colors.is_empty()).then(&mut take);
     let texture_ids: Vec<(u32, u32)> = groups.textures.iter().map(|_| (take(), take())).collect();
     let object_ids: Vec<u32> = objects.iter().map(|_| take()).collect();
+    let wrapper_ids: Vec<Option<u32>> = placements.iter().map(|p| wraps(p).then(&mut take)).collect();
     let assembly_id = (placements.len() > 1).then(&mut take);
     let group_id = |g: Group| -> u32 {
         match g {
@@ -1191,6 +1178,7 @@ fn model_part(s: &Scene) -> Result<(String, Vec<(usize, String)>), MeshError> {
 
     let image_parts = texture_parts(&s.images);
     let mut images_used: Vec<(usize, String)> = Vec::new();
+    let mut listed = vec![false; s.images.len()];
 
     let mut x = String::with_capacity(
         64 * objects.iter().map(|o| o.vertices.len() + o.triangles.len()).sum::<usize>() + 4096,
@@ -1228,7 +1216,7 @@ fn model_part(s: &Scene) -> Result<(String, Vec<(usize, String)>), MeshError> {
         let tx = s.textures.get(texture).ok_or_else(|| malformed(format!("texture {texture} is out of range")))?;
         let im = s.images.get(tx.image).ok_or_else(|| malformed(format!("texture {texture} names a missing image")))?;
         let part = &image_parts[tx.image].1;
-        if !images_used.iter().any(|(i, _)| *i == tx.image) {
+        if !std::mem::replace(&mut listed[tx.image], true) {
             images_used.push((tx.image, part.clone()));
         }
         let _ = writeln!(
@@ -1257,8 +1245,8 @@ fn model_part(s: &Scene) -> Result<(String, Vec<(usize, String)>), MeshError> {
 
     for (o, id) in objects.iter().zip(&object_ids) {
         let _ = write!(x, "  <object id=\"{id}\" type=\"model\"");
-        if let Some(name) = o.name.as_deref().map(clean_text).filter(|n| !n.is_empty()) {
-            let _ = write!(x, " name=\"{}\"", escape_attr(&name));
+        if let Some(name) = &o.name {
+            let _ = write!(x, " name=\"{}\"", escape_attr(name));
         }
         // "If this object contains any triangles with assigned properties, the
         // object MUST specify pid and pindex" (Core §4).
@@ -1295,6 +1283,14 @@ fn model_part(s: &Scene) -> Result<(String, Vec<(usize, String)>), MeshError> {
         x.push_str("    </triangles>\n   </mesh>\n  </object>\n");
     }
 
+    let mesh_object = |m: usize| object_of[m].map_or(0, |o| object_ids[o]);
+    for ((m, _, name), id) in placements.iter().zip(&wrapper_ids) {
+        if let (Some(name), Some(id)) = (name, id) {
+            let _ = writeln!(x, "  <object id=\"{id}\" type=\"model\" name=\"{}\">", escape_attr(name));
+            let _ = writeln!(x, "   <components>\n    <component objectid=\"{}\"/>\n   </components>\n  </object>", mesh_object(*m));
+        }
+    }
+
     let (item_object, item_transform) = match assembly_id {
         Some(id) => {
             let _ = write!(x, "  <object id=\"{id}\" type=\"model\"");
@@ -1302,8 +1298,8 @@ fn model_part(s: &Scene) -> Result<(String, Vec<(usize, String)>), MeshError> {
                 let _ = write!(x, " name=\"{}\"", escape_attr(&name));
             }
             x.push_str(">\n   <components>\n");
-            for (m, w) in &placements {
-                let oid = object_of[*m].map_or(0, |o| object_ids[o]);
+            for ((m, w, _), wrapper) in placements.iter().zip(&wrapper_ids) {
+                let oid = wrapper.unwrap_or_else(|| mesh_object(*m));
                 let _ = write!(x, "    <component objectid=\"{oid}\"");
                 if *w != math::IDENTITY {
                     let _ = write!(x, " transform=\"{}\"", matrix_attr(w));
@@ -1314,8 +1310,8 @@ fn model_part(s: &Scene) -> Result<(String, Vec<(usize, String)>), MeshError> {
             (id, Y_UP_TO_Z_UP)
         }
         None => {
-            let (m, w) = placements[0];
-            (object_of[m].map_or(0, |o| object_ids[o]), math::mat_mul(&Y_UP_TO_Z_UP, &w))
+            let (m, w, _) = &placements[0];
+            (mesh_object(*m), math::mat_mul(&Y_UP_TO_Z_UP, w))
         }
     };
     x.push_str(" </resources>\n <build>\n");
@@ -1402,11 +1398,13 @@ impl<'a> Pkg<'a> {
         Ok(Pkg { archive, by_name })
     }
 
-    fn read(&self, part: &str) -> Result<Option<Vec<u8>>, MeshError> {
-        match self.by_name.get(&part.to_ascii_lowercase()) {
-            Some(&i) => self.archive.read(&self.archive.entries[i]).map(Some),
-            None => Ok(None),
-        }
+    /// A part of the package, unpacked, with room for it in `budget`.
+    fn read(&self, part: &str, budget: &Budget) -> Result<Option<Vec<u8>>, MeshError> {
+        let Some(&i) = self.by_name.get(&part.to_ascii_lowercase()) else { return Ok(None) };
+        let entry = &self.archive.entries[i];
+        // Its text, and what of it the parser holds while it goes through it.
+        budget.keep(entry.uncompressed_size().saturating_mul(2), format_args!("the package's part {}", quoted(part)))?;
+        self.archive.read(entry).map(Some)
     }
 }
 
@@ -1428,11 +1426,11 @@ fn part_name(reference: &str, base: &str) -> Option<String> {
 }
 
 /// The root model part, from the package relationships' StartPart.
-fn start_part(pkg: &Pkg<'_>) -> Result<String, MeshError> {
-    let Some(rels) = pkg.read(PACKAGE_RELS_PART)? else {
+fn start_part(pkg: &Pkg<'_>, budget: &Budget) -> Result<String, MeshError> {
+    let Some(rels) = pkg.read(PACKAGE_RELS_PART, budget)? else {
         return Err(not_3mf("the ZIP has no _rels/.rels, so it is not an OPC package"));
     };
-    let doc = xml::parse_capped(&rels, MAX_RELS_NODES)?;
+    let doc = xml::parse_capped(&rels, MAX_RELS_NODES, budget)?;
     if !doc.is(NS_RELATIONSHIPS, "Relationships") {
         return Err(malformed("_rels/.rels is not an OPC relationships part"));
     }
@@ -1573,56 +1571,6 @@ struct Part {
     texture_rels: Option<Vec<String>>,
 }
 
-/// Running totals across every part, charged before anything is allocated.
-#[derive(Default)]
-struct Budget {
-    vertices: usize,
-    triangles: usize,
-    properties: usize,
-    /// `<component>`s across every object of every part: capped per object,
-    /// 100 objects × 100k components read at 1.86 GB.
-    components: usize,
-}
-
-impl Budget {
-    fn vertex(&mut self) -> Result<(), MeshError> {
-        self.vertices += 1;
-        if self.vertices > MAX_SCENE_VERTICES {
-            return Err(unsupported(format!(
-                "the package has more than {MAX_SCENE_VERTICES} vertices, past what this converter will hold"
-            )));
-        }
-        Ok(())
-    }
-
-    fn triangle(&mut self) -> Result<(), MeshError> {
-        self.triangles += 1;
-        if self.triangles.saturating_mul(3) > MAX_SCENE_INDICES {
-            return Err(unsupported(format!(
-                "the package has more than {} triangles, past what this converter will hold",
-                MAX_SCENE_INDICES / 3
-            )));
-        }
-        Ok(())
-    }
-
-    fn property(&mut self) -> Result<(), MeshError> {
-        self.properties += 1;
-        if self.properties > MAX_PROPERTIES {
-            return Err(unsupported(format!("the package has more than {MAX_PROPERTIES} property entries")));
-        }
-        Ok(())
-    }
-
-    fn component(&mut self) -> Result<(), MeshError> {
-        self.components += 1;
-        if self.components > MAX_NODES {
-            return Err(unsupported(format!("the package has more than {MAX_NODES} components")));
-        }
-        Ok(())
-    }
-}
-
 #[derive(Default)]
 struct Warnings {
     list: Vec<String>,
@@ -1708,7 +1656,7 @@ struct PartParser<'w> {
     /// Where the current `<mesh>`'s vertices start in its object's list:
     /// non-zero only for a second `<mesh>` in one object.
     vertex_base: u32,
-    budget: &'w mut Budget,
+    budget: &'w Budget,
     warnings: &'w mut Warnings,
 }
 
@@ -1757,7 +1705,7 @@ impl PartParser<'_> {
         if let Some(u) = el.attr("unit") {
             self.part.unit = unit_scale(u).ok_or_else(|| malformed(format!("unit {} is not a 3MF unit", quoted(u))))?;
         }
-        let ns_of = |prefix: &str| el.ns_decls.iter().find(|(p, _)| p == prefix).map(|(_, uri)| uri.as_str());
+        let ns_of = |prefix: &str| el.ns_decls.iter().find(|(p, _)| p == prefix).map(|(_, uri)| uri.as_ref());
         if let Some(req) = el.attr("requiredextensions") {
             for prefix in req.split_ascii_whitespace() {
                 let uri = ns_of(prefix).ok_or_else(|| {
@@ -1767,7 +1715,7 @@ impl PartParser<'_> {
                     let what = UNREAD_EXTENSIONS.iter().find(|(u, _)| *u == uri).map_or("an unknown", |(_, n)| *n);
                     return Err(unsupported(format!(
                         "the model requires the {what} extension ({}), which this converter does not implement",
-                        truncate(uri, 120)
+                        clip(uri, 120)
                     )));
                 }
             }
@@ -1823,7 +1771,7 @@ impl PartParser<'_> {
                     return Err(malformed(format!(
                         "{}'s root element is <{name}>{}, not a 3MF <model>",
                         self.part.name,
-                        el.ns.as_deref().map(|n| format!(" in {}", truncate(n, 80))).unwrap_or_default()
+                        el.ns.as_deref().map(|n| format!(" in {}", clip(n, 80))).unwrap_or_default()
                     )));
                 }
                 self.model(el)?;
@@ -1905,6 +1853,9 @@ impl PartParser<'_> {
                         .collect::<Option<Vec<u32>>>()
                         .filter(|v| !v.is_empty())
                         .ok_or_else(|| malformed(format!("compositematerials {id} matindices {} are not indices", quoted(raw))))?;
+                    if matindices.len() > MAX_CONSTITUENTS {
+                        return Err(unsupported(format!("compositematerials {id} mixes {} materials, over the {MAX_CONSTITUENTS} limit", matindices.len())));
+                    }
                     let g = self.part.composites.len();
                     self.register(id, Res::Composite(g))?;
                     self.part.composites.push(Composite { matid, matindices, mixes: Vec::new() });
@@ -1935,7 +1886,7 @@ impl PartParser<'_> {
                 }
             },
             Ctx::Bases(g) if core && name == "base" => {
-                self.budget.property()?;
+                self.budget.charge(Cost::Properties, 1, "the package's colours, coordinates and materials")?;
                 let c = el.attr("displaycolor").ok_or_else(|| malformed("<base> has no displaycolor"))?;
                 let c = parse_color(c).ok_or_else(|| malformed(format!("displaycolor {} is not #RRGGBB[AA]", quoted(c))))?;
                 let name = el.attr("name").map(clean_text).unwrap_or_default();
@@ -1943,14 +1894,14 @@ impl PartParser<'_> {
                 Ctx::Skip
             }
             Ctx::Colors(g) if mat && name == "color" => {
-                self.budget.property()?;
+                self.budget.charge(Cost::Properties, 1, "the package's colours, coordinates and materials")?;
                 let c = el.attr("color").ok_or_else(|| malformed("<color> has no color"))?;
                 let c = parse_color(c).ok_or_else(|| malformed(format!("color {} is not #RRGGBB[AA]", quoted(c))))?;
                 self.part.colors[g].push(c);
                 Ctx::Skip
             }
             Ctx::TexCoords(g) if mat && name == "tex2coord" => {
-                self.budget.property()?;
+                self.budget.charge(Cost::Properties, 1, "the package's colours, coordinates and materials")?;
                 let coord = |a: &str| {
                     let v = el.attr(a).ok_or_else(|| malformed(format!("<tex2coord> has no {a}")))?;
                     parse_f32(v).ok_or_else(|| malformed(format!("tex2coord {a} {} is not a finite number", quoted(v))))
@@ -1960,11 +1911,11 @@ impl PartParser<'_> {
                 Ctx::Skip
             }
             Ctx::Composite(g) if mat && name == "composite" => {
-                self.budget.property()?;
+                self.budget.charge(Cost::Properties, 1, "the package's colours, coordinates and materials")?;
                 let raw = el.attr("values").ok_or_else(|| malformed("<composite> has no values"))?;
                 let values = raw
                     .split_ascii_whitespace()
-                    .take(1024)
+                    .take(MAX_CONSTITUENTS)
                     .map(parse_f32)
                     .collect::<Option<Vec<f32>>>()
                     .ok_or_else(|| malformed(format!("composite values {} are not numbers", quoted(raw))))?;
@@ -1972,7 +1923,7 @@ impl PartParser<'_> {
                 Ctx::Skip
             }
             Ctx::Multi(g) if mat && name == "multi" => {
-                self.budget.property()?;
+                self.budget.charge(Cost::Properties, 1, "the package's colours, coordinates and materials")?;
                 let raw = el.attr("pindices").ok_or_else(|| malformed("<multi> has no pindices"))?;
                 let idx = raw
                     .split_ascii_whitespace()
@@ -2022,7 +1973,9 @@ impl PartParser<'_> {
                 Ctx::Skip
             }
             Ctx::Vertices(o) if core && name == "vertex" => {
-                self.budget.vertex()?;
+                // The file's own vertices and triangles, whichever objects are
+                // placed: the scene's are charged as they are made.
+                self.budget.charge(Cost::Values, 3, "the package's vertices")?;
                 let mut v = [0f32; 3];
                 for (k, a) in ["x", "y", "z"].iter().enumerate() {
                     let s = el.attr(a).ok_or_else(|| malformed(format!("a vertex of object {} has no {a}", self.part.objects[o].id)))?;
@@ -2034,7 +1987,8 @@ impl PartParser<'_> {
                 Ctx::Skip
             }
             Ctx::Triangles(o) if core && name == "triangle" => {
-                self.budget.triangle()?;
+                // Three corners, a property group and an entry for each corner.
+                self.budget.charge(Cost::Values, 7, "the package's triangles")?;
                 let mut v = [0u32; 3];
                 for (k, a) in ["v1", "v2", "v3"].iter().enumerate() {
                     let s = el.attr(a).ok_or_else(|| malformed(format!("a triangle of object {} has no {a}", self.part.objects[o].id)))?;
@@ -2053,7 +2007,9 @@ impl PartParser<'_> {
                 Ctx::Skip
             }
             Ctx::Components(o) if core && name == "component" => {
-                self.budget.component()?;
+                // Over every object of every part: capped for each object
+                // alone, 100 objects of 100,000 components read at 1.86 GB.
+                self.budget.charge(Cost::Parts, 1, "the package's components")?;
                 let c = Comp { objectid: self.id_attr(el, "objectid")?, path: Self::path_attr(el), transform: Self::transform_attr(el)? };
                 if let Shape::Components(list) = &mut self.part.objects[o].shape {
                     if list.len() >= MAX_NODES {
@@ -2131,7 +2087,7 @@ fn refuse_dtd(name: &str, bytes: &[u8]) -> Result<(), MeshError> {
     }
 }
 
-fn parse_part(name: &str, bytes: &[u8], budget: &mut Budget, warnings: &mut Warnings) -> Result<Part, MeshError> {
+fn parse_part(name: &str, bytes: &[u8], budget: &Budget, warnings: &mut Warnings) -> Result<Part, MeshError> {
     refuse_dtd(name, bytes)?;
     let part = Part {
         name: name.to_string(),
@@ -2151,7 +2107,7 @@ fn parse_part(name: &str, bytes: &[u8], budget: &mut Budget, warnings: &mut Warn
         texture_rels: None,
     };
     let mut p = PartParser { part, stack: Vec::new(), seen_root: false, title: None, vertex_base: 0, budget, warnings };
-    xml::stream(bytes, |ev| {
+    xml::stream(bytes, budget, |ev| {
         match ev {
             XmlEvent::Start(el) => p.start(el)?,
             XmlEvent::End(_) => p.end(),
@@ -2193,7 +2149,8 @@ enum PrimKey {
 struct PrimBuild {
     key: PrimKey,
     prim: Primitive,
-    corner: HashMap<(u32, u32), u32>,
+    /// By vertex and property entry.
+    corner: Corners<(u32, u32)>,
 }
 
 /// An object in a part: `(part, object)`.
@@ -2205,7 +2162,7 @@ struct Builder<'a> {
     pkg: Pkg<'a>,
     parts: Vec<Part>,
     part_of: HashMap<String, usize>,
-    budget: Budget,
+    budget: &'a Budget,
     warnings: Warnings,
     scene: Scene,
     meshes: HashMap<ObjRef, Option<usize>>,
@@ -2217,13 +2174,7 @@ struct Builder<'a> {
     /// Per multiproperties group: the layer carried, its kind and its pid,
     /// resolved (and reported) once rather than for every triangle.
     multi_layers: HashMap<(usize, usize), (usize, Option<Res>, u32)>,
-    /// Primitives built across every mesh: one per distinct base index made
-    /// 1.3M of them from 3.5 MB.
-    ir_prims: usize,
     color_material: Option<usize>,
-    image_bytes: usize,
-    ir_vertices: usize,
-    ir_indices: usize,
 }
 
 impl<'a> Builder<'a> {
@@ -2235,8 +2186,8 @@ impl<'a> Builder<'a> {
         if self.parts.len() >= MAX_MODEL_PARTS {
             return Err(unsupported(format!("the package references more than {MAX_MODEL_PARTS} model parts")));
         }
-        let bytes = self.pkg.read(name)?.ok_or_else(|| malformed(format!("the package has no part {}", quoted(name))))?;
-        let part = parse_part(name, &bytes, &mut self.budget, &mut self.warnings)?;
+        let bytes = self.pkg.read(name, self.budget)?.ok_or_else(|| malformed(format!("the package has no part {}", quoted(name))))?;
+        let part = parse_part(name, &bytes, self.budget, &mut self.warnings)?;
         self.parts.push(part);
         let i = self.parts.len() - 1;
         self.part_of.insert(key, i);
@@ -2390,6 +2341,7 @@ impl<'a> Builder<'a> {
                     "the components expand to more than {MAX_NODES} placed parts"
                 )));
             }
+            self.budget.keep(super::budget::NODE, "the placed parts")?;
             let mesh = match self.parts[p].objects[o].shape {
                 Shape::Mesh { .. } => self.mesh_for(p, o)?,
                 Shape::Components(_) => None,
@@ -2538,22 +2490,28 @@ impl<'a> Builder<'a> {
             })?;
             constituents.push([decode_srgb8(c[0]), decode_srgb8(c[1]), decode_srgb8(c[2]), c[3] as f32 / 255.0]);
         }
+        // The colours weighted by `share`, one for each constituent in order.
+        let mixed = |share: &mut dyn Iterator<Item = f32>| {
+            let mut out = [0f32; 4];
+            for (w, c) in share.zip(&constituents) {
+                for k in 0..4 {
+                    out[k] += w * c[k];
+                }
+            }
+            out
+        };
+        let even = mixed(&mut std::iter::repeat(1.0 / constituents.len() as f32));
         let colors: Vec<[f32; 4]> = comp
             .mixes
             .iter()
             .map(|values| {
-                // Missing values are zero, extra ones ignored, and an all-zero
-                // mix is an even one (Materials §4.1).
-                let w: Vec<f32> = (0..constituents.len()).map(|i| values.get(i).copied().unwrap_or(0.0).max(0.0)).collect();
-                let sum: f32 = w.iter().sum();
-                let mut out = [0f32; 4];
-                for (i, c) in constituents.iter().enumerate() {
-                    let wi = if sum > 0.0 { w[i] / sum } else { 1.0 / constituents.len() as f32 };
-                    for k in 0..4 {
-                        out[k] += wi * c[k];
-                    }
-                }
-                out
+                // Missing values are zero, so only the ones given are walked:
+                // a package may hold millions of mixes that give one. Extra
+                // ones are ignored, and an all-zero mix is an even one
+                // (Materials §4.1).
+                let given = &values[..values.len().min(constituents.len())];
+                let sum: f32 = given.iter().map(|w| w.max(0.0)).sum();
+                if sum > 0.0 { mixed(&mut given.iter().map(|w| w.max(0.0) / sum)) } else { even }
             })
             .collect();
         self.warnings.push("composite materials are carried as the mix of their base display colours".to_string());
@@ -2624,8 +2582,8 @@ impl<'a> Builder<'a> {
             let (dir, file) = source.rsplit_once('/').unwrap_or(("", source.as_str()));
             let rels_name = if dir.is_empty() { format!("_rels/{file}.rels") } else { format!("{dir}/_rels/{file}.rels") };
             let mut targets = Vec::new();
-            if let Some(bytes) = self.pkg.read(&rels_name)? {
-                let doc = xml::parse_capped(&bytes, MAX_RELS_NODES)?;
+            if let Some(bytes) = self.pkg.read(&rels_name, self.budget)? {
+                let doc = xml::parse_capped(&bytes, MAX_RELS_NODES, self.budget)?;
                 for r in doc.children.iter().filter(|r| r.is(NS_RELATIONSHIPS, "Relationship")) {
                     if r.attr("Type").map(str::trim) == Some(REL_TEXTURE) {
                         if let Some(t) = r.attr("Target").and_then(|t| part_name(t, &source)) {
@@ -2644,16 +2602,13 @@ impl<'a> Builder<'a> {
         if let Some(&i) = self.images.get(&key) {
             return Ok(i);
         }
-        let out = match self.pkg.read(name)? {
+        let out = match self.pkg.read(name, self.budget)? {
             None => {
                 self.warnings.push(format!("texture part {} is missing; its triangles are untextured", quoted(name)));
                 None
             }
             Some(data) => {
-                self.image_bytes = self.image_bytes.saturating_add(data.len());
-                if self.image_bytes > MAX_IMAGE_BYTES {
-                    return Err(unsupported(format!("the package's textures exceed {MAX_IMAGE_BYTES} bytes")));
-                }
+                self.budget.charge(Cost::Images, data.len(), "the package's textures")?;
                 match ImageFormat::sniff(&data).filter(|f| f.is_universal()) {
                     Some(format) => {
                         let stem = name.rsplit('/').next().unwrap_or(name);
@@ -2718,12 +2673,8 @@ impl<'a> Builder<'a> {
             let k = match slot.get(&key) {
                 Some(&k) => k,
                 None => {
-                    self.ir_prims += 1;
-                    if self.ir_prims > MAX_NODES {
-                        return Err(unsupported(format!(
-                            "the model's materials split it into more than {MAX_NODES} primitives"
-                        )));
-                    }
+                    // One for each distinct base index made 1.3M of them from 3.5 MB.
+                    self.budget.charge(Cost::Primitives, 1, format_args!("object {oid}, split by its materials"))?;
                     let mut prim = Primitive::default();
                     match key {
                         PrimKey::Base(g, i) => prim.material = Some(self.base_material(part, g, i)),
@@ -2740,7 +2691,7 @@ impl<'a> Builder<'a> {
                         }
                         PrimKey::Plain => {}
                     }
-                    prims.push(PrimBuild { key, prim, corner: HashMap::new() });
+                    prims.push(PrimBuild { key, prim, corner: Corners::default() });
                     slot.insert(key, prims.len() - 1);
                     prims.len() - 1
                 }
@@ -2756,52 +2707,39 @@ impl<'a> Builder<'a> {
                     Prop::Plain | Prop::Base { .. } => u32::MAX,
                 };
                 let pb = &mut prims[k];
-                let i = match pb.corner.get(&(v, entry)) {
-                    Some(&i) => i,
-                    None => {
-                        self.ir_vertices += 1;
-                        if self.ir_vertices > MAX_SCENE_VERTICES {
-                            return Err(unsupported(format!(
-                                "splitting vertices by colour and texture coordinate passes {MAX_SCENE_VERTICES}"
-                            )));
-                        }
-                        let i = pb.prim.positions.len() as u32;
-                        pb.prim.positions.push(vertices[v as usize]);
-                        match (pb.key, &composite) {
-                            (PrimKey::Colors(g), _) => {
-                                let col = self.parts[part].colors[g][entry as usize];
-                                // Colour groups are opaque outside a
-                                // multi-property layer (Materials §2.1).
-                                let rgba = [decode_srgb8(col[0]), decode_srgb8(col[1]), decode_srgb8(col[2]), 1.0];
-                                if let Some(cs) = pb.prim.colors.as_mut() {
-                                    cs.push(rgba);
-                                }
-                            }
-                            (PrimKey::Composite(_), Some(mix)) => {
-                                if let Some(cs) = pb.prim.colors.as_mut() {
-                                    cs.push(mix[entry as usize]);
-                                }
-                            }
-                            (PrimKey::Coords(g), _) => {
-                                let uv = self.parts[part].texcoords[g].1[entry as usize];
-                                // 3MF's origin is the lower-left of the image,
-                                // the scene's the upper-left.
-                                if let Some(set) = pb.prim.uvs.first_mut() {
-                                    set.push([uv[0], 1.0 - uv[1]]);
-                                }
-                            }
-                            _ => {}
-                        }
-                        pb.corner.insert((v, entry), i);
-                        i
-                    }
-                };
+                let (i, new) = pb.corner.vertex((v, entry), self.budget, format_args!("object {oid}"))?;
                 pb.prim.indices.push(i);
+                if !new {
+                    continue;
+                }
+                pb.prim.positions.push(vertices[v as usize]);
+                match (pb.key, &composite) {
+                    (PrimKey::Colors(g), _) => {
+                        let col = self.parts[part].colors[g][entry as usize];
+                        // Colour groups are opaque outside a multi-property
+                        // layer (Materials §2.1).
+                        let rgba = [decode_srgb8(col[0]), decode_srgb8(col[1]), decode_srgb8(col[2]), 1.0];
+                        if let Some(cs) = pb.prim.colors.as_mut() {
+                            cs.push(rgba);
+                        }
+                    }
+                    (PrimKey::Composite(_), Some(mix)) => {
+                        if let Some(cs) = pb.prim.colors.as_mut() {
+                            cs.push(mix[entry as usize]);
+                        }
+                    }
+                    (PrimKey::Coords(g), _) => {
+                        let uv = self.parts[part].texcoords[g].1[entry as usize];
+                        // 3MF's origin is the lower-left of the image, the
+                        // scene's the upper-left.
+                        if let Some(set) = pb.prim.uvs.first_mut() {
+                            set.push([uv[0], 1.0 - uv[1]]);
+                        }
+                    }
+                    _ => {}
+                }
             }
-            self.ir_indices += 3;
-            if self.ir_indices > MAX_SCENE_INDICES {
-                return Err(unsupported(format!("the model passes {MAX_SCENE_INDICES} indices")));
-            }
+            self.budget.charge(Cost::Indices, 3, format_args!("object {oid}"))?;
         }
         if repeated > 0 {
             self.warnings.push(format!(
@@ -2826,16 +2764,21 @@ impl<'a> Builder<'a> {
 /// never consulted.
 pub fn read_scene(bytes: &[u8], sidecars: &dyn Sidecars) -> Result<SceneRead, MeshError> {
     let _ = sidecars;
+    read_scene_within(bytes, &Budget::for_input(bytes.len()))
+}
+
+/// [`read_scene`], charged to `budget`.
+pub(super) fn read_scene_within(bytes: &[u8], budget: &Budget) -> Result<SceneRead, MeshError> {
     if !zip::looks_like_zip(bytes) {
         return Err(not_3mf("no ZIP local file header at the start; a 3MF document is a ZIP package"));
     }
     let pkg = Pkg::new(Archive::parse(bytes)?)?;
-    let root = start_part(&pkg)?;
+    let root = start_part(&pkg, budget)?;
     let mut b = Builder {
         pkg,
         parts: Vec::new(),
         part_of: HashMap::new(),
-        budget: Budget::default(),
+        budget,
         warnings: Warnings::default(),
         scene: Scene::default(),
         meshes: HashMap::new(),
@@ -2845,11 +2788,7 @@ pub fn read_scene(bytes: &[u8], sidecars: &dyn Sidecars) -> Result<SceneRead, Me
         images: HashMap::new(),
         composite_colors: HashMap::new(),
         multi_layers: HashMap::new(),
-        ir_prims: 0,
         color_material: None,
-        image_bytes: 0,
-        ir_vertices: 0,
-        ir_indices: 0,
     };
     let root_part = b.load_part(&root)?;
     b.build(root_part)?;
@@ -3184,7 +3123,7 @@ mod tests {
         assert_eq!(dom.attr("unit"), Some("meter"));
         assert_eq!(dom.attr_ns("http://www.w3.org/XML/1998/namespace", "lang").or(dom.attr("lang")), Some("und"));
         assert_eq!(dom.attr("requiredextensions"), Some("m"));
-        assert!(dom.ns_decls.contains(&("m".to_string(), NS_MATERIAL.to_string())));
+        assert!(dom.ns_decls.contains(&("m".to_string(), NS_MATERIAL.into())));
         let meta: Vec<(Option<&str>, &str)> =
             dom.children_named("metadata").map(|m| (m.attr("name"), m.text.as_str())).collect();
         assert_eq!(meta, [(Some("Title"), "textured"), (Some("Application"), APPLICATION)]);
@@ -3200,7 +3139,7 @@ mod tests {
         // Base materials are core: a model with nothing else needs no extension.
         let plain = model_dom(&written(&fixtures::morph()));
         assert_eq!(plain.attr("requiredextensions"), None);
-        assert!(plain.ns_decls.iter().all(|(_, uri)| uri != NS_MATERIAL));
+        assert!(plain.ns_decls.iter().all(|(_, uri)| **uri != *NS_MATERIAL));
     }
 
     #[test]
@@ -4244,6 +4183,24 @@ mod tests {
         assert!(e.contains("primitives"), "{e}");
     }
 
+    /// A mix is worked out from the values it gives, and a group
+    /// names no more materials than a printer could mix: a million of each,
+    /// from tens of kilobytes, were their product.
+    #[test]
+    fn a_composite_group_names_a_bounded_number_of_materials() {
+        let read = |materials: usize| {
+            let indices = vec!["0"; materials - 1].join(" ");
+            let resources = format!(
+                r##"<basematerials id="1"><base name="a" displaycolor="#FF0000"/><base name="b" displaycolor="#0000FF"/></basematerials><m:compositematerials id="2" matid="1" matindices="1 {indices}"><m:composite values="1"/><m:composite values="1 1"/></m:compositematerials><object id="3" type="model" pid="2" pindex="0">{TETRA}</object>"##
+            );
+            super::super::read_scene(&package(&model(&resources, r#"<item objectid="3"/>"#)), MeshFormat::ThreeMf, &NoSidecars)
+        };
+        let r = read(MAX_CONSTITUENTS).unwrap();
+        assert_eq!(r.scene.meshes[0].primitives[0].colors.as_ref().unwrap()[0], [0.0, 0.0, 1.0, 1.0], "values left out are zero");
+        let e = unsupported_text(read(MAX_CONSTITUENTS + 1).map(|_| ()).unwrap_err());
+        assert!(e.contains("1025 materials"), "{e}");
+    }
+
     /// Also finding 12: components were capped per object, never in total:
     /// 100 objects × 100k components read at 1.86 GB from 609 KB.
     #[test]
@@ -4268,6 +4225,30 @@ mod tests {
         let bytes = zip_of(&[("[Content_Types].xml", CONTENT_TYPES.as_bytes()), ("_rels/.rels", rels.as_bytes()), ("3D/3dmodel.model", m.as_bytes())], Store::Deflated);
         let e = unsupported_text(read_err(&bytes));
         assert!(e.contains("elements and attributes"), "{e}");
+    }
+
+    /// A package's relationships are XML of their own, deflated to
+    /// next to nothing. What they become is paid for by the package's read, and
+    /// a namespace's address, which may be the whole of the part, is kept once.
+    #[test]
+    fn a_relationships_part_is_charged_to_its_packages_read() {
+        let of = |extras: usize, address: usize| {
+            let extra = format!(r#"<x:a xmlns:x="{}">{}</x:a></Relationships>"#, "n".repeat(address), "<x:b/>".repeat(extras));
+            let rels = PACKAGE_RELS.replace("</Relationships>", &extra);
+            let m = model(&format!(r#"<object id="1" type="model">{TETRA}</object>"#), r#"<item objectid="1"/>"#);
+            zip_of(&[("[Content_Types].xml", CONTENT_TYPES.as_bytes()), ("_rels/.rels", rels.as_bytes()), ("3D/3dmodel.model", m.as_bytes())], Store::Deflated)
+        };
+        let spent = |bytes: &[u8]| {
+            let budget = Budget::default();
+            read_scene_within(bytes, &budget).unwrap_or_else(|e| panic!("{e}"));
+            budget.spent(Cost::Memory)
+        };
+        let each = (spent(&of(300, 10)) - spent(&of(200, 10))) / 100;
+        assert!(each >= std::mem::size_of::<Element>(), "{each} bytes for an element");
+        let more = spent(&of(200, 5_010)) - spent(&of(200, 10));
+        assert!((5_000..3 * 5_000).contains(&more), "5,000 more characters of an address took {more} bytes");
+        let e = unsupported_text(read_scene_within(&of(300, 10), &Budget::default().capped(Cost::Memory, 20_000)).map(|_| ()).unwrap_err());
+        assert!(e.contains("the XML") && e.contains("bytes of memory"), "{e}");
     }
 
     /// 3MF holds neither points nor lines, and `prepare` removes them before

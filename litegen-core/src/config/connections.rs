@@ -31,6 +31,12 @@ const DB_PASSWORD: &[&str] = &["LITEGEN_DATABASE_PASSWORD", "LITEGEN_DB_PASSWORD
 const DB_NAME: &[&str] = &["LITEGEN_DATABASE_NAME", "LITEGEN_DB_NAME"];
 const DB_SSLMODE: &[&str] = &["LITEGEN_DATABASE_SSLMODE", "LITEGEN_DB_SSLMODE"];
 const DB_SSLROOTCERT: &[&str] = &["LITEGEN_DATABASE_SSLROOTCERT", "LITEGEN_DB_SSLROOTCERT"];
+/// Whether a Postgres database may hold another application's tables, which
+/// litegen's migrations then change too. With a URL or with parts.
+const DB_ALLOW_OTHER_TABLES: &[&str] = &["LITEGEN_DATABASE_ALLOW_OTHER_TABLES", "LITEGEN_DB_ALLOW_OTHER_TABLES"];
+/// The most connections litegen opens to a Postgres database, with a URL or
+/// with parts. `database_max_connections` in the config file is the same.
+const DB_MAX_CONNECTIONS: &[&str] = &["LITEGEN_DATABASE_MAX_CONNECTIONS", "LITEGEN_DB_MAX_CONNECTIONS"];
 /// The settings that build a URL when there is none.
 const DB_PARTS: &[&[&str]] = &[DB_HOST, DB_PORT, DB_USER, DB_PASSWORD, DB_NAME, DB_SSLMODE, DB_SSLROOTCERT];
 /// The double-underscore name config-rs reads into `database_url`. It keeps
@@ -52,6 +58,7 @@ const REDIS_BREAKER_THRESHOLD: &str = "LITEGEN_REDIS_CIRCUIT_BREAKER_FAILURE_THR
 const REDIS_BREAKER_RECOVERY: &str = "LITEGEN_REDIS_CIRCUIT_BREAKER_RECOVERY_TIMEOUT";
 const REDIS_SLOW_CALL: &str = "LITEGEN_REDIS_SLOW_CALL_MS";
 const FAIL_CLOSED: &str = "LITEGEN_FAIL_CLOSED_RATE_LIMIT_ENFORCEMENT";
+const REDIS_KEY_PREFIX: &str = "LITEGEN_REDIS_KEY_PREFIX";
 /// The parts that a `LITEGEN_REDIS_URL` makes pointless. The two TLS settings
 /// are not among them: they apply to a URL as well.
 const REDIS_PARTS: &[&str] = &[REDIS_HOST, REDIS_PORT, REDIS_USERNAME, REDIS_PASSWORD, REDIS_SSL];
@@ -80,8 +87,15 @@ pub struct RedisSettings {
     /// failure (`LITEGEN_REDIS_SLOW_CALL_MS`, 250 ms by default). Zero turns
     /// that off.
     pub slow_call: Duration,
+    /// The most one call may take, connecting included
+    /// ([`CALL_TIMEOUT`](crate::shared::CALL_TIMEOUT)). No variable sets it.
+    pub call_timeout: Duration,
     /// Refuse limited requests with 503 while Redis can't be reached.
     pub fail_closed: bool,
+    /// What each of this deployment's keys and channels starts with
+    /// (`LITEGEN_REDIS_KEY_PREFIX`, `litegen:` by default). Deployments that
+    /// use one Redis need one each.
+    pub key_prefix: String,
     /// May hold a password: private, and left out of `Debug`.
     url: String,
 }
@@ -98,7 +112,9 @@ impl RedisSettings {
             breaker_failure_threshold: 5,
             breaker_recovery: Duration::from_secs(60),
             slow_call: Duration::from_millis(250),
+            call_timeout: crate::shared::CALL_TIMEOUT,
             fail_closed: false,
+            key_prefix: "litegen:".to_string(),
             url: url.to_string(),
         }
     }
@@ -165,6 +181,12 @@ impl std::fmt::Debug for RedisSettings {
 pub struct Connections {
     /// The database URL to open: Postgres, or SQLite as before.
     pub database_url: String,
+    /// What names it: a variable, or `database_url` in the config file.
+    pub database_named_by: String,
+    /// `LITEGEN_DATABASE_ALLOW_OTHER_TABLES` is true.
+    pub database_allows_other_tables: bool,
+    /// `LITEGEN_DATABASE_MAX_CONNECTIONS`, and the name it is set by.
+    pub database_max_connections: Option<(&'static str, u32)>,
     /// `None` when neither `LITEGEN_REDIS_URL` nor `LITEGEN_REDIS_HOST` is set.
     pub redis: Option<RedisSettings>,
     /// One line per setting that lost to a higher one; `main` logs each.
@@ -195,9 +217,22 @@ pub fn resolve_connections(env: &HashMap<String, String>, configured_database_ur
     let file_url = format!("database_url in {}", config_file.unwrap_or("the config file"));
     let named = resolve_database(&env, configured_database_url, &file_url, &mut warnings)?;
     let database_is_default = named.is_none() && configured_database_url == super::DEFAULT_DATABASE_URL;
-    let database_url = named.unwrap_or_else(|| configured_database_url.to_string());
+    let (database_url, database_named_by) = named.unwrap_or_else(|| (configured_database_url.to_string(), file_url));
+    let database_allows_other_tables = match setting(&env, DB_ALLOW_OTHER_TABLES)? {
+        Some((name, value)) => parse_bool(name, value)?,
+        None => false,
+    };
+    let database_max_connections = match setting(&env, DB_MAX_CONNECTIONS)? {
+        Some((name, value)) => Some((name, enough_connections(name, value.trim().parse().unwrap_or(0))?)),
+        None => None,
+    };
     let redis = resolve_redis(&env, &mut warnings)?;
-    Ok(Connections { database_url, redis, warnings, database_is_default })
+    Ok(Connections { database_url, database_named_by, database_allows_other_tables, database_max_connections, redis, warnings, database_is_default })
+}
+
+/// `most` connections to the database, as the setting `name` has it.
+pub(super) fn enough_connections(name: &str, most: u32) -> Result<u32, String> {
+    if (1..=1000).contains(&most) { Ok(most) } else { Err(format!("{name} must be a number of connections, 1 to 1000")) }
 }
 
 /// The database to open in `cwd` when no setting names one, and a warning for
@@ -214,7 +249,7 @@ pub fn default_database_in(cwd: &std::path::Path) -> (String, Option<String>) {
             "sqlite://litegen.db".to_string(),
             Some(
                 "litegen.db in the working directory is used, as before, but the default database is now data/litegen.db: \
-                 stop litegen and move litegen.db there (with any litegen.db-journal beside it), \
+                 stop litegen and move litegen.db there (with any litegen.db-wal beside it), \
                  or set LITEGEN_DATABASE_URL=sqlite://litegen.db to keep it where it is"
                     .to_string(),
             ),
@@ -329,12 +364,12 @@ fn parse_bool(name: &str, value: &str) -> Result<bool, String> {
 
 // ── Database ────────────────────────────────────────────────────────────────
 
-/// The database URL the variables give: the URL, the legacy variable's (which
+/// The database URL the variables give, and which one named it: the URL, the legacy variable's (which
 /// config-rs put in `configured`), or one built from the parts. `None` when no
 /// variable names a database, so the configured URL (the file's or the
 /// default) stands. `file_url` names the config file's `database_url` in
 /// warnings.
-fn resolve_database(env: &HashMap<String, String>, configured: &str, file_url: &str, warnings: &mut Vec<String>) -> Result<Option<String>, String> {
+fn resolve_database(env: &HashMap<String, String>, configured: &str, file_url: &str, warnings: &mut Vec<String>) -> Result<Option<(String, String)>, String> {
     // Every setting is read first, so a clash between its spellings is
     // refused whichever setting wins.
     let new_url = setting(env, DB_URL)?;
@@ -360,13 +395,13 @@ fn resolve_database(env: &HashMap<String, String>, configured: &str, file_url: &
         if yaml_url {
             warnings.push(ignored(&[file_url], winner));
         }
-        return Ok(Some(url.trim().to_string()));
+        return Ok(Some((url.trim().to_string(), winner.to_string())));
     }
     if legacy_url {
         if !parts_set.is_empty() {
             warnings.push(ignored(&parts_set, LEGACY_DB_URL));
         }
-        return Ok(Some(configured.to_string()));
+        return Ok(Some((configured.to_string(), LEGACY_DB_URL.to_string())));
     }
     let Some((host_var, host)) = host else {
         // Parts with no host: the host is what turns parts mode on, so these
@@ -410,10 +445,21 @@ fn resolve_database(env: &HashMap<String, String>, configured: &str, file_url: &
     if yaml_url {
         warnings.push(ignored(&[file_url], host_var));
     }
-    Ok(Some(url))
+    Ok(Some((url, host_var.to_string())))
 }
 
 // ── Redis ───────────────────────────────────────────────────────────────────
+
+/// `staging` as the prefix `staging:`. Not every character may be in one: the
+/// shared cache is cleared by a pattern, where `*`, `?` and brackets stand for
+/// other keys' names.
+fn key_prefix(value: &str) -> Result<String, String> {
+    let value = value.trim();
+    if value.len() > 100 || !value.chars().all(|c| c.is_ascii_alphanumeric() || "._-:".contains(c)) {
+        return Err(format!("{REDIS_KEY_PREFIX} may hold up to 100 letters, digits and . _ - : characters"));
+    }
+    Ok(if value.ends_with(':') { value.to_string() } else { format!("{value}:") })
+}
 
 fn resolve_redis(env: &HashMap<String, String>, warnings: &mut Vec<String>) -> Result<Option<RedisSettings>, String> {
     let url = match (get(env, REDIS_URL), get(env, REDIS_HOST)) {
@@ -482,6 +528,9 @@ fn resolve_redis(env: &HashMap<String, String>, warnings: &mut Vec<String>) -> R
     }
     if let Some(value) = get(env, FAIL_CLOSED) {
         settings.fail_closed = parse_bool(FAIL_CLOSED, value)?;
+    }
+    if let Some(value) = get(env, REDIS_KEY_PREFIX) {
+        settings.key_prefix = key_prefix(value)?;
     }
     Ok(Some(settings))
 }
@@ -578,6 +627,40 @@ mod tests {
         let c = resolve_connections(&env(&with_url), DEFAULT).unwrap();
         assert_eq!(c.database_url, "postgres://x/y");
         assert!(c.warnings.iter().any(|w| w.contains("LITEGEN_DB_HOST") && w.contains("LITEGEN_DATABASE_URL")));
+    }
+    /// Two deployments on one Redis share limits, breakers and cached
+    /// answers unless each has a prefix of its own.
+    #[test] fn each_deployment_may_have_its_own_redis_key_prefix() {
+        let prefix = |vars: &[(&str, &str)]| {
+            let vars: Vec<_> = vars.iter().copied().chain([("LITEGEN_REDIS_HOST", "h")]).collect();
+            resolve_connections(&env(&vars), DEFAULT).map(|c| c.redis.unwrap().key_prefix)
+        };
+        assert_eq!(prefix(&[]).as_deref(), Ok("litegen:"));
+        assert_eq!(prefix(&[("LITEGEN_REDIS_KEY_PREFIX", "")]).as_deref(), Ok("litegen:"), "blank is unset");
+        assert_eq!(prefix(&[("LITEGEN_REDIS_KEY_PREFIX", " staging ")]).as_deref(), Ok("staging:"));
+        assert_eq!(prefix(&[("LITEGEN_REDIS_KEY_PREFIX", "acme:prod:")]).as_deref(), Ok("acme:prod:"));
+        for bad in ["a*b", "a?", "[ab]", "a b", "a\\b"] {
+            assert!(prefix(&[("LITEGEN_REDIS_KEY_PREFIX", bad)]).unwrap_err().contains("LITEGEN_REDIS_KEY_PREFIX"), "{bad}");
+        }
+    }
+
+    #[test] fn other_tables_are_allowed_only_when_asked_for() {
+        let allowed = |vars: &[(&str, &str)]| resolve_connections(&env(vars), DEFAULT).map(|c| c.database_allows_other_tables);
+        assert_eq!(allowed(&[]), Ok(false));
+        assert_eq!(allowed(&[("LITEGEN_DATABASE_ALLOW_OTHER_TABLES", "true"), ("LITEGEN_DATABASE_URL", "postgres://x/y")]), Ok(true));
+        assert_eq!(allowed(&[("LITEGEN_DB_ALLOW_OTHER_TABLES", "no")]), Ok(false));
+        assert!(allowed(&[("LITEGEN_DATABASE_ALLOW_OTHER_TABLES", "sure")]).unwrap_err().contains("LITEGEN_DATABASE_ALLOW_OTHER_TABLES"));
+    }
+    #[test] fn an_operator_says_how_many_connections_the_database_gets() {
+        let most = |vars: &[(&str, &str)]| resolve_connections(&env(vars), DEFAULT).map(|c| c.database_max_connections);
+        assert_eq!(most(&[]), Ok(None));
+        assert_eq!(most(&[("LITEGEN_DATABASE_MAX_CONNECTIONS", " 25 ")]), Ok(Some(("LITEGEN_DATABASE_MAX_CONNECTIONS", 25))));
+        assert_eq!(most(&[("LITEGEN_DB_MAX_CONNECTIONS", "3")]), Ok(Some(("LITEGEN_DB_MAX_CONNECTIONS", 3))));
+        for wrong in ["0", "1001", "-1", "many", "2.5"] {
+            assert_eq!(most(&[("LITEGEN_DB_MAX_CONNECTIONS", wrong)]).unwrap_err(), "LITEGEN_DB_MAX_CONNECTIONS must be a number of connections, 1 to 1000", "{wrong}");
+        }
+        let both = most(&[("LITEGEN_DATABASE_MAX_CONNECTIONS", "5"), ("LITEGEN_DB_MAX_CONNECTIONS", "6")]).unwrap_err();
+        assert!(both.contains("LITEGEN_DATABASE_MAX_CONNECTIONS") && both.contains("LITEGEN_DB_MAX_CONNECTIONS"), "{both}");
     }
     #[test] fn redis_ca_certs_path_is_kept() {
         let r = resolve_connections(&env(&[("LITEGEN_REDIS_URL", "rediss://a:1"), ("LITEGEN_REDIS_SSL_CA_CERTS", "/etc/redis-ca.pem")]), DEFAULT).unwrap().redis.unwrap();

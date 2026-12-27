@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { checkWithServer, createCheckLedger, verdictOf, type Quoter, type Verdict } from './server-check';
 
-// The Playground's pre-submit checks ask the server (E11b): the exact body
+// The Playground's pre-submit checks ask the server: the exact body
 // Generate would send goes to the family's quote route, which runs the same
 // validation as the generation and calls no vendor. Only a refusal of the
 // request itself is a verdict; anything else blocks nothing, and the submit
@@ -12,7 +12,7 @@ const apiError = (status: number, type: string, code: string, message: string) =
   Object.assign(new Error(message), { status, type, code });
 
 /** A quoter whose every route answers with `answer` (a quote, or a thrown error). */
-function quoter(answer: { total_cost_usd?: number } | Error): Quoter & { calls: string[] } {
+function quoter(answer: { total_cost_usd: number } | Error): Quoter & { calls: string[] } {
   const calls: string[] = [];
   const route = (name: string) => ({
     estimateCost: vi.fn(async () => {
@@ -30,6 +30,12 @@ describe('checkWithServer', () => {
       "'mock/rig-3d' is a rig operation and needs source_model: the mesh to work on"));
     expect(await checkWithServer('model3d', { model: 'mock/rig-3d' }, q))
       .toEqual({ problems: ["'mock/rig-3d' is a rig operation and needs source_model: the mesh to work on"] });
+  });
+
+  it('a missing image is asked for without how a request holds one: the form does that', async () => {
+    const q = quoter(apiError(400, 'validation_error', 'ref_role_required',
+      '\'fal/trellis\' needs an image as `init`: send it in `reference_images`, as {"type": "url", "value": "https://…", "role": "init"}'));
+    expect(await checkWithServer('model3d', {}, q)).toEqual({ problems: ["'fal/trellis' needs an image as `init`."] });
   });
 
   it('a model gone from the catalog, or retired, is a problem too', async () => {

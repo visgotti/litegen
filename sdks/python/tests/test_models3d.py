@@ -34,7 +34,8 @@ from litegen import (
     wait_for_model3d_completion,
 )
 from litegen.async_client import _AsyncModels3d
-from litegen.client import _Models3dNamespace, _parse_dropped_params, _retry_after_seconds
+from litegen._core import _parse_dropped_params, _retry_after_seconds
+from litegen.client import _Models3dNamespace
 
 BASE = "http://localhost:4000"
 JOB_ID = "litegen-3d-abc123"
@@ -764,6 +765,15 @@ def test_convert_sends_light_units_only_when_asked() -> None:
         {"from": "usdz", "to": "glb", "usd_light_units": "blender"},
         {"from": "glb", "to": "fbx"},
     ]
+
+
+@respx.mock
+def test_convert_sends_the_encoding_of_a_written_fbx_only_when_asked() -> None:
+    route = respx.post(CONVERT_URL).mock(return_value=_obj_response())
+    LiteGenClient().models3d.convert(GLB_BYTES, from_format="glb", to_format="fbx", fbx_encoding="ascii")
+    LiteGenClient().models3d.convert(GLB_BYTES, from_format="glb", to_format="fbx")
+    sent = [dict(c.request.url.params) for c in route.calls]
+    assert sent == [{"from": "glb", "to": "fbx", "fbx_encoding": "ascii"}, {"from": "glb", "to": "fbx"}]
 
 
 @respx.mock

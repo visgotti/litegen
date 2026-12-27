@@ -48,7 +48,7 @@ const fromImage = client.models3d.generate({
   pbr: true,
 });
 console.log("Dropped by lax mode:", await fromImage.droppedParams); // ["pbr"]
-const mesh = await fromImage; // polls up to 30 minutes by default
+const mesh = await fromImage; // polls up to 2 hours 5 minutes by default
 console.log(mesh.status, mesh.assets?.map((a) => `${a.kind}:${a.format}`));
 
 // A job you no longer want can be cancelled while it is pending or processing:

@@ -168,7 +168,8 @@
           "Gen-2.5-Low",
           "Gen-2.5-Medium",
           "Gen-2.5-High",
-          "Gen-2.5-Extreme-High"
+          "Gen-2.5-Extreme-High",
+          "Gen-2.5-Max"
         ],
         "type": "string"
       },
@@ -498,7 +499,8 @@
           "Gen-2.5-Low",
           "Gen-2.5-Medium",
           "Gen-2.5-High",
-          "Gen-2.5-Extreme-High"
+          "Gen-2.5-Extreme-High",
+          "Gen-2.5-Max"
         ],
         "type": "string"
       }

@@ -10,21 +10,25 @@ T = TypeVar("T", bound="VendorKeyCheck")
 
 @_attrs_define
 class VendorKeyCheck:
-    """What a vendor said about a key in the file, asked with a request that
-    costs nothing.
+    """What a vendor said about a key, asked with a request that costs nothing.
 
-        Attributes:
-            message (str): One sentence, with the vendor's own words where it gave any. Never a
-                key.
-            verdict (KeyVerdict): What a vendor said about a key.
+    Attributes:
+        message (str): One sentence, with the vendor's own words where it gave any. Never a
+            key.
+        no_credit (bool): The vendor takes the key, and its account can't pay: nothing is made on
+            it until somebody tops it up.
+        verdict (KeyVerdict): What a vendor said about a key.
     """
 
     message: str
+    no_credit: bool
     verdict: KeyVerdict
     additional_properties: Dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
         message = self.message
+
+        no_credit = self.no_credit
 
         verdict = self.verdict.value
 
@@ -33,6 +37,7 @@ class VendorKeyCheck:
         field_dict.update(
             {
                 "message": message,
+                "no_credit": no_credit,
                 "verdict": verdict,
             }
         )
@@ -44,10 +49,13 @@ class VendorKeyCheck:
         d = src_dict.copy()
         message = d.pop("message")
 
+        no_credit = d.pop("no_credit")
+
         verdict = KeyVerdict(d.pop("verdict"))
 
         vendor_key_check = cls(
             message=message,
+            no_credit=no_credit,
             verdict=verdict,
         )
 

@@ -45,10 +45,34 @@ def _parse_response(
         response_400 = ErrorResponse.from_dict(response.json())
 
         return response_400
+    if response.status_code == 401:
+        response_401 = ErrorResponse.from_dict(response.json())
+
+        return response_401
     if response.status_code == 404:
         response_404 = ErrorResponse.from_dict(response.json())
 
         return response_404
+    if response.status_code == 408:
+        response_408 = ErrorResponse.from_dict(response.json())
+
+        return response_408
+    if response.status_code == 413:
+        response_413 = ErrorResponse.from_dict(response.json())
+
+        return response_413
+    if response.status_code == 415:
+        response_415 = ErrorResponse.from_dict(response.json())
+
+        return response_415
+    if response.status_code == 422:
+        response_422 = ErrorResponse.from_dict(response.json())
+
+        return response_422
+    if response.status_code == 503:
+        response_503 = ErrorResponse.from_dict(response.json())
+
+        return response_503
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
     else:
@@ -74,9 +98,11 @@ def sync_detailed(
 ) -> Response[Union[ErrorResponse, ProviderConfigView]]:
     """PUT /v1/admin/providers/{name} — Set a provider's keys, api_base, model
     mapping, headers, options or enabled flag at runtime. Secret fields left
-    out keep their stored value; every unset field falls back to env/YAML.
-    In-flight jobs finish on the instance they started with. To change some
-    fields and keep the rest, use PATCH.
+    out keep their stored value (`api_key` and `api_keys` are one setting:
+    either one sent replaces both), and so do the headers `extra_header_names`
+    names; every other unset field falls back to env/YAML. In-flight jobs
+    finish on the instance they started with. To change some fields and keep
+    the rest, use PATCH.
 
     Args:
         name (str):
@@ -112,9 +138,11 @@ def sync(
 ) -> Optional[Union[ErrorResponse, ProviderConfigView]]:
     """PUT /v1/admin/providers/{name} — Set a provider's keys, api_base, model
     mapping, headers, options or enabled flag at runtime. Secret fields left
-    out keep their stored value; every unset field falls back to env/YAML.
-    In-flight jobs finish on the instance they started with. To change some
-    fields and keep the rest, use PATCH.
+    out keep their stored value (`api_key` and `api_keys` are one setting:
+    either one sent replaces both), and so do the headers `extra_header_names`
+    names; every other unset field falls back to env/YAML. In-flight jobs
+    finish on the instance they started with. To change some fields and keep
+    the rest, use PATCH.
 
     Args:
         name (str):
@@ -145,9 +173,11 @@ async def asyncio_detailed(
 ) -> Response[Union[ErrorResponse, ProviderConfigView]]:
     """PUT /v1/admin/providers/{name} — Set a provider's keys, api_base, model
     mapping, headers, options or enabled flag at runtime. Secret fields left
-    out keep their stored value; every unset field falls back to env/YAML.
-    In-flight jobs finish on the instance they started with. To change some
-    fields and keep the rest, use PATCH.
+    out keep their stored value (`api_key` and `api_keys` are one setting:
+    either one sent replaces both), and so do the headers `extra_header_names`
+    names; every other unset field falls back to env/YAML. In-flight jobs
+    finish on the instance they started with. To change some fields and keep
+    the rest, use PATCH.
 
     Args:
         name (str):
@@ -181,9 +211,11 @@ async def asyncio(
 ) -> Optional[Union[ErrorResponse, ProviderConfigView]]:
     """PUT /v1/admin/providers/{name} — Set a provider's keys, api_base, model
     mapping, headers, options or enabled flag at runtime. Secret fields left
-    out keep their stored value; every unset field falls back to env/YAML.
-    In-flight jobs finish on the instance they started with. To change some
-    fields and keep the rest, use PATCH.
+    out keep their stored value (`api_key` and `api_keys` are one setting:
+    either one sent replaces both), and so do the headers `extra_header_names`
+    names; every other unset field falls back to env/YAML. In-flight jobs
+    finish on the instance they started with. To change some fields and keep
+    the rest, use PATCH.
 
     Args:
         name (str):

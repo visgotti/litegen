@@ -165,6 +165,7 @@ export default {
     versionsPage('texture', 'models-texture'),
     {
       key: 'pricing',
+      prices: true,
       url: 'https://developers.tripo3d.ai/en/pricing.md',
       expect: 'text',
       index: true,

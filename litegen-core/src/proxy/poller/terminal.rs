@@ -1,4 +1,5 @@
 use super::*;
+use crate::providers::{Failure, Made};
 
 /// Deliver the terminal-generation webhook for `gen`, if its key has one.
 ///
@@ -6,8 +7,8 @@ use super::*;
 /// observer: `GET /v1/models3d/{id}` terminalises a 3D row too, and whenever it
 /// won the race the row never came up among the poller's active rows again, so
 /// the only dispatch site never ran and the caller got no delivery at all.
-/// Both callers dispatch only when their guarded UPDATE actually wrote the row,
-/// which is what makes "at most once" hold.
+/// It is sent by the observer whose end was the one written
+/// ([`finish_generation`]), which is what makes "at most once" hold.
 ///
 /// It reads the job's key first: a key with no `webhook_url` gets nothing,
 /// and its job costs that one read (no outbox claim). Otherwise it hands the
@@ -66,6 +67,8 @@ pub(crate) async fn dispatch_terminal_webhook(
     let gen_id = gen.id.clone();
     let org = gen.org_id.clone().unwrap_or_else(|| crate::api::middleware::DEFAULT_ORG_ID.to_string());
     let delivery_of = gen.id.clone();
+    // It waits for its turn, and what was asked for is read again by then.
+    let gen = gen.while_it_is_asked_about();
 
     crate::proxy::webhook::deliveries().spawn(&org, &delivery_of, async move {
         // The outbox's delivery, which the terminal write recorded: its first
@@ -130,56 +133,116 @@ pub(crate) async fn dispatch_terminal_webhook(
     });
 }
 
-/// Settle a generation's terminal transition, by the observer whose guarded
-/// write decided it: its request log takes the outcome, and a job that ended
-/// `failed` or `cancelled` gives back what it was billed (L18). Returns the
-/// amount refunded.
-///
-/// Every terminal path calls this — the poller, a reap, `GET /v1/videos/{id}`,
-/// `GET /v1/models3d/{id}` and a cancel — and only after winning the write, so
-/// a generation is settled once; the refund's own claim keeps it once even so.
-pub(crate) async fn settle_terminal(db: &Arc<dyn DatabaseStore>, id: &str, status: &str, error: Option<&str>) -> f64 {
-    if let Err(e) = db.update_request_log_status(id, status, error).await {
-        warn!(generation_id = %id, error = %e, "failed to settle the request log");
-    }
-    if status != "failed" && status != "cancelled" {
-        return 0.0;
-    }
-    refund_generation(db, id).await
+/// A job's end, as the observer that saw it tells [`finish_generation`].
+pub(crate) struct Ending {
+    /// `completed`, `failed` or `cancelled`.
+    pub status: GenerationStatus,
+    /// `None` leaves the row's.
+    pub progress: Option<i32>,
+    pub result_url: Option<String>,
+    /// Why it has no result, and whose word that is.
+    pub failure: Option<Failure>,
+    /// Merged into the row's metadata: the assets its delivery kept.
+    pub metadata: Option<serde_json::Value>,
+    /// What this observer put in a store for the job, `metadata`'s assets
+    /// among it: each is recorded with its place there.
+    pub stored: Option<Stored>,
+    /// This observer's claim on the job's delivery, held until the end is written.
+    pub claim: Option<crate::proxy::delivery_lease::DeliveryClaim>,
+    /// Leave a job that another observer is delivering to it: for an end that
+    /// didn't see the job end at its vendor (a cancel, a reap).
+    pub yields: bool,
 }
 
-/// Give back what a failed or cancelled generation was billed: to its key's
-/// quota, and to every principal's limits it was charged against (recorded
-/// on the row at submit as `billing.limits`). The row's cost and its log's
-/// go to 0, so `usage`, `/v1/logs` and `/v1/stats` read what was kept.
-async fn refund_generation(db: &Arc<dyn DatabaseStore>, id: &str) -> f64 {
-    let gen = match db.get_generation(id).await {
-        Ok(Some(gen)) if gen.cost_usd > 0.0 => gen,
-        Ok(_) => return 0.0,
-        Err(e) => {
-            warn!(generation_id = %id, error = %e, "refund: could not read the generation");
-            return 0.0;
-        }
-    };
-    match db.claim_generation_refund(id, gen.cost_usd).await {
-        Ok(true) => {}
-        Ok(false) => return 0.0, // refunded already, or never billed
-        Err(e) => {
-            warn!(generation_id = %id, error = %e, "refund: could not claim it");
-            return 0.0;
-        }
+impl Ending {
+    /// A job that ends `status` with nothing delivered.
+    pub(crate) fn without_result(status: GenerationStatus, failure: Option<Failure>) -> Self {
+        Self { status, progress: None, result_url: None, failure, metadata: None, stored: None, claim: None, yields: false }
     }
-    if let Some(key_id) = gen.key_id {
-        if let Err(e) = db.atomic_charge_tokens(&key_id, -gen.cost_usd).await {
-            warn!(generation_id = %id, error = %e, "refund: the key's quota could not be credited");
+}
+
+/// The files an observer put in `store` for a job, by the URLs it gave them.
+pub(crate) struct Stored {
+    pub store: Arc<dyn crate::proxy::storage::ImageStorage>,
+    pub urls: Vec<String>,
+}
+
+/// End `job`: the one way a job ends, whoever sees it (the poller, a reap, a
+/// client's `GET /v1/videos/{id}` or `GET /v1/models3d/{id}`, a cancel).
+///
+/// - Its row, its request log's and its refund are one transaction
+///   ([`DatabaseStore::end_job`]): of the observers that see it end, exactly one
+///   ends it, and an error leaves it in flight for the next.
+/// - The observer that ended it sends its webhook, which that transaction
+///   recorded.
+/// - Each asset it kept is recorded with where it is ([`record_places`]).
+/// - The files this observer stored for a job that didn't end `completed` are
+///   deleted: no row names them, so neither a delete nor a retention would.
+///
+/// It runs to its end on a task of its own, which a stop waits for: the client
+/// whose request saw the job end may have hung up.
+///
+/// [`record_places`]: crate::store::record_places
+pub(crate) async fn finish_generation(
+    db: &Arc<dyn DatabaseStore>,
+    notify: &Notify<'_>,
+    job: &crate::types::Generation,
+    ending: Ending,
+) -> Result<crate::db::JobEnded, sqlx::Error> {
+    use crate::db::JobEnded;
+    let (db, wh_client, mode, presenting) = (db.clone(), notify.wh_client.clone(), notify.mode, notify.presenting.cloned());
+    let (id, org_id, app_id) = (job.id.clone(), job.org_id.clone(), job.app_id.clone());
+    let finished = crate::shutdown::spawn_tracked(async move {
+        let Ending { status, progress, result_url, failure, mut metadata, stored, claim, yields } = ending;
+        if let (Some(metadata), Some(stored)) = (metadata.as_mut(), stored.as_ref()) {
+            crate::store::record_places(metadata, &*stored.store);
         }
-    }
-    let charged: Vec<crate::management::enforce::ChargedLimit> = gen
-        .metadata
-        .as_ref()
-        .and_then(|m| serde_json::from_value(m.get("billing")?.get("limits")?.clone()).ok())
-        .unwrap_or_default();
-    crate::management::enforce::refund_limits(db, &charged, gen.cost_usd).await;
-    info!(generation_id = %id, refunded_usd = gen.cost_usd, "refunded a generation that did not deliver");
-    gen.cost_usd
+        let end = crate::db::JobEnd {
+            status,
+            progress,
+            result_url: result_url.as_deref(),
+            failure: failure.as_ref(),
+            metadata: metadata.as_ref(),
+            yields_to: yields.then(|| crate::proxy::delivery_lease::delivery_of_another(claim.as_ref())),
+        };
+        let made = end.made();
+        let ended = db.end_job(&id, &end).await?;
+        // The end is written, or another observer's is: the next one that asks
+        // for the delivery finds it done.
+        drop(claim);
+        let completed = match &ended {
+            JobEnded::Here { row, refunded_usd } => {
+                info!(generation_id = %id, status = %row.status, refunded_usd, "a generation ended");
+                crate::measures::generation(crate::measures::Ended {
+                    media: &row.media_type,
+                    provider: &row.provider,
+                    model: &row.model,
+                    status: &row.status.to_string(),
+                    took: (chrono::Utc::now() - row.created_at).to_std().unwrap_or_default(),
+                    charged_usd: row.cost_usd,
+                });
+                // Of a cancelled one its vendor is asked first.
+                if row.status == GenerationStatus::Failed && made == Made::Maybe {
+                    crate::management::enforce::say_undelivered_job(&id, row.metadata.as_ref(), *refunded_usd);
+                }
+                dispatch_terminal_webhook(&db, &wh_client, mode, (**row).clone(), presenting).await;
+                row.status == GenerationStatus::Completed
+            }
+            // The observer that completed it stored its files at the same keys.
+            JobEnded::Before(row) => row.status == GenerationStatus::Completed,
+            JobEnded::Busy => true,
+            JobEnded::Missing => {
+                crate::proxy::tenant_files::record_files_of_a_vanished_generation(
+                    &*db, &id, org_id.as_deref(), app_id.as_deref(), result_url.as_deref(), metadata.as_ref(),
+                )
+                .await;
+                true
+            }
+        };
+        if let Some(stored) = stored.filter(|_| !completed) {
+            crate::proxy::tenant_files::delete_unnamed(&*db, stored.store, app_id.as_deref(), &id, &stored.urls).await;
+        }
+        Ok(ended)
+    });
+    finished.await.unwrap_or_else(|e| Err(sqlx::Error::Protocol(format!("ending a generation stopped: {e}"))))
 }

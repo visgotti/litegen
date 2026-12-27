@@ -1,18 +1,26 @@
 """LiteGen Python SDK.
 
 >>> from litegen import LiteGenClient
->>> client = LiteGenClient(api_key="lg-...", base_url="http://localhost:4000")
->>> img = client.images.generate(prompt="a cat", model="openai/gpt-image-2")
+>>> client = LiteGenClient(api_key="sk_live_...", base_url="http://localhost:4000")
+>>> image = client.images.generate(prompt="a cat", model="openai/gpt-image-2.6-flare")
+>>> image["data"][0]["url"]
+
+The client answers with plain dicts. What each holds is a ``TypedDict`` in
+``litegen.types``: ``ImageGenerationResponse``, ``VideoGenerationResponse``,
+``ModelInfo`` and the rest.
 """
 from __future__ import annotations
 
 __version__ = "0.1.0"
+
+from typing import TYPE_CHECKING, Any
 
 from .client import DEFAULT_TIMEOUT, LiteGenClient, Model3dJob, VideoJob, is_accepted, response_meta
 from .async_client import AsyncLiteGenClient, AsyncModel3dJob, AsyncVideoJob
 from .errors import (
     LiteGenError,
     LiteGenAPIError,
+    LiteGenConnectionError,
     LiteGenValidationError,
     LiteGenTimeoutError,
     LiteGenPollingTimeoutError,
@@ -32,9 +40,9 @@ from .polling import (
     wait_for_video_completion,
 )
 # The 3D request/response shapes are static TypedDicts (plain dicts at runtime).
-# The rest of litegen.types (ReferenceImage, CostEstimate, UsageInfo,
-# GenerationStatus, …) stays in that module: those names at this level already
-# belong to the generated classes re-exported below.
+# The rest of litegen.types (ImageGenerationResponse, CostEstimate, UsageInfo,
+# …) stays in that module: those names at this level belong to the generated
+# classes below.
 from .types import (
     Model3dAsset,
     Model3dConversion,
@@ -42,54 +50,7 @@ from .types import (
     Model3dGenerateParams,
     Model3dGenerationResponse,
 )
-
-
-def _reexport_generated() -> list[str]:
-    """Pull pydantic models from `_generated.models` to the top level.
-
-    Names that don't exist in the generated package (because the spec
-    didn't include them, or codegen failed on a discriminated union) are
-    silently skipped so a partial codegen doesn't break the import.
-    """
-    import importlib
-
-    exported: list[str] = []
-    try:
-        mod = importlib.import_module("litegen._generated.models")
-    except ModuleNotFoundError:
-        return exported
-
-    candidates = [
-        "ImageGenerationRequest", "ImageGenerationResponse", "ImageResult",
-        "VideoGenerationRequest", "VideoGenerationResponse",
-        "ReferenceImage", "RefImageKind",
-        "GenerationStatus", "MediaType", "CostSource", "RoutingStrategy",
-        "ModelInfo", "ModelSchema", "ModelCapabilities", "ModelPricing",
-        "ModelCapabilityFlags", "CapabilityModelPricing", "CapabilityMediaType",
-        "PromptSpec", "RefInputSpec", "RefRoleSpec", "RefProviderFormatMultipart",
-        "ParamSpecBool", "ParamSpecInt", "ParamSpecFloat", "ParamSpecString",
-        "ParamSpecSeed", "ParamSpecAspectRatio",
-        "SizeSpecFreeform", "SizeSpecEnum",
-        "CostEstimate", "UsageInfo",
-        "ProxyStats", "RequestLog", "ProviderHealth",
-        "ApiKey", "ApiKeyInfo", "ApiKeyListResponse", "ApiKeyCreatedResponse",
-        "ErrorResponse", "ErrorDetail",
-        "HealthResponse", "LivenessResponse", "CacheStatus",
-        "ModelListResponse", "CacheClearedResponse", "RevokeKeyResponse",
-        "BaseGenerationRequest",
-        # The generated 3D classes (Model3DGenerationRequest,
-        # Model3DGenerationResponse, Model3DAsset, Model3DAssetKind) are left
-        # out on purpose. This level exports the `litegen.types` TypedDicts
-        # Model3dGenerationResponse / Model3dAsset, which describe the dicts the
-        # client actually returns; the attrs classes would sit beside them as
-        # different types whose names differ by one letter's case.
-    ]
-    g = globals()
-    for name in candidates:
-        if hasattr(mod, name):
-            g[name] = getattr(mod, name)
-            exported.append(name)
-    return exported
+from .webhooks import verify_webhook
 
 
 __all__ = [
@@ -103,6 +64,7 @@ __all__ = [
     "AsyncModel3dJob",
     "LiteGenError",
     "LiteGenAPIError",
+    "LiteGenConnectionError",
     "LiteGenValidationError",
     "LiteGenTimeoutError",
     "LiteGenPollingTimeoutError",
@@ -120,9 +82,45 @@ __all__ = [
     "JOB_DEFAULT_TIMEOUT",
     "DEFAULT_TIMEOUT",
     "response_meta",
+    "verify_webhook",
     "Model3dGenerateParams",
     "Model3dGenerationResponse",
     "Model3dAsset",
     "Model3dConversion",
     "Model3dConvertFormats",
-] + _reexport_generated()
+]
+
+# Generated classes this level has had, though the client answers with dicts and
+# never with one of them. They are loaded when somebody asks for one: they are
+# 300 modules, and three times as slow to import as all the rest. A type checker
+# isn't told of them, so that it says of `litegen.VideoGenerationResponse` as an
+# answer's type that there is none here; `litegen.types` has the right one.
+_GENERATED = [
+    "ImageGenerationRequest", "ImageGenerationResponse", "ImageResult",
+    "VideoGenerationRequest", "VideoGenerationResponse",
+    "ReferenceImage", "RefImageKind",
+    "GenerationStatus", "MediaType", "CostSource",
+    "ModelInfo", "ModelSchema", "ModelCapabilities", "ModelPricing",
+    "ModelCapabilityFlags", "CapabilityModelPricing", "CapabilityMediaType",
+    "PromptSpec", "RefInputSpec", "RefRoleSpec", "RefProviderFormatMultipart",
+    "ParamSpecBool", "ParamSpecInt", "ParamSpecFloat", "ParamSpecString",
+    "ParamSpecSeed", "ParamSpecAspectRatio",
+    "SizeSpecFreeform", "SizeSpecEnum",
+    "CostEstimate", "UsageInfo",
+    "ProxyStats", "RequestLog", "ProviderHealth",
+    "ApiKeyInfo", "ApiKeyListResponse", "ApiKeyCreatedResponse",
+    "ErrorResponse", "ErrorDetail",
+    "HealthResponse", "LivenessResponse", "CacheStatus",
+    "ModelListResponse", "CacheClearedResponse", "RevokeKeyResponse",
+    "BaseGenerationRequest",
+]
+
+if not TYPE_CHECKING:
+    __all__ += _GENERATED
+
+    def __getattr__(name: str) -> Any:
+        if name not in _GENERATED:
+            raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+        from ._generated import models
+
+        return getattr(models, name)

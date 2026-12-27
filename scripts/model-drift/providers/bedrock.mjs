@@ -22,6 +22,7 @@
 //   luma-ray2        Ray 2's card: lifecycle and the In-Region endpoint row
 //   cards            index: image/video model cards in "Models at a glance",
 //                    so a new card (e.g. a Nova Canvas successor) shows up
+//   prices           our models' rates in AWS's price map
 // Mapping mirrors litegen-core/src/providers/image/bedrock.rs (InvokeModel URL
 // path, `stability_model`) and video/bedrock.rs (`resolve_model`, the async
 // invoke's modelId): strip `bedrock/`.
@@ -130,6 +131,26 @@ const params = (key, slug) => ({
   },
 });
 
+// AWS's pricing page draws its figures by script from a price map that names a
+// price by its rate code alone. Each code here is the one the page has beside
+// that model's name (`{priceOf!bedrockfoundationmodels/…!<code>}`), under US
+// West (Oregon), the one region the adapters call.
+// @see https://aws.amazon.com/bedrock/pricing/ (2026-12-23)
+const PRICE_REGION = 'US West (Oregon)';
+const RATES = [
+  ['stability.sd3-5-large-v1:0', 'Stable Diffusion 3.5 Large, an image', 'ihZP3IZUx1pQbJa031EdElQiC1qJw_6FkvMlQeB0oB4'],
+  ['stability.stable-image-core-v1:1', 'Stable Image Core, an image', 'KiuMvG-A2rYThKLwxgKOBXXH6xy6bdjgR7fatw-nkTI'],
+  ['stability.stable-image-ultra-v1:1', 'Stable Image Ultra, an image', 'Ob5hKHUkUdGSdwqZmC4f-SUxeKI7wDbrctbvpKJuvqM'],
+  ['luma.ray-v2:0', 'Luma Ray2 720p 24 fps, a second', 'qCyzCG-x3D_Y3jbx8sWfrCYOnTu8I_1GphA8OXDYFp4'],
+  ['luma.ray-v2:0', 'Luma Ray2 540p 24 fps, a second', '5ghRq8cmxkpO_rPFrujLAosNLSa9f4_HFUnTOOlbMt0'],
+];
+const rates = (map) =>
+  RATES.map(([id, what, code]) => {
+    const price = Number(map.regions?.[PRICE_REGION]?.[code]?.price);
+    if (!(price > 0)) throw new Error(`no rate ${code} for ${what} in ${PRICE_REGION}: read its new code on aws.amazon.com/bedrock/pricing`);
+    return { id, line: `${what}: $${price}` };
+  });
+
 export default {
   provider: 'bedrock',
   models: {
@@ -167,6 +188,15 @@ export default {
     // bullets ("+ **prompt** – (string) …", "+ **frame0** – …").
     { ...params('luma', 'model-parameters-luma'), extract: /\b(luma\.[a-z0-9-]+-v\d+:\d+)/g },
     card('luma-ray2', 'luma-ai-ray2'),
+    {
+      key: 'prices',
+      index: true,
+      prices: true,
+      url: 'https://b0.p.awsstatic.com/pricing/2.0/meteredUnitMaps/bedrockfoundationmodels/USD/current/bedrockfoundationmodels.json',
+      expect: 'json',
+      extract: (map) => rates(map).map((r) => r.id),
+      snapshot: (map) => rates(map).map((r) => r.line).join('\n') + '\n',
+    },
     {
       key: 'cards',
       index: true,

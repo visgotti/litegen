@@ -10,7 +10,7 @@ const MASTER_KEY = 'access-e2e-master';
 const PW = 'Password123!';
 const RUN = Date.now().toString(36);
 
-/** An org owner with the mock image model turned on, and an API key of theirs. */
+/** An org owner's API key. */
 async function ownerKey(page: Page): Promise<string> {
   await page.goto('/signup');
   await page.getByTestId('signup-org-name').fill('Cache Co');
@@ -19,16 +19,6 @@ async function ownerKey(page: Page): Promise<string> {
   await page.getByTestId('signup-confirm-password').fill(PW);
   await page.getByTestId('signup-submit').click();
   await expect(page.getByTestId('org-switcher')).toBeVisible({ timeout: 15_000 });
-  await page.goto('/providers');
-  await page.getByTestId('provider-toggle-mock').click();
-  await page.getByTestId('provider-key-field-mock-key-0').fill('sk-mock-cache');
-  await page.getByTestId('provider-key-save-mock').click();
-  await expect(page.getByTestId('provider-section-mock')).toContainText('configured', { timeout: 15_000 });
-  for (const model of ['mock/image-gen', 'mock/expensive-image']) {
-    const enable = page.getByTestId(`provider-model-enable-${model}`);
-    await enable.check();
-    await expect(enable).toBeChecked();
-  }
   await page.goto('/keys');
   await page.getByTestId('new-key-name').fill('cache-key');
   await page.getByTestId('new-key-scopes').fill('generate,read');
@@ -163,7 +153,7 @@ test('the cache, retries, timeout and breaker, set on the Gateway page', async (
   expect(await cacheSays(request, key, `a priced fox ${RUN}`, priced)).toBe('miss');
   const servedFrom = await answerId(request, key, `a priced fox ${RUN}`, priced);
   await page.goto('/logs');
-  const hitRow = page.locator('tr[data-testid^="logs-row-"]').filter({ has: page.locator('[data-testid^="logs-cache-hit-"]') }).first();
+  const hitRow = page.locator('tr[data-testid^="logs-row-"]').filter({ hasText: priced }).filter({ has: page.locator('[data-testid^="logs-cache-hit-"]') });
   await expect(hitRow).toContainText('$5.00', { timeout: 10_000 });
   // The hit's trace names the generation it was served; the log keeps no copy of the image.
   await hitRow.click();
@@ -171,7 +161,7 @@ test('the cache, retries, timeout and breaker, set on the Gateway page', async (
   await expect(page.getByTestId('trace-visual-image')).toHaveCount(0);
   await page.getByTestId('trace-panel-close').click();
   await page.goto('/spend');
-  await expect(page.getByTestId('spend-log-cache-hit').first()).toBeVisible({ timeout: 10_000 });
+  await expect(page.locator('[data-testid^="spend-log-cache-hit-"]').first()).toBeVisible({ timeout: 10_000 });
   await adminPage.reload();
   await adminPage.getByTestId('gateway-tab-settings').click();
   await expect(adminPage.getByTestId('gateway-cache-effective')).toContainText('hits charged');
@@ -183,10 +173,11 @@ test('the cache, retries, timeout and breaker, set on the Gateway page', async (
   expect(freeHits.request().postDataJSON().cache_charge_hits).toBe(false);
   await expect(adminPage.getByTestId('gateway-cache-effective')).toContainText('hits free');
   expect(await cacheSays(request, key, `a priced fox ${RUN}`, priced)).toBe('hit');
-  const latest = (await (await request.get(`${BACKEND}/v1/logs?page=1&per_page=1`, { headers: { authorization: `Bearer ${key}` } })).json()) as {
-    data: Array<{ id: string; cache_hit?: boolean; cost_usd: number }>;
+  const logged = (await (await request.get(`${BACKEND}/v1/logs?per_page=20`, { headers: { authorization: `Bearer ${key}` } })).json()) as {
+    data: Array<{ id: string; model: string; cache_hit?: boolean; cost_usd: number }>;
   };
-  expect(latest.data[0], 'a free hit, still marked').toMatchObject({ cache_hit: true, cost_usd: 0 });
+  const freeHit = logged.data.find(l => l.model === priced && l.cache_hit && l.cost_usd === 0)?.id;
+  expect(freeHit, 'a free hit, still marked').toBeTruthy();
   await adminPage.getByTestId('gateway-cache-charge-hits').selectOption('');
   saved = adminPage.waitForResponse(r => isPut(r.request()));
   await adminPage.getByTestId('gateway-settings-save').click();
@@ -194,18 +185,13 @@ test('the cache, retries, timeout and breaker, set on the Gateway page', async (
   await expect(adminPage.getByTestId('gateway-cache-effective')).toContainText('hits charged');
 
   await feature("A hit's trace deletes the generation it was served: never served again, and the hits' log entries go");
-  const freeHit = latest.data[0].id;
   await page.goto('/logs');
   await page.getByTestId(`logs-row-${freeHit}`).click();
   await expect(page.getByTestId('trace-visual-from-cache')).toHaveText(`Served from the cache: generation ${servedFrom}`);
-  let asked = '';
-  page.once('dialog', dialog => {
-    asked = dialog.message();
-    void dialog.accept();
-  });
   await page.getByTestId('trace-delete-files').click();
+  await expect(page.getByTestId('confirm-dialog')).toContainText(`from generation ${servedFrom}`);
+  await page.getByTestId('confirm-ok').click();
   await expect(page.getByText('Files and request deleted')).toBeVisible();
-  expect(asked).toContain(`from generation ${servedFrom}`);
   await page.getByTestId('trace-panel-close').click();
   const hitEntry = await request.get(`${BACKEND}/v1/logs/${freeHit}/artifact`, { headers: { authorization: `Bearer ${key}` } });
   expect(hitEntry.status(), "the hit's log entry went with its generation").toBe(404);

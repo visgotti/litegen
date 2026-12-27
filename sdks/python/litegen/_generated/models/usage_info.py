@@ -14,7 +14,8 @@ class UsageInfo:
 
     Attributes:
         cost_source (CostSource):
-        cost_usd (float): Provider cost in USD.
+        cost_usd (float): What the request was charged, in USD: the price of its model for what
+            it asked, and the gateway's markup. A quote's `total_cost_usd`.
         tokens (int): Internal token cost.
     """
 

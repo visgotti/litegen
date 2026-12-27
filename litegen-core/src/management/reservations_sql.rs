@@ -24,6 +24,14 @@ use crate::db::{PostgresDatabase, SqliteDatabase};
 const ON_KEY: &str = "api_key";
 const ON_LIMITS: &str = "limits";
 
+/// SQL for whether `amount` more fits under `cap` (no cap fits anything) once
+/// `spent` is taken. A ten-thousandth of a cent over still fits: prices add up
+/// in floating point, where a hundred times $0.04 is a little more than $4,
+/// and the request that exactly fills a cap is not over it.
+pub(super) fn fits(spent: &str, amount: &str, cap: &str) -> String {
+    format!("({cap} IS NULL OR {spent} + {amount} <= {cap} + 0.000001)")
+}
+
 /// SQLite's `now`, in the text every reservation time is written in.
 const SQLITE_NOW: &str = "strftime('%Y-%m-%d %H:%M:%f', 'now')";
 
@@ -36,13 +44,27 @@ fn pg_seconds(d: chrono::Duration) -> f64 {
     d.num_milliseconds() as f64 / 1000.0
 }
 
-/// A deleted record: what it held, and where.
+/// An amount to give back, and where it is held: a deleted record's, or a
+/// refund's ([`charged_to`]).
 #[derive(sqlx::FromRow)]
-struct Gone {
+pub(crate) struct Gone {
     target: String,
     entity_type: Option<String>,
     entity_id: String,
     amount: f64,
+}
+
+/// `amount` as a job was charged it: on its key's quota and on each of the
+/// limits rows its submit recorded.
+pub(crate) fn charged_to(key_id: Option<&Uuid>, limits: &[super::enforce::ChargedLimit], amount: f64) -> Vec<Gone> {
+    let key = key_id.map(|k| Gone { target: ON_KEY.into(), entity_type: None, entity_id: k.to_string(), amount });
+    let limits = limits.iter().map(|l| Gone {
+        target: ON_LIMITS.into(),
+        entity_type: Some(l.entity_type.as_str().into()),
+        entity_id: l.entity_id.clone(),
+        amount,
+    });
+    key.into_iter().chain(limits).collect()
 }
 
 /// What the deleted records `gone` held, summed by row, in the one order
@@ -59,7 +81,7 @@ fn by_row(gone: &[Gone]) -> BTreeMap<(&str, Option<&str>, &str), f64> {
 
 /// Give back what the deleted records `gone` held, one row at a time in
 /// [`by_row`]'s order, in SQLite transaction `tx`.
-async fn give_back_sqlite(tx: &mut sqlx::SqliteConnection, gone: &[Gone]) -> Result<(), sqlx::Error> {
+pub(crate) async fn give_back_sqlite(tx: &mut sqlx::SqliteConnection, gone: &[Gone]) -> Result<(), sqlx::Error> {
     for ((target, entity_type, entity_id), amount) in by_row(gone) {
         match target {
             ON_KEY => {
@@ -86,7 +108,7 @@ async fn give_back_sqlite(tx: &mut sqlx::SqliteConnection, gone: &[Gone]) -> Res
 /// Give back what the deleted records `gone` held, one row at a time in
 /// [`by_row`]'s order, in Postgres transaction `tx`: each UPDATE takes its
 /// row's lock, so the locks are taken in that order too.
-async fn give_back_pg(tx: &mut sqlx::PgConnection, gone: &[Gone]) -> Result<(), sqlx::Error> {
+pub(crate) async fn give_back_pg(tx: &mut sqlx::PgConnection, gone: &[Gone]) -> Result<(), sqlx::Error> {
     for ((target, entity_type, entity_id), amount) in by_row(gone) {
         match target {
             ON_KEY => {
@@ -121,7 +143,8 @@ impl ReservationStore for SqliteDatabase {
         let taken = sqlx::query(&format!(
             "INSERT INTO reservations (id, holder, target, entity_type, entity_id, amount, created_at, expires_at) \
              SELECT ?1, ?2, ?3, NULL, id, ?4, {SQLITE_NOW}, strftime('%Y-%m-%d %H:%M:%f', 'now', ?5) \
-             FROM api_keys WHERE id = ?6 AND (token_quota IS NULL OR tokens_used + ?4 <= token_quota)"
+             FROM api_keys WHERE id = ?6 AND {}",
+            fits("tokens_used", "?4", "token_quota")
         ))
         .bind(&hold.id)
         .bind(&hold.holder)
@@ -140,7 +163,8 @@ impl ReservationStore for SqliteDatabase {
         let taken = sqlx::query(&format!(
             "INSERT INTO reservations (id, holder, target, entity_type, entity_id, amount, created_at, expires_at) \
              SELECT ?1, ?2, ?3, entity_type, entity_id, ?4, {SQLITE_NOW}, strftime('%Y-%m-%d %H:%M:%f', 'now', ?5) \
-             FROM entity_limits WHERE entity_type = ?6 AND entity_id = ?7 AND (max_budget_usd IS NULL OR spend_usd + ?4 <= max_budget_usd)"
+             FROM entity_limits WHERE entity_type = ?6 AND entity_id = ?7 AND {}",
+            fits("spend_usd", "?4", "max_budget_usd")
         ))
         .bind(&hold.id)
         .bind(&hold.holder)
@@ -275,15 +299,14 @@ impl ReservationStore for SqliteDatabase {
 #[async_trait]
 impl ReservationStore for PostgresDatabase {
     async fn reserve_key_quota(&self, hold: &Hold, key_id: &Uuid, amount: f64) -> Result<bool, sqlx::Error> {
-        let taken = sqlx::query(
+        let taken = sqlx::query(&format!(
             "WITH taken AS ( \
-                 UPDATE api_keys SET tokens_used = tokens_used + $1 \
-                 WHERE id = $2 AND (token_quota IS NULL OR tokens_used + $1 <= token_quota) \
-                 RETURNING id \
+                 UPDATE api_keys SET tokens_used = tokens_used + $1 WHERE id = $2 AND {} RETURNING id \
              ) \
              INSERT INTO reservations (id, holder, target, entity_type, entity_id, amount, created_at, expires_at) \
              SELECT $3, $4, $5, NULL, taken.id, $1, now(), now() + make_interval(secs => $6) FROM taken",
-        )
+            fits("tokens_used", "$1", "token_quota")
+        ))
         .bind(amount)
         .bind(key_id.to_string())
         .bind(&hold.id)
@@ -296,15 +319,15 @@ impl ReservationStore for PostgresDatabase {
     }
 
     async fn reserve_limits(&self, hold: &Hold, entity_type: EntityType, entity_id: &str, amount: f64) -> Result<bool, sqlx::Error> {
-        let taken = sqlx::query(
+        let taken = sqlx::query(&format!(
             "WITH taken AS ( \
-                 UPDATE entity_limits SET spend_usd = spend_usd + $1 \
-                 WHERE entity_type = $2 AND entity_id = $3 AND (max_budget_usd IS NULL OR spend_usd + $1 <= max_budget_usd) \
+                 UPDATE entity_limits SET spend_usd = spend_usd + $1 WHERE entity_type = $2 AND entity_id = $3 AND {} \
                  RETURNING entity_type, entity_id \
              ) \
              INSERT INTO reservations (id, holder, target, entity_type, entity_id, amount, created_at, expires_at) \
              SELECT $4, $5, $6, taken.entity_type, taken.entity_id, $1, now(), now() + make_interval(secs => $7) FROM taken",
-        )
+            fits("spend_usd", "$1", "max_budget_usd")
+        ))
         .bind(amount)
         .bind(entity_type.as_str())
         .bind(entity_id)

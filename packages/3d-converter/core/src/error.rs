@@ -131,7 +131,7 @@ impl From<litegen_mesh::MeshError> for Error {
         let code = match &e {
             M::NotThisFormat { .. } => ErrorCode::FormatMismatch,
             M::Malformed(_) => ErrorCode::MeshMalformed,
-            M::Unsupported(_) => ErrorCode::MeshUnsupported,
+            M::Unsupported(_) | M::Memory { .. } => ErrorCode::MeshUnsupported,
             M::Empty => ErrorCode::MeshEmpty,
         };
         Error::new(code, None).text(e.to_string())

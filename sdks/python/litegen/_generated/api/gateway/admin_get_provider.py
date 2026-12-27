@@ -30,6 +30,10 @@ def _parse_response(
         response_200 = ProviderConfigView.from_dict(response.json())
 
         return response_200
+    if response.status_code == 401:
+        response_401 = ErrorResponse.from_dict(response.json())
+
+        return response_401
     if response.status_code == 404:
         response_404 = ErrorResponse.from_dict(response.json())
 
@@ -56,7 +60,8 @@ def sync_detailed(
     *,
     client: Union[AuthenticatedClient, Client],
 ) -> Response[Union[ErrorResponse, ProviderConfigView]]:
-    """GET /v1/admin/providers/{name}
+    """GET /v1/admin/providers/{name} — One provider's config in force, and where it
+    comes from. Its secrets are masked.
 
     Args:
         name (str):
@@ -85,7 +90,8 @@ def sync(
     *,
     client: Union[AuthenticatedClient, Client],
 ) -> Optional[Union[ErrorResponse, ProviderConfigView]]:
-    """GET /v1/admin/providers/{name}
+    """GET /v1/admin/providers/{name} — One provider's config in force, and where it
+    comes from. Its secrets are masked.
 
     Args:
         name (str):
@@ -109,7 +115,8 @@ async def asyncio_detailed(
     *,
     client: Union[AuthenticatedClient, Client],
 ) -> Response[Union[ErrorResponse, ProviderConfigView]]:
-    """GET /v1/admin/providers/{name}
+    """GET /v1/admin/providers/{name} — One provider's config in force, and where it
+    comes from. Its secrets are masked.
 
     Args:
         name (str):
@@ -136,7 +143,8 @@ async def asyncio(
     *,
     client: Union[AuthenticatedClient, Client],
 ) -> Optional[Union[ErrorResponse, ProviderConfigView]]:
-    """GET /v1/admin/providers/{name}
+    """GET /v1/admin/providers/{name} — One provider's config in force, and where it
+    comes from. Its secrets are masked.
 
     Args:
         name (str):

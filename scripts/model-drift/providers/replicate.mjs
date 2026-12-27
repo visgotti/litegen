@@ -118,6 +118,7 @@ function priceLines(body) {
 }
 
 const schemaPage = (slug) => ({
+  prices: Object.keys(MODELS).filter((id) => MODELS[id] === slug),
   key: `${slug.split('/')[1].replace(/\./g, '-')}-schema`,
   url: `https://replicate.com/${slug}/api/schema`,
   expect: 'html',
@@ -148,6 +149,9 @@ const versionsPage = (key, pin) => ({
 export default {
   provider: 'replicate',
   models: MODELS,
+  unpublishedPrices: {
+    'replicate/sdxl': 'billed by GPU time: the row covers the estimate its page draws by script',
+  },
   sources: [
     {
       key: 'black-forest-labs',

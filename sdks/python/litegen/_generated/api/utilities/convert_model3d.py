@@ -26,6 +26,7 @@ def _get_kwargs(
     package: Union[Unset, ConvertModel3DPackage] = UNSET,
     ktx2_textures: Union[Unset, ConvertModel3DKtx2Textures] = UNSET,
     fbx_light_units: Union[Unset, str] = UNSET,
+    fbx_encoding: Union[Unset, str] = UNSET,
     usd_light_units: Union[Unset, str] = UNSET,
     dae_morphs: Union[Unset, str] = UNSET,
     usdz_root: Union[Unset, str] = UNSET,
@@ -65,6 +66,8 @@ def _get_kwargs(
 
     params["fbx_light_units"] = fbx_light_units
 
+    params["fbx_encoding"] = fbx_encoding
+
     params["usd_light_units"] = usd_light_units
 
     params["dae_morphs"] = dae_morphs
@@ -101,6 +104,10 @@ def _parse_response(
         response_400 = ErrorResponse.from_dict(response.json())
 
         return response_400
+    if response.status_code == 401:
+        response_401 = ErrorResponse.from_dict(response.json())
+
+        return response_401
     if response.status_code == 408:
         response_408 = ErrorResponse.from_dict(response.json())
 
@@ -152,6 +159,7 @@ def sync_detailed(
     package: Union[Unset, ConvertModel3DPackage] = UNSET,
     ktx2_textures: Union[Unset, ConvertModel3DKtx2Textures] = UNSET,
     fbx_light_units: Union[Unset, str] = UNSET,
+    fbx_encoding: Union[Unset, str] = UNSET,
     usd_light_units: Union[Unset, str] = UNSET,
     dae_morphs: Union[Unset, str] = UNSET,
     usdz_root: Union[Unset, str] = UNSET,
@@ -159,7 +167,10 @@ def sync_detailed(
 ) -> Response[Union[ErrorResponse, File]]:
     r"""POST /v1/utils/models3d/convert — Convert a mesh between containers without generating anything.
 
-     The body is the raw file. The response is the converted file, with the
+     The body is the raw file, or a zip of it and the files it names: an OBJ's
+    `.mtl` and textures, a `.gltf`'s `.bin` and images, any model's textures.
+    So a model of several files keeps them all, and what `package=zip` writes
+    can be sent back. The response is the converted file, with the
     target's `Content-Type`. Whatever the target container can hold survives
     (materials, textures, skins, animation); what it cannot is dropped and
     named in `X-Litegen-Conversion-Losses`. WebP and KTX2 (Basis Universal)
@@ -225,6 +236,7 @@ def sync_detailed(
             KTX2 (Basis Universal) texture
             (`ktx2_textures`).
         fbx_light_units (Union[Unset, str]):
+        fbx_encoding (Union[Unset, str]):
         usd_light_units (Union[Unset, str]):
         dae_morphs (Union[Unset, str]):
         usdz_root (Union[Unset, str]):
@@ -253,6 +265,7 @@ def sync_detailed(
         package=package,
         ktx2_textures=ktx2_textures,
         fbx_light_units=fbx_light_units,
+        fbx_encoding=fbx_encoding,
         usd_light_units=usd_light_units,
         dae_morphs=dae_morphs,
         usdz_root=usdz_root,
@@ -280,6 +293,7 @@ def sync(
     package: Union[Unset, ConvertModel3DPackage] = UNSET,
     ktx2_textures: Union[Unset, ConvertModel3DKtx2Textures] = UNSET,
     fbx_light_units: Union[Unset, str] = UNSET,
+    fbx_encoding: Union[Unset, str] = UNSET,
     usd_light_units: Union[Unset, str] = UNSET,
     dae_morphs: Union[Unset, str] = UNSET,
     usdz_root: Union[Unset, str] = UNSET,
@@ -287,7 +301,10 @@ def sync(
 ) -> Optional[Union[ErrorResponse, File]]:
     r"""POST /v1/utils/models3d/convert — Convert a mesh between containers without generating anything.
 
-     The body is the raw file. The response is the converted file, with the
+     The body is the raw file, or a zip of it and the files it names: an OBJ's
+    `.mtl` and textures, a `.gltf`'s `.bin` and images, any model's textures.
+    So a model of several files keeps them all, and what `package=zip` writes
+    can be sent back. The response is the converted file, with the
     target's `Content-Type`. Whatever the target container can hold survives
     (materials, textures, skins, animation); what it cannot is dropped and
     named in `X-Litegen-Conversion-Losses`. WebP and KTX2 (Basis Universal)
@@ -353,6 +370,7 @@ def sync(
             KTX2 (Basis Universal) texture
             (`ktx2_textures`).
         fbx_light_units (Union[Unset, str]):
+        fbx_encoding (Union[Unset, str]):
         usd_light_units (Union[Unset, str]):
         dae_morphs (Union[Unset, str]):
         usdz_root (Union[Unset, str]):
@@ -382,6 +400,7 @@ def sync(
         package=package,
         ktx2_textures=ktx2_textures,
         fbx_light_units=fbx_light_units,
+        fbx_encoding=fbx_encoding,
         usd_light_units=usd_light_units,
         dae_morphs=dae_morphs,
         usdz_root=usdz_root,
@@ -403,6 +422,7 @@ async def asyncio_detailed(
     package: Union[Unset, ConvertModel3DPackage] = UNSET,
     ktx2_textures: Union[Unset, ConvertModel3DKtx2Textures] = UNSET,
     fbx_light_units: Union[Unset, str] = UNSET,
+    fbx_encoding: Union[Unset, str] = UNSET,
     usd_light_units: Union[Unset, str] = UNSET,
     dae_morphs: Union[Unset, str] = UNSET,
     usdz_root: Union[Unset, str] = UNSET,
@@ -410,7 +430,10 @@ async def asyncio_detailed(
 ) -> Response[Union[ErrorResponse, File]]:
     r"""POST /v1/utils/models3d/convert — Convert a mesh between containers without generating anything.
 
-     The body is the raw file. The response is the converted file, with the
+     The body is the raw file, or a zip of it and the files it names: an OBJ's
+    `.mtl` and textures, a `.gltf`'s `.bin` and images, any model's textures.
+    So a model of several files keeps them all, and what `package=zip` writes
+    can be sent back. The response is the converted file, with the
     target's `Content-Type`. Whatever the target container can hold survives
     (materials, textures, skins, animation); what it cannot is dropped and
     named in `X-Litegen-Conversion-Losses`. WebP and KTX2 (Basis Universal)
@@ -476,6 +499,7 @@ async def asyncio_detailed(
             KTX2 (Basis Universal) texture
             (`ktx2_textures`).
         fbx_light_units (Union[Unset, str]):
+        fbx_encoding (Union[Unset, str]):
         usd_light_units (Union[Unset, str]):
         dae_morphs (Union[Unset, str]):
         usdz_root (Union[Unset, str]):
@@ -504,6 +528,7 @@ async def asyncio_detailed(
         package=package,
         ktx2_textures=ktx2_textures,
         fbx_light_units=fbx_light_units,
+        fbx_encoding=fbx_encoding,
         usd_light_units=usd_light_units,
         dae_morphs=dae_morphs,
         usdz_root=usdz_root,
@@ -529,6 +554,7 @@ async def asyncio(
     package: Union[Unset, ConvertModel3DPackage] = UNSET,
     ktx2_textures: Union[Unset, ConvertModel3DKtx2Textures] = UNSET,
     fbx_light_units: Union[Unset, str] = UNSET,
+    fbx_encoding: Union[Unset, str] = UNSET,
     usd_light_units: Union[Unset, str] = UNSET,
     dae_morphs: Union[Unset, str] = UNSET,
     usdz_root: Union[Unset, str] = UNSET,
@@ -536,7 +562,10 @@ async def asyncio(
 ) -> Optional[Union[ErrorResponse, File]]:
     r"""POST /v1/utils/models3d/convert — Convert a mesh between containers without generating anything.
 
-     The body is the raw file. The response is the converted file, with the
+     The body is the raw file, or a zip of it and the files it names: an OBJ's
+    `.mtl` and textures, a `.gltf`'s `.bin` and images, any model's textures.
+    So a model of several files keeps them all, and what `package=zip` writes
+    can be sent back. The response is the converted file, with the
     target's `Content-Type`. Whatever the target container can hold survives
     (materials, textures, skins, animation); what it cannot is dropped and
     named in `X-Litegen-Conversion-Losses`. WebP and KTX2 (Basis Universal)
@@ -602,6 +631,7 @@ async def asyncio(
             KTX2 (Basis Universal) texture
             (`ktx2_textures`).
         fbx_light_units (Union[Unset, str]):
+        fbx_encoding (Union[Unset, str]):
         usd_light_units (Union[Unset, str]):
         dae_morphs (Union[Unset, str]):
         usdz_root (Union[Unset, str]):
@@ -632,6 +662,7 @@ async def asyncio(
             package=package,
             ktx2_textures=ktx2_textures,
             fbx_light_units=fbx_light_units,
+            fbx_encoding=fbx_encoding,
             usd_light_units=usd_light_units,
             dae_morphs=dae_morphs,
             usdz_root=usdz_root,

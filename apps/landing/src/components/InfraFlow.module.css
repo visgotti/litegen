@@ -42,9 +42,9 @@
 .stage {
   position: relative;
   width: 100%;
-  /* Tall enough for the radial provider web — the gateway hub plus 18 spokes
-     fanning out across both hemispheres (nodes reach y≈10–90%). */
-  min-height: clamp(720px, 72vw, 880px);
+  /* Tall enough for the provider web: the gateway hub and a spoke to every
+     provider, fanning out across both hemispheres. */
+  min-height: clamp(820px, 72vw, 940px);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: #0b0c12;
@@ -90,15 +90,10 @@
   fill: none;
   stroke-width: 0.45;
   stroke-linecap: round;
+  /* They stand still: moving, they cost 5% of a fast processor on every part of
+     the page, hidden behind the live picture too, and four cores without a GPU. */
   stroke-dasharray: 2 3;
-  animation: infraflow-dash 1.6s linear infinite;
   opacity: 0.7;
-}
-
-@keyframes infraflow-dash {
-  to {
-    stroke-dashoffset: -10;
-  }
 }
 
 .wiresMobile {
@@ -224,12 +219,22 @@
 
 /* Provider nodes */
 .provider {
+  width: 86px;
+}
+.pbutton {
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 5px;
-  width: 86px;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
   text-align: center;
+  user-select: none;
+  cursor: pointer;
 }
 .pmark {
   display: grid;
@@ -321,9 +326,6 @@
 }
 
 /* Provider node hint + pinned/expanded state */
-.provider {
-  cursor: pointer;
-}
 .provider[data-selected='true'] {
   z-index: 6;
 }
@@ -339,9 +341,14 @@
   position: absolute;
   left: 50%;
   top: calc(100% + 10px);
-  transform: translateX(-50%);
+  --shift: -50%;
+  transform: translateX(var(--shift));
   width: 190px;
   max-width: 46vw;
+  /* Fal has some 250 models. */
+  max-height: 320px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 10px 12px;
   text-align: left;
   border: 1px solid var(--border-strong);
@@ -355,19 +362,27 @@
   gap: 9px;
   animation: panelIn 0.28s cubic-bezier(0.22, 1, 0.36, 1);
 }
-/* Open upward for nodes in the lower half so the popover stays on-stage. */
+/* The other ways it opens, near an edge of the stage (nodes.ts, panelPlace). */
 .provider[data-side='up'] .panel {
   top: auto;
   bottom: calc(100% + 10px);
 }
+.provider[data-align='start'] .panel {
+  left: 0;
+  --shift: 0%;
+}
+.provider[data-align='end'] .panel {
+  left: 100%;
+  --shift: -100%;
+}
 @keyframes panelIn {
   from {
     opacity: 0;
-    transform: translateX(-50%) translateY(-4px) scale(0.96);
+    transform: translateX(var(--shift)) translateY(-4px) scale(0.96);
   }
   to {
     opacity: 1;
-    transform: translateX(-50%) translateY(0) scale(1);
+    transform: translateX(var(--shift)) translateY(0) scale(1);
   }
 }
 .panelGroup {
@@ -418,7 +433,7 @@
    This is the DOM/SVG counterpart to the shader's focus bloom, so "trace its
    route" works even when WebGPU is unavailable. The app→gateway trunk and the
    gateway sit on every route, so they stay lit whenever anything is focused;
-   each provider's own wire lights via the matching data-focus / data-link pair. */
+   a wire on the focused route says so itself (data-lit). */
 .overlay .node {
   transition: opacity 0.22s ease, transform 0.2s ease;
 }
@@ -433,24 +448,7 @@
   opacity: 0.5;
 }
 
-.stage[data-focus]:not([data-focus='']) .wire[data-link='app'],
-.stage[data-focus='gateway']:not([data-focus='']) .wire,
-.stage[data-focus='openai'] .wire[data-link='openai'],
-.stage[data-focus='replicate'] .wire[data-link='replicate'],
-.stage[data-focus='bfl'] .wire[data-link='bfl'],
-.stage[data-focus='ideogram'] .wire[data-link='ideogram'],
-.stage[data-focus='recraft'] .wire[data-link='recraft'],
-.stage[data-focus='leonardo'] .wire[data-link='leonardo'],
-.stage[data-focus='google'] .wire[data-link='google'],
-.stage[data-focus='fal'] .wire[data-link='fal'],
-.stage[data-focus='runway'] .wire[data-link='runway'],
-.stage[data-focus='luma'] .wire[data-link='luma'],
-.stage[data-focus='kling'] .wire[data-link='kling'],
-.stage[data-focus='minimax'] .wire[data-link='minimax'],
-.stage[data-focus='bytedance'] .wire[data-link='bytedance'],
-.stage[data-focus='hunyuan'] .wire[data-link='hunyuan'],
-.stage[data-focus='vidu'] .wire[data-link='vidu'],
-.stage[data-focus='pixverse'] .wire[data-link='pixverse'] {
+.stage[data-focus]:not([data-focus='']) .wire[data-lit='true'] {
   opacity: 0.95;
   stroke-width: 0.85;
   filter: drop-shadow(0 0 2.5px var(--accent));
@@ -458,23 +456,22 @@
 
 .stage[data-focus]:not([data-focus='']) [data-node='app'],
 .stage[data-focus]:not([data-focus='']) [data-node='gateway'],
-.overlay .node[data-node]:hover {
+.overlay .node[data-node]:hover,
+.stage[data-focus]:not([data-focus='']) .node[data-selected='true'] {
   opacity: 1;
 }
 
 /* ---- Stacked / mobile layout ----
    The radial web doesn't fit narrow screens, so below 920px we fall back to a
-   stack: app on top, gateway below it, then every provider in a 3-column grid
-   — three image rows, then three video rows — so the hemisphere split still
-   reads top-to-bottom. */
+   stack: app on top, gateway below it, then every provider in rows of three. */
 @media (max-width: 920px) {
   .node {
     left: var(--mx);
     top: var(--my);
   }
   .stage {
-    /* Six provider rows (3 image + 3 video) below the app + gateway stack. */
-    min-height: 1180px;
+    /* Eight rows of providers below the app + gateway stack. */
+    min-height: 1500px;
   }
   .wiresDesktop {
     display: none;
@@ -495,6 +492,26 @@
     height: 34px;
     font-size: 0.76rem;
   }
+  .provider[data-stacked-side='down'] .panel {
+    top: calc(100% + 10px);
+    bottom: auto;
+  }
+  .provider[data-stacked-side='up'] .panel {
+    top: auto;
+    bottom: calc(100% + 10px);
+  }
+  .provider[data-stacked-align='start'] .panel {
+    left: 0;
+    --shift: 0%;
+  }
+  .provider[data-stacked-align='center'] .panel {
+    left: 50%;
+    --shift: -50%;
+  }
+  .provider[data-stacked-align='end'] .panel {
+    left: 100%;
+    --shift: -100%;
+  }
   .pname {
     font-size: 0.74rem;
     max-width: 100%;
@@ -512,9 +529,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .wire {
-    animation: none;
-  }
   /* No sliding/parting motion — nodes jump straight to their spread positions. */
   .node {
     transition: none;

@@ -47,8 +47,11 @@
 //! coordinate. `Unsupported` is for the one thing STL files contain that this
 //! reader declines to guess at: a facet loop with more than three vertices.
 
+use super::budget::{Budget, Cost};
+use super::corners::Corners;
 use super::ir::Mesh;
 use super::math::srgb_to_linear;
+use super::names::quoted;
 use super::scene::Scene;
 use super::MeshError;
 
@@ -250,14 +253,22 @@ fn read_binary(bytes: &[u8], count: usize) -> Result<Mesh, MeshError> {
 /// only where position and colour agree. Without the header the word is junk
 /// in most files and is ignored.
 pub fn read_scene(bytes: &[u8]) -> Result<(Scene, Vec<String>), MeshError> {
+    read_scene_within(bytes, &Budget::for_input(bytes.len()))
+}
+
+/// [`read_scene`], charged to `budget`. An STL is as large as what it holds
+/// (50 bytes a triangle or more), so its triangles are read and then charged.
+pub(super) fn read_scene_within(bytes: &[u8], budget: &Budget) -> Result<(Scene, Vec<String>), MeshError> {
     let mesh = read(bytes)?;
+    budget.charge(Cost::Indices, mesh.indices.len(), format_args!("{} triangles", mesh.indices.len() / 3))?;
     let (Variant::Binary(count), Some(default)) = (detect(bytes)?, header_color(bytes)) else {
+        budget.charge(Cost::Vertices, mesh.positions.len(), format_args!("{} triangles", mesh.indices.len() / 3))?;
         return Ok((super::pose::from_flat(&mesh), Vec::new()));
     };
     let mut positions: Vec<[f32; 3]> = Vec::new();
     let mut colors: Vec<[f32; 4]> = Vec::new();
     let mut indices: Vec<u32> = Vec::with_capacity(count * 3);
-    let mut seen: std::collections::HashMap<([u32; 3], [u32; 3]), u32> = std::collections::HashMap::new();
+    let mut corners: Corners<([u32; 3], [u32; 3])> = Corners::default();
     let bits = |v: f32| (if v == 0.0 { 0.0f32 } else { v }).to_bits();
     for i in 0..count {
         let at = BINARY_PREFIX_LEN + i * TRI_RECORD_LEN;
@@ -271,11 +282,11 @@ pub fn read_scene(bytes: &[u8]) -> Result<(Scene, Vec<String>), MeshError> {
         for v in 0..3 {
             let p = [0, 1, 2].map(|c| le_f32(rec, 12 + v * 12 + c * 4).unwrap_or(0.0));
             let key = (p.map(bits), rgb.map(f32::to_bits));
-            let idx = *seen.entry(key).or_insert_with(|| {
+            let (idx, new) = corners.vertex(key, budget, format_args!("triangle {i}"))?;
+            if new {
                 positions.push(p);
                 colors.push([rgb[0], rgb[1], rgb[2], 1.0]);
-                (positions.len() - 1) as u32
-            });
+            }
             indices.push(idx);
         }
     }
@@ -393,8 +404,8 @@ fn read_ascii(bytes: &[u8]) -> Result<Mesh, MeshError> {
                     Some(w) if w.eq_ignore_ascii_case("loop") => {}
                     other => {
                         return Err(MeshError::Malformed(format!(
-                            "line {line}: expected `outer loop`, found `outer {}`",
-                            other.unwrap_or("")
+                            "line {line}: expected `outer loop`, found `outer` and {}",
+                            quoted(other.unwrap_or(""))
                         )))
                     }
                 }
@@ -402,23 +413,24 @@ fn read_ascii(bytes: &[u8]) -> Result<Mesh, MeshError> {
                 state = St::InLoop;
             }
             ("vertex", St::InLoop) => {
-                let coords: Vec<&str> = words.collect();
+                // One more than it takes: a line may be as long as the file.
+                let coords: Vec<&str> = words.take(4).collect();
                 if coords.len() != 3 {
                     return Err(MeshError::Malformed(format!(
                         "line {line}: `vertex` takes 3 coordinates, found {}",
-                        coords.len()
+                        if coords.len() > 3 { "more".to_string() } else { coords.len().to_string() }
                     )));
                 }
                 let mut p = [0.0f32; 3];
                 for (i, c) in coords.iter().enumerate() {
                     let v: f32 = c.parse().map_err(|_| {
-                        MeshError::Malformed(format!("line {line}: `{c}` is not a number"))
+                        MeshError::Malformed(format!("line {line}: {} is not a number", quoted(c)))
                     })?;
                     // Rust's float parser accepts `nan`, `inf` and `infinity`,
                     // so a text STL can carry them as readily as a binary one.
                     if !v.is_finite() {
                         return Err(MeshError::Malformed(format!(
-                            "line {line}: `{c}` is not a finite number"
+                            "line {line}: {} is not a finite number", quoted(c)
                         )));
                     }
                     p[i] = v;
@@ -449,7 +461,8 @@ fn read_ascii(bytes: &[u8]) -> Result<Mesh, MeshError> {
             ("endsolid", St::InSolid) => state = St::Outside,
             (other, st) => {
                 return Err(MeshError::Malformed(format!(
-                    "line {line}: unexpected `{other}` while {}",
+                    "line {line}: unexpected {} while {}",
+                    quoted(other),
                     st.describe()
                 )))
             }

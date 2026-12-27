@@ -1,13 +1,13 @@
 // The dashboard's application shell (dashboard/src/App.tsx, AppShell): the
 // branded sidebar with its navigation, and the page in the content column.
-import { Box, BookOpen, ExternalLink, Lock, Package } from 'lucide-react';
+import { Box, BookOpen, ExternalLink, Lock, Sparkles } from 'lucide-react';
 import ConverterPage from './components/ConverterPage';
 import './App.css';
 
+const LITEGEN = 'https://litegen.ai';
 const LINKS = [
-  { href: 'https://www.npmjs.com/package/@litegen/3d-converter', icon: Package, label: 'npm package', short: 'npm' },
-  { href: 'https://pypi.org/project/litegen-3d-converter/', icon: Package, label: 'PyPI package', short: 'PyPI' },
-  { href: 'https://github.com/visgotti/litegen/tree/main/packages/3d-converter', icon: BookOpen, label: 'Source and docs', short: 'Docs' },
+  { href: 'https://github.com/visgotti/litegen/tree/main/packages/3d-converter', icon: BookOpen, label: 'Use it in code', short: 'Code' },
+  { href: LITEGEN, icon: Sparkles, label: '3D models from text', short: 'LiteGen' },
 ];
 
 export default function App() {
@@ -16,9 +16,9 @@ export default function App() {
       <nav className="sidebar" aria-label="LiteGen tools">
         <div className="sidebar-inner">
         <div className="sidebar-header">
-          <h1>
+          <a className="brand" href={LITEGEN}>
             <img className="brand-mark" src="litegen-logo.png" alt="" /> LiteGen
-          </h1>
+          </a>
           <span className="subtitle">Tools</span>
         </div>
         <ul className="nav-list">
@@ -29,7 +29,7 @@ export default function App() {
             </a>
           </li>
         </ul>
-        <p className="nav-section">Use it in code</p>
+        <p className="nav-section">More</p>
         <ul className="nav-list nav-list--links">
           {LINKS.map(({ href, icon: Icon, label, short }) => (
             <li key={href}>
@@ -51,7 +51,7 @@ export default function App() {
       <main className="content">
         <header className="page-head">
           <div>
-            <h2 className="page-title">3D Converter</h2>
+            <h1 className="page-title">3D converter</h1>
             <p className="page-subtitle">
               Convert between glb, gltf, obj, stl, ply, 3mf, dae, fbx, usdz, usda and usdc: every pair, both ways, with what each
               format can't keep spelled out.
@@ -63,8 +63,8 @@ export default function App() {
         </header>
         <ConverterPage />
         <footer className="foot">
-          Built on <code>@litegen/3d-converter</code>, litegen's own converter compiled to WebAssembly. Every result is
-          drawn by three.js's own loader for its format.
+          Built on <a href={LITEGEN}>LiteGen</a>'s own converter, compiled to WebAssembly. Every result is drawn by three.js's own
+          loader for its format.
         </footer>
       </main>
     </div>

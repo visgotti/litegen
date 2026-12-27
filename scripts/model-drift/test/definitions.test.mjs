@@ -3,12 +3,13 @@
 // models/*.yaml without teaching the drift check how to find it upstream.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { loadRegistry, loadDefinitions, validateDefinitions, formatReport } from '../lib.mjs';
+import { extractQuotes, inCatalog, parseKnown, pricedRows, unwatchedPrices } from '../quotes.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const REPO = join(here, '..', '..', '..');
@@ -103,6 +104,16 @@ test('loadDefinitions rejects a deprecated reader that is not a function', async
   await assert.rejects(loadDefinitions(dir), /acme\.mjs.*"a".*deprecated/);
 });
 
+test('loadDefinitions rejects a price note that names no model of the definition', async () => {
+  const def = (extra, source = '') =>
+    defsDir({ 'acme.mjs': `export default { provider: 'acme', models: { 'acme/a': 'a' }, ${extra} sources: [{ key: 'a', url: 'https://a.test', expect: 'text', extract: /a/g, ${source} }] };` });
+  await assert.rejects(loadDefinitions(def('', "prices: 'all'")), /source "a" has prices/);
+  await assert.rejects(loadDefinitions(def('', "prices: ['acme/b']")), /source "a" has prices[^]*acme\/b/);
+  await assert.rejects(loadDefinitions(def("unpublishedPrices: { 'acme/b': 'why' },")), /unpublishedPrices[^]*acme\/b/);
+  await assert.rejects(loadDefinitions(def("unpublishedPrices: { 'acme/a': '' },")), /unpublishedPrices/);
+  await loadDefinitions(def("unpublishedPrices: { 'acme/a': 'billed by compute time' },", 'prices: true'));
+});
+
 test('loadDefinitions accepts a boolean typings flag and a typingsFrom map', async () => {
   const dir = defsDir({
     'acme.mjs': `export default { provider: 'acme', models: {}, typingsFrom: { 'acme/x': ['a'] }, sources: [{ key: 'a', url: 'https://a.test', expect: 'text', extract: /a/g, typings: false }] };`,
@@ -117,6 +128,23 @@ test('every model in models/*.yaml is mapped by exactly one in-sync drift defini
 });
 
 // ─── formatReport ────────────────────────────────────────────────────────────
+
+// A vendor could raise a price that no source reads and no quote holds, and the weekly run stayed clean.
+test('every priced row in models/*.yaml has its price watched, or a note of why it can\'t be', async () => {
+  const drift = join(here, '..');
+  const modelsDir = join(REPO, 'models');
+  const definitions = await loadDefinitions(join(drift, 'providers'));
+  const rows = inCatalog(modelsDir, pricedRows);
+  assert.ok(rows.length > 500, `only ${rows.length} priced rows were read`);
+  const known = parseKnown(readFileSync(join(drift, 'quotes-known.txt'), 'utf8'));
+  assert.deepEqual(unwatchedPrices({ rows, quotes: inCatalog(modelsDir, extractQuotes), known, definitions }), [],
+    "quote the vendor's price beside an `@see`, or read its price page in providers/<provider>.mjs (`prices` on the source)");
+  for (const d of definitions) {
+    for (const s of d.sources.filter((x) => x.prices)) {
+      assert.match(readFileSync(join(drift, 'snapshots', d.provider, `${s.key}.txt`), 'utf8'), /\d/, `${d.provider}/${s.key} holds no figure`);
+    }
+  }
+});
 
 test('formatReport names each problem with what to do about it', () => {
   const text = formatReport({

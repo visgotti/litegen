@@ -47,6 +47,16 @@ pub(crate) fn validate_model(path: &str, m: &ModelSchema) -> Result<(), LoadErro
         )));
     }
 
+    // The name of a field beside the provider's key. Which names a provider has
+    // is the server's to say (`proxy::registry::provider_catalog`).
+    if let Some(setting) = &m.needs_setting {
+        let named = setting.starts_with(|c: char| c.is_ascii_lowercase())
+            && setting.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+        if !named {
+            return Err(bad(format!("model '{}' needs_setting '{setting}' is not a setting's name, such as workspace_id", m.id)));
+        }
+    }
+
     // 3D doc §2 rule 1: one task per model, from its own modality's list.
     if !m.task.allowed_for(m.media_type) {
         let allowed: Vec<&str> = ModelTask::ALL
@@ -242,6 +252,9 @@ pub(crate) fn validate_model(path: &str, m: &ModelSchema) -> Result<(), LoadErro
                 if s.min_duration_s.zip(s.max_duration_s).is_some_and(|(min, max)| min > max) {
                     return Err(bad(format!("model '{}' source_video min_duration_s is over its max_duration_s", m.id)));
                 }
+                if s.max_bytes == Some(0) {
+                    return Err(bad(format!("model '{}' source_video max_bytes is 0: it would take no clip", m.id)));
+                }
                 if task == ModelTask::Extend && s.extend_output.is_none() {
                     return Err(bad(format!("model '{}' is an extend model: say its extend_output (full | added)", m.id)));
                 }
@@ -431,6 +444,18 @@ pub(crate) fn validate_model(path: &str, m: &ModelSchema) -> Result<(), LoadErro
         }
     }
 
+    // A param's default is sent, and priced, as if a caller had chosen it. A
+    // spec with nothing in it takes no value at all, so each request that
+    // names the param is refused.
+    for (key, spec) in &m.params {
+        if let Some(what) = nothing_in(spec) {
+            return Err(bad(format!("model '{}' {key}: {what}, so it takes no value", m.id)));
+        }
+        if let Some(Err(why)) = super::pricing::param_default(spec).map(|d| spec.takes(&d)) {
+            return Err(bad(format!("model '{}' {key} default is not a value it takes: {why}", m.id)));
+        }
+    }
+
     // N4: a `pattern` is a regular expression, on a param or a typed extra.
     for (key, spec) in m.params.iter().chain(&m.extra_params) {
         if let ParamSpec::String(ParamSpecString { pattern: Some(p), .. }) = spec {
@@ -487,8 +512,16 @@ pub(crate) fn validate_model(path: &str, m: &ModelSchema) -> Result<(), LoadErro
                 return Err(bad(format!("model '{}' pricing rule reads '{fact}', but the model takes no source_video", m.id)));
             }
         }
+        // Nor has a model that takes no prompt a long one.
+        let long_prompt = super::pricing::LONG_PROMPT_FACT;
+        if m.prompt.max_length == Some(0) && (rule.per_item.as_deref() == Some(long_prompt) || rule.when.contains_key(long_prompt)) {
+            return Err(bad(format!("model '{}' pricing rule reads '{long_prompt}', but the model takes no prompt", m.id)));
+        }
         let derived = |fact: &str| super::pricing::DERIVED_FACTS.contains(&fact) || super::pricing::SOURCE_FACTS.contains(&fact);
-        if let Some(list) = rule.per_item.as_deref().filter(|l| !derived(l)) {
+        let role_count = |fact: &str| {
+            fact.strip_prefix("references.").is_some_and(|role| m.ref_inputs.as_ref().is_some_and(|ri| ri.roles.contains_key(role)))
+        };
+        if let Some(list) = rule.per_item.as_deref().filter(|l| !derived(l) && !role_count(l)) {
             return Err(bad(format!("model '{}' pricing rule counts '{list}', which is not a fact litegen counts", m.id)));
         }
         if rule.per_second_usd.is_some() && m.media_type != MediaType::Video {
@@ -520,9 +553,7 @@ pub(crate) fn validate_model(path: &str, m: &ModelSchema) -> Result<(), LoadErro
             let known = m.params.contains_key(fact)
                 || derived(fact)
                 || fact.strip_prefix("extra.").is_some_and(|f| m.extra_allowlist.iter().any(|a| a == f))
-                || fact
-                    .strip_prefix("references.")
-                    .is_some_and(|role| m.ref_inputs.as_ref().is_some_and(|ri| ri.roles.contains_key(role)));
+                || role_count(fact);
             if !known {
                 return Err(bad(format!(
                     "model '{}' pricing rule reads '{fact}', which is not a param, an allowlisted extra.<field> or one of {:?}",
@@ -530,30 +561,38 @@ pub(crate) fn validate_model(path: &str, m: &ModelSchema) -> Result<(), LoadErro
                     super::pricing::DERIVED_FACTS
                 )));
             }
-            // E4b, N3: a price compares an extra exactly as sent (`true` is
-            // not `"true"`), so the extra is typed and the rule's value is one
+            // A price compares a value exactly as sent, so the rule names one
             // a request could send: `"*"`, a range for a number, or a value
-            // of its type.
-            if let Some(extra) = fact.strip_prefix("extra.") {
-                let Some(spec) = m.extra_params.get(extra) else {
-                    return Err(bad(format!(
-                        "model '{}' pricing rule reads '{fact}', an untyped extra: type it in extra_params, since a price compares the value exactly",
-                        m.id
-                    )));
-                };
-                let fits = match want {
-                    serde_json::Value::String(s) if s == "*" => Ok(()),
-                    serde_json::Value::Object(_) if matches!(spec, ParamSpec::Int(_) | ParamSpec::Float(_)) => Ok(()),
-                    serde_json::Value::Object(_) => Err("a range is for a number".to_string()),
-                    v => spec.extra_misfit(v).map_or(Ok(()), |why| Err(why.to_string())),
-                };
-                if let Err(why) = fits {
-                    return Err(bad(format!(
-                        "model '{}' pricing rule's `when` value {want} for '{fact}' is not one its {} extra takes: {why}",
-                        m.id,
-                        spec.kind()
-                    )));
-                }
+            // of the param's own. An extra has to be typed for that (E4b, N3).
+            let (spec, what) = match fact.strip_prefix("extra.") {
+                Some(extra) => match m.extra_params.get(extra) {
+                    Some(spec) => (spec, "extra"),
+                    None => {
+                        return Err(bad(format!(
+                            "model '{}' pricing rule reads '{fact}', an untyped extra: type it in extra_params, since a price compares the value exactly",
+                            m.id
+                        )))
+                    }
+                },
+                // Counted by litegen: the rule names a number, not the param's.
+                None if ["views", "animations"].contains(&fact.as_str()) => continue,
+                None => match m.params.get(fact) {
+                    Some(spec) => (spec, "param"),
+                    None => continue,
+                },
+            };
+            let fits = match want {
+                serde_json::Value::String(s) if s == "*" => Ok(()),
+                serde_json::Value::Object(_) if matches!(spec, ParamSpec::Int(_) | ParamSpec::Float(_) | ParamSpec::Seed(_)) => Ok(()),
+                serde_json::Value::Object(_) => Err("a range is for a number".to_string()),
+                v => spec.takes(v).map_err(|why| why.to_string()),
+            };
+            if let Err(why) = fits {
+                return Err(bad(format!(
+                    "model '{}' pricing rule's `when` value {want} for '{fact}' is not one its {} {what} takes: {why}",
+                    m.id,
+                    spec.kind()
+                )));
             }
         }
     }
@@ -687,7 +726,6 @@ pub(crate) fn validate_model(path: &str, m: &ModelSchema) -> Result<(), LoadErro
     let formats: Vec<&str> = Model3dFormat::ALL.iter().map(|f| f.as_str()).collect();
     if let Some(ParamSpec::StringArray(s)) = m.params.get("output_formats") {
         in_vocab("output_formats", &s.enum_values, &formats)?;
-        in_vocab("output_formats default", &s.default, &formats)?;
         // Computed by the server from what the vendor emits. A catalog able to
         // set it could promise conversions litegen cannot perform.
         if !s.derivable_values.is_empty() {
@@ -711,7 +749,6 @@ pub(crate) fn validate_model(path: &str, m: &ModelSchema) -> Result<(), LoadErro
             match out {
                 Some(ParamSpec::String(s)) => {
                     in_vocab("output_format", &s.enum_values, &containers)?;
-                    in_vocab("output_format default", &s.default.iter().cloned().collect::<Vec<_>>(), &s.enum_values.iter().map(String::as_str).collect::<Vec<_>>())?;
                 }
                 Some(_) => return Err(bad(format!("model '{}' output_format must be kind: string", m.id))),
                 None => {}
@@ -776,19 +813,6 @@ pub(crate) fn validate_model(path: &str, m: &ModelSchema) -> Result<(), LoadErro
                     m.id, max, s.enum_values.len()
                 )));
             }
-            if s.default.len() > max {
-                return Err(bad(format!(
-                    "model '{}' output_formats default has {} entries but max_items is {}",
-                    m.id, s.default.len(), max
-                )));
-            }
-        }
-        for d in &s.default {
-            if !s.enum_values.contains(d) {
-                return Err(bad(format!(
-                    "model '{}' output_formats default '{}' is not in enum_values", m.id, d
-                )));
-            }
         }
         // What a generation that keeps nothing is promised
         // (`ModelSchema::keep_nothing_refusal`): containers the vendor makes,
@@ -817,20 +841,6 @@ pub(crate) fn validate_model(path: &str, m: &ModelSchema) -> Result<(), LoadErro
         )));
     }
 
-    // SizeSpec::Freeform sanity
-    if let Some(ParamSpec::Size(SizeSpec::Freeform(f))) = m.params.get("size") {
-        if f.min_width > f.max_width {
-            return Err(bad(format!(
-                "model '{}' size: min_width {} > max_width {}", m.id, f.min_width, f.max_width
-            )));
-        }
-        if f.min_height > f.max_height {
-            return Err(bad(format!(
-                "model '{}' size: min_height {} > max_height {}", m.id, f.min_height, f.max_height
-            )));
-        }
-    }
-
     // RefInputSpec consistency
     if let Some(ri) = &m.ref_inputs {
         if let RefProviderFormat::Multipart(mp) = &ri.provider_format {
@@ -842,6 +852,21 @@ pub(crate) fn validate_model(path: &str, m: &ModelSchema) -> Result<(), LoadErro
                     )));
                 }
             }
+            if let Some(role) = ri.roles.keys().filter(|role| !mp.field_map.contains_key(*role)).min() {
+                return Err(bad(format!("model '{}' ref_inputs.field_map names no field for role '{role}', so its image could not be sent", m.id)));
+            }
+        }
+        if let Some((name, role)) = ri.roles.iter().filter(|(_, r)| r.min_count > r.max_count).min_by_key(|(name, _)| *name) {
+            return Err(bad(format!("model '{}' role '{name}' min_count {} is over its max_count {}", m.id, role.min_count, role.max_count)));
+        }
+        let needed: u64 = ri.roles.values().filter(|r| r.required).map(|r| u64::from(r.min_count.max(1))).sum();
+        if ri.max_total == 0 || needed > u64::from(ri.max_total) {
+            return Err(bad(format!(
+                "model '{}' ref_inputs.max_total {} leaves no room for the {} images its roles need",
+                m.id,
+                ri.max_total,
+                needed.max(1)
+            )));
         }
         if let Some(default) = &ri.default_role {
             if !ri.roles.contains_key(default) {
@@ -853,6 +878,29 @@ pub(crate) fn validate_model(path: &str, m: &ModelSchema) -> Result<(), LoadErro
         }
     }
     Ok(())
+}
+
+/// What leaves a param's spec with no value to take: a range upside down, a
+/// list with nothing in it, a multiple of nothing.
+fn nothing_in(spec: &ParamSpec) -> Option<String> {
+    fn upside_down<T: PartialOrd + std::fmt::Display>([low, high]: [&str; 2], min: Option<T>, max: Option<T>) -> Option<String> {
+        let (min, max) = min.zip(max)?;
+        (min > max).then(|| format!("{low} {min} is over {high} {max}"))
+    }
+    const RANGE: [&str; 2] = ["min", "max"];
+    match spec {
+        ParamSpec::Int(s) => upside_down(RANGE, s.min, s.max),
+        ParamSpec::Float(s) => upside_down(RANGE, s.min, s.max),
+        ParamSpec::Seed(s) => upside_down(RANGE, Some(s.min), Some(s.max)),
+        ParamSpec::TimeRange(s) => upside_down(["min_window_s", "max_window_s"], s.min_window_s, s.max_window_s),
+        ParamSpec::AspectRatio(s) => s.allowed.is_empty().then(|| "allowed is empty".into()),
+        ParamSpec::Size(SizeSpec::Enum(s)) => s.values.is_empty().then(|| "values is empty".into()),
+        ParamSpec::Size(SizeSpec::Freeform(s)) => upside_down(["min_width", "max_width"], Some(s.min_width), Some(s.max_width))
+            .or_else(|| upside_down(["min_height", "max_height"], Some(s.min_height), Some(s.max_height)))
+            .or_else(|| upside_down(["min_pixels", "max_pixels"], s.min_pixels, s.max_pixels))
+            .or_else(|| (s.multiple_of == Some(0)).then(|| "multiple_of is 0".into())),
+        _ => None,
+    }
 }
 
 pub fn discover_model_files(dir: &Path) -> Result<Vec<PathBuf>, LoadError> {

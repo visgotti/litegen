@@ -1,10 +1,14 @@
 use super::*;
+use crate::management::enforce::{admit, may_use, Asked, Charge};
+use crate::proxy::router::Dearest;
 mod late;
 use late::*;
 mod keep;
 use keep::*;
 mod edit;
 use edit::*;
+mod status;
+pub use status::*;
 
 /// POST /v1/images/generations — Generate images (OpenAI-compatible).
 #[utoipa::path(
@@ -12,7 +16,9 @@ use edit::*;
     path = "/v1/images/generations",
     request_body = ImageGenerationRequest,
     params(
-        ("Idempotency-Key" = Option<String>, Header, description = "1–255 visible ASCII characters. The same key and the same request within 24 hours replay the first response (`Idempotent-Replayed: true`) and bill nothing; the same key with a different request is a 409. A request refused before any vendor was called does not spend the key."),
+        ("X-Litegen-End-User" = Option<String>, Header, description = "Your own customer the request is for: 1 to 256 characters, in UTF-8. Its block, budget and file rules apply, and its spend is reported (docs/management-api.md)."),
+        ("X-Litegen-Tags" = Option<String>, Header, description = "Comma-separated tags for spend reports: at most 20, each at most 64 characters, in UTF-8."),
+        ("Idempotency-Key" = Option<String>, Header, description = "1–255 visible ASCII characters. The same key and the same request within 24 hours replay the first response (`Idempotent-Replayed: true`) and bill nothing; the same key with a different request is a 409. A request refused before any vendor was called does not spend the key, and neither does a failure that may pass and of which the vendor made nothing (`retryable` is true): send that again with the same key."),
         ("X-Litegen-Keep-Outputs" = Option<String>, Header, description = "`false` keeps nothing for this request: no copy of the output is stored anywhere, and the answer carries the image itself or the vendor's own link (docs/storage-access.md). A request can keep less than its app does, never more; any other value is a 400 `invalid_keep_outputs_header`."),
         ("Prefer" = Option<String>, Header, description = "RFC 7240. `respond-async` answers 202 as soon as the vendor has the job; `wait=N` waits up to N seconds (at most the vendor timeout; on a model route, the deployment's `timeout_seconds`) and answers 202 if the job is still running then. Honoured only for a model whose vendor runs jobs (on a model route, every deployment's vendor), a request that keeps its output and isn't an edit litegen finishes itself; otherwise the call is synchronous (`Preference-Applied` absent). See docs/async-images.md."),
     ),
@@ -24,21 +30,24 @@ use edit::*;
                 ("Idempotent-Replayed" = String, description = "`true` when this is the stored response of an earlier request with the same `Idempotency-Key`; nothing ran and nothing was billed. Absent otherwise."),
             )),
         (status = 400, description = "Bad request", body = ErrorResponse),
+        (status = 402, description = "`quota_exceeded` / `budget_exceeded`: the key's quota, or a budget the request counts against, doesn't cover it.", body = ErrorResponse),
+        (status = 403, description = "`model_not_allowed`: the org, the app or a limit doesn't allow the model. `end_user_blocked`: the end user is blocked. Both before anything the request names is read.", body = ErrorResponse),
+        (status = 429, description = "`rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` is set). `parallel_limit_exceeded`: as many requests in flight as a limit allows. Or the vendor's own rate limit, retryable.", body = ErrorResponse),
         (status = 404, description = "`model_not_found`", body = ErrorResponse),
         (status = 410, description = "`model_retired`: the model is past its retirement; `replaced_by` names its successor", body = ErrorResponse),
-        (status = 422, description = "`region_too_small`: an edit region smaller than the vendor takes. A reference that names a generation litegen can't use (`reference_images`: unreadable, too large, a format the model doesn't take).", body = ErrorResponse),
+        (status = 422, description = "`region_too_small`: an edit region smaller than the vendor takes. A reference that names a generation litegen can't use (`reference_images`: unreadable, too large, a format the model doesn't take). Or the files the request names are together more than litegen holds for one request (`source_too_large`; docs/gateway-settings.md).", body = ErrorResponse),
         (status = 502, description = "Provider error", body = ErrorResponse),
         (status = 409, description = "`idempotency_key_reused`: the Idempotency-Key was used for a different request. `idempotency_request_in_progress`: a request with this key is still running (`Retry-After` is set).", body = ErrorResponse),
         (status = 202, description = "The vendor has the job and litegen delivers its image later (`Prefer: respond-async`, or a `wait` it outlasted): poll `GET /v1/generations/{id}` or wait for the key's webhook.", body = ImageGenerationAccepted,
             headers(
-                ("Location" = String, description = "`/v1/generations/{id}`."),
+                ("Location" = String, description = "`../generations/{id}`: the generation, relative to this request's own URL."),
                 ("Preference-Applied" = String, description = "The preference honoured: `respond-async`, `wait=N`, or both."),
                 ("X-Litegen-Dropped-Params" = String, description = "Comma-separated names of the fields and params this request sent that the route or model does not take, dropped instead of refused because `strict` was false; a field inside an object is named by its path (`reference_images[0].weight`). At most 32 names: any further name, and any name that is not 1–64 visible ASCII characters without a comma, is counted in a last `+N more`. Absent when nothing was dropped."),
             )),
-        (status = 504, description = "`vendor_timeout`: the vendor did not answer in time. Never re-sent, since the vendor may still run and bill the job; `vendor_job_id` names it when the vendor had accepted one. When that job can still be delivered, `generation_id` names the generation it goes to and `status` is `processing`.", body = ErrorResponse),
+        (status = 504, description = "`vendor_timeout`: the vendor did not answer in time. Never re-sent, since the vendor may still run and bill the job; `vendor_job_id` names it when the vendor had accepted one. Nor is it to be sent again: `retryable` is false, and so is the header `x-should-retry`, which OpenAI's SDKs obey. When that job can still be delivered, `generation_id` names the generation it goes to and `status` is `processing`.", body = ErrorResponse),
         (status = 408, description = "`body_timeout`: the request body did not arrive within `server.request_body_timeout_secs` (default 300 s).", body = ErrorResponse),
-        (status = 413, description = "`body_too_large`: the request body is over 25 MiB, as declared or as sent.", body = ErrorResponse),
-        (status = 503, description = "`server_at_capacity`: litegen is running as many requests as it may (`backpressure.max_in_flight`), or holds as many request bodies as it may; retry shortly (`Retry-After` is set). `circuit_open`: on a model route, every deployment's circuit breaker is open, so no vendor was called; retry once the first one closes (`Retry-After` says when).", body = ErrorResponse),
+        (status = 413, description = "`body_too_large`: the request body is over 25 MiB, as declared or as sent. `too_many_values`: its JSON holds more than 50,000 values.", body = ErrorResponse),
+        (status = 503, description = "`source_unavailable`: a file the request names, a generation's or an upload, can't be read from its storage just now, or an image can't be stored for a vendor that takes only links; try again (`Retry-After` is set). `server_at_capacity`: litegen is running as many requests as it may (`backpressure.max_in_flight`), or holds as many request bodies, and files that requests name, as it may; retry shortly (`Retry-After` is set). `circuit_open`: the model keeps failing at every vendor the request may go to, so none was called; retry once the first one's circuit breaker closes (`Retry-After` says when). `route_rate_limited`: every deployment of the model's route has been sent as many requests as it may this minute (`rpm_limit`); `Retry-After` says when to retry.", body = ErrorResponse),
     ),
     tag = "Images"
 )]
@@ -48,113 +57,83 @@ pub async fn generate_image(
     attribution: crate::management::enforce::RequestAttribution,
     chain: ChainRequest,
     headers: axum::http::HeaderMap,
-    validated: ValidatedImage,
+    mut validated: ValidatedImage,
 ) -> impl IntoResponse {
     // A stored generation named as an input is read only if the operator's
     // `file_access` hook allows it, as on the file route (SEC-FILEHOOK).
     let gate = FileGate::of(&chain, &headers);
-    // The in-flight slot was acquired in the Validated* extractor (before the
-    // body was buffered) and is held for this request via `validated._permit`.
-
     let start = std::time::Instant::now();
     // Refused before anything runs, references included.
     let keep_header = match crate::access::keep_header(&headers) {
         Ok(h) => h,
         Err(e) => return keep_header_rejection(&e),
     };
-
-    let refs = match resolve_generation_refs(&state, key_ctx.as_ref(), &validated.request.base.reference_images, &gate).await {
-        Ok(r) => r,
-        Err(ChainRefusal::Source(e)) => return reference_error_response(&e, &validated.schema.id),
-        Err(ChainRefusal::Hook(refused)) => return refused,
-    };
-    let mut materialized = match state.materializer.materialize(
-        &validated.schema,
-        refs,
-        &validated.ctx,
-    ).await {
-        Ok(m) => m,
-        Err(e) => return validation_rejection_response(&e.to_string(), 400, &validated.schema.id),
-    };
-    // A partial edit is checked against its init image and turned into the
-    // model's own form here, before anything is reserved or billed.
-    let edit = match apply_image_edit(&validated.schema, &validated.request, &mut materialized, state.materializer.publisher()).await {
-        Ok(e) => e,
-        Err(resp) => return resp,
-    };
-
-    // As the preflight read them (`image_extras`), with the edit made above.
-    let extras = ImageExtras { edit, ..crate::api::middleware::validator::image_extras(&validated.schema, &validated.request) };
-
-    // Resolve the calling app's BYO credential for this model's provider. A
-    // server-side failure (bad secrets key / corrupt cred) early-returns a 500.
-    let app_creds = match resolve_org_provider_credential(&state, &key_ctx, &validated.schema.provider).await {
+    // As the preflight read them (`image_extras`).
+    let mut extras = crate::api::middleware::validator::image_extras(&validated.schema, &validated.request);
+    // The org's own credentials (BYO), for its model's provider and for a
+    // model route's deployments. A server-side failure (bad secrets key,
+    // corrupt credential) early-returns a 500. First of all, since whose keys
+    // it may run on decides whether what the gateway lets the org use holds it.
+    let org_creds = match org_credentials_for(&state, &key_ctx, &validated.schema.provider, &validated.plan).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
-    // A model route's deployments get the org's credential for their own
-    // providers, looked up the same way (BYO-ROUTE).
-    let org_creds = match org_credentials_for(&state, &key_ctx, &validated.schema, app_creds).await {
-        Ok(c) => c,
+    // What its limits refuse is refused before anything it names is read.
+    let keys = state.router.keys_over(&mut validated.plan, &validated.schema, &org_creds).await;
+    let asked = Asked { model_id: &validated.schema.id, costs: costs_something(&validated.schema, validated.plan.dearest().of_all()), keys };
+    let admitted = match admit(&state, key_ctx.as_ref(), &attribution, asked).await {
+        Ok(a) => a,
         Err(resp) => return resp,
     };
-    // No vendor would be reached: refused before anything is reserved. A
-    // model route in effect decides by its deployments; otherwise the
+    let org_creds = if admitted.own_keys_only() { state.router.own_keys_alone(&mut validated.plan, &validated.schema, org_creds).await } else { org_creds };
+    // No vendor would be reached: refused before anything it names is
+    // read. A model route in effect decides by its deployments; otherwise the
     // model's own provider needs the org's credential or the gateway's
     // (FU-ROUTE).
     if let Err(resp) = refuse_unserved(&state, &validated.schema, &org_creds).await {
         return resp;
     }
 
-    // Keeping nothing (docs/storage-access.md): the image comes back inline,
-    // and no store, cache or history copy sees it.
-    let keep = crate::access::keeps_outputs(
-        &crate::access::policy_for(&state, key_ctx.as_ref().and_then(|c| c.app_id.as_deref())).await,
-        keep_header,
-    );
-    // Resolve the calling app's BYO image store (None → global store fallback).
-    let app_store = if keep {
-        resolve_app_image_store(&state, &key_ctx).await
-    } else {
-        Some(Arc::new(crate::proxy::storage::LocalStore) as Arc<dyn crate::proxy::storage::ImageStore>)
+    let sent = &validated.request.base.reference_images;
+    let reading = ready_references(&state, key_ctx.as_ref(), &validated.schema, sent, &validated.ctx, &gate);
+    let mut materialized = match fetched((&validated.place, &validated.ctx.room), key_ctx.as_ref(), reading).await {
+        Ok(m) => m,
+        Err(resp) => return resp,
+    };
+    // A partial edit is checked against its init image and turned into the
+    // model's own form here, before anything is reserved or billed.
+    let editing = async {
+        let edit = apply_image_edit(&validated.schema, &validated.request, &mut materialized, state.materializer.publisher(), &validated.ctx.room, validated.ctx.marks).await;
+        edit.map_err(|refused| refused.answer(&validated.schema.id).into_response())
+    };
+    extras.edit = match fetched((&validated.place, &validated.ctx.room), key_ctx.as_ref(), editing).await {
+        Ok(e) => e,
+        Err(resp) => return resp,
     };
 
+    // Keeping nothing (docs/storage-access.md): the image comes back inline,
+    // and no store, cache or history copy sees it.
+    let app_id = key_ctx.as_ref().and_then(|c| c.app_id.clone());
+    let policy = crate::access::policy_for(&state, app_id.as_deref()).await;
+    let keep = crate::access::keeps_outputs(&policy, keep_header);
     // Tenant scope for the (process-global) cache. Composed so distinct
     // principals can NEVER share a bucket: org+app keeps an app-scoped request
     // separate from a sibling app and from the org scope, and when no tenant is
     // resolved we fall back to the calling principal (key/user/master) instead
     // of a shared global bucket. See `cache_scope`.
-    let cache_scope = match key_ctx.as_ref() {
-        Some(ctx) => Some(cache_scope_for(ctx, crate::access::policy_for(&state, ctx.app_id.as_deref()).await)),
-        None => None,
-    };
+    let cache_scope = key_ctx.as_ref().map(|ctx| cache_scope_for(ctx, policy));
 
-    // Reserve the estimated cost against the key's quota BEFORE dispatch (the
-    // real spend cap; see reserve_quota). Settled to the actual cost on success
-    // and released on failure so a failed request is never billed.
-    let charge_key = key_ctx.as_ref().and_then(|c| c.key_id);
     // This request's own price (3D doc §3G): what the quote said and the
-    // charge will take.
-    let price = charged_price(&state, crate::capabilities::pricing::request_price_usd(
-        &validated.schema,
-        &validated.request.base,
-        &serde_json::to_value(&extras).unwrap_or_default(),
-    ));
-    let reserved = match reserve_quota(&state, charge_key, price).await {
-        Ok(r) => r,
+    // charge will take, or on a model route the most any of the deployments it
+    // may go to costs. Held on the key's quota and on every budget before a
+    // vendor is called; settled to the actual cost, or given back when nothing
+    // came of it.
+    let dearest = validated.plan.dearest().each(|usd| charged_price(&state, usd));
+    let mut limits = match admitted.reserve(&state, dearest).await {
+        Ok(g) => g,
         Err(resp) => return resp,
     };
-    // Org/app/member/end-user/key limits (budgets, model allowlists, rpm and
-    // parallel caps). Settled alongside the key quota below.
-    let mut limits = match crate::management::enforce::begin(
-        &state, key_ctx.as_ref(), &attribution, &validated.schema.id, price,
-    ).await {
-        Ok(g) => g,
-        Err(resp) => {
-            settle_quota(&state, reserved, 0.0).await;
-            return resp;
-        }
-    };
+    let org_creds = if limits.own_keys_only() { state.router.own_keys_alone(&mut validated.plan, &validated.schema, org_creds).await } else { org_creds };
     let attributed = limits.attribution();
 
     let log_metadata = validated.request.base.metadata.clone();
@@ -176,24 +155,29 @@ pub async fn generate_image(
     // Asked only for a caller who asked not to wait: asking builds an adapter
     // per deployment.
     let prefer = match image_wait_preference(&headers) {
-        Some(p) if deliverable && late_wherever_taken(&state, &validated.schema, &org_creds).await => Some(p),
+        Some(p) if deliverable && late_wherever_taken(&state, &validated, &org_creds).await => Some(p),
         _ => None,
     };
-    // The org's own credentials, by provider, for a job that turns late: the
-    // provider that took it is asked on the same credential whether it can
-    // be asked about the job again, and its row records which account ran it.
-    let late_creds = org_creds.clone();
     // A hit is served only while its generation has its files; the row read
     // to check is the one a hit answers from.
     let hit_check = KeptGeneration::new(state.db.clone());
-    let call = state.router.generate_image_cached(&validated.schema, &validated.request.base, &extras, &materialized, org_creds, app_store, cache_scope.as_deref(), cache_policy, Some(&hit_check));
+    let another = ForAnotherRow { state: &state, key_ctx: key_ctx.as_ref(), gate: &gate, sent: &validated.request.base.reference_images, ctx: &validated.ctx, place: &validated.place };
+    let call = crate::proxy::router::ImageCall {
+        schema: &validated.schema,
+        base: &validated.request.base,
+        extras: &extras,
+        materialized: &materialized,
+        parts: &validated.ctx.blob_parts,
+        plan: &validated.plan,
+        ready: &another,
+    };
+    let call = state.router.generate_image_cached(call, &org_creds, cache_scope.as_deref(), cache_policy, Some(&hit_check));
     let outcome = match prefer.as_ref() {
         Some((wait, _)) => crate::providers::with_wait(*wait, call).await,
         None => call.await,
     };
     match outcome {
-        Ok((mut response, cache_outcome, to_cache)) => {
-            response.metadata = validated.request.base.metadata_map();
+        Ok(crate::proxy::router::ImageAnswer { mut response, cache: cache_outcome, images, to_cache }) => {
             let latency = start.elapsed().as_millis() as i64;
             let cost = response.usage.as_ref().map(|u| u.cost_usd).unwrap_or(0.0);
             // A cache hit costs the cached answer's price, or nothing with
@@ -206,8 +190,16 @@ pub async fn generate_image(
             }
 
             // Settle the reservation to the actual cost.
-            settle_quota(&state, reserved, charged).await;
-            limits.settle(&state, charged).await;
+            limits.settle(&state, Charge::of(charged, !hit && !org_creds.has(&response.provider))).await;
+            crate::measures::generation(crate::measures::Ended {
+                media: "image",
+                provider: &response.provider,
+                model: &response.model,
+                status: if hit { "cached" } else { "completed" },
+                took: start.elapsed(),
+                charged_usd: charged,
+            });
+            crate::api::requests::made(&response.id);
 
             // A cache hit answers with the earlier generation (its id and
             // files), but it is a request of its own, at what it was charged:
@@ -218,7 +210,71 @@ pub async fn generate_image(
                 _ => response.id.clone(),
             };
 
-            // Build artifact for drill-down storage
+            // The request log's row, written while the images are kept below,
+            // and awaited before the answer: a process that stops or dies once
+            // it has answered keeps the record of what it billed. On a tracked
+            // task, so a caller who hangs up can't cut the writes, and a stop
+            // waits for them.
+            let logged = {
+                let db = state.db.clone();
+                let (id, model, provider) = (log_id.clone(), response.model.clone(), response.provider.clone());
+                let org_id = key_ctx.as_ref().and_then(|c| c.org_id.clone());
+                let app_id = app_id.clone();
+                let attributed = attributed.clone();
+                crate::shutdown::spawn_tracked(async move {
+                    let request = crate::db::LoggedRequest {
+                        id: &id,
+                        model: &model,
+                        provider: &provider,
+                        status: "completed",
+                        media_type: "image",
+                        cost_usd: charged,
+                        latency_ms: latency,
+                        error: None,
+                        metadata: log_metadata.as_ref(),
+                        org_id: org_id.as_deref(),
+                        app_id: app_id.as_deref(),
+                        attributed: Some(&attributed),
+                        cache_hit: hit,
+                    };
+                    if let Err(e) = db.log(&request).await {
+                        tracing::warn!(request_id = %id, cost_usd = charged, error = %e, "failed to log an image request");
+                    }
+                })
+            };
+
+            // Keep the images and give the result a row (L3): a client can
+            // then read it back by id, chain it as a reference, and download it
+            // for 7 days with a litegen key. Awaited, so the row exists when the
+            // response does; but the caller already holds the image, so a
+            // failed write is logged rather than failing the request.
+            // A cached answer is the earlier generation's: its row and files
+            // are kept already, and its links come from them. The row is the
+            // one the cache's check read; a hit never writes one of its own.
+            let earlier = if hit { hit_check.take_row() } else { None };
+            let kept = match earlier.as_ref() {
+                Some(row) => generation_assets(row),
+                None if hit => Vec::new(),
+                None => {
+                    // Its vendor has answered, and nothing runs any more. The bucket
+                    // may be anybody's, and slow, so another request has the
+                    // place, where there is room for the images meanwhile.
+                    let held = images.iter().map(|image| image.len() as u64).sum();
+                    let keeping = keep_image_result(&state, key_ctx.as_ref(), &mut response, images, &validated, cost, &attributed, keep);
+                    match validated.ctx.room.copy(held) {
+                        Ok(()) => validated.place.free_while(keeping).await,
+                        Err(_) => keeping.await,
+                    }
+                }
+            };
+            // Only now, with its row written, does a fresh answer enter the
+            // cache: an identical request finds it with its row behind it,
+            // never without (review 2026-11-15 round 3, finding 4).
+            if let Some(answer) = to_cache {
+                state.router.cache_answer(answer, &response).await;
+            }
+            // What the log keeps of the request itself, written the same way: on
+            // a tracked task, awaited before the answer.
             let artifact = {
                 let req_id = log_id.clone();
                 let prompt = validated.request.base.prompt.clone();
@@ -226,6 +282,7 @@ pub async fn generate_image(
                 let params = serde_json::to_value(&extras).ok();
                 let refs_meta = build_refs_meta(&validated.request.base.reference_images);
                 let first = response.data.first();
+                let file = kept.iter().find(|file| file.index == 0).map(|file| file.url.clone());
                 let (output_kind, output_value, output_mime, output_truncated) = match first {
                     // Keeping nothing covers the request log too.
                     Some(img) if !keep => ("not_kept".to_string(), None, Some(img.content_type.clone()), false),
@@ -233,6 +290,9 @@ pub async fn generate_image(
                     // the image: its artifact names that generation and copies
                     // nothing, so deleting the generation leaves no copy here.
                     Some(img) if hit => ("generation".to_string(), Some(response.id.clone()), Some(img.content_type.clone()), false),
+                    // The file that was kept of it: a copy here would be as large
+                    // again, in the database, with every request.
+                    Some(img) if file.is_some() => ("url".to_string(), file, Some(img.content_type.clone()), false),
                     Some(img) => {
                         if let Some(ref b64) = img.b64_json {
                             const CAP: usize = 2 * 1024 * 1024;
@@ -264,59 +324,22 @@ pub async fn generate_image(
                     app_id: key_ctx.as_ref().and_then(|c| c.app_id.clone()),
                 }
             };
-
-            // The request log's row and artifact, written while the images
-            // are kept below, and awaited before the answer: a process that
-            // stops or dies once it has answered keeps the record of what it
-            // billed. On a tracked task, so a caller who hangs up can't cut
-            // the writes, and a stop waits for them.
-            let logged = {
+            let described = {
                 let db = state.db.clone();
-                let (id, model, provider) = (log_id.clone(), response.model.clone(), response.provider.clone());
-                let org_id = key_ctx.as_ref().and_then(|c| c.org_id.clone());
-                let app_id = key_ctx.as_ref().and_then(|c| c.app_id.clone());
-                let attributed = attributed.clone();
                 crate::shutdown::spawn_tracked(async move {
-                    let _ = db
-                        .log_request(&id, &model, &provider, "completed", "image", charged, latency, None, log_metadata.as_ref(), org_id.as_deref(), app_id.as_deref())
-                        .await;
-                    if hit {
-                        if let Err(e) = db.mark_cache_hit(&id).await {
-                            tracing::warn!(request_id = %id, error = %e, "could not mark a cache hit's log row");
-                        }
-                    }
-                    crate::management::enforce::attribute(&db, &id, &attributed).await;
                     if let Err(e) = db.insert_request_artifact(&artifact).await {
                         tracing::warn!(error = %e, request_id = %artifact.request_id, "Failed to store request artifact");
                     }
                 })
             };
-
-            // Keep the images and give the result a row (L3): a client can
-            // then read it back by id, chain it as a reference, and download it
-            // for 7 days with a litegen key. Awaited, so the row exists when the
-            // response does; but the caller already holds the image, so a
-            // failed write is logged rather than failing the request.
-            // A cached answer is the earlier generation's: its row and files
-            // are kept already, and its links come from them. The row is the
-            // one the cache's check read; a hit never writes one of its own.
-            let earlier = if hit { hit_check.take_row() } else { None };
-            let kept = match earlier.as_ref() {
-                Some(row) => generation_assets(row),
-                None if hit => Vec::new(),
-                None => keep_image_result(&state, key_ctx.as_ref(), &response, &validated, cost, attributed.end_user.as_deref(), keep).await,
-            };
-            // Only now, with its row written, does a fresh answer enter the
-            // cache: an identical request finds it with its row behind it,
-            // never without (review 2026-11-15 round 3, finding 4).
-            if let Some(answer) = to_cache {
-                state.router.cache_answer(answer).await;
-            }
-            // An image returned by URL (an S3 image store) goes out as the
-            // app's access mode says; inline images are the caller's already.
+            response.metadata = validated.request.base.metadata_map();
+            // An image returned by URL goes out as the app's access mode says;
+            // inline images are the caller's already.
             if response.data.iter().any(|d| d.url.is_some()) {
                 let owner = earlier.as_ref().map_or_else(|| FileOwner::made_by(&response.id, key_ctx.as_ref()), FileOwner::of);
-                let presenter = presenter_for(&state, key_ctx.as_ref(), &owner).await;
+                let mut known = crate::access::present::PresenterCache::knowing(app_id.clone(), policy);
+                let presenting = crate::access::present::Presenting::of(&state);
+                let presenter = presenting.presenter_cached(&owner, crate::access::present::Viewer::Caller(key_ctx.as_ref()), &mut known).await;
                 for (i, image) in response.data.iter_mut().enumerate() {
                     let Some(stored) = image.url.clone() else { continue };
                     // The file route's index: its position among what was kept.
@@ -327,8 +350,10 @@ pub async fn generate_image(
                 }
             }
 
-            if let Err(e) = logged.await {
-                tracing::warn!(request_id = %response.id, error = %e, "the image request's log writes did not finish");
+            for written in [logged, described] {
+                if let Err(e) = written.await {
+                    tracing::warn!(request_id = %response.id, error = %e, "the image request's log writes did not finish");
+                }
             }
             // An app (or org) deleted while this ran: what it wrote since is
             // removed, and the files it kept recorded for deletion.
@@ -337,10 +362,10 @@ pub async fn generate_image(
                 let urls: Vec<String> = if made.is_some() { kept.iter().filter(|a| a.kept).map(|a| a.url.clone()).collect() } else { Vec::new() };
                 crate::proxy::tenant_files::forget_a_request_of_a_vanished_tenant(&*state.db, key_ctx.as_ref(), &log_id, made, &urls).await;
             }
-            let mut resp = (StatusCode::OK, Json(serde_json::to_value(response).unwrap())).into_response();
+            let mut resp = (StatusCode::OK, Json(response)).into_response();
             resp.extensions_mut().insert(crate::api::middleware::idempotency::VendorAttempted);
             resp.headers_mut().insert("x-litegen-cache", axum::http::HeaderValue::from_static(cache_outcome.as_str()));
-            if let Some((k, v)) = dropped_header(&validated.dropped) {
+            if let Some((k, v)) = dropped_header(&validated.plan.dropped(&validated.dropped)) {
                 resp.headers_mut().insert(k, v);
             }
             resp
@@ -351,34 +376,111 @@ pub async fn generate_image(
             // finishes, when the provider that took it (on a model route, the
             // deployment's, not the model's own) can be asked about it again.
             if let (crate::proxy::router::ProxyError::VendorTimeout { provider, .. }, Some(job)) = (&e, extras.vendor_job.get()) {
-                if deliverable && resumable_at(&state, provider, &late_creds, &validated.schema).await {
-                    let vendor_account = match (late_creds.has(provider), key_ctx.as_ref().and_then(|c| c.org_id.as_deref())) {
-                        (true, Some(org)) => format!("org:{org}"),
-                        _ => "platform".to_string(),
+                let own_row = validated.plan.chosen_row();
+                if deliverable && resumable_at(&state, provider, &org_creds, own_row.unwrap_or(&validated.schema)).await {
+                    let vendor_account = vendor_account(key_ctx.as_ref(), org_creds.has(provider));
+                    let late = LateImage {
+                        job,
+                        provider: provider.clone(),
+                        vendor_model: own_row.map(|row| row.id.clone()),
+                        vendor_account,
+                        vendor_key: extras.vendor_job.vendor_key(),
+                        resume: extras.vendor_job.resume(),
+                        response_format: extras.response_format.clone(),
+                        price: charged_price(&state, validated.plan.chosen_usd()),
+                        prefer,
                     };
-                    let late = LateImage { job, provider: provider.clone(), vendor_account, resume: extras.vendor_job.resume(), response_format: extras.response_format.clone(), price, prefer };
-                    return accept_late_image(&state, key_ctx.as_ref(), &validated, &extras, late, reserved, limits, attributed, start).await;
+                    return accept_late_image(&state, key_ctx.as_ref(), &validated, &extras, late, limits, start).await;
                 }
             }
             // Nothing was delivered — release the reservation so a failed
             // request is never billed.
-            settle_quota(&state, reserved, 0.0).await;
-            limits.settle(&state, 0.0).await;
-            error!(error = %e, "Image generation failed");
-            log_failed_generation(&state, key_ctx.as_ref(), FailedGeneration {
+            let price = charged_price(&state, validated.plan.chosen_usd());
+            limits.settle(&state, charge_of_failure(&e, &org_creds, validated.plan.chosen_provider().unwrap_or(&validated.schema.provider), price)).await;
+            failed_generation(&state, key_ctx.as_ref(), FailedGeneration {
+                what: "Image generation",
                 id_prefix: "litegen-img",
                 media_type: "image",
                 schema: &validated.schema,
                 latency_ms: start.elapsed().as_millis() as i64,
                 error: &e,
-                prompt: &validated.request.base.prompt,
+                prompt: Some(&validated.request.base.prompt),
                 metadata: log_metadata.as_ref(),
                 attributed: &attributed,
             })
-            .await;
-            generation_error_response(&e)
+            .await
         }
     }
+}
+
+/// OpenAI's form for an edit. litegen's other image fields may stand beside these, each by its own name.
+// The document's alone: `middleware::openai_edit` reads the form.
+#[allow(dead_code)]
+#[derive(utoipa::ToSchema)]
+pub struct ImageEditForm {
+    /// The model, by its id: one that edits a picture (`GET /v1/models?supports=image_to_image`).
+    model: String,
+    /// What to make of the picture.
+    prompt: String,
+    #[schema(schema_with = pictures)]
+    image: Vec<Vec<u8>>,
+    #[schema(schema_with = mask, required = false)]
+    mask: Option<Vec<u8>>,
+    /// Width and height in pixels, as `1024x1024`. `auto`, or none, leaves it to the model.
+    size: Option<String>,
+    /// How much work goes into the picture: one of the model's `params.quality`, or `auto`.
+    quality: Option<String>,
+    /// `transparent`, `opaque`, or `auto`.
+    background: Option<String>,
+    /// `png`, `webp` or `jpeg`, by the model.
+    output_format: Option<String>,
+    /// What the answer holds of the picture: `url` or `b64_json`.
+    response_format: Option<String>,
+    /// 1: litegen makes one picture a request.
+    n: Option<u32>,
+    /// Your own customer, as OpenAI has it. litegen keeps to budgets and blocks by the header `X-Litegen-End-User`.
+    user: Option<String>,
+}
+
+/// A file in a form.
+fn file() -> utoipa::openapi::schema::ObjectBuilder {
+    use utoipa::openapi::schema::{KnownFormat, ObjectBuilder, SchemaFormat, Type};
+    ObjectBuilder::new().schema_type(Type::String).format(Some(SchemaFormat::KnownFormat(KnownFormat::Binary)))
+}
+
+fn mask() -> utoipa::openapi::schema::ObjectBuilder {
+    file().description(Some(
+        "Which part of the first picture to edit: a PNG of the same size that is transparent there. One in black and white, as `POST          /v1/images/generations` takes it, is refused.",
+    ))
+}
+
+fn pictures() -> utoipa::openapi::schema::ArrayBuilder {
+    utoipa::openapi::schema::ArrayBuilder::new().items(file()).description(Some(
+        "The picture to edit: a PNG, a JPEG or a WebP. Several go as `image[]` each: the first is edited, and the model looks at the others.",
+    ))
+}
+
+/// POST /v1/images/edits — Edit a picture, asked for as OpenAI's API has it, so that its SDKs' `images.edit` works here.
+///
+/// It is the request that `POST /v1/images/generations` takes with the picture as its `init` reference, and is checked, billed, kept
+/// and answered as that. Pictures by URL go as JSON: `{"model": …, "prompt": …, "images": [{"image_url": "https://…"}]}`, and a
+/// `mask` the same way; `file_id` instead names an upload (`POST /v1/uploads`). See docs/openai-sdk.md.
+#[utoipa::path(
+    post,
+    path = "/v1/images/edits",
+    request_body(content = ImageEditForm, content_type = "multipart/form-data"),
+    responses((status = 200, description = "The edited picture", body = ImageGenerationResponse)),
+    tag = "Images"
+)]
+pub async fn edit_image(
+    state: State<Arc<AppState>>,
+    key_ctx: OptionalKeyContext,
+    attribution: crate::management::enforce::RequestAttribution,
+    chain: ChainRequest,
+    headers: axum::http::HeaderMap,
+    validated: ValidatedImage,
+) -> impl IntoResponse {
+    generate_image(state, key_ctx, attribution, chain, headers, validated).await
 }
 
 // ─── Image Segmentation (PixelGenie L7) ──────────────────────────────────────
@@ -390,7 +492,9 @@ pub async fn generate_image(
     path = "/v1/images/segmentations",
     request_body = ImageSegmentationRequest,
     params(
-        ("Idempotency-Key" = Option<String>, Header, description = "1–255 visible ASCII characters. The same key and the same request within 24 hours replay the first response (`Idempotent-Replayed: true`) and bill nothing; the same key with a different request is a 409. A request refused before any vendor was called does not spend the key."),
+        ("X-Litegen-End-User" = Option<String>, Header, description = "Your own customer the request is for: 1 to 256 characters, in UTF-8. Its block, budget and file rules apply, and its spend is reported (docs/management-api.md)."),
+        ("X-Litegen-Tags" = Option<String>, Header, description = "Comma-separated tags for spend reports: at most 20, each at most 64 characters, in UTF-8."),
+        ("Idempotency-Key" = Option<String>, Header, description = "1–255 visible ASCII characters. The same key and the same request within 24 hours replay the first response (`Idempotent-Replayed: true`) and bill nothing; the same key with a different request is a 409. A request refused before any vendor was called does not spend the key, and neither does a failure that may pass and of which the vendor made nothing (`retryable` is true): send that again with the same key."),
     ),
     responses(
         (status = 200, description = "What the prompts selected: one mask per object, best first, billed once per request at the row's price", body = ImageSegmentationResponse,
@@ -398,15 +502,15 @@ pub async fn generate_image(
                 ("Idempotent-Replayed" = String, description = "`true` when this is the stored response of an earlier request with the same `Idempotency-Key`; nothing ran and nothing was billed. Absent otherwise."),
                 ("X-Litegen-Dropped-Params" = String, description = "Comma-separated names of the fields and params this request sent that the route or model does not take, dropped instead of refused because `strict` was false; a field inside an object is named by its path (`reference_images[0].weight`). At most 32 names: any further name, and any name that is not 1–64 visible ASCII characters without a comma, is counted in a last `+N more`. Absent when nothing was dropped."),
             )),
-        (status = 400, description = "Refused before anything is billed. `param_unsupported`: a field the request has no such name for (`prompt` for `prompts`, say), when `strict` is true (the default). `param_required`: no prompts, or an empty text prompt. `capability_unsupported`: a prompt type the model does not take (its `segmentation_prompts`). `param_out_of_range`: more prompts than the model takes, more than one text prompt, a point label other than 0 or 1, or a box with no area. `param_conflict`: a text prompt mixed with point or box prompts, or only label-0 points. `prompt_out_of_bounds`: a point or box outside the image. `image_unreadable`: not base64 of a PNG, JPEG, WebP or GIF. `model_task_mismatch`: not a segmentation model. `model_media_type_mismatch`: not an image model.", body = ErrorResponse),
+        (status = 400, description = "Refused before anything is billed. `param_unsupported`: a field the request has no such name for (`prompt` for `prompts`, say), when `strict` is true (the default). `param_required`: no prompts, or an empty text prompt. `param_too_long`: a text prompt over 4,000 characters. `capability_unsupported`: a prompt type the model does not take (its `segmentation_prompts`). `param_out_of_range`: more prompts than the model takes, more than one text prompt, a point label other than 0 or 1, or a box with no area. `param_conflict`: a text prompt mixed with point or box prompts, or only label-0 points. `prompt_out_of_bounds`: a point or box outside the image. `image_unreadable`: not base64 of a PNG, JPEG, WebP or GIF. `model_task_mismatch`: not a segmentation model. `model_media_type_mismatch`: not an image model.", body = ErrorResponse),
         (status = 404, description = "`model_not_found`", body = ErrorResponse),
         (status = 410, description = "`model_retired`: the model is past its retirement; `replaced_by` names its successor", body = ErrorResponse),
         (status = 409, description = "`idempotency_key_reused`: the Idempotency-Key was used for a different request. `idempotency_request_in_progress`: a request with this key is still running (`Retry-After` is set).", body = ErrorResponse),
         (status = 402, description = "`quota_exceeded` / `budget_exceeded`: the key's quota or a budget it counts against is spent.", body = ErrorResponse),
         (status = 429, description = "`rate_limit_exceeded`: the key's requests per minute (`Retry-After` is set); or the vendor's own rate limit, retryable.", body = ErrorResponse),
-        (status = 503, description = "litegen is at capacity (`server_at_capacity`: as many requests running as `backpressure.max_in_flight` allows, or as many request bodies held as it may; `Retry-After` is set), or the app's bucket can't be reached; retry shortly.", body = ErrorResponse),
+        (status = 503, description = "litegen is at capacity (`server_at_capacity`: as many requests running as `backpressure.max_in_flight` allows, or as many request bodies held as it may; `Retry-After` is set). `circuit_open`: the model keeps failing at every vendor the request may go to, so none was called; retry once the first one's circuit breaker closes (`Retry-After` says when).", body = ErrorResponse),
         (status = 408, description = "`body_timeout`: the request body did not arrive within `server.request_body_timeout_secs` (default 300 s).", body = ErrorResponse),
-        (status = 413, description = "`body_too_large`: the request body is over 25 MiB, as declared or as sent.", body = ErrorResponse),
+        (status = 413, description = "`body_too_large`: the request body is over 25 MiB, as declared or as sent. `too_many_values`: its JSON holds more than 50,000 values.", body = ErrorResponse),
         (status = 502, description = "Provider error", body = ErrorResponse),
         (status = 504, description = "`vendor_timeout`: the vendor did not answer in time. Never re-sent.", body = ErrorResponse),
     ),
@@ -420,55 +524,74 @@ pub async fn segment_image(
 ) -> impl IntoResponse {
     let start = std::time::Instant::now();
     let schema = &validated.schema;
+    let price = charged_price(&state, crate::capabilities::pricing::row_price_usd(schema));
     let app_creds = match resolve_org_provider_credential(&state, &key_ctx, &schema.provider).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
-    if app_creds.is_none() && !state.router.has_image_provider(&schema.provider).await {
-        return provider_not_configured_response(&schema.provider);
+    let org_creds = crate::proxy::router::OrgCredentials::of(&schema.provider, app_creds.clone());
+    let keys = state.router.keys_for(schema, &org_creds).await;
+    let asked = Asked { model_id: &schema.id, costs: costs_something(schema, price), keys };
+    let admitted = match admit(&state, key_ctx.as_ref(), &attribution, asked).await {
+        Ok(a) => a,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = refuse_unserved(&state, schema, &org_creds).await {
+        return resp;
     }
     // Reserved at the row's price before the vendor is called; settled to the
     // charge, or released when nothing came back (as generate_image does).
-    let charge_key = key_ctx.as_ref().and_then(|c| c.key_id);
-    let price = charged_price(&state, crate::capabilities::pricing::row_price_usd(schema));
-    let reserved = match reserve_quota(&state, charge_key, price).await {
-        Ok(r) => r,
-        Err(resp) => return resp,
-    };
-    let mut limits = match crate::management::enforce::begin(&state, key_ctx.as_ref(), &attribution, &schema.id, price).await {
+    let mut limits = match admitted.reserve(&state, Dearest::on(keys, price)).await {
         Ok(g) => g,
-        Err(resp) => {
-            settle_quota(&state, reserved, 0.0).await;
-            return resp;
-        }
+        Err(resp) => return resp,
     };
     let attributed = limits.attribution();
     let result = state.router.segment_image(schema, &validated.input, app_creds).await;
     let latency = start.elapsed().as_millis() as i64;
-    let (org_id, app_id) = (key_ctx.as_ref().and_then(|c| c.org_id.clone()), key_ctx.as_ref().and_then(|c| c.app_id.clone()));
-    let db = state.db.clone();
-    let log_metadata = validated.metadata.clone();
     match result {
         Ok(mut response) => {
+            let (org_id, app_id) = (key_ctx.as_ref().and_then(|c| c.org_id.clone()), key_ctx.as_ref().and_then(|c| c.app_id.clone()));
+            let (db, log_metadata) = (state.db.clone(), validated.metadata.clone());
             response.metadata = log_metadata.clone().and_then(|m| serde_json::from_value(m).ok());
             let cost = response.usage.as_ref().map(|u| u.cost_usd).unwrap_or(0.0);
             // The request log's row, written while the charge is settled and
             // awaited before the answer, as an image's is.
             let (id, model, provider) = (response.id.clone(), response.model.clone(), response.provider.clone());
             let logged = crate::shutdown::spawn_tracked(async move {
-                let _ = db
-                    .log_request(&id, &model, &provider, "completed", "image", cost, latency, None, log_metadata.as_ref(), org_id.as_deref(), app_id.as_deref())
-                    .await;
-                crate::management::enforce::attribute(&db, &id, &attributed).await;
+                let request = crate::db::LoggedRequest {
+                    id: &id,
+                    model: &model,
+                    provider: &provider,
+                    status: "completed",
+                    media_type: "image",
+                    cost_usd: cost,
+                    latency_ms: latency,
+                    error: None,
+                    metadata: log_metadata.as_ref(),
+                    org_id: org_id.as_deref(),
+                    app_id: app_id.as_deref(),
+                    attributed: Some(&attributed),
+                    cache_hit: false,
+                };
+                if let Err(e) = db.log(&request).await {
+                    tracing::warn!(request_id = %id, cost_usd = cost, error = %e, "failed to log a segmentation request");
+                }
             });
-            settle_quota(&state, reserved, cost).await;
-            limits.settle(&state, cost).await;
+            limits.settle(&state, Charge::of(cost, !org_creds.has(&schema.provider))).await;
+            crate::measures::generation(crate::measures::Ended {
+                media: "image",
+                provider: &response.provider,
+                model: &response.model,
+                status: "completed",
+                took: start.elapsed(),
+                charged_usd: cost,
+            });
             if let Err(e) = logged.await {
                 tracing::warn!(request_id = %response.id, error = %e, "the segmentation's log writes did not finish");
             }
             // Its org or app deleted while it ran: its rows go too.
             crate::proxy::tenant_files::forget_a_request_of_a_vanished_tenant(&*state.db, key_ctx.as_ref(), &response.id, None, &[]).await;
-            let mut resp = (StatusCode::OK, Json(serde_json::to_value(response).unwrap())).into_response();
+            let mut resp = (StatusCode::OK, Json(response)).into_response();
             resp.extensions_mut().insert(crate::api::middleware::idempotency::VendorAttempted);
             if let Some((k, v)) = dropped_header(&validated.dropped) {
                 resp.headers_mut().insert(k, v);
@@ -476,27 +599,19 @@ pub async fn segment_image(
             resp
         }
         Err(e) => {
-            error!(error = %e, "Image segmentation failed");
-            // The row is tenant-readable: never a panic's text (review #7).
-            let (model, provider, err_msg) = (schema.id.clone(), schema.provider.clone(), e.logged_message());
-            // Its log row, as a success's: written while the reservation is
-            // released, and awaited before the answer.
-            let id = format!("litegen-seg-{}", Uuid::new_v4());
-            let request_id = id.clone();
-            let logged = crate::shutdown::spawn_tracked(async move {
-                let _ = db
-                    .log_request(&id, &model, &provider, "failed", "image", 0.0, latency, Some(&err_msg), log_metadata.as_ref(), org_id.as_deref(), app_id.as_deref())
-                    .await;
-                crate::management::enforce::attribute(&db, &id, &attributed).await;
-            });
-            settle_quota(&state, reserved, 0.0).await;
-            limits.settle(&state, 0.0).await;
-            if let Err(join) = logged.await {
-                tracing::warn!(error = %join, "the failed segmentation's log writes did not finish");
-            }
-            // Its org or app deleted while it ran: its rows go too.
-            crate::proxy::tenant_files::forget_a_request_of_a_vanished_tenant(&*state.db, key_ctx.as_ref(), &request_id, None, &[]).await;
-            generation_error_response(&e)
+            limits.settle(&state, charge_of_failure(&e, &org_creds, &schema.provider, price)).await;
+            failed_generation(&state, key_ctx.as_ref(), FailedGeneration {
+                what: "Image segmentation",
+                id_prefix: "litegen-seg",
+                media_type: "image",
+                schema,
+                latency_ms: latency,
+                error: &e,
+                prompt: None,
+                metadata: validated.metadata.as_ref(),
+                attributed: &attributed,
+            })
+            .await
         }
     }
 }
@@ -504,19 +619,21 @@ pub async fn segment_image(
 /// POST /v1/images/cost — Estimate cost for image generation.
 ///
 /// Runs the same validation as the matching generation route and calls no
-/// vendor: a body this refuses, the generation refuses too.
+/// vendor: a body this refuses, the generation refuses too, and so it does a
+/// model the caller may not use. It asks for no budget and no quota: anybody
+/// may ask what something costs.
 #[utoipa::path(
     post,
     path = "/v1/images/cost",
     request_body = ImageGenerationRequest,
     responses(
-        (status = 200, description = "Cost estimate", body = CostEstimate,
+        (status = 200, description = "Cost estimate. On a model route, the price of the deployment a request would go to first: `breakdown.model` is the model that one runs, and a fallback costs what its own does.", body = CostEstimate,
             headers(
                 ("X-Litegen-Dropped-Params" = String, description = "Comma-separated names of the fields and params this request sent that the route or model does not take, dropped instead of refused because `strict` was false; a field inside an object is named by its path (`reference_images[0].weight`). At most 32 names: any further name, and any name that is not 1–64 visible ASCII characters without a comma, is counted in a last `+N more`. Absent when nothing was dropped."),
             )),
         (status = 400, description = "Bad request (validation failed)", body = ErrorResponse),
         (status = 408, description = "`body_timeout`: the request body did not arrive within `server.request_body_timeout_secs` (default 300 s).", body = ErrorResponse),
-        (status = 413, description = "`body_too_large`: the request body is over 25 MiB, as declared or as sent.", body = ErrorResponse),
+        (status = 413, description = "`body_too_large`: the request body is over 25 MiB, as declared or as sent. `too_many_values`: its JSON holds more than 50,000 values.", body = ErrorResponse),
         (status = 503, description = "`server_at_capacity`: litegen is running as many requests as it may (`backpressure.max_in_flight`), or holds as many request bodies as it may; retry shortly (`Retry-After` is set).", body = ErrorResponse),
     ),
     tag = "Images"
@@ -524,24 +641,27 @@ pub async fn segment_image(
 pub async fn estimate_image_cost(
     State(state): State<Arc<AppState>>,
     OptionalKeyContext(key_ctx): OptionalKeyContext,
-    validated: ValidatedImage,
+    mut validated: ValidatedImage,
 ) -> impl IntoResponse {
-    let app_creds = match resolve_org_provider_credential(&state, &key_ctx, &validated.schema.provider).await {
-        Ok(c) => c,
-        Err(resp) => return resp,
-    };
+    if let Err(resp) = may_use(&state, key_ctx.as_ref(), None, &validated.schema.id).await {
+        return resp;
+    }
     // Served exactly where the generation is (FU-ROUTE).
-    let org_creds = match org_credentials_for(&state, &key_ctx, &validated.schema, app_creds).await {
+    let org_creds = match org_credentials_for(&state, &key_ctx, &validated.schema.provider, &validated.plan).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
     if let Err(resp) = refuse_unserved(&state, &validated.schema, &org_creds).await {
         return resp;
     }
-    match state.router.estimate_image_cost(&validated.schema, &validated.request, &org_creds).await {
-        Ok(estimate) => with_dropped((StatusCode::OK, Json(serde_json::to_value(estimate).unwrap())).into_response(), &validated.dropped),
+    let org_creds = match keys_to_quote(&state, key_ctx.as_ref(), &mut validated.plan, &validated.schema, org_creds).await {
+        Ok(c) => c,
+        Err(resp) => return resp,
+    };
+    match state.router.quote_image(&validated.schema, &validated.request, &validated.plan, &org_creds).await {
+        Ok(estimate) => with_dropped((StatusCode::OK, Json(estimate)).into_response(), &validated.plan.dropped(&validated.dropped)),
         Err(e) => {
-            generation_error_response(&e)
+            generation_error_response(state.mode, &e, None)
         }
     }
 }

@@ -1,11 +1,17 @@
-//! The files of deleted orgs and apps, deleted from litegen's own store
-//! (migration 031; docs/storage-access.md, "Deleting an org or an app").
+//! The files that are to be deleted (migration 031; docs/storage-access.md,
+//! "Deleting an org or an app"; docs/uploads.md): a queue in the database,
+//! so whatever happens to the process that recorded a file, it goes.
 //!
-//! Deleting an org or an app records each file litegen kept for its
-//! generations (`tenant_file_deletions`) in the transaction that deletes
-//! their rows, so a delete that commits can't lose its files, whatever then
-//! happens to the process. The replica that deleted the org or app starts on
-//! them at once ([`start_deleting`]), and every replica's worker
+//! What is in it:
+//! - each file litegen kept for the generations of a deleted org or app,
+//!   recorded in the transaction that deletes their rows;
+//! - an upload, recorded before its first byte and due after a day;
+//! - a reference published for a vendor, recorded before it is stored and due
+//!   when it stops answering ([`FileQueue`]);
+//! - what was stored for a job that ended without it ([`delete_unnamed`]).
+//!
+//! The replica that deleted an org or app starts on its files at once
+//! ([`start_deleting`]), and every replica's worker
 //! ([`spawn_tenant_file_deleter`]) takes the due ones every [`TICK`]: a pass
 //! that was cut (a stop, a crash) or whose deletes failed is taken up again.
 //!
@@ -17,17 +23,25 @@
 //! error. Deleting a file that is gone already is no error (litegen's local
 //! store and S3 both), so a file deleted twice does no harm.
 //!
-//! Only litegen's own store, as before: a URL it doesn't recognise (a file in
-//! an app's own bucket, which is the customer's and stays; a vendor's link)
-//! is let go without a delete.
+//! A deleted org's or app's files are looked for in litegen's own store only:
+//! what is in an app's own bucket is the customer's and stays. A job's are
+//! looked for in its app's bucket too, while the app stands. A file in none
+//! of them is let go without a delete.
 
 use std::sync::Arc;
 
 use tracing::{info, warn};
 
+use crate::access::present::Presenting;
 use crate::api::middleware::KeyContext;
 use crate::db::{DatabaseStore, TenantFileDeletion};
+use crate::proxy::retention::{stores_for, FileStores};
 use crate::proxy::storage::ImageStorage;
+use crate::store::{DeleteLater, KeptFile};
+
+/// The scope of a file stored for a job that ended without it. Its
+/// `tenant_id` is the job's app (empty with none), which still stands.
+const OF_A_JOB: &str = "generation";
 
 /// How long a claim holds the file deletions it took: past it (a worker that
 /// died), another worker takes them.
@@ -43,13 +57,18 @@ pub const TICK: std::time::Duration = std::time::Duration::from_secs(60);
 /// after batch, so this sets only how often it claims.
 pub const BATCH: u32 = 4;
 
-/// How long one delete may take before it counts as failed.
+/// How long finding and deleting one file may take before it counts as failed.
 pub const DELETE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 const _: () = assert!(
     BATCH as u64 * DELETE_TIMEOUT.as_secs() + 60 <= HOLD.as_secs(),
     "a batch's deletes must end within its hold"
 );
+
+/// [`HOLD`], as the database takes it.
+fn hold() -> chrono::Duration {
+    chrono::Duration::seconds(HOLD.as_secs() as i64)
+}
 
 /// The wait before a file is tried again after its `attempts`-th failed
 /// delete: a minute, doubling with each attempt, at most 6 hours.
@@ -61,9 +80,9 @@ pub fn retry_delay(attempts: i32) -> chrono::Duration {
 /// What a pass over the due file deletions did.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DeletionReport {
-    /// Files deleted from litegen's store, their records removed.
+    /// Files deleted, their records removed.
     pub deleted: usize,
-    /// URLs litegen's store doesn't recognise: nothing of litegen's to
+    /// Files in none of the stores litegen looks in: nothing of litegen's to
     /// delete, their records removed.
     pub let_go: usize,
     /// Deletes that failed: their records are due again later.
@@ -79,80 +98,126 @@ impl std::ops::AddAssign for DeletionReport {
 }
 
 /// One batch: claim up to `limit` due file deletions (with `of`, `(scope,
-/// id)`, only that org's or app's) and delete each file from `store`,
-/// litegen's own.
-pub async fn delete_due(db: &dyn DatabaseStore, store: &dyn ImageStorage, of: Option<(&str, &str)>, limit: u32) -> DeletionReport {
+/// id)`, only that org's or app's) and delete each file.
+pub async fn delete_due(with: &Presenting, of: Option<(&str, &str)>, limit: u32) -> DeletionReport {
     let mut report = DeletionReport::default();
-    let hold = chrono::Duration::from_std(HOLD).unwrap_or_else(|_| chrono::Duration::minutes(5));
-    let claimed = match db.claim_tenant_file_deletions(of, limit, hold).await {
+    let claimed = match with.db.claim_tenant_file_deletions(of, limit, hold()).await {
         Ok(claimed) => claimed,
         Err(e) => {
-            warn!(error = %e, "could not claim the due files of deleted orgs and apps; the next pass tries again");
+            warn!(error = %e, "could not claim the files that are due to be deleted; the next pass tries again");
             return report;
         }
     };
-    for deletion in claimed {
-        delete_one(db, store, &deletion, &mut report).await;
+    for d in claimed {
+        let app = Some(d.tenant_id.as_str()).filter(|app| d.scope == OF_A_JOB && !app.is_empty());
+        let deleting = async {
+            let stores = stores_for(with, app).await;
+            stores.delete(&d.generation_id, &d.file(&*with.router.model3d_store)).await
+        };
+        settle(&*with.db, &d, in_time(deleting).await, &mut report).await;
     }
     report
 }
 
-/// Delete the file of `d`, which this worker claimed, and settle its record.
-async fn delete_one(db: &dyn DatabaseStore, store: &dyn ImageStorage, d: &TenantFileDeletion, report: &mut DeletionReport) {
-    let Some(key) = store.key_of(&d.url) else {
-        // Not in litegen's store: an app's own bucket (the customer's) or a
-        // vendor's link. Nothing of litegen's to delete.
-        match db.finish_tenant_file_deletion(d.id).await {
-            Ok(_) => report.let_go += 1,
-            Err(e) => {
-                warn!(generation_id = %d.generation_id, error = %e, "could not remove the record of a file outside litegen's store; it is let go once its hold passes");
-                report.failed += 1;
+/// What `deleting` answers, or that it took too long.
+async fn in_time(deleting: impl std::future::Future<Output = Result<bool, String>>) -> Result<bool, String> {
+    let late = |_| Err(format!("the delete took more than {} s", DELETE_TIMEOUT.as_secs()));
+    tokio::time::timeout(DELETE_TIMEOUT, deleting).await.unwrap_or_else(late)
+}
+
+/// Settle the record of `d`, whose file was deleted (`Ok(true)`), is in no
+/// store litegen looks in (`Ok(false)`), or could not be deleted.
+async fn settle(db: &dyn DatabaseStore, d: &TenantFileDeletion, deleted: Result<bool, String>, report: &mut DeletionReport) {
+    let error = match deleted {
+        Ok(deleted) => {
+            match db.finish_tenant_file_deletion(d.id).await {
+                Ok(_) if deleted => report.deleted += 1,
+                Ok(_) => report.let_go += 1,
+                Err(e) => {
+                    // Taken again once its hold passes: deleting it again is no harm.
+                    warn!(generation_id = %d.generation_id, error = %e, "the record of a deleted file could not be removed; it is taken again");
+                    report.failed += 1;
+                }
             }
+            return;
         }
-        return;
+        Err(error) => error,
     };
-    let deleted = match tokio::time::timeout(DELETE_TIMEOUT, store.delete(&key)).await {
-        Ok(Ok(())) => Ok(()),
-        Ok(Err(e)) => Err(e.to_string()),
-        Err(_) => Err(format!("the delete took more than {} s", DELETE_TIMEOUT.as_secs())),
-    };
-    match deleted {
-        Ok(()) => match db.finish_tenant_file_deletion(d.id).await {
-            Ok(_) => report.deleted += 1,
-            Err(e) => {
-                // Taken again once its hold passes: deleting it again is no harm.
-                warn!(generation_id = %d.generation_id, key = %key, error = %e, "a deleted org's or app's file is deleted, but its record could not be removed; it is tried again");
-                report.failed += 1;
-            }
-        },
-        Err(error) => {
-            let after = retry_delay(d.attempts);
-            warn!(
-                scope = %d.scope, tenant_id = %d.tenant_id, generation_id = %d.generation_id, key = %key,
-                attempts = d.attempts, retry_in_secs = after.num_seconds(), error = %error,
-                "could not delete a deleted org's or app's file; it is tried again"
-            );
-            if let Err(e) = db.retry_tenant_file_deletion(d.id, d.attempts, after, &error).await {
-                warn!(generation_id = %d.generation_id, error = %e, "could not record a failed delete; the file is tried again once its hold passes");
-            }
-            report.failed += 1;
-        }
+    let after = retry_delay(d.attempts);
+    warn!(
+        scope = %d.scope, tenant_id = %d.tenant_id, generation_id = %d.generation_id, key = d.object_key.as_deref().unwrap_or(&d.url),
+        attempts = d.attempts, retry_in_secs = after.num_seconds(), error = %error,
+        "could not delete a file; it is tried again"
+    );
+    if let Err(e) = db.retry_tenant_file_deletion(d.id, d.attempts, after, &error).await {
+        warn!(generation_id = %d.generation_id, error = %e, "could not record a failed delete; the file is tried again once its hold passes");
     }
+    report.failed += 1;
 }
 
 /// Every due file deletion (with `of`, of that org or app), `batch` at a
 /// time, while the batches delete: a batch that deletes nothing (the store
 /// refuses every delete) ends it, and what is left waits for the next pass
 /// rather than each being tried against a store that refuses now.
-pub async fn delete_all_due(db: &dyn DatabaseStore, store: &dyn ImageStorage, of: Option<(&str, &str)>, batch: u32) -> DeletionReport {
+pub async fn delete_all_due(with: &Presenting, of: Option<(&str, &str)>, batch: u32) -> DeletionReport {
     let mut total = DeletionReport::default();
     loop {
-        let report = delete_due(db, store, of, batch).await;
+        // A batch that panics or hangs ends the pass; its rows are due again
+        // once their hold passes.
+        let Some(report) = crate::supervise::Loop::FILES.round(delete_due(with, of, batch)).await else { return total };
         total += report;
         let done = report.deleted + report.let_go;
         if done + report.failed < batch as usize || done == 0 {
             return total;
         }
+    }
+}
+
+/// Delete the files `store` gave `urls`, stored for generation `id` of
+/// `app_id`: it ended without them, or has no row to name them. They are
+/// recorded first, held as a claim holds its own, so a delete that fails, or
+/// a process that stops here, leaves them to the workers.
+pub(crate) async fn delete_unnamed(db: &dyn DatabaseStore, store: Arc<dyn ImageStorage>, app_id: Option<&str>, id: &str, urls: &[String]) {
+    let files: Vec<KeptFile> = urls.iter().filter_map(|url| Some(KeptFile::at(&*store, &store.key_of(url)?, url))).collect();
+    if files.is_empty() {
+        return;
+    }
+    let stores = FileStores { stores: vec![store.clone()], unavailable: None };
+    let mut report = DeletionReport::default();
+    match db.record_tenant_file_deletions(OF_A_JOB, app_id.unwrap_or_default(), id, &files, hold()).await {
+        Ok(recorded) => {
+            for d in &recorded {
+                let deleted = in_time(stores.delete(id, &d.file(&*store))).await;
+                settle(db, d, deleted, &mut report).await;
+            }
+        }
+        Err(e) => {
+            warn!(generation_id = id, error = %e, "the files stored for a generation that ended without them could not be recorded for deletion; they are deleted now or not at all");
+            for file in &files {
+                match in_time(stores.delete(id, file)).await {
+                    Ok(_) => report.deleted += 1,
+                    Err(error) => warn!(generation_id = id, url = %file.url, error = %error, "a file stored for a generation that ended without it could not be deleted, and stays"),
+                }
+            }
+        }
+    }
+    if report.deleted > 0 {
+        info!(generation_id = id, files = report.deleted, "deleted what was stored for a generation that ended without it");
+    }
+}
+
+/// The queue as the engine knows it: where it notes a file that goes later.
+pub struct FileQueue(pub Arc<dyn DatabaseStore>);
+
+#[async_trait::async_trait]
+impl DeleteLater for FileQueue {
+    async fn delete_later(&self, file: &KeptFile, after: std::time::Duration) -> Result<(), String> {
+        let after = chrono::Duration::from_std(after).map_err(|e| e.to_string())?;
+        let recorded = self.0.record_tenant_file_deletions("platform", "platform", "reference", std::slice::from_ref(file), after).await;
+        recorded.map(|_| ()).map_err(|e| {
+            warn!(error = %e, "could not record a file to delete later, so it isn't stored");
+            "litegen's database can't be written now".to_string()
+        })
     }
 }
 
@@ -171,9 +236,7 @@ pub async fn record_files_of_a_vanished_generation(
     metadata: Option<&serde_json::Value>,
 ) {
     let Some((scope, tenant)) = vanished_tenant(db, generation_id, org_id, app_id).await else { return };
-    let metadata = metadata.map(|m| m.to_string());
-    let urls = crate::db::kept_file_urls(result_url, metadata.as_deref());
-    record_files(db, scope, tenant, generation_id, &urls).await;
+    record_files(db, scope, tenant, generation_id, &crate::store::kept_files(result_url, metadata)).await;
 }
 
 /// What every request does once it has written its rows: its request-log
@@ -209,7 +272,8 @@ pub async fn forget_a_request_of_a_vanished_tenant(
         warn!(request_id, error = %e, "a request finished after its org or app was deleted, and its rows could not be removed");
     }
     if let Some(generation_id) = generation_id {
-        record_files(db, scope, tenant, generation_id, kept).await;
+        let kept: Vec<KeptFile> = kept.iter().map(|url| KeptFile { url: url.clone(), place: None }).collect();
+        record_files(db, scope, tenant, generation_id, &kept).await;
     }
     true
 }
@@ -229,13 +293,13 @@ async fn vanished_tenant<'a>(db: &dyn DatabaseStore, of: &str, org_id: Option<&'
     })
 }
 
-/// Record `urls` of `generation_id`, of deleted `scope` `tenant`, for deletion.
-async fn record_files(db: &dyn DatabaseStore, scope: &str, tenant: &str, generation_id: &str, urls: &[String]) {
-    if urls.is_empty() {
+/// Record `files` of `generation_id`, of deleted `scope` `tenant`, for deletion.
+async fn record_files(db: &dyn DatabaseStore, scope: &str, tenant: &str, generation_id: &str, files: &[KeptFile]) {
+    if files.is_empty() {
         return;
     }
-    match db.record_tenant_file_deletions(scope, tenant, generation_id, urls).await {
-        Ok(()) => info!(generation_id, scope, tenant_id = tenant, files = urls.len(), "a job finished after its org or app was deleted: its files are recorded for deletion"),
+    match db.record_tenant_file_deletions(scope, tenant, generation_id, files, chrono::Duration::zero()).await {
+        Ok(_) => info!(generation_id, scope, tenant_id = tenant, files = files.len(), "a job finished after its org or app was deleted: its files are recorded for deletion"),
         Err(e) => warn!(generation_id, error = %e, "a job finished after its org or app was deleted, and its files could not be recorded for deletion"),
     }
 }
@@ -243,24 +307,21 @@ async fn record_files(db: &dyn DatabaseStore, scope: &str, tenant: &str, generat
 /// After a delete that committed: start on the files it recorded for
 /// `scope` (`org` or `app`) `id`, on a task of its own. A pass that is cut or
 /// whose deletes fail leaves the rest to the workers.
-pub fn start_deleting(db: Arc<dyn DatabaseStore>, store: Arc<dyn ImageStorage>, scope: &str, id: &str) {
+pub fn start_deleting(with: Presenting, scope: &str, id: &str) {
     let (scope, id) = (scope.to_string(), id.to_string());
     tokio::spawn(async move {
-        let pass = delete_all_due(&*db, &*store, Some((&scope, &id)), BATCH);
-        let report = crate::supervise::guarded("deleting a deleted org's or app's files", pass).await;
-        if let Some(report) = report.filter(|r| *r != DeletionReport::default()) {
+        let report = delete_all_due(&with, Some((&scope, &id)), BATCH).await;
+        if report != DeletionReport::default() {
             info!(scope = %scope, tenant_id = %id, deleted = report.deleted, let_go = report.let_go, failed = report.failed, "deleted org or app: its files in litegen's store");
         }
     });
 }
 
-/// Every replica's worker: a pass over the due files of every deleted org
-/// and app at once and every [`TICK`], until `shutdown`. A pass that panics
-/// is logged and the next runs at its time; one cut by the stop leaves its
-/// rows due again once their hold passes.
+/// Every replica's worker: a pass over every file that is due, at once and
+/// every [`TICK`], until `shutdown`. A pass cut by the stop leaves its rows due
+/// again once their hold passes.
 pub fn spawn_tenant_file_deleter(
-    db: Arc<dyn DatabaseStore>,
-    store: Arc<dyn ImageStorage>,
+    with: Presenting,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
@@ -273,18 +334,28 @@ pub fn spawn_tenant_file_deleter(
                 _ = &mut shutdown => return,
                 _ = tick.tick() => {}
             }
-            let pass = crate::supervise::guarded("a pass over deleted orgs' and apps' files", delete_all_due(&*db, &*store, None, BATCH));
             tokio::select! {
                 biased;
                 _ = &mut shutdown => return,
-                report = pass => {
-                    if let Some(report) = report.filter(|r| *r != DeletionReport::default()) {
-                        info!(deleted = report.deleted, let_go = report.let_go, failed = report.failed, "deleted orgs and apps: a pass over their files in litegen's store");
+                report = delete_all_due(&with, None, BATCH) => {
+                    if report != DeletionReport::default() {
+                        info!(deleted = report.deleted, let_go = report.let_go, failed = report.failed, "a pass over the files to delete");
                     }
                 }
             }
         }
     })
+}
+
+/// What a worker deletes with: `db`, and `store` as litegen's own.
+#[cfg(test)]
+fn worker(db: Arc<dyn DatabaseStore>, store: Arc<dyn ImageStorage>) -> Presenting {
+    let config = crate::config::AppConfig::default();
+    let cache = Arc::new(crate::proxy::cache::GenerationCache::new(&config.cache));
+    let registry = Arc::new(crate::proxy::registry::ProviderRegistry::new());
+    let mut router = crate::proxy::router::ProxyRouter::new(registry, cache, Arc::new(config));
+    router.model3d_store = store;
+    Presenting { router: Arc::new(router), db, secrets_key: None, mode: crate::config::Mode::SingleTenant }
 }
 
 #[cfg(test)]
@@ -379,14 +450,14 @@ mod tests {
 
     #[tokio::test]
     async fn a_deleted_apps_files_are_deleted_even_when_the_first_pass_fails() {
-        let db = SqliteDatabase::connect("sqlite::memory:").await.unwrap();
+        let db = Arc::new(SqliteDatabase::connect("sqlite::memory:").await.unwrap());
         let dir = tempfile::tempdir().unwrap();
-        let store = Flaky::new(dir.path(), 2);
-        let (_, app, keys) = app_with_files(&db, &store, "flaky", 2).await;
+        let store = Arc::new(Flaky::new(dir.path(), 2));
+        let (_, app, keys) = app_with_files(&db, &*store, "flaky", 2).await;
         assert!(db.delete_application(&app).await.unwrap());
 
         // The pass right after the delete: the store refuses.
-        let first = delete_due(&db, &store, Some(("app", &app)), BATCH).await;
+        let first = delete_due(&worker(db.clone(), store.clone()), Some(("app", &app)), BATCH).await;
         assert_eq!(first, DeletionReport { deleted: 0, let_go: 0, failed: 2 });
         assert!(keys.iter().all(|k| dir.path().join(k).exists()), "the files are still there");
         let (attempts, error, waits): (i64, Option<String>, bool) = sqlx::query_as(
@@ -397,21 +468,21 @@ mod tests {
         .unwrap();
         assert_eq!((attempts, waits), (1, true), "tried once, due again in a minute");
         assert!(error.is_some_and(|e| e.contains("503")), "the error is kept");
-        assert_eq!(delete_due(&db, &store, None, BATCH).await, DeletionReport::default(), "not due again yet");
+        assert_eq!(delete_due(&worker(db.clone(), store.clone()), None, BATCH).await, DeletionReport::default(), "not due again yet");
 
         // Later, the store answers again.
         due_now(&db).await;
-        assert_eq!(delete_due(&db, &store, None, BATCH).await, DeletionReport { deleted: 2, let_go: 0, failed: 0 });
+        assert_eq!(delete_due(&worker(db.clone(), store.clone()), None, BATCH).await, DeletionReport { deleted: 2, let_go: 0, failed: 0 });
         assert!(keys.iter().all(|k| !dir.path().join(k).exists()), "deleted");
         assert_eq!(pending(&db).await, 0, "and their records with them");
     }
 
     #[tokio::test]
     async fn a_worker_that_dies_mid_way_leaves_its_files_to_another() {
-        let db = SqliteDatabase::connect("sqlite::memory:").await.unwrap();
+        let db = Arc::new(SqliteDatabase::connect("sqlite::memory:").await.unwrap());
         let dir = tempfile::tempdir().unwrap();
-        let store = Flaky::new(dir.path(), 0);
-        let (_, app, keys) = app_with_files(&db, &store, "dies", 3).await;
+        let store = Arc::new(Flaky::new(dir.path(), 0));
+        let (_, app, keys) = app_with_files(&db, &*store, "dies", 3).await;
         assert!(db.delete_application(&app).await.unwrap());
 
         // A worker claims all three, deletes the first file, and dies before
@@ -421,13 +492,13 @@ mod tests {
         store.delete(&keys[0]).await.unwrap();
 
         // While its hold lasts, no other worker takes them.
-        assert_eq!(delete_due(&db, &store, None, BATCH).await, DeletionReport::default());
+        assert_eq!(delete_due(&worker(db.clone(), store.clone()), None, BATCH).await, DeletionReport::default());
         assert!(dir.path().join(&keys[1]).exists());
 
         // Its hold passes: another worker deletes all three, the first one
         // again, which is gone already and no error.
         due_now(&db).await;
-        assert_eq!(delete_due(&db, &store, None, BATCH).await, DeletionReport { deleted: 3, let_go: 0, failed: 0 });
+        assert_eq!(delete_due(&worker(db.clone(), store.clone()), None, BATCH).await, DeletionReport { deleted: 3, let_go: 0, failed: 0 });
         assert!(keys.iter().all(|k| !dir.path().join(k).exists()));
         assert_eq!(pending(&db).await, 0);
         let deletes: Vec<usize> = keys.iter().map(|k| store.deletes_of(k)).collect();
@@ -436,13 +507,14 @@ mod tests {
 
     #[tokio::test]
     async fn two_workers_at_once_never_take_the_same_file() {
-        let db = SqliteDatabase::connect("sqlite::memory:").await.unwrap();
+        let db = Arc::new(SqliteDatabase::connect("sqlite::memory:").await.unwrap());
         let dir = tempfile::tempdir().unwrap();
-        let store = Flaky::new(dir.path(), 0);
-        let (org, _, keys) = app_with_files(&db, &store, "busy", 40).await;
-        assert!(db.delete_organization(&org).await.unwrap());
+        let store = Arc::new(Flaky::new(dir.path(), 0));
+        let (org, _, keys) = app_with_files(&db, &*store, "busy", 40).await;
+        assert!(db.delete_organization(&org, None).await.unwrap());
 
-        let (a, b) = tokio::join!(delete_due(&db, &store, None, 25), delete_due(&db, &store, None, 25));
+        let (one, other) = (worker(db.clone(), store.clone()), worker(db.clone(), store.clone()));
+        let (a, b) = tokio::join!(delete_due(&one, None, 25), delete_due(&other, None, 25));
         assert_eq!((a.deleted + b.deleted, a.failed + b.failed, a.let_go + b.let_go), (40, 0, 0), "{a:?} {b:?}");
         assert!(keys.iter().all(|k| store.deletes_of(k) == 1), "each file deleted once");
         assert_eq!(pending(&db).await, 0);
@@ -488,16 +560,16 @@ mod tests {
     async fn a_slow_stores_batch_ends_before_another_worker_can_take_its_files() {
         let db = Arc::new(SqliteDatabase::connect("sqlite::memory:").await.unwrap());
         let dir = tempfile::tempdir().unwrap();
-        let store = SlowStore {
+        let store = Arc::new(SlowStore {
             inner: LocalModel3dStorage::new(dir.path(), "http://127.0.0.1:4000".into()),
             db: db.clone(),
             deleted: Mutex::default(),
             taken_by_another: Mutex::default(),
-        };
-        let (org, _, _) = app_with_files(&db, &store, "slow", 10).await;
-        assert!(db.delete_organization(&org).await.unwrap());
+        });
+        let (org, _, _) = app_with_files(&db, &*store, "slow", 10).await;
+        assert!(db.delete_organization(&org, None).await.unwrap());
 
-        let report = delete_due(&*db, &store, None, BATCH).await;
+        let report = delete_due(&worker(db.clone(), store.clone()), None, BATCH).await;
         let deleted = store.deleted.lock().unwrap().clone();
         let taken = store.taken_by_another.lock().unwrap().clone();
         assert_eq!((report.deleted, report.failed), (deleted.len(), 0), "{report:?}");
@@ -508,17 +580,39 @@ mod tests {
     /// A file in the app's own bucket is the customer's: it stays, as before.
     #[tokio::test]
     async fn a_file_outside_litegens_store_is_let_go_untouched() {
-        let db = SqliteDatabase::connect("sqlite::memory:").await.unwrap();
+        let db = Arc::new(SqliteDatabase::connect("sqlite::memory:").await.unwrap());
         let dir = tempfile::tempdir().unwrap();
-        let store = Flaky::new(dir.path(), 0);
-        let (org, app, keys) = app_with_files(&db, &store, "byo", 1).await;
+        let store = Arc::new(Flaky::new(dir.path(), 0));
+        let (org, app, keys) = app_with_files(&db, &*store, "byo", 1).await;
         finished(&db, "g-in-their-bucket", &org, &app, "https://customer-bucket.s3.us-east-1.amazonaws.com/litegen/3d/g-in-their-bucket/model.glb").await;
         assert!(db.delete_application(&app).await.unwrap());
 
-        assert_eq!(delete_due(&db, &store, None, BATCH).await, DeletionReport { deleted: 1, let_go: 1, failed: 0 });
+        assert_eq!(delete_due(&worker(db.clone(), store.clone()), None, BATCH).await, DeletionReport { deleted: 1, let_go: 1, failed: 0 });
         assert!(!dir.path().join(&keys[0]).exists());
         assert_eq!(store.deletes_of("litegen/3d/g-in-their-bucket/model.glb"), 0, "nothing deleted for the bucket's file");
         assert_eq!(pending(&db).await, 0);
+    }
+
+    /// What was stored for a job that ended without it goes at once, and when the store refuses, once it answers again: no
+    /// row names it, so nothing else would. A file that isn't the store's is not its to delete.
+    #[tokio::test]
+    async fn what_a_job_ended_without_goes_at_once_or_with_a_worker() {
+        for refusals in [0, 1] {
+            let db = Arc::new(SqliteDatabase::connect("sqlite::memory:").await.unwrap());
+            let dir = tempfile::tempdir().unwrap();
+            let store = Arc::new(Flaky::new(dir.path(), refusals));
+            let key = "litegen/video/g-cancelled/video.mp4";
+            let url = store.put(key, &bytes::Bytes::from_static(b"ftyp"), "video/mp4").await.unwrap();
+            let there = || dir.path().join(key).exists();
+
+            delete_unnamed(&*db, store.clone(), Some("app-1"), "g-cancelled", &[url, "https://cdn.vendor.example/v.mp4".into()]).await;
+            assert_eq!((there(), pending(&db).await), (refusals > 0, refusals as i64), "the store refused {refusals} deletes");
+            let with = worker(db.clone(), store.clone());
+            assert_eq!(delete_all_due(&with, None, BATCH).await, DeletionReport::default(), "not due again yet");
+            due_now(&db).await;
+            assert_eq!(delete_all_due(&with, None, BATCH).await, DeletionReport { deleted: refusals, let_go: 0, failed: 0 });
+            assert_eq!((there(), pending(&db).await), (false, 0));
+        }
     }
 
     /// One call works off every due file, a batch at a time, while its
@@ -526,18 +620,18 @@ mod tests {
     /// wait for the next pass.
     #[tokio::test]
     async fn one_call_works_off_every_due_file_a_batch_at_a_time() {
-        let db = SqliteDatabase::connect("sqlite::memory:").await.unwrap();
+        let db = Arc::new(SqliteDatabase::connect("sqlite::memory:").await.unwrap());
         let dir = tempfile::tempdir().unwrap();
-        let store = Flaky::new(dir.path(), 0);
-        let (_, app, keys) = app_with_files(&db, &store, "many", 5).await;
+        let store = Arc::new(Flaky::new(dir.path(), 0));
+        let (_, app, keys) = app_with_files(&db, &*store, "many", 5).await;
         assert!(db.delete_application(&app).await.unwrap());
-        assert_eq!(delete_all_due(&db, &store, Some(("app", &app)), 2).await, DeletionReport { deleted: 5, let_go: 0, failed: 0 });
+        assert_eq!(delete_all_due(&worker(db.clone(), store.clone()), Some(("app", &app)), 2).await, DeletionReport { deleted: 5, let_go: 0, failed: 0 });
         assert!(keys.iter().all(|k| !dir.path().join(k).exists()));
 
-        let refusing = Flaky::new(dir.path(), usize::MAX);
-        let (_, app, _) = app_with_files(&db, &refusing, "refused", 5).await;
+        let refusing = Arc::new(Flaky::new(dir.path(), usize::MAX));
+        let (_, app, _) = app_with_files(&db, &*refusing, "refused", 5).await;
         assert!(db.delete_application(&app).await.unwrap());
-        assert_eq!(delete_all_due(&db, &refusing, None, 2).await, DeletionReport { deleted: 0, let_go: 0, failed: 2 });
+        assert_eq!(delete_all_due(&worker(db.clone(), refusing.clone()), None, 2).await, DeletionReport { deleted: 0, let_go: 0, failed: 2 });
         assert_eq!(pending(&db).await, 5, "all five still to do");
     }
 
@@ -563,30 +657,19 @@ mod after_the_delete_tests {
     use std::time::Duration;
 
     use axum::body::Body;
-    use axum::extract::{Path, State};
+    use axum::extract::State;
     use axum::http::{Request, StatusCode};
     use axum::Extension;
     use tokio::sync::Notify;
     use tower::ServiceExt;
 
+    use crate::api::extract::ApiPath;
     use crate::api::middleware::{AppState, KeyContext, DEFAULT_APP_ID};
     use crate::db::sqlite::SqliteDatabase;
     use crate::db::DatabaseStore;
     use crate::db::prelude::*;
     use crate::proxy::storage::{ImageStorage, ImageStoreError, LocalModel3dStorage};
     use crate::types::*;
-
-    struct NoTemp;
-
-    #[async_trait::async_trait]
-    impl crate::proxy::materializer::TempStorage for NoTemp {
-        async fn put(&self, key: &str, _bytes: bytes::Bytes, _ct: &str) -> Result<String, crate::proxy::materializer::MaterializeError> {
-            Ok(format!("local://{key}"))
-        }
-        async fn delete(&self, _key: &str) -> Result<(), crate::proxy::materializer::MaterializeError> {
-            Ok(())
-        }
-    }
 
     /// A single-tenant state over `db`, with the mock vendors, whose own
     /// store (litegen's) is `store`.
@@ -613,17 +696,14 @@ mod after_the_delete_tests {
         let registry = Arc::new(crate::proxy::registry::ProviderRegistry::new());
         registry.init_from_config(&config).await;
         let cache = Arc::new(crate::proxy::cache::GenerationCache::new(&crate::config::CacheGlobalConfig::default()));
-        let mut router = crate::proxy::router::ProxyRouter::new(registry, cache, Arc::new(config), Arc::new(crate::proxy::storage::LocalStore));
+        let mut router = crate::proxy::router::ProxyRouter::new(registry, cache, Arc::new(config));
         router.model3d_store = store;
-        let mut models = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        models.pop();
-        models.push("models");
         Arc::new(AppState {
             router: Arc::new(router),
             db,
             master_key: master_key.map(str::to_string),
-            registry: Arc::new(crate::capabilities::CapabilityRegistry::from_dir(&models).expect("models")),
-            materializer: Arc::new(crate::proxy::materializer::Materializer::new(Arc::new(NoTemp), reqwest::Client::new())),
+            registry: Arc::new(crate::capabilities::CapabilityRegistry::shipped()),
+            materializer: Arc::new(crate::proxy::materializer::Materializer::new()),
             rate_limiter: Arc::new(crate::api::middleware::rate_limit::RateLimiter::new()),
             in_flight: Arc::new(crate::api::middleware::backpressure::InFlightLimit::new(64)),
             oauth: crate::auth::oauth::OAuthConfig::default(),
@@ -687,6 +767,7 @@ mod after_the_delete_tests {
             org_id: None,
             app_id: None,
             oauth_grant_id: None,
+            owner_user_id: None,
         }
     }
 
@@ -775,16 +856,8 @@ mod after_the_delete_tests {
                 }],
                 error: None,
                 metadata: Default::default(),
-                stage_context: None,
-                next_stage: None,
+                notes: Vec::new(),
             })
-        }
-        async fn estimate_cost(
-            &self,
-            _m: &crate::capabilities::ModelSchema,
-            _r: &Model3dGenerationRequest,
-        ) -> Result<CostEstimate, crate::providers::ProviderError> {
-            unimplemented!()
         }
         async fn check_key(&self) -> crate::providers::KeyCheck {
             unimplemented!()
@@ -846,18 +919,6 @@ mod after_the_delete_tests {
         async fn list_active_generations(&self, limit: u32) -> Result<Vec<Generation>, sqlx::Error> {
             self.inner.list_active_generations(limit).await
         }
-
-        async fn list_generations(&self, key_id: Option<&uuid::Uuid>, page: u32, per_page: u32) -> Result<Vec<Generation>, sqlx::Error> {
-            self.inner.list_generations(key_id, page, per_page).await
-        }
-
-        async fn count_generations(&self, key_id: Option<&uuid::Uuid>) -> Result<i64, sqlx::Error> {
-            self.inner.count_generations(key_id).await
-        }
-
-        async fn cancel_generation(&self, id: &str) -> Result<Option<Generation>, sqlx::Error> {
-            self.inner.cancel_generation(id).await
-        }
     }
 
     #[async_trait::async_trait]
@@ -866,11 +927,8 @@ mod after_the_delete_tests {
 
     #[async_trait::async_trait]
     impl RequestLogStore for Held {
-        async fn log_request(
-            &self, id: &str, model: &str, provider: &str, status: &str, media_type: &str, cost_usd: f64, latency_ms: i64,
-            error: Option<&str>, metadata: Option<&serde_json::Value>, org_id: Option<&str>, app_id: Option<&str>,
-        ) -> Result<(), sqlx::Error> {
-            self.hold(self.inner.log_request(id, model, provider, status, media_type, cost_usd, latency_ms, error, metadata, org_id, app_id)).await
+        async fn log(&self, request: &crate::db::LoggedRequest<'_>) -> Result<(), sqlx::Error> {
+            self.hold(self.inner.log(request)).await
         }
 
         async fn insert_request_artifact(&self, a: &RequestArtifact) -> Result<(), sqlx::Error> {
@@ -880,21 +938,10 @@ mod after_the_delete_tests {
         async fn update_request_log_status(&self, id: &str, status: &str, error: Option<&str>) -> Result<(), sqlx::Error> {
             self.inner.update_request_log_status(id, status, error).await
         }
-
-        async fn get_request_logs(&self, page: u32, per_page: u32) -> Result<(Vec<RequestLog>, u64), sqlx::Error> {
-            self.inner.get_request_logs(page, per_page).await
-        }
-
-        async fn get_request_logs_filtered(&self, filters: &LogFilters, page: u32, per_page: u32) -> Result<(Vec<RequestLog>, u64), sqlx::Error> {
-            self.inner.get_request_logs_filtered(filters, page, per_page).await
-        }
     }
 
     #[async_trait::async_trait]
     impl StatsStore for Held {
-        async fn get_stats(&self) -> Result<ProxyStats, sqlx::Error> {
-            self.inner.get_stats().await
-        }
     }
 
     #[async_trait::async_trait]
@@ -903,13 +950,6 @@ mod after_the_delete_tests {
 
     #[async_trait::async_trait]
     impl ApiKeyStore for Held {
-        async fn create_api_key(
-            &self, name: &str, key_hash: &str, key_prefix: &str, token_quota: Option<f64>, rpm_limit: Option<u32>, scopes: &str,
-            webhook_url: Option<&str>,
-        ) -> Result<ApiKey, sqlx::Error> {
-            self.inner.create_api_key(name, key_hash, key_prefix, token_quota, rpm_limit, scopes, webhook_url).await
-        }
-
         async fn get_api_key(&self, id: &uuid::Uuid) -> Result<Option<ApiKey>, sqlx::Error> {
             self.inner.get_api_key(id).await
         }
@@ -924,10 +964,6 @@ mod after_the_delete_tests {
 
         async fn atomic_charge_tokens(&self, id: &uuid::Uuid, cost_usd: f64) -> Result<f64, sqlx::Error> {
             self.inner.atomic_charge_tokens(id, cost_usd).await
-        }
-
-        async fn validate_api_key(&self, key_hash: &str) -> Result<Option<ApiKey>, sqlx::Error> {
-            self.inner.validate_api_key(key_hash).await
         }
 
         async fn list_api_keys(&self) -> Result<Vec<ApiKey>, sqlx::Error> {
@@ -953,8 +989,8 @@ mod after_the_delete_tests {
             self.hold(self.inner.delete_application(id)).await
         }
 
-        async fn delete_organization(&self, id: &str) -> Result<bool, sqlx::Error> {
-            self.hold(self.inner.delete_organization(id)).await
+        async fn delete_organization(&self, id: &str, entry: Option<&crate::types::AuditLogEntry>) -> Result<bool, sqlx::Error> {
+            self.hold(self.inner.delete_organization(id, entry)).await
         }
 
         async fn get_application(&self, id: &str) -> Result<Option<Application>, sqlx::Error> {
@@ -991,7 +1027,7 @@ mod after_the_delete_tests {
 
         assert!(!files_of(dir.path(), id).is_empty(), "the delivery stored its mesh after the app was deleted");
         assert!(db.get_generation(id).await.unwrap().is_none(), "the row went with the app");
-        let report = super::delete_all_due(&*db, &*store, None, super::BATCH).await;
+        let report = super::delete_all_due(&super::worker(db.clone(), store.clone()), None, super::BATCH).await;
         assert!(files_of(dir.path(), id).is_empty(), "recorded, so deleted: {report:?}");
     }
 
@@ -1014,7 +1050,7 @@ mod after_the_delete_tests {
 
         assert!(!files_of(dir.path(), &id).is_empty(), "the delivery stored its mesh after the app was deleted");
         assert!(db.get_generation(&id).await.unwrap().is_none(), "the row went with the app");
-        let report = super::delete_all_due(&*db, &*store, None, super::BATCH).await;
+        let report = super::delete_all_due(&super::worker(db.clone(), store.clone()), None, super::BATCH).await;
         assert!(files_of(dir.path(), &id).is_empty(), "recorded, so deleted: {report:?}");
     }
 
@@ -1036,7 +1072,7 @@ mod after_the_delete_tests {
 
         assert!(!files_of(dir.path(), &id).is_empty(), "the delivery kept the video after the app was deleted");
         assert!(db.get_generation(&id).await.unwrap().is_none(), "the row went with the app");
-        let report = super::delete_all_due(&*db, &*store, None, super::BATCH).await;
+        let report = super::delete_all_due(&super::worker(db.clone(), store.clone()), None, super::BATCH).await;
         assert!(files_of(dir.path(), &id).is_empty(), "recorded, so deleted: {report:?}");
     }
 
@@ -1085,8 +1121,8 @@ mod after_the_delete_tests {
 
     /// An image whose app is deleted while it is kept: the caller gets the
     /// image it paid for, and nothing of the deleted app's stays behind: no
-    /// generation row, no request-log row, and the kept file recorded for
-    /// deletion.
+    /// generation row, no request-log row, and no file. The kept one goes at
+    /// once, since no row was written to name it.
     async fn an_image_whose_app_is_deleted_mid_request_leaves_nothing_behind_on(db: Arc<dyn DatabaseStore>, tag: &str) {
         let (_, app, secret) = tenant_with_key(&*db, tag).await;
         let dir = tempfile::tempdir().unwrap();
@@ -1096,13 +1132,13 @@ mod after_the_delete_tests {
         let (status, _, body) = as_key(&router, "POST", "/v1/images/generations", &secret, Some(serde_json::json!({ "model": "mock/image-gen", "prompt": "a fox" }))).await;
         assert_eq!(status, StatusCode::OK, "the caller gets its image: {body}");
         let id = body["id"].as_str().unwrap().to_string();
-        assert!(!files_of(dir.path(), &id).is_empty(), "the image was kept after its app was deleted");
+        assert!(files_of(dir.path(), &id).is_empty(), "no file of the deleted app's");
         let left = db.get_generation(&id).await.unwrap();
         assert!(left.is_none(), "no generation row of the deleted app's: {:?} (app {app} still there: {:?})", left.map(|g| (g.org_id, g.app_id)), db.get_application(&app).await.unwrap().map(|a| a.id));
         let (rows, _) = db.get_request_logs(1, 100).await.unwrap();
         assert!(rows.iter().all(|r| r.id != id), "no request-log row of the deleted app's");
-        let report = super::delete_all_due(&*db, &*store, Some(("app", &app)), super::BATCH).await;
-        assert!(files_of(dir.path(), &id).is_empty(), "recorded, so deleted: {report:?}");
+        let due = db.claim_tenant_file_deletions(Some(("app", &app)), 100, chrono::Duration::seconds(60)).await.unwrap();
+        assert!(due.iter().all(|d| d.generation_id != id), "nothing left to delete: {due:?}");
     }
 
     #[tokio::test]
@@ -1206,9 +1242,6 @@ mod after_the_delete_tests {
             self.delete_the_app().await?;
             crate::providers::ImageProvider::generate(&self.image, m, b, e, mat).await
         }
-        async fn estimate_cost(&self, m: &crate::capabilities::ModelSchema, r: &ImageGenerationRequest) -> Result<CostEstimate, crate::providers::ProviderError> {
-            crate::providers::ImageProvider::estimate_cost(&self.image, m, r).await
-        }
         async fn check_key(&self) -> crate::providers::KeyCheck {
             crate::providers::ImageProvider::check_key(&self.image).await
         }
@@ -1245,9 +1278,6 @@ mod after_the_delete_tests {
         }
         async fn poll_status(&self, h: &crate::providers::Model3dGenerationHandle) -> Result<crate::providers::Model3dGenerationPollResult, crate::providers::ProviderError> {
             crate::providers::Model3dProvider::poll_status(&self.mesh, h).await
-        }
-        async fn estimate_cost(&self, m: &crate::capabilities::ModelSchema, r: &Model3dGenerationRequest) -> Result<CostEstimate, crate::providers::ProviderError> {
-            crate::providers::Model3dProvider::estimate_cost(&self.mesh, m, r).await
         }
         async fn check_key(&self) -> crate::providers::KeyCheck {
             crate::providers::Model3dProvider::check_key(&self.mesh).await
@@ -1306,7 +1336,7 @@ mod after_the_delete_tests {
                 };
                 db.create_user(&user).await.unwrap();
                 db.add_org_member(&org, &user.id, crate::types::Role::Owner).await.unwrap();
-                let (session, csrf, _, _) = crate::api::middleware::create_session_cookies(&db, &user.id, None, None).await.unwrap();
+                let (session, csrf, _, _) = crate::api::middleware::create_session_cookies(&db, &user.id, &Default::default(), None, true).await.unwrap();
                 req.header("cookie", format!("litegen_session={session}"))
                     .header("x-csrf-token", csrf)
                     .header("x-litegen-org-id", org.as_str())
@@ -1564,18 +1594,6 @@ mod after_the_delete_tests {
         async fn list_active_generations(&self, limit: u32) -> Result<Vec<Generation>, sqlx::Error> {
             self.inner.list_active_generations(limit).await
         }
-
-        async fn list_generations(&self, key_id: Option<&uuid::Uuid>, page: u32, per_page: u32) -> Result<Vec<Generation>, sqlx::Error> {
-            self.inner.list_generations(key_id, page, per_page).await
-        }
-
-        async fn count_generations(&self, key_id: Option<&uuid::Uuid>) -> Result<i64, sqlx::Error> {
-            self.inner.count_generations(key_id).await
-        }
-
-        async fn cancel_generation(&self, id: &str) -> Result<Option<Generation>, sqlx::Error> {
-            self.inner.cancel_generation(id).await
-        }
     }
 
     #[async_trait::async_trait]
@@ -1584,31 +1602,17 @@ mod after_the_delete_tests {
 
     #[async_trait::async_trait]
     impl RequestLogStore for CountsTenantReads {
-        async fn log_request(
-            &self, id: &str, model: &str, provider: &str, status: &str, media_type: &str, cost_usd: f64, latency_ms: i64,
-            error: Option<&str>, metadata: Option<&serde_json::Value>, org_id: Option<&str>, app_id: Option<&str>,
-        ) -> Result<(), sqlx::Error> {
-            self.inner.log_request(id, model, provider, status, media_type, cost_usd, latency_ms, error, metadata, org_id, app_id).await
+        async fn log(&self, request: &crate::db::LoggedRequest<'_>) -> Result<(), sqlx::Error> {
+            self.inner.log(request).await
         }
 
         async fn update_request_log_status(&self, id: &str, status: &str, error: Option<&str>) -> Result<(), sqlx::Error> {
             self.inner.update_request_log_status(id, status, error).await
         }
-
-        async fn get_request_logs(&self, page: u32, per_page: u32) -> Result<(Vec<RequestLog>, u64), sqlx::Error> {
-            self.inner.get_request_logs(page, per_page).await
-        }
-
-        async fn get_request_logs_filtered(&self, filters: &LogFilters, page: u32, per_page: u32) -> Result<(Vec<RequestLog>, u64), sqlx::Error> {
-            self.inner.get_request_logs_filtered(filters, page, per_page).await
-        }
     }
 
     #[async_trait::async_trait]
     impl StatsStore for CountsTenantReads {
-        async fn get_stats(&self) -> Result<ProxyStats, sqlx::Error> {
-            self.inner.get_stats().await
-        }
     }
 
     #[async_trait::async_trait]
@@ -1617,13 +1621,6 @@ mod after_the_delete_tests {
 
     #[async_trait::async_trait]
     impl ApiKeyStore for CountsTenantReads {
-        async fn create_api_key(
-            &self, name: &str, key_hash: &str, key_prefix: &str, token_quota: Option<f64>, rpm_limit: Option<u32>, scopes: &str,
-            webhook_url: Option<&str>,
-        ) -> Result<ApiKey, sqlx::Error> {
-            self.inner.create_api_key(name, key_hash, key_prefix, token_quota, rpm_limit, scopes, webhook_url).await
-        }
-
         async fn get_api_key(&self, id: &uuid::Uuid) -> Result<Option<ApiKey>, sqlx::Error> {
             self.inner.get_api_key(id).await
         }
@@ -1638,10 +1635,6 @@ mod after_the_delete_tests {
 
         async fn atomic_charge_tokens(&self, id: &uuid::Uuid, cost_usd: f64) -> Result<f64, sqlx::Error> {
             self.inner.atomic_charge_tokens(id, cost_usd).await
-        }
-
-        async fn validate_api_key(&self, key_hash: &str) -> Result<Option<ApiKey>, sqlx::Error> {
-            self.inner.validate_api_key(key_hash).await
         }
 
         async fn list_api_keys(&self) -> Result<Vec<ApiKey>, sqlx::Error> {
@@ -1684,8 +1677,10 @@ mod after_the_delete_tests {
             self.inner.forget_request_rows(generation_id, request_id).await
         }
 
-        async fn record_tenant_file_deletions(&self, scope: &str, tenant_id: &str, generation_id: &str, urls: &[String]) -> Result<(), sqlx::Error> {
-            self.inner.record_tenant_file_deletions(scope, tenant_id, generation_id, urls).await
+        async fn record_tenant_file_deletions(
+            &self, scope: &str, tenant_id: &str, generation_id: &str, files: &[super::KeptFile], after: chrono::Duration,
+        ) -> Result<Vec<crate::db::TenantFileDeletion>, sqlx::Error> {
+            self.inner.record_tenant_file_deletions(scope, tenant_id, generation_id, files, after).await
         }
     }
 
@@ -1745,7 +1740,7 @@ mod after_the_delete_tests {
         let dir = tempfile::tempdir().unwrap();
         let state = state_over(held.clone(), Arc::new(LocalModel3dStorage::new(dir.path(), "http://127.0.0.1:4000".into()))).await;
 
-        let mut request = Box::pin(crate::api::handlers::orgs::delete_app(State(state), Extension(platform_admin()), Path(app.clone())));
+        let mut request = Box::pin(crate::api::handlers::orgs::delete_app(State(state), Extension(platform_admin()), ApiPath(app.clone())));
         tokio::select! {
             _ = &mut request => panic!("it answered before its delete began"),
             _ = held.entered.notified() => {}
@@ -1764,7 +1759,7 @@ mod after_the_delete_tests {
         let dir = tempfile::tempdir().unwrap();
         let state = state_over(held.clone(), Arc::new(LocalModel3dStorage::new(dir.path(), "http://127.0.0.1:4000".into()))).await;
 
-        let mut request = Box::pin(crate::api::handlers::orgs::delete_org(State(state), Extension(platform_admin()), Path(org.clone())));
+        let mut request = Box::pin(crate::api::handlers::orgs::delete_org(State(state), Extension(platform_admin()), ApiPath(org.clone())));
         tokio::select! {
             _ = &mut request => panic!("it answered before its delete began"),
             _ = held.entered.notified() => {}
@@ -1788,16 +1783,17 @@ mod after_the_delete_tests {
             let error = crate::proxy::router::ProxyError::Internal("the vendor is down".into());
             let attributed = crate::management::types::Attribution::default();
             crate::api::handlers::log_failed_generation(&state, None, crate::api::handlers::FailedGeneration {
+                what: "Image generation",
                 id_prefix: "litegen-img",
                 media_type: "image",
                 schema: &schema,
                 latency_ms: 5,
                 error: &error,
-                prompt: "a fox",
+                prompt: Some("a fox"),
                 metadata: None,
                 attributed: &attributed,
             })
-            .await
+            .await;
         };
         let mut request = Box::pin(logging);
         tokio::select! {

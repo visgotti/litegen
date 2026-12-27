@@ -14,18 +14,13 @@ from ...types import UNSET, Response, Unset
 def _get_kwargs(
     *,
     body: CreateEndUserRequest,
-    org_id: Union[None, Unset, str] = UNSET,
+    org_id: Union[Unset, str] = UNSET,
 ) -> Dict[str, Any]:
     headers: Dict[str, Any] = {}
 
     params: Dict[str, Any] = {}
 
-    json_org_id: Union[None, Unset, str]
-    if isinstance(org_id, Unset):
-        json_org_id = UNSET
-    else:
-        json_org_id = org_id
-    params["org_id"] = json_org_id
+    params["org_id"] = org_id
 
     params = {k: v for k, v in params.items() if v is not UNSET and v is not None}
 
@@ -55,10 +50,34 @@ def _parse_response(
         response_400 = ErrorResponse.from_dict(response.json())
 
         return response_400
+    if response.status_code == 401:
+        response_401 = ErrorResponse.from_dict(response.json())
+
+        return response_401
+    if response.status_code == 408:
+        response_408 = ErrorResponse.from_dict(response.json())
+
+        return response_408
     if response.status_code == 409:
         response_409 = ErrorResponse.from_dict(response.json())
 
         return response_409
+    if response.status_code == 413:
+        response_413 = ErrorResponse.from_dict(response.json())
+
+        return response_413
+    if response.status_code == 415:
+        response_415 = ErrorResponse.from_dict(response.json())
+
+        return response_415
+    if response.status_code == 422:
+        response_422 = ErrorResponse.from_dict(response.json())
+
+        return response_422
+    if response.status_code == 503:
+        response_503 = ErrorResponse.from_dict(response.json())
+
+        return response_503
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
     else:
@@ -80,13 +99,16 @@ def sync_detailed(
     *,
     client: Union[AuthenticatedClient, Client],
     body: CreateEndUserRequest,
-    org_id: Union[None, Unset, str] = UNSET,
+    org_id: Union[Unset, str] = UNSET,
 ) -> Response[Union[EndUserView, ErrorResponse]]:
     """POST /v1/end-users — Register an end user ahead of its first request,
-    optionally with limits.
+    optionally with limits. Without them the gateway's default budget for end
+    users holds it, if there is one. Limits take the default's place, so while
+    there is one they say what of the budget: `max_budget_usd` is a number, or
+    `null` for no budget at all. Left out, the request is refused.
 
     Args:
-        org_id (Union[None, Unset, str]):
+        org_id (Union[Unset, str]):
         body (CreateEndUserRequest): Request body for `POST /v1/end-users`.
 
     Raises:
@@ -113,13 +135,16 @@ def sync(
     *,
     client: Union[AuthenticatedClient, Client],
     body: CreateEndUserRequest,
-    org_id: Union[None, Unset, str] = UNSET,
+    org_id: Union[Unset, str] = UNSET,
 ) -> Optional[Union[EndUserView, ErrorResponse]]:
     """POST /v1/end-users — Register an end user ahead of its first request,
-    optionally with limits.
+    optionally with limits. Without them the gateway's default budget for end
+    users holds it, if there is one. Limits take the default's place, so while
+    there is one they say what of the budget: `max_budget_usd` is a number, or
+    `null` for no budget at all. Left out, the request is refused.
 
     Args:
-        org_id (Union[None, Unset, str]):
+        org_id (Union[Unset, str]):
         body (CreateEndUserRequest): Request body for `POST /v1/end-users`.
 
     Raises:
@@ -141,13 +166,16 @@ async def asyncio_detailed(
     *,
     client: Union[AuthenticatedClient, Client],
     body: CreateEndUserRequest,
-    org_id: Union[None, Unset, str] = UNSET,
+    org_id: Union[Unset, str] = UNSET,
 ) -> Response[Union[EndUserView, ErrorResponse]]:
     """POST /v1/end-users — Register an end user ahead of its first request,
-    optionally with limits.
+    optionally with limits. Without them the gateway's default budget for end
+    users holds it, if there is one. Limits take the default's place, so while
+    there is one they say what of the budget: `max_budget_usd` is a number, or
+    `null` for no budget at all. Left out, the request is refused.
 
     Args:
-        org_id (Union[None, Unset, str]):
+        org_id (Union[Unset, str]):
         body (CreateEndUserRequest): Request body for `POST /v1/end-users`.
 
     Raises:
@@ -172,13 +200,16 @@ async def asyncio(
     *,
     client: Union[AuthenticatedClient, Client],
     body: CreateEndUserRequest,
-    org_id: Union[None, Unset, str] = UNSET,
+    org_id: Union[Unset, str] = UNSET,
 ) -> Optional[Union[EndUserView, ErrorResponse]]:
     """POST /v1/end-users — Register an end user ahead of its first request,
-    optionally with limits.
+    optionally with limits. Without them the gateway's default budget for end
+    users holds it, if there is one. Limits take the default's place, so while
+    there is one they say what of the budget: `max_budget_usd` is a number, or
+    `null` for no budget at all. Left out, the request is refused.
 
     Args:
-        org_id (Union[None, Unset, str]):
+        org_id (Union[Unset, str]):
         body (CreateEndUserRequest): Request body for `POST /v1/end-users`.
 
     Raises:

@@ -21,8 +21,9 @@ class MeResponse:
                 organization's first; an OAuth sign-in's own). Null when there is none.
             active_org (Union[None, str]): The organization this request acts in (`X-Litegen-Org-Id`, else the
                 person's first; an OAuth sign-in's own). Null when there is none.
-            orgs (List['MeOrg']): The organizations the person belongs to. A sign-in through OAuth lists
-                only the one its grant is for.
+            orgs (List['MeOrg']): The organizations the person belongs to, the oldest first: 1,000 of them
+                at most, and `GET /v1/orgs` lists the others. A sign-in through OAuth
+                lists only the one its grant is for.
             user (MeUser): The signed-in account.
     """
 

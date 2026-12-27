@@ -386,6 +386,7 @@ models:
         kind: source_video
         formats: [mp4]
         max_duration_s: 8.7
+        max_bytes: 50000000
         label: Source clip
         description: "The MP4 to edit, up to 8.7 s and 50 MB."
     extra_allowlist: [user]
@@ -429,6 +430,7 @@ models:
         formats: [mp4]
         min_duration_s: 2
         max_duration_s: 15
+        max_bytes: 50000000
         extend_output: full
         label: Source clip
         description: "The MP4 to continue, 2 to 15 s and up to 50 MB."

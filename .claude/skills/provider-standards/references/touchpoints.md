@@ -29,9 +29,8 @@ decision or a direct request.
 | 5 | `litegen-core/tests/catalog_conformance.rs` (3D facts go in its "3D family conformance" section, or in `model3d_conformance.rs` if your checkout has one) | Add one test per vendor fact: enums, bounds, prompt limit, required roles, mode-only capabilities, and that `docs_url` is set. Write it first and watch it fail. |
 | 6 | `scripts/model-drift/providers/<p>.mjs` | Map the id in `models` (as an array if the adapter routes it to several endpoints). Remove it from `acknowledged` if it was skipped there. Make sure a typings source snapshots its request schema. |
 | 7 | `litegen-core/tests/live_providers.rs` | Add a live test if the model brings a request shape that no existing live test covers. |
-| 8 | `apps/landing` | Run `node scripts/sync-models.mjs` from inside `apps/landing`. |
-| 9 | `docs/superpowers/param-mapping-matrix.md` | Add any new param × provider cells. |
-| 10 | `docs/superpowers/<date>-model-drift-decisions.md` | If the change came from a drift decision, tick it with the date. |
+| 8 | `apps/landing`, `README.md`, `docs/providers.md` | Run `node scripts/sync-models.mjs` from inside `apps/landing`, and `node scripts/docs/providers.mjs` from the root. |
+| 9 | `docs/superpowers/<date>-model-drift-decisions.md` | If the change came from a drift decision, tick it with the date. |
 
 ## B. Updating a carried model
 
@@ -45,7 +44,7 @@ This covers changes to params, limits or price.
 3. If the adapter hard-codes the old value (a default, a snapping table, an
    endpoint gate), fix it as well, with a unit test.
 4. If any displayed values changed, run `node scripts/sync-models.mjs` in
-   `apps/landing`.
+   `apps/landing`, and `node scripts/docs/providers.mjs` at the root.
 
 ## C. Retiring or renaming a model
 
@@ -62,26 +61,31 @@ This covers changes to params, limits or price.
   enforces this for OpenAI rows; do it for every vendor.
 - Recommend a successor in your report. The user decides.
 
-**On or after the date:** from the day after the date,
-`models_past_their_announced_shutdown_are_removed` fails. When that happens:
+**On or after the date:** from the day after the date the server neither lists
+nor serves the model, by itself. `node scripts/model-drift/retired.mjs` then
+names the row, each morning in the Audit workflow and in the weekly run; no
+test of the code fails for it. When it does:
 
 - Delete the row from `models/<p>.yaml`.
 - Move the id from `SCHEDULED_SHUTDOWNS` into
   `no_retired_model_ids_are_advertised`, with the reason.
 - Remove the id from the drift definition's `models`. If the vendor still
   lists it, add an `acknowledged` entry so it doesn't come back as "new".
-- Remove its arm from the adapter. A request for a retired id never reaches
-  an adapter: the validator answers `model_not_found` first, and an
-  operator's `model_mapping` key for it draws a startup warning.
+- Remove its submit arm from the adapter. A new request for a retired id
+  never reaches an adapter: the validator answers `model_not_found` first,
+  and an operator's `model_mapping` key for it draws a startup warning.
+- Keep its poll and cancel arms for one release more. A job submitted before
+  the upgrade is still asked about by its old id, and one whose adapter no
+  longer knows the id is left alone until it is two hours old, then failed
+  and refunded, though its vendor may have made it.
 - Run the [consistency sweep](#consistency-sweep). Retired ids hide in live
   tests, API tests, Playwright specs, landing copy, the README and SDK
   examples.
 - If it was the adapter's only live-tested model, repoint the live test.
-- If adapter tests still need the retired row (for example to test an
-  adapter that keeps serving other rows), move the row into
-  `litegen-core/tests/fixtures/retired-models.yaml` and load it with
-  `include_str!`, as `image/bedrock.rs` does. Tests that call `ref_schema`
-  on a removed id panic.
+- Tests that call `ref_schema` on the removed id panic: repoint them to a row
+  the adapter still serves, or delete them with what they test.
+- An adapter whose last row went goes too, in the family it has none left in
+  (`every_adapter_has_a_model_in_the_catalog`): git keeps the code.
 
 **Renaming** a model is an add (the new id) plus a retire (the old id), done
 in one change.
@@ -95,14 +99,14 @@ the wiring.
 | # | Where | What |
 |---|---|---|
 | 1 | `litegen-core/src/providers/<family>/<p>.rs`, plus `pub mod <p>;` in that directory's `mod.rs` | Write the new adapter with the same auth scheme and credential fields (a signing `service` may differ by product), the same `api_base` default (when the vendor serves both families from one host) and the same credential handling. Logic both adapters need, such as id translation, uploads, error-envelope parsing and host or region selection, goes into `pub(crate)` functions in one adapter that the other imports. `video/bytedance.rs` imports `image::bytedance::ark_model_id` and `video/leonardo.rs` imports `image::leonardo::upload_init_image` this way. Auth helpers go in `providers/auth/`. |
-| 2 | `litegen-core/src/proxy/registry.rs` | Add the import, a `build_<family>_provider` match arm, and the name in `IMAGE_PROVIDERS`, `VIDEO_PROVIDERS` or `MODEL3D_PROVIDERS`. `provider_catalog()` derives `modalities` from those lists, so the dashboard shows the new family with no other change. `provider_catalog_covers_registry` and `model3d_providers_const_matches_the_build_arms` prove that every *listed* name builds. They don't catch a build arm you forgot to add to its list, which would leave the family missing from the dashboard form, so check the list by hand. Some registry tests use real vendors as fixed fixtures: stability as image-only and without 3D, pixverse as video-only, bedrock as image+video. They are `provider_catalog_covers_registry`, `register_provider_populates_both_maps_for_dual_vendor`, `catalog_reports_the_model3d_modality` and `registers_and_resolves_a_model3d_provider`. If your change gives one of those vendors a new family, update those assertions and move the single-family example to a vendor that still has only one family. |
-| 3 | Config | Nothing to do: the vendor's env vars (`load_provider_env_overrides` in `config/mod.rs`) and its `providers.<p>` block already apply to every family. |
+| 2 | `litegen-core/src/proxy/registry.rs` | Add the import, a `build_<family>_provider` match arm, and the name in `IMAGE_PROVIDERS`, `VIDEO_PROVIDERS` or `MODEL3D_PROVIDERS`. `provider_catalog()` derives `modalities` from those lists, so the dashboard shows the new family with no other change. `provider_catalog_covers_registry` and `model3d_providers_const_matches_the_build_arms` prove that every *listed* name builds. They don't catch a build arm you forgot to add to its list, which would leave the family missing from the dashboard form, so check the list by hand. Some registry tests use real vendors as fixed fixtures: recraft as image-only and without 3D, pixverse as video-only, bedrock as image+video. They are `provider_catalog_covers_registry`, `catalog_reports_the_model3d_modality` and `registers_and_resolves_a_model3d_provider`. If your change gives one of those vendors a new family, update those assertions and move the single-family example to a vendor that still has only one family. |
+| 3 | Config | Nothing to do: the vendor's env vars (`VENDOR_VARIABLES` in `config/mod.rs`) and its `providers.<p>` block already apply to every family. |
 | 4 | `models/<p>.yaml` | Add the new family's rows as a new section of the same file. Ids must not collide with the other family's; Kling uses `kling/video-…` for video because the vendor reuses model names across families. |
 | 5 | Tests | Everything in section A, plus a BYO test showing the vendor's stored credential configures the new adapter: `<family>_provider_for_request("<p>", Some(ProviderCredentials::from_json(…)))`. |
 | 6 | `scripts/model-drift/providers/<p>.mjs` | In the same definition, add sources for the new family's endpoints and map its models. |
 | 7 | Landing | Run `npm run sync-models && npm run sync-capabilities && npm run test:scripts` in `apps/landing`. Both snapshots are derived from `models/*.yaml` (mock skipped), and the site's Image / Video / 3D tags follow `capabilities.generated.ts`, so a new family shows up by itself. The test fails while the committed snapshot differs from the catalog's derivation. |
-| 8 | `README.md` | Update the "Supported Providers" table and the roadmap. |
-| 9 | Live test and matrix | Add one live test for the new family, and its param-matrix cells. |
+| 8 | `README.md`, `docs/providers.md` | Run `node scripts/docs/providers.mjs`: it writes both pages' tables from `models/`. `scripts/docs/docs.test.mjs` fails until it has run. |
+| 9 | Live test | Add one live test for the new family. |
 | 10 | The key check, and `/health` | Ask the vendor's existing `KEY_QUESTION` in the new adapter's `check_key()`, and add the adapter to that question's test. `/health` then needs nothing: `ProviderRegistry::health_check_all` lists every registered family, and asks each vendor once for all of them. |
 
 ## E. New vendor
@@ -113,13 +117,13 @@ A new vendor needs everything in section D, plus:
 |---|---|---|
 | 1 | `litegen-core/src/providers/auth/` | Only if the vendor needs a new scheme. Add an `AuthSpec` variant with `scheme_name`, `required_fields` and `is_satisfied_by`, apply it (in `apply` or a signer module), and unit-test it against the vendor's own signing example. |
 | 2 | `provider_catalog()` in `proxy/registry.rs` | Only for credentials other than a single API key. Add an arm with `auth_scheme`, `pool_field: "credential_sets"` and the fields to collect; the bedrock, hunyuan and kling arms are examples. Vendors that use a header or bearer key get the generic API-key form automatically. |
-| 3 | `load_provider_env_overrides` in `litegen-core/src/config/mod.rs` | Map env vars to `providers.<p>.api_key`, `.api_keys`, `.key_id`, `.key_secret`, `.region` and `.api_base`. Use the vendor's own env var name where it has one. |
+| 3 | `VENDOR_VARIABLES` in `litegen-core/src/config/mod.rs` | The one list of them, which `deploy.js` reads too. Map env vars to `providers.<p>.api_key`, `.api_keys`, `.key_id`, `.key_secret`, `.region` and `.api_base`. Use the vendor's own env var name where it has one. |
 | 4 | `litegen.example.yaml` | Add a `providers.<p>` block, commented with the env var, the auth header and any region or host notes. |
 | 5 | `litegen-core/.env.example` | Add the env vars the live tests read. |
 | 6 | `scripts/model-drift/providers/<p>.mjs` | Write a new definition (see drift-and-pricing.md) and run its two-pass check. |
-| 7 | Landing (paths under `apps/landing/`) | Add the vendor to `PROVIDER_DOCS` in `scripts/derive-models.mjs` and to `src/config/providers.json` (its catalog id, brand name and, once the user has picked one, a logo in `public/logos/`). Run `npm run sync-models && npm run sync-capabilities && npm run test:scripts`; the test fails until the site lists every catalogued provider and only those. A node in the diagram (`PROVIDER_NODES_RAW` in `src/components/infra-flow/nodes.ts`, focus-wire rules in `src/components/InfraFlow.module.css`) is optional and needs a position: ask the user before you invent diagram positions or pick a logo. A diagram node must serve catalog models (the test checks). |
+| 7 | Landing (paths under `apps/landing/`) | Add the vendor to `PROVIDER_DOCS` in `scripts/derive-models.mjs` and to `src/config/providers.json` (its catalog id, brand name and, once the user has picked one, a logo in `public/logos/`). Run `npm run sync-models && npm run sync-capabilities && npm run test:scripts`; the test fails until the site lists every catalogued provider and only those. Give it a node in the diagram too (`PROVIDER_NODES_RAW` in `src/components/infra-flow/nodes.ts`), with a position in each of the two layouts: the tests fail until every catalogued provider has one, and while one label covers another. Without a logo it shows its `initial`; the logo is the user's to pick. |
 | 8 | The key check | Write the vendor's `KEY_QUESTION` in one adapter, with a `check_key()` in each and a test that lists them all (auth-and-credentials.md, "The key check"). Add the vendor's row to the table in `docs/provider-config.md`, "Checking a key". |
-| 9 | `apps/price-api` | Run `npm run coverage:fix` there. It scaffolds `src/providers/<p>/` (fill in the config's display name and pricing URL) and regenerates every seed from the catalog. Register the provider in `src/providers/registry.ts`, then `npm run coverage:check` must pass. |
+| 9 | `litegen-core/src/providers/key_trouble.rs` | Add the vendor's codes for a key that is refused, an account that can't pay or may not use a model, and too many requests, where its status alone doesn't tell them (auth-and-credentials.md, "A call that fails for its key"). |
 
 ## Consistency sweep
 
@@ -153,8 +157,7 @@ ids there are opaque strings that never reach the catalog.
 | Landing capability packets | Any row change | `cd apps/landing && npm run sync-capabilities && npm run test:scripts` (reads `models/*.yaml`; no gateway needed) |
 | SDKs | Only when the wire contract changes (a new param, schema field or endpoint), never for new rows | `sdks/scripts/regen-all.sh`. Read the notes at the top of the script before running it. |
 | Landing API reference | Same as the SDKs | `node scripts/sync-openapi.mjs`, which copies `sdks/openapi.json` into `public/` |
-| README | A new vendor or family | Update the "Supported Providers" table and the roadmap. Both are stale today, so fix the rows you touch and mention the rest. |
-| price-api | Any row change | `cd apps/price-api && npm run coverage:fix && npm run coverage:check`. The seeds are generated from `models/*.yaml`, each at its `base_cost_usd`; a dropped row is retired from the service's lists on its next boot. |
+| `README.md`, `docs/providers.md` | Any row change | `node scripts/docs/providers.mjs`, which writes their tables from `models/`. A model that does something new also needs its line in that script's `JOBS`. |
 | Dashboard | Never, for a provider or model | It renders from `GET /v1/providers` and `GET /v1/models`. If you think it needs a change, ask first. |
 
 The landing models table (the `/reference` page) shows only the fields

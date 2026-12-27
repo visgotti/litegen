@@ -1,5 +1,6 @@
+import fs from 'fs';
 import { test, expect, type APIRequestContext, type Locator, type Page } from '@playwright/test';
-import { feature, generateAndCapture } from '../e2e/support';
+import { chooseModel, feature, generateAndCapture } from '../e2e/support';
 
 // Who may open stored outputs (docs/storage-access.md), driven from the
 // dashboard against a real hosted backend (playwright.access.config.ts).
@@ -49,18 +50,8 @@ async function signUpOwner(page: Page) {
 }
 
 test('an app set to signed, then private links; the gateway default; private previews', async ({ page, request, browser }) => {
-  await feature('Sign up an owner, turn on the mock models, mint a key');
+  await feature('Sign up an owner, mint an API key');
   await signUpOwner(page);
-  await page.goto('/providers');
-  await page.getByTestId('provider-toggle-mock').click();
-  await page.getByTestId('provider-key-field-mock-key-0').fill('sk-mock-files');
-  await page.getByTestId('provider-key-save-mock').click();
-  await expect(page.getByTestId('provider-section-mock')).toContainText('configured', { timeout: 15_000 });
-  for (const model of ['mock/mesh-3d', 'mock/image-gen']) {
-    const enable = page.getByTestId(`provider-model-enable-${model}`);
-    await enable.check();
-    await expect(enable).toBeChecked();
-  }
   await page.goto('/keys');
   await page.getByTestId('new-key-name').fill('files-key');
   await page.getByTestId('new-key-scopes').fill('generate,read');
@@ -99,9 +90,7 @@ test('an app set to signed, then private links; the gateway default; private pre
 
   await feature('The Playground previews a private app\'s mesh with the dashboard\'s own session');
   await page.goto('/playground');
-  const select = page.getByTestId('playground-model');
-  await expect(select).toBeVisible({ timeout: 30_000 });
-  await select.selectOption('mock/mesh-3d');
+  await chooseModel(page, 'mock/mesh-3d');
   await page.getByTestId('playground-prompt').fill('a low-poly chair');
   const run = await generateAndCapture(page, /^\/v1\/models3d\/generations$/, /^\/v1\/models3d\/[^/]+$/);
   const mesh = (run.done!.assets as Asset[]).find(a => a.kind === 'mesh' && a.format === 'glb')!;
@@ -113,6 +102,17 @@ test('an app set to signed, then private links; the gateway default; private pre
   // credentials, and the mesh above was drawn from it.
   await expect(viewer).toHaveAttribute('data-src', mesh.url);
   expect((await request.get(mesh.url)).status(), 'the route without credentials').toBe(401);
+  // So a plain link to it opens nothing: the asset list fetches the file and saves it.
+  await expect(page.getByTestId('playground-mesh-asset-0-open')).toHaveCount(0);
+  const download = page.waitForEvent('download');
+  await page.getByTestId('playground-mesh-asset-0-download').click();
+  const saved = await download;
+  expect(saved.suggestedFilename()).toBe('mesh.glb');
+  expect(fs.readFileSync((await saved.path())!).subarray(0, 4).toString('latin1'), 'the mesh itself').toBe('glTF');
+  // So do its preview and textures, below the viewer.
+  const thumb = page.waitForEvent('download');
+  await page.getByTestId('playground-mesh-thumb-0').click();
+  expect(fs.readFileSync((await (await thumb).path())!).subarray(1, 4).toString('latin1'), 'the picture itself').toBe('PNG');
 
   await feature('The gateway default, set by the gateway admin on the Gateway page');
   const admin = await browser.newContext({ baseURL: 'http://127.0.0.1:5374/' });
@@ -133,7 +133,7 @@ test('an app set to signed, then private links; the gateway default; private pre
   await adminPage.getByTestId('gateway-settings-save').click();
   await expect(adminPage.getByTestId('gateway-effective-access')).toContainText('signed links for 15 min');
   const gateway = await (await request.get(`${BACKEND}/v1/admin/settings`, { headers: { authorization: `Bearer ${MASTER_KEY}` } })).json();
-  expect(gateway.effective_storage_access).toEqual({ mode: 'signed', owner_scope: 'key', signed_url_ttl_seconds: 900, keep_outputs: true, retention_days: 0, signed_links: 'store' });
+  expect(gateway.effective_storage_access).toEqual({ mode: 'signed', owner_scope: 'key', signed_url_ttl_seconds: 900, keep_outputs: true, retention_days: 0, local_store_days: 7, signed_links: 'store' });
   await admin.close();
 
   // The app's own setting still wins; cleared, the app follows the gateway.

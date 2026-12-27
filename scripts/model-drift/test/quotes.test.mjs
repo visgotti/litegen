@@ -6,7 +6,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { normalize, pageText, extractQuotes, fragments, verify, parseKnown, fetchPages, checkQuotes, formatQuotes } from '../quotes.mjs';
+import { normalize, pageText, extractQuotes, uncitedQuotes, fragments, verify, parseKnown, fetchPages, pricedRows, unwatchedPrices, checkQuotes, formatQuotes } from '../quotes.mjs';
 
 const YAML = [
   'models:',
@@ -31,6 +31,15 @@ test('extractQuotes reads each quote with the pages its block cites and the row 
     ['acme/clip-1', 8, ['https://vendor.test/api.json']],
   ]);
   assert.deepEqual(q[0].fragments, ['$0.17 per second at 720p', '$0.29 per second at 1080p']);
+});
+
+test('a quote too short to check does not shift how the marks after it pair up', () => {
+  const q = extractQuotes('models:\n  - id: acme/a\n    # "1K" images cost "$0.17 per image", "2K" images cost "$0.29 per image".\n    # @see https://vendor.test/pricing.md\n', 'models/acme.yaml');
+  assert.deepEqual(q.map((x) => x.quote), ['$0.17 per image', '$0.29 per image']);
+});
+
+test('a quote in a comment block that cites no page is listed: nothing checks it', () => {
+  assert.deepEqual(uncitedQuotes(YAML, 'models/acme.yaml'), [{ file: 'models/acme.yaml', line: 11, model: 'acme/clip-1', quote: 'quoted words' }]);
 });
 
 test('fragments unwrap a link elided as (…), split at any other ellipsis, and drop pieces too short to mean anything', () => {
@@ -99,6 +108,21 @@ test('fetchPages also reads the markdown twin of an HTML docs page, for pages wh
 test('pageText reads JSON as its strings and HTML without its tags or entities', () => {
   assert.match(pageText('{"description":"Maximum length of 2000 characters\\nmore"}', 'application/json'), /maximum length of 2000 characters more/);
   assert.match(pageText('<html><body><p>$0.17 per second&nbsp;at 720p</p><script>x()</script></body></html>', 'text/html'), /\$0\.17 per second at 720p/);
+});
+
+// BytePlus's docs draw their pages from a script's data (2026-12-27): the
+// markdown stands there as a JSON string, its tags as escapes, beside prices
+// and bare `<` signs.
+test('a table in a page\'s script data is read without its escaped tags', () => {
+  const cell = (text) => `|\\u003cbr\\u003e${text}\\u003cbr\\u003e `;
+  const range = '1536² (2,601,123.84) \\u003c P ≤ 2048² (4,624,220.16): $0.0350\\u003c\\u002fdiv\\u003e';
+  const page = pageText(
+    `<!doctype html><html><body><script>window._DATA = {"md":"|\`seedream-4-0-250828\` ${cell('Free')}${cell('$0.0300')}|\\n|\`seedream-5-5\` ${cell(range)}|"}</script></body></html>`,
+    'text/html',
+  );
+  for (const quote of ['`seedream-4-0-250828` |Free |$0.0300', '1536² (2,601,123.84) < P ≤ 2048² (4,624,220.16): $0.0350']) {
+    for (const f of fragments(quote)) assert.ok(page.includes(f), `${f} in ${page}`);
+  }
 });
 
 test('verify finds a quote on any of its pages, and reports one whose words are gone', () => {
@@ -174,4 +198,67 @@ test('checkQuotes exits 1 when a quote changed, 2 when a cited page failed, 0 wh
   const dead = await run({ ...good, 'https://vendor.test/api.json': { status: 404, body: '' } });
   assert.equal(dead.exitCode, 2);
   assert.match(formatQuotes(dead), /HTTP 404 · https:\/\/vendor\.test\/api\.json/);
+});
+
+// ─── Prices nothing watches ──────────────────────────────────────────────────
+
+const row = (id, price, ...comment) => [...comment.map((c) => `    # ${c}`), `    pricing: { base_cost_usd: ${price} }`].reduce((lines, l) => [...lines, l], [`  - id: acme/${id}`, '    provider: acme', '    media_type: image']);
+const SEE = '@see https://vendor.test/pricing.md (2026-12-23)';
+const PRICES = [
+  'models:',
+  ...row('quoted', 0.17, '"$0.17 per image".', SEE),
+  ...row('credits', 0.2, '"5 seconds | 45 Credits".', SEE),
+  ...row('per-request', 0.1, '"Automatic rigging | 5 per request" (credits).', SEE),
+  ...row('prose', 0.28, '$0.28 a clip, "for the selected duration of 6 seconds".', SEE),
+  ...row('uncited', 0.08, '"Large | Price per image: $0.08".'),
+  ...row('unverifiable', 0.03, '"from $0.03 an image".', SEE),
+  ...row('free', 0, '"no charge at all".', SEE),
+  ...row('sourced', 0.5),
+  ...row('estimated', 0.015),
+  '',
+].join('\n');
+
+test('a priced row is named when neither a checked quote nor a price source holds its price', () => {
+  const definition = {
+    provider: 'acme',
+    models: { 'acme/sourced': 's', 'acme/estimated': 'e' },
+    sources: [{ key: 'models' }, { key: 'prices', prices: ['acme/sourced'] }],
+    unpublishedPrices: { 'acme/estimated': 'billed by compute time' },
+  };
+  const rows = pricedRows(PRICES);
+  assert.equal(rows.length, 8, 'the free row has no price to watch');
+  const quotes = extractQuotes(PRICES, 'models/acme.yaml');
+  const known = parseKnown('acme/unverifiable | from $0.03 an image  # drawn by script\n');
+  assert.deepEqual(unwatchedPrices({ rows, quotes, known, definitions: [definition] }), ['acme/prose', 'acme/uncited', 'acme/unverifiable']);
+  const all = { ...definition, models: Object.fromEntries(rows.map((r) => [r, r])), sources: [{ key: 'prices', prices: true }] };
+  assert.deepEqual(unwatchedPrices({ rows, quotes, known, definitions: [all] }), [], 'a source with `prices: true` holds every row');
+});
+
+test("what a credit costs is no row's price: the credits it charges can change beside it", () => {
+  const quoted = (id, words) => row(id, 0.2, `"${words}".`, SEE);
+  const rates = ['225 Credits = USD 1; 1 Credit ≈ USD 0.004444', '1 credit = $0.01 USD', 'Credits can be purchased for $0.01 per credit', 'One credit costs $0.01', '1,000 credits cost $10'];
+  const prices = ['billed at $0.02 per credit: geometry is 95 credits', '1 credit = $0.01, or $0.05 an image', '7 credits per second'];
+  const text = ['models:', ...rates.flatMap((words, i) => quoted(`rate-${i}`, words)), ...prices.flatMap((words, i) => quoted(`price-${i}`, words)), ''].join('\n');
+  assert.deepEqual(unwatchedPrices({ rows: pricedRows(text), quotes: extractQuotes(text) }), rates.map((_, i) => `acme/rate-${i}`));
+});
+
+test('checkQuotes reports the prices nothing watches and the quotes nothing checks, and neither fails the run', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'drift-prices-'));
+  writeFileSync(join(dir, 'acme.yaml'), PRICES);
+  const body = '$0.17 per image. 5 seconds | 45 Credits. Automatic rigging | 5 per request. for the selected duration of 6 seconds. from $0.03 an image. no charge at all.';
+  const r = await checkQuotes({ modelsDir: dir, fetchImpl: async () => ({ status: 200, contentType: 'text/plain', body }) });
+  assert.equal(r.exitCode, 0);
+  assert.deepEqual(r.unwatched, ['acme/prose', 'acme/uncited', 'acme/sourced', 'acme/estimated']);
+  assert.deepEqual(r.uncited.map((q) => q.model), ['acme/uncited']);
+  const text = formatQuotes(r);
+  assert.match(text, /Prices nothing watches \(4\)[\s\S]*acme\/prose/);
+  assert.match(text, /1 quote in a comment block that cites no page[\s\S]*acme 1/);
+});
+
+test('a provider filter that matches nothing is refused, not reported as a clean run', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'drift-quotes-'));
+  writeFileSync(join(dir, 'acme.yaml'), YAML);
+  const none = { modelsDir: dir, fetchImpl: async () => assert.fail('nothing should be fetched') };
+  await assert.rejects(checkQuotes({ ...none, only: ['nosuchvendor'] }), /unknown provider\(s\): nosuchvendor/);
+  await assert.rejects(checkQuotes({ ...none, only: [] }), /empty provider filter/);
 });

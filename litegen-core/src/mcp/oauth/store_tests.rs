@@ -290,11 +290,11 @@ async fn find_active_grant_ignores_revoked(db: &dyn DatabaseStore) {
     assert_eq!(s.get_grant(&g.id).await.unwrap().unwrap().scopes, vec!["ai:read".to_string()]);
     s.touch_grant(&g.id, now).await.unwrap();
     assert!(s.get_grant(&g.id).await.unwrap().unwrap().last_used_at.is_some());
-    assert_eq!(s.list_grants_for_user(&user).await.unwrap().len(), 1);
+    assert_eq!(s.list_grants_for_user(&user, None, 1, 100).await.unwrap().0.len(), 1);
 
     s.revoke_grant(&g.id, now).await.unwrap();
     assert!(s.find_active_grant(&client, &user, "org-1", Some("app-1"), Surface::Ai).await.unwrap().is_none());
-    assert!(s.list_grants_for_user(&user).await.unwrap().is_empty(), "revoked grants are not listed");
+    assert!(s.list_grants_for_user(&user, None, 1, 100).await.unwrap().0.is_empty(), "revoked grants are not listed");
 
     let appless = Grant { app_id: None, ..grant(&client, &user, now) };
     s.insert_grant(&appless).await.unwrap();
@@ -454,7 +454,7 @@ async fn purge_drops_grants_of_deleted_orgs_and_apps(db: &dyn DatabaseStore) {
     }
     let orphaned_token = token(&org_deleted.id, TokenKind::Refresh, base);
     s.insert_token(&orphaned_token).await.unwrap();
-    assert!(db.delete_organization(&gone_org).await.unwrap());
+    assert!(db.delete_organization(&gone_org, None).await.unwrap());
     assert!(db.delete_application(&gone_app).await.unwrap());
 
     s.purge_expired(base).await.unwrap();

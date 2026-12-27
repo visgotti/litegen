@@ -1,47 +1,18 @@
-import type { ModelInfo, ModelSchema, ParamSpec, ImageGenerationRequest, ReferenceImage } from '@litegen/sdk';
-import type { Availability, MergedExtra, MergedParam, MergedRole, RefEntry, SharedFormState } from './types';
-
-const MOCK_PROVIDER = 'mock';
+import type { ModelSchema, ParamSpec, ImageGenerationRequest, ReferenceImage } from '@litegen/sdk';
+import type { MediaKind, MergedExtra, MergedParam, MergedRole, RefEntry, SharedFormState } from './types';
 
 /** Loosely-typed spec access — ParamSpec is a kind-tagged union whose nested
  *  size/mode shape is awkward to narrow; we read fields defensively (same style
  *  as the existing Playground). */
 type AnySpec = { kind: string; [k: string]: unknown };
 
-/** The slice of a served `ModelSchema` the Playground reads, all optional:
- *  schemas arrive as unvalidated JSON, so every field is checked before use. */
-interface LooseSchema {
-  media_type?: string;
-  params?: Record<string, AnySpec>;
-  /** Fields litegen applies itself, with its bounds (see `paramsOf`). */
-  litegen_params?: Record<string, AnySpec>;
-  prompt?: { required?: boolean; max_length?: number | null };
-  ref_inputs?: {
-    max_total?: number;
-    /** The sides a model reads its views by position, in that order. */
-    view_order?: string[];
-    roles?: Record<string, { required?: boolean; min_count?: number; max_count?: number }>;
-  } | null;
-  extra_allowlist?: string[];
-  /** The vendor's type for an allowlisted key, when the catalog gives one. */
-  extra_params?: Record<string, AnySpec>;
-}
+/** A served schema's specs, by name: the API's document leaves what they hold open. */
+const specsOf = (specs: Record<string, unknown> | undefined) => (specs ?? {}) as Record<string, AnySpec>;
 
-const loose = (schema: ModelSchema | undefined): LooseSchema => (schema ?? {}) as unknown as LooseSchema;
-
-export function availabilityOf(m: ModelInfo): Availability {
-  if (m.provider === MOCK_PROVIDER) return 'mock';
-  return m.is_available ? 'live' : 'setup';
-}
-
-const RANK: Record<Availability, number> = { live: 0, mock: 1, setup: 2 };
-
-/** Sort live → mock → setup, then alphabetical by id. */
-export function sortModels(models: ModelInfo[]): ModelInfo[] {
-  return [...models].sort((a, b) => {
-    const r = RANK[availabilityOf(a)] - RANK[availabilityOf(b)];
-    return r !== 0 ? r : a.id.localeCompare(b.id);
-  });
+/** Which of the chosen models take something: "all", or their names. '' with one model, where there is nothing to tell apart. */
+export function appliesTo(models: readonly string[], chosen: number): string {
+  if (chosen < 2) return '';
+  return models.length === chosen ? 'all' : models.map(m => m.split('/').pop()).join(', ');
 }
 
 /** ["WxH", ...] options for a size param of mode "enum"; [] otherwise. */
@@ -103,7 +74,7 @@ export function defaultForSpec(spec: ParamSpec): unknown {
     case 'float': return typeof s.default === 'number' ? s.default : '';
     case 'string': return typeof s.default === 'string' ? s.default : '';
     // The served default: for `output_formats`, `GET /v1/models/{id}` serves
-    // the list an omitted value resolves to, so the page invents none (E11d).
+    // the list an omitted value resolves to, so the page invents none.
     case 'string_array': return stringList(s.default);
     case 'aspect_ratio': return typeof s.default === 'string' ? s.default : '';
     case 'size': return '';
@@ -159,6 +130,11 @@ function intersect(a: string[], b: string[]): string[] {
   const set = new Set(b);
   return a.filter(x => set.has(x));
 }
+/** What both lists hold; one that is missing, or empty, takes anything. Undefined when neither lists. */
+function common<T>(a: T[], b: T[], same = (x: T, y: T) => x === y): T[] | undefined {
+  if (a.length && b.length) return a.filter(x => b.some(y => same(x, y)));
+  return a.length ? a : b.length ? b : undefined;
+}
 function maxDefined(a?: number, b?: number): number | undefined {
   if (a == null) return b;
   if (b == null) return a;
@@ -170,24 +146,37 @@ function minDefined(a?: number, b?: number): number | undefined {
   return Math.min(a, b);
 }
 
-/** Merge two specs of the SAME kind into the most-restrictive single spec. */
-function mergeSpec(a: AnySpec, b: AnySpec): AnySpec {
+const isNumber = (s: AnySpec) => s.kind === 'int' || s.kind === 'float';
+
+/** Whether two specs can be one control: the same kind, or whole numbers and any numbers. */
+const mergeable = (a: AnySpec, b: AnySpec) => a.kind === b.kind || (isNumber(a) && isNumber(b));
+
+type Size = [number, number];
+const sizeList = (s: AnySpec): Size[] => (s.mode === 'enum' && Array.isArray(s.values) ? (s.values as Size[]) : []);
+
+/**
+ * Merge two specs (`mergeable`) into the most-restrictive single spec; null
+ * when no value is in both, as with clips of 5 or 10 seconds and of 6 or 8.
+ */
+function mergeSpec(a: AnySpec, b: AnySpec): AnySpec | null {
   const out: AnySpec = { ...a };
   if ('min' in a || 'min' in b) out.min = maxDefined(a.min as number, b.min as number);
   if ('max' in a || 'max' in b) out.max = minDefined(a.max as number, b.max as number);
-  // Listed numbers: offer what every listing model takes. A model with a
-  // range rather than a list takes any of them it allows.
-  if (a.kind === 'int' || a.kind === 'float') {
-    const av = numberList(a.values);
-    const bv = numberList(b.values);
-    if (av.length && bv.length) out.values = av.filter(v => bv.includes(v));
-    else if (bv.length) out.values = bv;
+  if (isNumber(a)) {
+    if (b.kind === 'int') out.kind = 'int';
+    const { min, max } = out as { min?: number | null; max?: number | null };
+    if (min != null && max != null && min > max) return null;
+    // Listed numbers: offer what every listing model takes, of what the ranges
+    // of the others allow.
+    const values = common(numberList(a.values), numberList(b.values))?.filter(v => (min == null || v >= min) && (max == null || v <= max));
+    if (values) out.values = values;
+    if (values?.length === 0) return null;
   }
-  if (Array.isArray(a.enum_values) && Array.isArray(b.enum_values)) {
-    out.enum_values = intersect(a.enum_values as string[], b.enum_values as string[]);
-  }
-  if (Array.isArray(a.allowed) && Array.isArray(b.allowed)) {
-    out.allowed = intersect(a.allowed as string[], b.allowed as string[]);
+  for (const list of ['enum_values', 'allowed'] as const) {
+    // For a string, an empty list is no list: any text will do.
+    const both = common(stringList(a[list]), stringList(b[list]));
+    if (both) out[list] = both;
+    if (both?.length === 0) return null;
   }
   if (a.kind === 'string_array' && b.kind === 'string_array') {
     // Most-restrictive wins, same as numeric bounds: offering a cap one of the
@@ -207,10 +196,10 @@ function mergeSpec(a: AnySpec, b: AnySpec): AnySpec {
       out.default = intersect(out.default as string[], out.enum_values as string[]);
     }
   }
-  if (a.kind === 'size' && b.kind === 'size' && a.mode === 'enum' && b.mode === 'enum') {
-    const ao = (a.values as Array<[number, number]>).map(v => `${v[0]}x${v[1]}`);
-    const bo = new Set((b.values as Array<[number, number]>).map(v => `${v[0]}x${v[1]}`));
-    out.values = (a.values as Array<[number, number]>).filter((_, i) => bo.has(ao[i]));
+  if (a.kind === 'size') {
+    const values = common(sizeList(a), sizeList(b), (x, y) => x[0] === y[0] && x[1] === y[1]);
+    if (values?.length === 0) return null;
+    if (values) return { ...(a.mode === 'enum' ? a : b), values };
   }
   return out;
 }
@@ -225,7 +214,7 @@ export function mergeParams(
   schemasById: Record<string, ModelSchema>,
   skip: ReadonlySet<string> = DEDICATED,
 ): MergedParam[] {
-  const byName = new Map<string, { spec: AnySpec; models: string[] }>();
+  const byName = new Map<string, { spec: AnySpec; models: string[]; apart?: boolean; mixed?: boolean }>();
   for (const [modelId, schema] of Object.entries(schemasById)) {
     const params = paramsOf(schema);
     for (const [name, rawSpec] of Object.entries(params)) {
@@ -235,15 +224,21 @@ export function mergeParams(
       if (!existing) {
         byName.set(name, { spec: { ...spec }, models: [modelId] });
       } else {
-        if (existing.spec.kind === spec.kind) existing.spec = mergeSpec(existing.spec, spec);
         existing.models.push(modelId);
+        if (existing.apart || !mergeable(existing.spec, spec)) continue;
+        // The formats of a set are merged with their default (`mergeSpec`).
+        existing.mixed ||= spec.kind !== 'string_array' && (existing.spec.default ?? null) !== (spec.default ?? null);
+        const merged = mergeSpec(existing.spec, spec);
+        if (merged) existing.spec = merged;
+        else existing.apart = true;
+        if (existing.mixed) delete existing.spec.default;
       }
     }
   }
   // Stable order: prompt-adjacent common params first, then alpha.
   const PRIORITY = ['negative_prompt', 'output_formats', 'size', 'aspect_ratio', 'style', 'quality', 'steps', 'guidance_scale', 'strength'];
   return [...byName.entries()]
-    .map(([name, v]) => ({ name, spec: v.spec as unknown as ParamSpec, models: v.models }))
+    .map(([name, { spec, models, apart, mixed }]) => ({ name, spec: spec as unknown as ParamSpec, models, ...(apart && { apart }), ...(mixed && { mixed }) }))
     .sort((a, b) => {
       const ia = PRIORITY.indexOf(a.name);
       const ib = PRIORITY.indexOf(b.name);
@@ -252,12 +247,37 @@ export function mergeParams(
     });
 }
 
+/** The values a merged spec lists, as a control holds them; [] when it takes any. */
+function listed(spec: AnySpec): string[] {
+  switch (spec.kind) {
+    case 'int':
+    case 'float': return numberList(spec.values).map(String);
+    case 'string': return stringList(spec.enum_values);
+    case 'aspect_ratio': return stringList(spec.allowed);
+    case 'size': return sizeEnumOptions(spec as unknown as ParamSpec);
+    default: return [];
+  }
+}
+
+/**
+ * The values set, but for those the models chosen don't all take any more:
+ * 10 seconds, picked for one that makes clips of 5 or 10, once another that
+ * makes 5 or 8 is compared with it. The control shows none, so none is sent.
+ */
+export function stillOffered(merged: readonly MergedParam[], set: Record<string, unknown>): Record<string, unknown> {
+  const gone = new Set(merged.filter(p => {
+    const values = listed(p.spec as unknown as AnySpec);
+    return p.apart || (values.length > 0 && p.name in set && !values.includes(String(set[p.name])));
+  }).map(p => p.name));
+  return Object.fromEntries(Object.entries(set).filter(([name]) => !gone.has(name)));
+}
+
 /**
  * A value as one model is sent it; `undefined` leaves the param off for that
  * model. A number goes as typed, in its bounds or not: the server's check
  * says what the model takes (N5). In a Compare run (`compare`), one shared
  * value meets several models, so a model that lists its values is sent only
- * one it lists, and otherwise applies its own default (E11e); Single mode
+ * one it lists, and otherwise applies its own default; Single mode
  * sends the value picked, and the server says why it will not do.
  */
 export function clampToSpec(spec: AnySpec, value: unknown, opts: { compare?: boolean } = {}): unknown {
@@ -289,13 +309,12 @@ export function clampToSpec(spec: AnySpec, value: unknown, opts: { compare?: boo
  * A model's params: what it declares (`params`), plus the request fields
  * litegen applies to it itself (`litegen_params`, served by
  * `GET /v1/models/{id}`: placement on a 3D model, mask growth and kept pixels
- * on an image edit), each with the bounds the server holds it to (E11a). The
+ * on an image edit), each with the bounds the server holds it to. The
  * page derives none from the model's shape. A declared param keeps its own
  * spec; the server serves no name in both maps.
  */
 export function paramsOf(schema: ModelSchema | undefined): Record<string, AnySpec> {
-  const l = loose(schema);
-  return { ...(l.litegen_params ?? {}), ...(l.params ?? {}) };
+  return { ...specsOf(schema?.litegen_params), ...specsOf(schema?.params) };
 }
 
 // ─── Structured params: the draft a control edits, the value the wire takes ──
@@ -373,7 +392,7 @@ export function wireValue(spec: AnySpec, value: unknown): unknown {
     case 'animation_list': {
       // A clip needs a preset or a motion prompt; one with neither is still
       // a draft. Its name goes as typed, and none when left blank: litegen
-      // names an unnamed clip and judges a typed name (E11c).
+      // names an unnamed clip and judges a typed name.
       const out: Draft[] = [];
       for (const d of drafts(value)) {
         const preset = text(d.preset);
@@ -393,9 +412,9 @@ export function wireValue(spec: AnySpec, value: unknown): unknown {
     }
     case 'source_model':
     case 'source_video': {
-      // A generation id, or a URL with the container it holds.
+      // A generation's id; or a URL or an upload's id, with the container it holds.
       if (!isDraft(value)) return undefined;
-      const type = value.type === 'url' || value.type === 'base64' ? value.type : 'generation';
+      const type = value.type === 'url' || value.type === 'upload' ? value.type : 'generation';
       const v = text(value.value);
       if (!v) return undefined;
       // The format the select shows: a one-format select never changes, and
@@ -433,7 +452,7 @@ export function wireValue(spec: AnySpec, value: unknown): unknown {
 /** Whether the model rejects an empty prompt. Absent means required — the
  *  server's own default for `PromptSpec.required`. */
 export function promptRequired(schema: ModelSchema | undefined): boolean {
-  return loose(schema).prompt?.required !== false;
+  return schema?.prompt.required !== false;
 }
 
 /**
@@ -445,13 +464,13 @@ export function promptRequired(schema: ModelSchema | undefined): boolean {
  * prompt is never sent (see `buildRequestForModel`).
  */
 export function promptUsage(schema: ModelSchema | undefined): 'required' | 'optional' | 'unused' {
-  if (loose(schema).prompt?.max_length === 0) return 'unused';
+  if (schema?.prompt.max_length === 0) return 'unused';
   return promptRequired(schema) ? 'required' : 'optional';
 }
 
 /** The model's prompt limit in characters, or null for none (or no prompt at all). */
 export function promptMaxLength(schema: ModelSchema | undefined): number | null {
-  const max = loose(schema).prompt?.max_length;
+  const max = schema?.prompt.max_length;
   return typeof max === 'number' && max > 0 ? max : null;
 }
 
@@ -494,20 +513,18 @@ export function roleLabel(role: string): string {
 export function mergeRefRoles(schemasById: Record<string, ModelSchema>): MergedRole[] {
   const byRole = new Map<string, MergedRole>();
   for (const [modelId, schema] of Object.entries(schemasById)) {
-    const roles = loose(schema).ref_inputs?.roles;
-    if (!roles) continue;
-    for (const [role, spec] of Object.entries(roles)) {
-      const max = typeof spec.max_count === 'number' ? spec.max_count : 0;
+    for (const [role, spec] of Object.entries(schema.ref_inputs?.roles ?? {})) {
+      const max = spec.max_count;
       // A required role needs an image whatever its min_count says: the
       // server refuses one sent none.
       const requires = spec.required === true;
-      const min = requires ? Math.max(typeof spec.min_count === 'number' ? spec.min_count : 0, 1) : 0;
+      const min = requires ? Math.max(spec.min_count, 1) : 0;
       const entry = byRole.get(role);
       if (!entry) {
         byRole.set(role, {
           role,
           maxCount: max,
-          minCount: requires ? min : 0,
+          minCount: min,
           models: [modelId],
           requiredBy: requires ? [modelId] : [],
         });
@@ -524,43 +541,30 @@ export function mergeRefRoles(schemasById: Record<string, ModelSchema>): MergedR
   return [...byRole.values()].sort((a, b) => roleRank(a.role) - roleRank(b.role) || a.role.localeCompare(b.role));
 }
 
-/** The largest request the server takes for every selected model
- *  (`capabilities.max_request_bytes` on `GET /v1/models`, N2); undefined when
- *  it states none. The SDK types it as always sent; the guard still skips a
- *  missing or zero value, so a server that states none leaves it to its 413. */
-export function maxRequestBytesOf(models: ModelInfo[], ids: string[]): number | undefined {
-  let out: number | undefined;
-  for (const m of models) {
-    if (!ids.includes(m.id)) continue;
-    const b = (m.capabilities as { max_request_bytes?: unknown } | undefined)?.max_request_bytes;
-    if (typeof b === 'number' && b > 0) out = out === undefined ? b : Math.min(out, b);
-  }
-  return out;
-}
-
 /** The most reference images any one request may carry across the selection. */
 export function maxTotalRefs(schemasById: Record<string, ModelSchema>): number | undefined {
   let out: number | undefined;
   for (const schema of Object.values(schemasById)) {
-    const t = loose(schema).ref_inputs?.max_total;
+    const t = schema.ref_inputs?.max_total;
     if (typeof t === 'number') out = out == null ? t : Math.min(out, t);
   }
   return out;
 }
 
 /** The reference images one model is sent: only roles it declares, each capped
- *  at the model's own per-role and total limits, in the order they were added. */
+ *  at the model's own per-role and total limits, in the order they were added.
+ *  A file still on its way is not among them (see `filesOnTheirWay`). */
 export function refsForModel(schema: ModelSchema | undefined, refs: RefEntry[]): ReferenceImage[] {
-  const ri = loose(schema).ref_inputs;
-  if (!ri?.roles) return [];
+  const ri = schema?.ref_inputs;
+  if (!ri) return [];
   const perRole = new Map<string, number>();
   const out: ReferenceImage[] = [];
   for (const r of refs) {
     const spec = ri.roles[r.role];
-    if (!spec) continue;
+    if (!spec || !r.value) continue;
     const n = perRole.get(r.role) ?? 0;
-    if (typeof spec.max_count === 'number' && n >= spec.max_count) continue;
-    if (typeof ri.max_total === 'number' && out.length >= ri.max_total) break;
+    if (n >= spec.max_count) continue;
+    if (out.length >= ri.max_total) break;
     perRole.set(r.role, n + 1);
     const ref: ReferenceImage = { type: r.type, value: r.value, role: r.role };
     // Only a keyframe is pinned in time (3D doc §5); a blank time is spread
@@ -572,6 +576,27 @@ export function refsForModel(schema: ModelSchema | undefined, refs: RefEntry[]):
   return out;
 }
 
+// ─── Files of this computer ──────────────────────────────────────────────────
+
+type Inputs = Pick<SharedFormState, 'refs' | 'params'>;
+
+/** The uploads a form holds, as an image role or as a source clip or mesh. */
+function uploadsIn({ refs, params }: Inputs): Array<{ value: string; name: string }> {
+  return [...refs, ...Object.values(params).filter(isDraft)]
+    .filter(x => x.type === 'upload')
+    .map(x => ({ value: text(x.value), name: text(x.name) }));
+}
+
+/** The files picked but not all sent yet: a run made now would go without them, and be billed all the same. */
+export function filesOnTheirWay(form: Inputs): string[] {
+  return uploadsIn(form).filter(u => u.name && !u.value).map(u => u.name);
+}
+
+/** The names of a form's files, by upload id: a request names them by id alone. */
+export function fileNames(form: Inputs): Record<string, string> {
+  return Object.fromEntries(uploadsIn(form).filter(u => u.name && u.value).map(u => [u.value, u.name]));
+}
+
 // ─── Provider passthrough (`extra`) ──────────────────────────────────────────
 
 /** Union of `extra_allowlist` keys across the selected models, each with the
@@ -579,8 +604,8 @@ export function refsForModel(schema: ModelSchema | undefined, refs: RefEntry[]):
 export function mergeExtras(schemasById: Record<string, ModelSchema>): MergedExtra[] {
   const byKey = new Map<string, MergedExtra>();
   for (const [modelId, schema] of Object.entries(schemasById)) {
-    const typed = loose(schema).extra_params ?? {};
-    for (const key of stringList(loose(schema).extra_allowlist)) {
+    const typed = specsOf(schema.extra_params);
+    for (const key of schema.extra_allowlist ?? []) {
       const entry = byKey.get(key) ?? { key, models: [] };
       entry.models.push(modelId);
       if (!entry.spec && typed[key]) entry.spec = typed[key] as unknown as ParamSpec;
@@ -634,8 +659,8 @@ export function extraForModel(
   schema: ModelSchema | undefined,
   extra: Record<string, string>,
 ): Record<string, unknown> | undefined {
-  const allowed = new Set(stringList(loose(schema).extra_allowlist));
-  const typed = loose(schema).extra_params ?? {};
+  const allowed = new Set(schema?.extra_allowlist);
+  const typed = specsOf(schema?.extra_params);
   const out: Record<string, unknown> = {};
   for (const [key, raw] of Object.entries(extra)) {
     if (!allowed.has(key)) continue;
@@ -654,7 +679,7 @@ export function buildRequestForModel(
   schema: ModelSchema,
   shared: SharedFormState,
 ): ImageGenerationRequest {
-  const params = loose(schema).params ?? {};
+  const params = schema.params ?? {};
   const body: Record<string, unknown> = { model: modelId };
   // One shared prompt box, but a model that takes no prompt is never sent it:
   // in strict mode that is a 400, which would sink its tile in a mixed run.
@@ -663,7 +688,7 @@ export function buildRequestForModel(
   body.strict = shared.strict;
   // No `n`: litegen returns one image per request and refuses more (L13), so
   // Compare mode makes N images as N requests (`fanOutJobs`).
-  if (shared.seed !== '' && 'seed' in params) body.seed = parseInt(shared.seed, 10);
+  if (shared.seed !== '' && 'seed' in params) body.seed = Number(shared.seed);
   return { ...body, ...schemaInputs(schema, shared, { compare: true }) } as unknown as ImageGenerationRequest;
 }
 
@@ -708,15 +733,19 @@ export function schemaInputs(
   return body;
 }
 
+/** The most images of one model that a Compare run makes. */
+export const MAX_IMAGES = 4;
+
 /**
  * The calls one Compare run makes, one tile each: N one-image requests per
- * image model (litegen returns one image per request), one job per 3D model.
+ * image model (litegen returns one image per request), one job per video or 3D
+ * model. N is one to `MAX_IMAGES`, whatever was typed: each image is billed.
  */
-export function fanOutJobs<T extends { modelId: string; mediaType: 'image' | 'model3d'; request: object; seedMax?: number }>(
+export function fanOutJobs<T extends { modelId: string; mediaType: MediaKind; request: object; seedMax?: number }>(
   requests: T[],
   imagesPerModel: number,
 ): Array<T & { index: number; key: string }> {
-  const n = Math.max(1, Math.floor(imagesPerModel));
+  const n = Math.min(MAX_IMAGES, Math.max(1, Math.floor(imagesPerModel) || 1));
   return requests.flatMap(r => {
     const one = { ...(r.request as Record<string, unknown>) };
     delete one.n;
@@ -767,23 +796,25 @@ function draftOfStored(v: unknown): unknown {
   });
 }
 
-/** The schema params a stored request body set, ready for `SharedFormState.params`. */
-export function paramsFromBody(body: Record<string, unknown>): Record<string, unknown> {
+/** The schema params a stored request body set, ready for `SharedFormState.params`, an upload with its file's name (`names`, by id) where it is known. */
+export function paramsFromBody(body: Record<string, unknown>, names: Record<string, string> = {}): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(body)) {
-    if (!NON_PARAM_FIELDS.has(k) && v != null) out[k] = draftOfStored(v);
+    if (NON_PARAM_FIELDS.has(k) || v == null) continue;
+    const name = isDraft(v) && v.type === 'upload' ? names[text(v.value)] : undefined;
+    out[k] = name ? { ...(v as Draft), name } : draftOfStored(v);
   }
   return out;
 }
 
-/** A stored body's URL reference images as picker entries. Inline ones were
- *  never stored (see `withoutInlineRefs`). */
-export function refsFromBody(body: Record<string, unknown>): RefEntry[] {
+/** A stored body's reference images as picker entries, an upload with its file's name (`names`, by id) where it is known. */
+export function refsFromBody(body: Record<string, unknown>, names: Record<string, string> = {}): RefEntry[] {
   const refs = Array.isArray(body.reference_images) ? body.reference_images : [];
   return refs.flatMap((r, i) => {
     const ref = r as { type?: unknown; value?: unknown; role?: unknown; time_s?: unknown } | null;
-    if (ref?.type !== 'url' || typeof ref.value !== 'string' || typeof ref.role !== 'string') return [];
-    const entry: RefEntry = { id: `restored-${i}`, role: ref.role, type: 'url', value: ref.value };
+    if ((ref?.type !== 'url' && ref?.type !== 'upload' && ref?.type !== 'generation') || typeof ref.value !== 'string' || typeof ref.role !== 'string') return [];
+    const entry: RefEntry = { id: `restored-${i}`, role: ref.role, type: ref.type, value: ref.value };
+    if (names[ref.value]) entry.name = names[ref.value];
     // A keyframe's time, as the picker's field holds it (text as typed).
     if (typeof ref.time_s === 'number') entry.time_s = String(ref.time_s);
     return [entry];
@@ -806,8 +837,8 @@ export function extraFromBody(body: Record<string, unknown>): Record<string, str
 
 /** The model's vendor API reference (`docs_url`), when it is a real https link. */
 export function docsUrlOf(schema: ModelSchema | undefined): string | null {
-  const url = (schema as unknown as { docs_url?: unknown } | undefined)?.docs_url;
-  if (typeof url !== 'string') return null;
+  const url = schema?.docs_url;
+  if (!url) return null;
   try {
     return new URL(url).protocol === 'https:' ? url : null;
   } catch {

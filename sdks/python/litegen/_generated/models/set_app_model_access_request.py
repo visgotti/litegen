@@ -12,8 +12,8 @@ T = TypeVar("T", bound="SetAppModelAccessRequest")
 class SetAppModelAccessRequest:
     """
     Attributes:
-        mode (str): Must be "all" or "select".
-        models (Union[Unset, List[str]]):
+        mode (str): `all`: every model the organization allows. `select`: only `models`.
+        models (Union[Unset, List[str]]): The models to allow, by id, with `select`.
     """
 
     mode: str

@@ -1,6 +1,6 @@
 // litegen-core/src/capabilities/schema.rs
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use utoipa::ToSchema;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -124,10 +124,10 @@ pub struct ModelCapabilityFlags {
     #[serde(default)] pub image_to_3d: bool,
     #[serde(default)] pub multiview_to_3d: bool,
     /// Takes one `init` image and returns it as an RGBA PNG with the
-    /// background made transparent (PixelGenie L8).
+    /// background made transparent.
     #[serde(default)] pub background_removal: bool,
     /// Draws native pixel art: its output is at native size, one image pixel
-    /// per art pixel, and needs no reducing (PixelGenie L16).
+    /// per art pixel, and needs no reducing.
     #[serde(default)] pub native_pixel_art: bool,
 }
 
@@ -137,7 +137,7 @@ pub struct ModelCapabilityFlags {
 pub struct ModelPricing {
     /// The vendor's price for the model's default request.
     pub base_cost_usd: f64,
-    /// How the price follows the request (3D doc §3G, L14): rules applied in
+    /// How the price follows the request: rules applied in
     /// order to a running price that starts at `base_cost_usd`. The quote,
     /// the quota reservation and the charge all come from them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -154,8 +154,10 @@ pub struct ModelPricing {
 pub struct PriceRule {
     /// Request facts the rule needs: a param (as sent, else its default), an
     /// `extra.<field>`, or a derived fact (the `views`, `added_views`,
-    /// `keyframes`, `animations` and `references` counts, `duration_seconds`,
-    /// `megapixels`, and for a video operation its source clip's
+    /// `keyframes`, `animations` and `references` counts, one role's own count
+    /// as `references.<role>`, `duration_seconds`,
+    /// `megapixels`, a long prompt's tokens as `prompt_tokens_over_1000`, and
+    /// for a video operation its source clip's
     /// `source_seconds`, `source_seconds_started` (rounded up) and
     /// `source_megapixels`), each mapped to the value it must have, `"*"` for any
     /// value present, or a range a number must fall in, such as
@@ -172,11 +174,17 @@ pub struct PriceRule {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub per_item_usd: Option<f64>,
     /// Added to the price so far, for a vendor that bills an input beside the
-    /// output: each second of the clip an edit is given, each reference image.
+    /// output: each second of the clip an edit is given, each reference image,
+    /// each token of a long prompt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub add_per_item_usd: Option<f64>,
     /// The derived fact `per_item_usd` and `add_per_item_usd` count
-    /// (`animations`, `references`, `source_seconds`).
+    /// (`animations`, `references`, `source_seconds`), or one role's images
+    /// (`references.init`). `prompt_tokens_over_1000` is how many tokens the
+    /// request's text has past its first 1,000, which are part of
+    /// `base_cost_usd`: an estimate, the UTF-8 bytes of the prompt, of the
+    /// negative prompt where the model takes one and of an
+    /// `extra.system_prompt`, over 4.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub per_item: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -236,7 +244,7 @@ pub struct ParamSpecInt {
     #[serde(default)] pub max: Option<i64>,
     #[serde(default)] pub default: Option<i64>,
     /// The only values the vendor takes, when it takes a list rather than a
-    /// range (`duration_seconds`, PixelGenie L10).
+    /// range (`duration_seconds`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")] pub values: Vec<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub description: Option<String>,
@@ -249,7 +257,7 @@ pub struct ParamSpecFloat {
     #[serde(default)] pub max: Option<f64>,
     #[serde(default)] pub default: Option<f64>,
     /// The only values the vendor takes, when it takes a list rather than a
-    /// range (`duration_seconds`, PixelGenie L10).
+    /// range (`duration_seconds`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")] pub values: Vec<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub description: Option<String>,
@@ -421,10 +429,10 @@ pub struct ParamSpecSeed {
     #[serde(default, skip_serializing_if = "Option::is_none")] pub description: Option<String>,
 }
 
-/// What an operation on an existing mesh takes as its `source_model` (3D doc
-/// §3A). litegen reads the source with its own mesh reader and refuses one the
-/// vendor would refuse — before the billed submit — then converts it to a
-/// container in `formats` if it is not already one.
+/// What an operation on an existing mesh takes as its `source_model`. litegen
+/// reads the source with its own mesh reader and refuses one the vendor would
+/// refuse — before the billed submit — then converts it to a container in
+/// `formats` if it is not already one.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ParamSpecSourceModel {
@@ -433,7 +441,8 @@ pub struct ParamSpecSourceModel {
     /// first of these it can write.
     #[serde(default)]
     pub formats: Vec<String>,
-    /// Largest file the vendor accepts, in bytes, as sent.
+    /// Largest file the vendor accepts, in bytes, as sent. The model's schema
+    /// as served has what this server reads, where that is less.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_bytes: Option<u64>,
     /// Most triangles the vendor accepts.
@@ -471,7 +480,7 @@ pub enum ParamSpec {
     Palette(ParamSpecPalette),
 }
 
-/// `palette` on an image model (PixelGenie L16): the colours it keeps to.
+/// `palette` on an image model: the colours it keeps to.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ParamSpecPalette {
@@ -486,7 +495,7 @@ pub struct ParamSpecPalette {
     #[serde(default, skip_serializing_if = "Option::is_none")] pub description: Option<String>,
 }
 
-/// `source_video` on a video operation (3D doc §5): the clips it works on.
+/// `source_video` on a video operation: the clips it works on.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ParamSpecSourceVideo {
@@ -500,6 +509,10 @@ pub struct ParamSpecSourceVideo {
     /// (0.05 s) passes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_duration_s: Option<f64>,
+    /// The largest source it takes, in bytes: a larger one is refused before
+    /// it is read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_bytes: Option<u64>,
     /// Only the vendor's own earlier generations, on the same account (Luma,
     /// Kling): any other source is `source_not_chainable`.
     #[serde(default)]
@@ -511,7 +524,7 @@ pub struct ParamSpecSourceVideo {
     #[serde(default, skip_serializing_if = "Option::is_none")] pub description: Option<String>,
 }
 
-/// What an `extend` model returns (3D doc §5).
+/// What an `extend` model returns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum ExtendOutput {
@@ -521,13 +534,16 @@ pub enum ExtendOutput {
     Added,
 }
 
-/// `time_range` on a video operation (3D doc §5): the windows it takes.
+/// `time_range` on a video operation: the windows it takes.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ParamSpecTimeRange {
     /// The shortest window, in seconds (LTX's 2 s).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_window_s: Option<f64>,
+    /// The longest window, in seconds (LTX's 20 s).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_window_s: Option<f64>,
     /// Starts and ends fall on whole seconds (Runway).
     #[serde(default)]
     pub whole_seconds: bool,
@@ -535,7 +551,7 @@ pub struct ParamSpecTimeRange {
     #[serde(default, skip_serializing_if = "Option::is_none")] pub description: Option<String>,
 }
 
-/// `layout` on a text-to-image model (3D doc §4): the boxes it composes.
+/// `layout` on a text-to-image model: the boxes it composes.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ParamSpecLayout {
@@ -550,7 +566,7 @@ pub struct ParamSpecLayout {
     #[serde(default, skip_serializing_if = "Option::is_none")] pub description: Option<String>,
 }
 
-/// What a layout box holds (3D doc §4).
+/// What a layout box holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum LayoutKind {
@@ -569,7 +585,7 @@ impl LayoutKind {
     }
 }
 
-/// `expand` on a model (3D doc §4): how its vendor grows a canvas.
+/// `expand` on a model: how its vendor grows a canvas.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ParamSpecExpand {
@@ -589,7 +605,7 @@ pub struct ParamSpecExpand {
     #[serde(default, skip_serializing_if = "Option::is_none")] pub description: Option<String>,
 }
 
-/// `prompts` on a segmentation model (PixelGenie L7): what it can be asked
+/// `prompts` on a segmentation model: what it can be asked
 /// to select.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -605,7 +621,7 @@ pub struct ParamSpecSegmentationPrompts {
     #[serde(default, skip_serializing_if = "Option::is_none")] pub description: Option<String>,
 }
 
-/// The kinds of segmentation prompt (PixelGenie L7).
+/// The kinds of segmentation prompt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum SegmentationPromptType {
@@ -628,7 +644,7 @@ impl SegmentationPromptType {
     }
 }
 
-/// The clips an `animate` model makes (`animations`, 3D doc §3C).
+/// The clips an `animate` model makes (`animations`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ParamSpecAnimationList {
@@ -694,7 +710,7 @@ pub struct SizeSpecFreeform {
     pub min_height: u32,
     pub max_height: u32,
     #[serde(default)] pub multiple_of: Option<u32>,
-    /// The fewest and most pixels (width × height) the vendor makes (L13: a
+    /// The fewest and most pixels (width × height) the vendor makes (a
     /// size it cannot make is refused, never snapped).
     #[serde(default, skip_serializing_if = "Option::is_none")] pub min_pixels: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub max_pixels: Option<u64>,
@@ -722,12 +738,52 @@ pub enum SizeSpec {
     Enum(SizeSpecEnum),
 }
 
+impl SizeSpec {
+    /// The sizes there are, for a sentence: `512x512 or 1024x1024`, or their
+    /// bounds.
+    pub fn sizes(&self) -> String {
+        use crate::util::words::{listed, range};
+        match self {
+            SizeSpec::Enum(e) => listed(e.values.iter().map(|(w, h)| format!("{w}x{h}")), "or"),
+            SizeSpec::Freeform(f) => format!("{} pixels wide and {} high", range(Some(f.min_width), Some(f.max_width)), range(Some(f.min_height), Some(f.max_height))),
+        }
+    }
+
+    /// Whether the model makes a `w` by `h` image. If not, why, to follow a
+    /// colon: "it makes 512x512 or 1024x1024".
+    pub fn makes(&self, w: u32, h: u32) -> Result<(), String> {
+        let f = match self {
+            SizeSpec::Enum(e) if e.values.contains(&(w, h)) => return Ok(()),
+            SizeSpec::Enum(_) => return Err(format!("it makes {}", self.sizes())),
+            SizeSpec::Freeform(f) => f,
+        };
+        if w < f.min_width || w > f.max_width || h < f.min_height || h > f.max_height {
+            return Err(format!("it makes {}", self.sizes()));
+        }
+        // The loader refuses a multiple of 0.
+        if let Some(m) = f.multiple_of.filter(|m| *m > 0 && !(w.is_multiple_of(*m) && h.is_multiple_of(*m))) {
+            return Err(format!("both sides are a multiple of {m}"));
+        }
+        let pixels = u64::from(w) * u64::from(h);
+        if f.min_pixels.is_some_and(|min| pixels < min) || f.max_pixels.is_some_and(|max| pixels > max) {
+            return Err(format!("that is {pixels} pixels, and it makes {}", crate::util::words::range(f.min_pixels, f.max_pixels)));
+        }
+        let aspect = f64::from(w.max(h)) / f64::from(w.min(h).max(1));
+        match f.max_aspect.filter(|max| aspect > max + 1e-9) {
+            Some(max) => Err(format!("its long side is at most {max} times its short one")),
+            None => Ok(()),
+        }
+    }
+}
+
 // ─── RefInputSpec / RefProviderFormat ───────────────────────────────────────
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RefInputSpec {
+    /// How many reference images a request may carry, of all roles together.
     pub max_total: u32,
+    /// The role of an image that names none.
     #[serde(default)] pub default_role: Option<String>,
     // `provider_format` is a discriminated union; openapi-python-client 0.21 can't
     // model the oneOf+allOf shape utoipa emits, so we expose the field as a raw
@@ -736,16 +792,17 @@ pub struct RefInputSpec {
     // manually with the named variant structs.
     #[schema(value_type = serde_json::Value)]
     pub provider_format: RefProviderFormat,
-    pub roles: HashMap<String, RefRoleSpec>,
+    /// The roles it takes, and how many images of each.
+    pub roles: BTreeMap<String, RefRoleSpec>,
     /// Whether the vendor takes a `data:` URI where it takes a URL (default
     /// yes). When it does not, litegen publishes an uploaded reference at an
-    /// unguessable URL of its own for the vendor to fetch (L4).
+    /// unguessable URL of its own for the vendor to fetch.
     #[serde(default = "default_true")]
     pub data_uri: bool,
-    /// For a multiview-to-3D vendor that takes its views as ONE ordered list
-    /// (3D doc §3E): the views in that list's order. A view needs every view
-    /// before it, since the vendor reads them by position. Empty when the
-    /// vendor takes each view by name and any may be omitted.
+    /// For a multiview-to-3D vendor that takes its views as ONE ordered list:
+    /// the views in that list's order. A view needs every view before it, since
+    /// the vendor reads them by position. Empty when the vendor takes each view
+    /// by name and any may be omitted.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schema(value_type = Vec<crate::types::ImageView>)]
     pub view_order: Vec<String>,
@@ -754,8 +811,11 @@ pub struct RefInputSpec {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RefRoleSpec {
+    /// Whether a request must carry one.
     #[serde(default)] pub required: bool,
+    /// The fewest images of this role, where a request carries any.
     pub min_count: u32,
+    /// The most images of this role.
     pub max_count: u32,
     /// The mask role's VENDOR convention: which pixels it edits. Callers
     /// always send white-edits masks; litegen converts.
@@ -765,7 +825,7 @@ pub struct RefRoleSpec {
     /// `mask_grow_px` goes to it, explicitly, instead of litegen dilating.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub native_grow: bool,
-    /// The `keyframe` role's timing (3D doc §5): `any` time each, or `even`
+    /// The `keyframe` role's timing: `any` time each, or `even`
     /// spacing over the clip. Required on that role, refused on others.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timing: Option<KeyframeTiming>,
@@ -807,7 +867,7 @@ pub enum KeyframeTiming {
     Even,
 }
 
-/// Where a model is in its vendor's lifecycle (L14).
+/// Where a model is in its vendor's lifecycle.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ModelStatus {
@@ -840,10 +900,11 @@ impl ModelSchema {
 }
 
 /// Which pixels of a mask mean "edit".
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum MaskConvention {
     /// White (128 or more) edits, black keeps — the one callers send.
+    #[default]
     WhiteEdits,
     /// Black edits, white keeps (Ideogram).
     BlackEdits,
@@ -861,7 +922,7 @@ pub enum RegionInput {
     Mask,
 }
 
-/// `region` on a model (3D doc §4).
+/// `region` on a model.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ParamSpecRegion {
@@ -892,7 +953,7 @@ pub enum PreservesUnmasked {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RefProviderFormatMultipart {
-    pub field_map: HashMap<String, String>,
+    pub field_map: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -924,7 +985,7 @@ impl From<RefProviderFormatRead> for RefProviderFormat {
     }
 }
 
-/// The axes a 3D model's vendor builds its meshes along (3D doc §2 rule 3).
+/// The axes a 3D model's vendor builds its meshes along.
 /// Where they differ from glTF's (+Y up, +Z front), litegen adds a root
 /// rotation and the manifest says `oriented_by: "litegen"`. An operation that
 /// hands back its source's own geometry says `source` for both: its output
@@ -945,8 +1006,12 @@ pub struct NativeOrientation {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ModelSchema {
+    /// `<provider>/<name>`. The name is the vendor's own for the model, unless
+    /// the provider's `model_mapping` has another for it.
     pub id: String,
+    /// The provider that serves it, as `GET /v1/providers` names it.
     pub provider: String,
+    /// What it makes: `image`, `video` or `model3d`.
     pub media_type: MediaType,
     /// What the model does: `generate`, or an operation on an existing asset
     /// such as `rig` or `animate`. A row or a runtime model may leave it out
@@ -963,8 +1028,7 @@ pub struct ModelSchema {
     /// area, in its own words.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preserves_unmasked: Option<PreservesUnmasked>,
-    /// When the vendor deprecated the model (`YYYY-MM-DD`); it still serves it
-    /// (L14).
+    /// When the vendor deprecated the model (`YYYY-MM-DD`); it still serves it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deprecated_at: Option<String>,
     /// The vendor's announced shutdown date (`YYYY-MM-DD`). From the day
@@ -979,7 +1043,9 @@ pub struct ModelSchema {
     /// so may yaml: it is read and ignored, never trusted.
     #[serde(default, deserialize_with = "ignore_served_status")]
     pub status: ModelStatus,
+    /// Its name for people.
     pub display_name: String,
+    /// What it is good for, in a sentence or two.
     #[serde(default)] pub description: String,
     /// The vendor's own API reference page for the endpoint this model calls —
     /// the page to re-read when a field mapping is questioned. An absolute
@@ -987,17 +1053,33 @@ pub struct ModelSchema {
     /// model carries one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub docs_url: Option<String>,
+    /// What the model needs beside its provider's key, by the name
+    /// `GET /v1/providers` lists it under (`settings`): Luma Ray 2 on Bedrock a
+    /// bucket to write to (`s3_output_uri`), HappyWan the key's workspace
+    /// (`workspace_id`). On a key without it the model isn't available
+    /// (`is_available`), and a quote or a generation is a 400
+    /// `provider_not_configured`. Absent: the key is enough.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub needs_setting: Option<String>,
+    /// What it costs, in USD: the price of its default request, and what
+    /// changes that.
     pub pricing: ModelPricing,
+    /// What it can do and take, as flags and numbers.
     pub capabilities: ModelCapabilityFlags,
     pub prompt: PromptSpec,
     // Same situation as `RefInputSpec.provider_format` — the per-param `ParamSpec`
     // is a discriminated union that openapi-python-client can't model directly.
     // Expose as `dict[str, Any]` at the OpenAPI level; the standalone `ParamSpec`
     // schema is still emitted for TypeScript and for manual Python decoding.
+    /// The parameters it takes, by name: the kind of each, its bounds or its
+    /// values, and its default.
     #[serde(default)]
     #[schema(value_type = HashMap<String, serde_json::Value>)]
-    pub params: HashMap<String, ParamSpec>,
+    pub params: BTreeMap<String, ParamSpec>,
+    /// The reference images it takes: how many, in which roles, and in which
+    /// form. Without it, none.
     #[serde(default)] pub ref_inputs: Option<RefInputSpec>,
+    /// The fields of a request's `extra` that go to its vendor as they are.
     #[serde(default)] pub extra_allowlist: Vec<String>,
     /// The vendor's type for an `extra_allowlist` key, by key: `bool`,
     /// `int`, `float`, `string` or `string_array`, with its bounds or values
@@ -1021,6 +1103,7 @@ pub struct ModelSchema {
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     #[schema(value_type = HashMap<String, serde_json::Value>)]
     pub litegen_params: std::collections::BTreeMap<String, ParamSpec>,
+    /// Words to find it by.
     #[serde(default)] pub tags: Vec<String>,
 }
 
@@ -1336,7 +1419,7 @@ impl std::fmt::Display for ExtraMisfit {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ExtraMisfit::Type(t) => write!(f, "it must be {t}"),
-            ExtraMisfit::Range(r) => write!(f, "it must lie in {r}"),
+            ExtraMisfit::Range(r) => write!(f, "it must be {r}"),
             ExtraMisfit::NotListed(v) => write!(f, "it must be one of {v}"),
             ExtraMisfit::TooLong(n) => write!(f, "it must be at most {n} characters long"),
             ExtraMisfit::TooMany(n) => write!(f, "it may hold at most {n} items"),
@@ -1350,63 +1433,79 @@ impl ParamSpec {
     /// own JSON type. litegen's other kinds mean nothing to a vendor.
     pub const EXTRA_KINDS: &'static [&'static str] = &["bool", "int", "float", "string", "string_array"];
 
+    /// Why no request could send `v` for this param or typed extra.
+    ///
+    /// Whatever names a value ahead of the request asks here: a request's own
+    /// typed extra, a declared default, the value a price rule waits for. A
+    /// price compares a value exactly as sent (`true` is not `"true"`, `4k`
+    /// not `4K`), so a value that only looks right is no value.
+    pub fn takes(&self, v: &serde_json::Value) -> Result<(), ExtraMisfit> {
+        use crate::util::words::{listed, range};
+        let one_of = |values: &[String], t: &str| {
+            if values.iter().any(|e| e == t) { Ok(()) } else { Err(ExtraMisfit::NotListed(listed(values, "or"))) }
+        };
+        let text = || v.as_str().ok_or(ExtraMisfit::Type("a string"));
+        match self {
+            ParamSpec::Bool(_) => v.is_boolean().then_some(()).ok_or(ExtraMisfit::Type("true or false")),
+            ParamSpec::Int(s) => {
+                let n = as_integer(v).ok_or(ExtraMisfit::Type("an integer"))?;
+                if s.min.is_some_and(|m| n < m) || s.max.is_some_and(|m| n > m) {
+                    return Err(ExtraMisfit::Range(range(s.min, s.max)));
+                }
+                if s.values.is_empty() || s.values.contains(&n) { Ok(()) } else { Err(ExtraMisfit::NotListed(listed(&s.values, "or"))) }
+            }
+            ParamSpec::Float(s) => {
+                let x = v.as_f64().ok_or(ExtraMisfit::Type("a number"))?;
+                if s.min.is_some_and(|m| x < m) || s.max.is_some_and(|m| x > m) {
+                    return Err(ExtraMisfit::Range(range(s.min, s.max)));
+                }
+                if s.values.is_empty() || s.values.iter().any(|a| (a - x).abs() < 1e-9) { Ok(()) } else { Err(ExtraMisfit::NotListed(listed(&s.values, "or"))) }
+            }
+            ParamSpec::Seed(s) => match as_integer(v).ok_or(ExtraMisfit::Type("an integer"))? {
+                n if n < s.min || n > s.max => Err(ExtraMisfit::Range(range(Some(s.min), Some(s.max)))),
+                _ => Ok(()),
+            },
+            ParamSpec::String(s) => {
+                let t = text()?;
+                if let Some(max) = s.max_length.filter(|max| t.chars().count() > *max) {
+                    return Err(ExtraMisfit::TooLong(max));
+                }
+                if !s.enum_values.is_empty() {
+                    one_of(&s.enum_values, t)?;
+                }
+                match &s.pattern {
+                    Some(p) if !s.matches_pattern(t) => Err(ExtraMisfit::Pattern(p.clone())),
+                    _ => Ok(()),
+                }
+            }
+            ParamSpec::StringArray(s) => {
+                let items: Vec<&str> =
+                    v.as_array().and_then(|a| a.iter().map(serde_json::Value::as_str).collect()).ok_or(ExtraMisfit::Type("a list of strings"))?;
+                if let Some(max) = s.max_items.filter(|max| items.len() > *max) {
+                    return Err(ExtraMisfit::TooMany(max));
+                }
+                if s.enum_values.is_empty() { Ok(()) } else { items.into_iter().try_for_each(|item| one_of(&s.enum_values, item)) }
+            }
+            ParamSpec::AspectRatio(s) => one_of(&s.allowed, text()?),
+            // A request's size is read into numbers and written back, so it
+            // has one spelling.
+            ParamSpec::Size(s) => {
+                let asked = text()?;
+                match asked.split_once('x').and_then(|(w, h)| Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?))) {
+                    Some((w, h)) if format!("{w}x{h}") == asked => s.makes(w, h).map_err(|why| ExtraMisfit::Range(format!("a size of the model's ({why})"))),
+                    _ => Err(ExtraMisfit::Type("a size as 1024x1024 is written")),
+                }
+            }
+            // An object or a list of them: no single value stands for one.
+            _ => Err(ExtraMisfit::Type("\"*\", any value of it")),
+        }
+    }
+
     /// How `v` misfits this spec as a typed extra's value, or `None` when it
     /// fits (E4b). `null` always fits: it is sent as given, as before extras
     /// were typed.
     pub fn extra_misfit(&self, v: &serde_json::Value) -> Option<ExtraMisfit> {
-        fn bounds<T: std::fmt::Display>(min: Option<T>, max: Option<T>) -> String {
-            match (min, max) {
-                (Some(a), Some(b)) => format!("{a}..={b}"),
-                (Some(a), None) => format!("{a}.."),
-                (None, Some(b)) => format!("..={b}"),
-                (None, None) => "any".into(),
-            }
-        }
-        if v.is_null() {
-            return None;
-        }
-        match self {
-            ParamSpec::Bool(_) => (!v.is_boolean()).then_some(ExtraMisfit::Type("true or false")),
-            ParamSpec::Int(s) => {
-                let Some(n) = as_integer(v) else { return Some(ExtraMisfit::Type("an integer")) };
-                if s.min.is_some_and(|m| n < m) || s.max.is_some_and(|m| n > m) {
-                    return Some(ExtraMisfit::Range(bounds(s.min, s.max)));
-                }
-                (!s.values.is_empty() && !s.values.contains(&n)).then(|| ExtraMisfit::NotListed(format!("{:?}", s.values)))
-            }
-            ParamSpec::Float(s) => {
-                let Some(x) = v.as_f64() else { return Some(ExtraMisfit::Type("a number")) };
-                if s.min.is_some_and(|m| x < m) || s.max.is_some_and(|m| x > m) {
-                    return Some(ExtraMisfit::Range(bounds(s.min, s.max)));
-                }
-                (!s.values.is_empty() && !s.values.iter().any(|a| (a - x).abs() < 1e-9))
-                    .then(|| ExtraMisfit::NotListed(format!("{:?}", s.values)))
-            }
-            ParamSpec::String(s) => {
-                let Some(t) = v.as_str() else { return Some(ExtraMisfit::Type("a string")) };
-                if let Some(max) = s.max_length.filter(|max| t.chars().count() > *max) {
-                    return Some(ExtraMisfit::TooLong(max));
-                }
-                if !s.enum_values.is_empty() && !s.enum_values.iter().any(|e| e == t) {
-                    return Some(ExtraMisfit::NotListed(format!("{:?}", s.enum_values)));
-                }
-                s.pattern.as_ref().filter(|_| !s.matches_pattern(t)).map(|p| ExtraMisfit::Pattern(p.clone()))
-            }
-            ParamSpec::StringArray(s) => {
-                let Some(items) = v.as_array().filter(|a| a.iter().all(serde_json::Value::is_string)) else {
-                    return Some(ExtraMisfit::Type("a list of strings"));
-                };
-                if let Some(max) = s.max_items.filter(|max| items.len() > *max) {
-                    return Some(ExtraMisfit::TooMany(max));
-                }
-                items
-                    .iter()
-                    .any(|i| !s.enum_values.is_empty() && !s.enum_values.iter().any(|e| i.as_str() == Some(e.as_str())))
-                    .then(|| ExtraMisfit::NotListed(format!("{:?}", s.enum_values)))
-            }
-            // Never an extra's kind: the loader refuses it.
-            _ => None,
-        }
+        if v.is_null() { None } else { self.takes(v).err() }
     }
 
     /// A typed extra's value as the vendor is sent it, once it fits: an

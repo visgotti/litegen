@@ -10,8 +10,7 @@ import { loadDefinitions } from '../lib.mjs';
 
 const DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'providers');
 const DIRECT = /carried direct|carry the originals direct|integrate [\w ]+ direct|calls that vendor direct|direct covers|direct is our [\w.]+ route/i;
-// Definitions whose direct-route skips are still to be reversed (the backlog in
-// .superpowers/sdd/2026-11-04-tokenhub-bedrock-fal/progress.md). Remove a name
+// Definitions whose direct-route skips are still to be reversed. Remove a name
 // once its skips are carried.
 const PENDING = new Set(['hunyuan']);
 

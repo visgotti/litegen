@@ -12,20 +12,22 @@ T = TypeVar("T", bound="PutAppStorageRequest")
 class PutAppStorageRequest:
     """
     Attributes:
-        bucket_name (str):
+        bucket_name (str): The bucket's name.
         access_key_id (Union[None, Unset, str]): Write-only. Provide WITH `secret_access_key` to set/rotate; omit BOTH
             to keep existing.
-        backend (Union[None, Unset, str]):
+        backend (Union[None, Unset, str]): `s3`, the default and the only one: any store that speaks S3 (R2,
+            MinIO, Spaces) goes by its `endpoint_url`.
         credential_mode (Union[None, Unset, str]): `access_key` (default: the key pair above) or `assume_role` (a
             cross-account IAM role, `role_arn`, trusting litegen with the app's
             `external_id`).
-        custom_public_url (Union[None, Unset, str]):
-        endpoint_url (Union[None, Unset, str]):
+        custom_public_url (Union[None, Unset, str]): An address that serves the bucket to the public, such as
+            `https://cdn.example.com`: the files' links begin with it.
+        endpoint_url (Union[None, Unset, str]): The store's S3 address, when it isn't AWS's own.
         fallback_to_litegen_store (Union[None, Unset, bool]): Whether litegen's own store keeps the app's files while
             its bucket
             can't be reached (default true). With false, they wait for the bucket.
-        path_prefix (Union[None, Unset, str]):
-        region (Union[None, Unset, str]):
+        path_prefix (Union[None, Unset, str]): A folder of the bucket to keep the files in.
+        region (Union[None, Unset, str]): The bucket's region. Left out, `us-east-1`.
         role_arn (Union[None, Unset, str]): `arn:aws:iam::{account}:role/{name}`, with `credential_mode: assume_role`.
         secret_access_key (Union[None, Unset, str]): Write-only.
     """

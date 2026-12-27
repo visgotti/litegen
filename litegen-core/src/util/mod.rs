@@ -1,7 +1,25 @@
 pub mod blocking;
 pub mod content;
+pub mod heavy;
 pub mod http_clients;
+pub mod machine;
+pub mod room;
+pub mod shares;
 pub mod ssrf;
+pub mod words;
+
+/// `text` as a header's value. What people write there, a title or a name, may
+/// hold letters beyond ASCII. HTTP carries them as they are, and
+/// `HeaderValue::from_str` refuses them.
+pub(crate) fn header_value(text: &str) -> Result<reqwest::header::HeaderValue, reqwest::header::InvalidHeaderValue> {
+    reqwest::header::HeaderValue::from_bytes(text.as_bytes())
+}
+
+/// `m`, locked, whether or not an earlier holder panicked: for a map or a
+/// counter, each change to which leaves it whole.
+pub(crate) fn locked<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 /// Test only: the process-wide tracing subscriber a test that reads its own
 /// thread's log holds first (FU-SPANFLAKE).
@@ -27,3 +45,15 @@ pub(crate) async fn counting_vendor(app: axum::Router) -> (String, std::sync::Ar
     });
     (base, accepted)
 }
+
+/// Tell the log something, at a level that is only known by then.
+macro_rules! say_at {
+    ($level:expr, $($said:tt)*) => {
+        match $level {
+            tracing::Level::ERROR => tracing::error!($($said)*),
+            tracing::Level::WARN => tracing::warn!($($said)*),
+            _ => tracing::info!($($said)*),
+        }
+    };
+}
+pub(crate) use say_at;

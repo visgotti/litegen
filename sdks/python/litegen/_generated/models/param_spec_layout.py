@@ -11,7 +11,7 @@ T = TypeVar("T", bound="ParamSpecLayout")
 
 @_attrs_define
 class ParamSpecLayout:
-    """`layout` on a text-to-image model (3D doc §4): the boxes it composes.
+    """`layout` on a text-to-image model: the boxes it composes.
 
     Attributes:
         kinds (List[LayoutKind]): What its boxes may hold, listed as `layout_kinds`.

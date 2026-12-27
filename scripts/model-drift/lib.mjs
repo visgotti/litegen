@@ -87,6 +87,18 @@ export function loadLifecycle(modelsDir) {
   return new Map(parseModels(modelsDir).map((m) => [m.id, { deprecated_at: m.deprecated_at, retires_at: m.retires_at }]));
 }
 
+/**
+ * The rows past the day their vendor stops serving them, `retires_at`, as of
+ * `today` (`YYYY-MM-DD`, UTC as the server counts it): from the day after, the
+ * server neither lists nor serves such a row, and it can be taken out.
+ * @returns {{ id: string, retires_at: string }[]}
+ */
+export const pastShutdown = (modelsDir, today = new Date().toISOString().slice(0, 10)) =>
+  [...loadLifecycle(modelsDir)].flatMap(([id, { retires_at }]) => (retires_at && retires_at < today ? [{ id, retires_at }] : []));
+
+/** One of them, in words. */
+export const saysGone = ({ id, retires_at }) => `${id}: its vendor stopped serving it on ${retires_at}`;
+
 // ─── One source ──────────────────────────────────────────────────────────────
 
 /** Lower-case, trim trailing separators (regex over prose catches "sora-2-"), dedupe, sort. */
@@ -539,6 +551,11 @@ export async function loadDefinitions(dir) {
     if (pins !== undefined && (!pins || typeof pins !== 'object' || Array.isArray(pins) || !Object.values(pins).every(pinList))) {
       throw bad('typingsFrom must map litegen model ids to non-empty lists of source keys');
     }
+    const strangers = (ids) => ids.filter((id) => !Object.hasOwn(def.models, id));
+    const unpublished = def.unpublishedPrices ?? {};
+    if (strangers(Object.keys(unpublished)).length || !Object.values(unpublished).every((why) => typeof why === 'string' && why.trim())) {
+      throw bad(`unpublishedPrices must map litegen ids of this definition to why no price can be read: ${JSON.stringify(unpublished)}`);
+    }
     const keys = new Set();
     for (const s of def.sources) {
       if (keys.has(s.key)) throw bad(`duplicate source key "${s.key}"`);
@@ -551,6 +568,9 @@ export async function loadDefinitions(dir) {
       if (!EXPECT_KINDS.includes(s.expect)) throw bad(`source "${s.key}" has expect "${s.expect}" — use one of ${EXPECT_KINDS.join(', ')}`);
       if (!(s.extract instanceof RegExp) && typeof s.extract !== 'function') throw bad(`source "${s.key}" needs extract (RegExp or function)`);
       if (s.typings !== undefined && typeof s.typings !== 'boolean') throw bad(`source "${s.key}" has typings ${JSON.stringify(s.typings)} — use true or false`);
+      if (s.prices !== undefined && s.prices !== true && !(pinList(s.prices) && !strangers(s.prices).length)) {
+        throw bad(`source "${s.key}" has prices ${JSON.stringify(s.prices)} — use true when its snapshot holds every row's price, or list the litegen ids it prices`);
+      }
       if (s.deprecated !== undefined && typeof s.deprecated !== 'function') throw bad(`source "${s.key}" has a deprecated that is not a function (parsed, body) => ids`);
       if (s.fetch !== undefined && typeof s.fetch !== 'function') throw bad(`source "${s.key}" has a fetch that is not a function (url, get) => response`);
       if (s.gone !== undefined && typeof s.gone !== 'function') throw bad(`source "${s.key}" has a gone that is not a function (parsed, body) => ids`);

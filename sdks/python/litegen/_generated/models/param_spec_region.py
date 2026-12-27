@@ -11,7 +11,7 @@ T = TypeVar("T", bound="ParamSpecRegion")
 
 @_attrs_define
 class ParamSpecRegion:
-    """`region` on a model (3D doc §4).
+    """`region` on a model.
 
     Attributes:
         input_ (RegionInput): How a model receives a `region`.

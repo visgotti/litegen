@@ -14,7 +14,7 @@ class VideoSegment:
 
     Attributes:
         end_s (float):
-        origin (SegmentOrigin): Where a stretch of a finished clip came from (3D doc §5).
+        origin (SegmentOrigin): Where a stretch of a finished clip came from.
         start_s (float):
     """
 

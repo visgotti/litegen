@@ -26,6 +26,10 @@ def _parse_response(
         response_200 = HealthResponse.from_dict(response.json())
 
         return response_200
+    if response.status_code == 401:
+        response_401 = ErrorResponse.from_dict(response.json())
+
+        return response_401
     if response.status_code == 403:
         response_403 = ErrorResponse.from_dict(response.json())
 
@@ -57,10 +61,12 @@ def sync_detailed(
 ) -> Response[Union[ErrorResponse, HealthResponse]]:
     """GET /health — Health check for all providers.
 
-     Checks each provider configured with the gateway's own keys, side by
-    side, and reports what each vendor answered. It reads the deployment's
-    own state, so it takes the master key, or, in single-tenant mode, the
-    `read` scope in the deployment's org.
+     Asks each vendor about each of the gateway's own keys, side by side, with a
+    request that costs nothing, and reports what it answered. A vendor may take
+    the key and make nothing all the same: `circuits` is what kept failing and is
+    left alone now, and each provider's `recent` how many of the last 15 minutes'
+    requests failed. It reads the deployment's own state, so it takes the master
+    key, or, in single-tenant mode, the `read` scope in the deployment's org.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -85,10 +91,12 @@ def sync(
 ) -> Optional[Union[ErrorResponse, HealthResponse]]:
     """GET /health — Health check for all providers.
 
-     Checks each provider configured with the gateway's own keys, side by
-    side, and reports what each vendor answered. It reads the deployment's
-    own state, so it takes the master key, or, in single-tenant mode, the
-    `read` scope in the deployment's org.
+     Asks each vendor about each of the gateway's own keys, side by side, with a
+    request that costs nothing, and reports what it answered. A vendor may take
+    the key and make nothing all the same: `circuits` is what kept failing and is
+    left alone now, and each provider's `recent` how many of the last 15 minutes'
+    requests failed. It reads the deployment's own state, so it takes the master
+    key, or, in single-tenant mode, the `read` scope in the deployment's org.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -109,10 +117,12 @@ async def asyncio_detailed(
 ) -> Response[Union[ErrorResponse, HealthResponse]]:
     """GET /health — Health check for all providers.
 
-     Checks each provider configured with the gateway's own keys, side by
-    side, and reports what each vendor answered. It reads the deployment's
-    own state, so it takes the master key, or, in single-tenant mode, the
-    `read` scope in the deployment's org.
+     Asks each vendor about each of the gateway's own keys, side by side, with a
+    request that costs nothing, and reports what it answered. A vendor may take
+    the key and make nothing all the same: `circuits` is what kept failing and is
+    left alone now, and each provider's `recent` how many of the last 15 minutes'
+    requests failed. It reads the deployment's own state, so it takes the master
+    key, or, in single-tenant mode, the `read` scope in the deployment's org.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -135,10 +145,12 @@ async def asyncio(
 ) -> Optional[Union[ErrorResponse, HealthResponse]]:
     """GET /health — Health check for all providers.
 
-     Checks each provider configured with the gateway's own keys, side by
-    side, and reports what each vendor answered. It reads the deployment's
-    own state, so it takes the master key, or, in single-tenant mode, the
-    `read` scope in the deployment's org.
+     Asks each vendor about each of the gateway's own keys, side by side, with a
+    request that costs nothing, and reports what it answered. A vendor may take
+    the key and make nothing all the same: `circuits` is what kept failing and is
+    left alone now, and each provider's `recent` how many of the last 15 minutes'
+    requests failed. It reads the deployment's own state, so it takes the master
+    key, or, in single-tenant mode, the `read` scope in the deployment's org.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

@@ -1,9 +1,10 @@
 //! Meshy 3D on Meshy's API v2: text, images or views to a mesh, retexturing
-//! (PixelGenie 3D doc §3F), rigging and animation (§3B, §3C).
+//! and remeshing (PixelGenie 3D doc §3F), rigging and animation (§3B, §3C).
 //!
 //! ```text
 //! POST {base}/v2/{text,image,multi-image}-to-3d  {ai_model, texture_model, …} → the task, with its id
 //! POST {base}/v2/retexture     {model_url | input_task_id, texture_model, …}
+//! POST {base}/v2/remesh        {model_url | input_task_id, topology, target_polycount, target_formats}
 //! POST {base}/v2/rigging       {model_url | input_task_id, animation_type, skeleton_template, height_meters}
 //! POST {base}/v2/animations    {rig_task_id, action_ids, post_process}
 //! GET  {base}/v2/tasks/{id}    status, progress, task_error, output (its files' links)
@@ -28,7 +29,7 @@
 //!   <https://docs.meshy.ai/llms.txt>
 //! - Every request body: <https://docs.meshy.ai/api/v2/openapi.json>
 //!   (TextTo3DRequest, ImageTo3DRequest, MultiImageTo3DRequest,
-//!   RetextureRequest, RiggingRequest, AnimationRequest)
+//!   RetextureRequest, RiggingRequest, AnimationRequest; RemeshRequest 2026-12-27)
 //! - Rigging — `skeleton_template` "default: `mixamo`" since v2 (v1's was
 //!   `meshyrig`, whose joints `joint_naming` reads), and Verbatim: "A
 //!   quadruped rig takes no `skeleton_template`":
@@ -42,21 +43,22 @@
 //! - Price — credits only: <https://docs.meshy.ai/api/pricing>
 
 use async_trait::async_trait;
-use reqwest::{Client, Method, RequestBuilder, StatusCode};
+use reqwest::StatusCode;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::time::Duration;
 
-use super::download::AssetError;
+use super::download::{Part, ResultFile, ResultFiles};
 use crate::capabilities::ModelSchema;
 use crate::providers::key_check::Question;
-use crate::providers::auth::{AuthSpec, ProviderCredentials};
+use crate::providers::auth::AuthSpec;
+use crate::providers::vendor_api::VendorApi;
+use crate::providers::vendor_call::{job_id, passing, send, with_json, Answer, Call, Refusal, Refused};
 use crate::providers::{
-    build_cost_estimate, ApiKeyPool, BaseGenerationRequest, KeyCheck, Model3dExtras, Model3dFile,
-    Model3dGenerationHandle, Model3dGenerationPollResult, Model3dProvider, Preflight, ProviderError,
-    ProviderInstanceConfig, SourceDelivery,
+    BaseGenerationRequest, Failure, KeyCheck, Model3dExtras, Model3dGenerationHandle,
+    Model3dGenerationPollResult, Model3dProvider, Preflight, ProviderError, ProviderInstanceConfig, SourceDelivery,
 };
-use crate::proxy::materializer::{MaterializedRefForm, MaterializedRequest};
+use crate::proxy::materializer::MaterializedRequest;
 use crate::types::*;
 
 /// Meshy's free question about a key: the credit balance ("Calling this
@@ -75,9 +77,6 @@ pub(crate) const KEY_QUESTION: Question = Question::get("Meshy", "/v2/balance", 
 /// Meshy's API. `api_base` overrides it.
 const DEFAULT_API_BASE: &str = "https://api.meshy.ai/openapi";
 
-/// Largest result pulled down: litegen's mesh reader refuses more anyway.
-const MAX_ASSET_BYTES: u64 = crate::mesh::MAX_INPUT_BYTES as u64;
-
 /// The frame rates `change_fps` makes.
 const CHANGE_FPS_RATES: [u32; 4] = [24, 25, 30, 60];
 
@@ -94,6 +93,7 @@ pub const MODELS: &[&str] = &[
     "meshy/meshy-7-retexture",
     "meshy/meshy-n1-retexture",
     "meshy/meshy-6-lite-retexture",
+    "meshy/remesh",
 ];
 
 /// A geometry model: `ai_model`, and what it takes that the others don't.
@@ -157,19 +157,9 @@ fn texture_size(pixels: u32) -> String {
 }
 
 /// Each reference image by role, as Meshy takes one: "a public http(s) URL or
-/// a data URI". The rows declare `provider_format: url`.
-fn image_urls<'a>(model: &ModelSchema, materialized: &'a MaterializedRequest) -> Result<Vec<(&'a str, String)>, ProviderError> {
-    materialized
-        .refs
-        .iter()
-        .map(|r| match &r.form {
-            MaterializedRefForm::Url(u) => Ok((r.role.as_str(), u.clone())),
-            MaterializedRefForm::Base64(b64) => Ok((r.role.as_str(), crate::proxy::materializer::base64_data_uri(b64, None))),
-            MaterializedRefForm::MultipartField { .. } => {
-                Err(ProviderError::InvalidRequest(format!("'{}' takes its images as URLs; its catalog entry must not declare multipart", model.id)))
-            }
-        })
-        .collect()
+/// a data URI".
+fn image_urls(materialized: &MaterializedRequest) -> Vec<(&str, String)> {
+    materialized.refs.iter().map(|r| (r.role.as_str(), r.form.to_url())).collect()
 }
 
 /// Whether Meshy refused a request because of the task it was chained to:
@@ -182,19 +172,22 @@ fn refuses_the_task(e: &ProviderError) -> bool {
         if body["code"].as_str().is_some_and(|c| c.starts_with("input_task_")))
 }
 
-fn poll(status: GenerationStatus, progress: u8, error: Option<String>, files: Vec<Model3dFile>, meta: HashMap<String, Value>) -> Model3dGenerationPollResult {
-    Model3dGenerationPollResult { status, progress, files, error, metadata: meta, stage_context: None, next_stage: None }
+/// Meshy's refusal of a call, in its own words. A 429 turned it away for now.
+/// After a 5xx a create may have been taken: Meshy says not to resend one.
+fn refusal(answer: &Answer) -> Option<Refusal> {
+    (!answer.status.is_success()).then(|| Refusal {
+        why: answer.json.as_ref().and_then(described).unwrap_or_else(|| answer.words()),
+        refused: match answer.status {
+            StatusCode::TOO_MANY_REQUESTS => Refused::ForNow,
+            status if passing(status) => Refused::Unsaid,
+            _ => Refused::ForGood,
+        },
+    })
 }
 
 pub struct MeshyModel3dProvider {
-    config: Option<ProviderInstanceConfig>,
-    key_pool: Option<ApiKeyPool>,
-    auth: AuthSpec,
-    client: Client,
-    /// Result downloads, following no redirects past the public-address check.
-    asset_client: Client,
-    /// Only the tests, whose mock vendor runs on loopback, turn it off.
-    public_assets_only: bool,
+    api: VendorApi,
+    files: ResultFiles,
 }
 
 impl Default for MeshyModel3dProvider {
@@ -204,106 +197,23 @@ impl Default for MeshyModel3dProvider {
 }
 
 impl MeshyModel3dProvider {
-    /// The client for the vendor's API, carrying the operator's `extra_headers`
-    /// (result downloads use their own client and never carry them).
-    fn api_client(extra_headers: &std::collections::HashMap<String, String>) -> Client {
-        crate::providers::api_client(Duration::from_secs(120), extra_headers)
-    }
-
     pub fn new() -> Self {
         Self {
-            config: None,
-            key_pool: None,
-            auth: AuthSpec::bearer(),
-            client: Self::api_client(&Default::default()),
-            asset_client: crate::util::ssrf::public_only_download_client(Duration::from_secs(600), Duration::from_secs(60)),
-            public_assets_only: true,
+            api: VendorApi::new("meshy", DEFAULT_API_BASE, AuthSpec::bearer(), Duration::from_secs(120)),
+            files: ResultFiles::of("Meshy"),
         }
     }
 
-    fn api_base(&self) -> &str {
-        self.config
-            .as_ref()
-            .and_then(|c| c.api_base.as_deref())
-            .unwrap_or(DEFAULT_API_BASE)
-            .trim_end_matches('/')
+    /// `POST /v2/{endpoint}`, which makes a task: v2 answers with the task
+    /// itself. It is never sent again once it may have reached Meshy.
+    async fn create(&self, endpoint: &str, body: serde_json::Map<String, Value>) -> Result<Value, ProviderError> {
+        let request = with_json(self.api.post(&format!("v2/{endpoint}"))?, Value::Object(body));
+        send(request, "Meshy", Call::Billed).await?.json_unless(refusal)
     }
 
-    fn creds(&self) -> Result<ProviderCredentials, ProviderError> {
-        let base = self
-            .config
-            .as_ref()
-            .map(|c| c.credentials.clone())
-            .ok_or_else(|| ProviderError::NotConfigured("meshy".into()))?;
-        if let Some(pool) = &self.key_pool {
-            return Ok(base.with_api_key(pool.next().to_string()));
-        }
-        Ok(base)
-    }
-
-    fn request(&self, method: Method, path: &str) -> Result<RequestBuilder, ProviderError> {
-        let builder = self.client.request(method, format!("{}/{path}", self.api_base()));
-        let builder = crate::providers::auth::apply(&self.auth, &self.creds()?, builder)?;
-        Ok(crate::providers::inject_trace_headers(builder))
-    }
-
-    /// Send a call and read its JSON. A create is never re-sent once it may
-    /// have reached Meshy — not even after a 5xx, which Meshy says not to
-    /// resend — so only a connection that never opened, or a 429, is
-    /// retryable for one.
-    async fn call(&self, req: RequestBuilder, what: &str, creates: bool) -> Result<Value, ProviderError> {
-        let resp = req.send().await.map_err(|e| ProviderError::RequestFailed {
-            message: format!("meshy {what} failed: {e}"),
-            status_code: None,
-            provider_error: None,
-            retryable: e.is_connect() || !creates,
-        })?;
-        let status = resp.status();
-        let retry_after = crate::providers::retry_after_ms(resp.headers());
-        let text = resp.text().await.map_err(|e| ProviderError::RequestFailed {
-            message: format!("meshy {what} reply could not be read: {e}"),
-            status_code: Some(status.as_u16()),
-            provider_error: None,
-            retryable: !creates,
-        })?;
-        let json: Option<Value> = serde_json::from_str(&text).ok();
-        if !status.is_success() {
-            let transient = status.is_server_error() || status == StatusCode::REQUEST_TIMEOUT || status == StatusCode::TOO_MANY_REQUESTS;
-            let retryable = if creates { status == StatusCode::TOO_MANY_REQUESTS } else { transient };
-            let message = match json.as_ref().and_then(described) {
-                Some(m) => m,
-                None => text.chars().take(200).collect(),
-            };
-            if let Some(e) = crate::providers::rate_limited("meshy", status, retry_after, &message, json.as_ref()) {
-                return Err(e);
-            }
-            return Err(ProviderError::RequestFailed {
-                message: format!("meshy {what} returned HTTP {}: {message}", status.as_u16()),
-                status_code: Some(status.as_u16()),
-                provider_error: json,
-                retryable,
-            });
-        }
-        json.ok_or_else(|| ProviderError::RequestFailed {
-            message: format!("meshy {what} answered {} with a body that is not JSON", status.as_u16()),
-            status_code: Some(status.as_u16()),
-            provider_error: None,
-            retryable: !creates,
-        })
-    }
-
-    /// A create's task id: v2 answers with the task itself.
-    fn task_id(created: &Value, what: &str) -> Result<String, ProviderError> {
-        created["id"]
-            .as_str()
-            .filter(|t| !t.is_empty())
-            .map(str::to_string)
-            .ok_or_else(|| ProviderError::RequestFailed {
-                message: format!("meshy {what} answered without a task id"),
-                status_code: None,
-                provider_error: Some(created.clone()),
-                retryable: false,
-            })
+    /// A task as Meshy reports it (`GET /v2/tasks/{id}`).
+    async fn task(&self, id: &str) -> Result<Value, ProviderError> {
+        send(self.api.get(&format!("v2/tasks/{id}"))?, "Meshy", Call::Free).await?.json_unless(refusal)
     }
 
     /// The containers a rig or an animation downloads: glb, plus Meshy's own
@@ -330,10 +240,9 @@ impl MeshyModel3dProvider {
     /// when it made it, else inline as a glb `data:` URI, which also goes
     /// when Meshy no longer has the task.
     async fn create_from(&self, endpoint: &str, source: &crate::providers::SourceInput, mut body: serde_json::Map<String, Value>) -> Result<Value, ProviderError> {
-        use base64::Engine;
         if let Some(id) = &source.vendor_task_id {
             body.insert("input_task_id".into(), json!(id));
-            match self.call(self.request(Method::POST, &format!("v2/{endpoint}"))?.json(&body), endpoint, true).await {
+            match self.create(endpoint, body.clone()).await {
                 Ok(created) => {
                     source.record(SourceDelivery::VendorTask);
                     return Ok(created);
@@ -348,9 +257,8 @@ impl MeshyModel3dProvider {
         if !source.format.eq_ignore_ascii_case("glb") {
             return Err(ProviderError::InvalidRequest(format!("Meshy takes a glb inline; the source is {}", source.format)));
         }
-        let uri = format!("data:model/gltf-binary;base64,{}", base64::engine::general_purpose::STANDARD.encode(&source.bytes));
-        body.insert("model_url".into(), json!(uri));
-        let created = self.call(self.request(Method::POST, &format!("v2/{endpoint}"))?.json(&body), endpoint, true).await?;
+        body.insert("model_url".into(), Value::String(crate::util::content::data_uri("model/gltf-binary", &source.bytes)));
+        let created = self.create(endpoint, body).await?;
         source.record(SourceDelivery::DataUri);
         Ok(created)
     }
@@ -383,7 +291,7 @@ impl MeshyModel3dProvider {
             other => return Err(ProviderError::InvalidRequest(format!("Meshy rigs bipeds and quadrupeds, not '{other}'"))),
         }
         let created = self.create_from("rigging", source, body).await?;
-        let task = Self::task_id(&created, "rigging")?;
+        let task = job_id(&created, "/id", "Meshy")?;
         let ctx = json!({ "task_id": task, "kind": "rigging", "want": Self::want(extras), "fps_fbx": false });
         Ok(Self::handle(model, task, ctx))
     }
@@ -399,11 +307,11 @@ impl MeshyModel3dProvider {
         materialized: &MaterializedRequest,
     ) -> Result<Model3dGenerationHandle, ProviderError> {
         let refuse = |why: String| Err(ProviderError::InvalidRequest(why));
-        let refs = image_urls(model, materialized)?;
+        let refs = image_urls(materialized);
         let views: Vec<(&str, &str)> = refs.iter().filter_map(|(role, u)| Some((role.strip_prefix("view-")?, u.as_str()))).collect();
         let textured = super::bool_or_default(model, "texture", extras.texture) != Some(false);
         let mut body = serde_json::Map::new();
-        body.insert("ai_model".into(), json!(crate::providers::wire_model(self.config.as_ref(), &model.id, generator.ai_model)));
+        body.insert("ai_model".into(), json!(self.api.wire_model(&model.id, generator.ai_model)));
 
         let prompt = Some(base.prompt.as_str()).filter(|p| !p.trim().is_empty());
         let endpoint = match refs.as_slice() {
@@ -467,8 +375,8 @@ impl MeshyModel3dProvider {
         body.insert("target_formats".into(), json!(want));
         Self::add_extras(&mut body, model, extras);
 
-        let created = self.call(self.request(Method::POST, &format!("v2/{endpoint}"))?.json(&body), endpoint, true).await?;
-        let task = Self::task_id(&created, endpoint)?;
+        let created = self.create(endpoint, body).await?;
+        let task = job_id(&created, "/id", "Meshy")?;
         let ctx = json!({ "task_id": task, "kind": "model", "want": want });
         Ok(Self::handle(model, task, ctx))
     }
@@ -488,11 +396,11 @@ impl MeshyModel3dProvider {
             .source
             .as_ref()
             .ok_or_else(|| ProviderError::InvalidRequest(format!("'{}' needs a source_model", model.id)))?;
-        let refs = image_urls(model, materialized)?;
+        let refs = image_urls(materialized);
         let styles: Vec<&str> = refs.iter().filter(|(role, _)| *role == "style").map(|(_, u)| u.as_str()).collect();
         let prompt = Some(base.prompt.as_str()).filter(|p| !p.trim().is_empty());
         let mut body = serde_json::Map::new();
-        body.insert("texture_model".into(), json!(crate::providers::wire_model(self.config.as_ref(), &model.id, texture_model)));
+        body.insert("texture_model".into(), json!(self.api.wire_model(&model.id, texture_model)));
         match (styles.as_slice(), prompt) {
             ([], None) => return refuse(format!("'{}' paints from a prompt or a style image; send one", model.id)),
             ([], Some(prompt)) => {
@@ -530,7 +438,36 @@ impl MeshyModel3dProvider {
         Self::add_extras(&mut body, model, extras);
 
         let created = self.create_from("retexture", source, body).await?;
-        let task = Self::task_id(&created, "retexture")?;
+        let task = job_id(&created, "/id", "Meshy")?;
+        let ctx = json!({ "task_id": task, "kind": "model", "want": want });
+        Ok(Self::handle(model, task, ctx))
+    }
+
+    /// `POST /v2/remesh`: the source's surface built anew at a face count. "GLB
+    /// files store triangles only": "To keep the quads, add `obj` or `fbx`", so
+    /// an obj of quads that is asked for is Meshy's own, not made from the glb.
+    async fn submit_remesh(&self, model: &ModelSchema, extras: &Model3dExtras) -> Result<Model3dGenerationHandle, ProviderError> {
+        let source = extras
+            .source
+            .as_ref()
+            .ok_or_else(|| ProviderError::InvalidRequest(format!("'{}' needs a source_model", model.id)))?;
+        let topology = extras.topology.as_deref().or(model.string_default("topology"));
+        let mut body = serde_json::Map::new();
+        if let Some(topology) = topology {
+            body.insert("topology".into(), json!(topology));
+        }
+        if let Some(faces) = super::int_or_default(model, "target_polycount", extras.target_polycount) {
+            body.insert("target_polycount".into(), json!(faces));
+        }
+        let mut want = Self::want_of(&["fbx", "usdz"], extras);
+        let asked = extras.output_formats.iter().any(|f| f.eq_ignore_ascii_case("obj"));
+        if asked && topology == Some("quad") && extras.format_source != Some(Model3dFormatSource::Glb) {
+            want.push("obj");
+        }
+        body.insert("target_formats".into(), json!(want));
+
+        let created = self.create_from("remesh", source, body).await?;
+        let task = job_id(&created, "/id", "Meshy")?;
         let ctx = json!({ "task_id": task, "kind": "model", "want": want });
         Ok(Self::handle(model, task, ctx))
     }
@@ -571,23 +508,17 @@ impl MeshyModel3dProvider {
         if !(1..=10).contains(&ids.len()) {
             return Err(ProviderError::InvalidRequest(format!("Meshy applies 1 to 10 actions per request; {} asked", ids.len())));
         }
-        let mut body = json!({ "rig_task_id": rig, "action_ids": ids });
+        let mut body = serde_json::Map::from_iter([("rig_task_id".to_string(), json!(rig)), ("action_ids".to_string(), json!(ids))]);
         // Meshy's own rate change makes only an fbx; litegen keys the glb.
         let fps_fbx = extras.fps.is_some_and(|f| CHANGE_FPS_RATES.contains(&f));
         if let Some(fps) = extras.fps.filter(|_| fps_fbx) {
-            body["post_process"] = json!({ "operation_type": "change_fps", "fps": fps });
+            body.insert("post_process".into(), json!({ "operation_type": "change_fps", "fps": fps }));
         }
-        let created = self.call(self.request(Method::POST, "v2/animations")?.json(&body), "animations", true).await?;
-        let task = Self::task_id(&created, "animations")?;
+        let created = self.create("animations", body).await?;
+        let task = job_id(&created, "/id", "Meshy")?;
         source.record(SourceDelivery::VendorTask);
         let ctx = json!({ "task_id": task, "kind": "animations", "want": Self::want(extras), "fps_fbx": fps_fbx });
         Ok(Self::handle(model, task, ctx))
-    }
-
-    /// Download a result file, or for a job that keeps nothing (`links_only`)
-    /// only check its link, under the same rules.
-    async fn fetch_or_check(&self, url: &str, links_only: bool) -> Result<super::download::Fetched, AssetError> {
-        super::download::fetch_or_check(&self.asset_client, url, MAX_ASSET_BYTES, self.public_assets_only, "meshy", links_only).await
     }
 }
 
@@ -601,13 +532,36 @@ fn described(error: &Value) -> Option<String> {
     })
 }
 
-/// The container a result URL names, from its path's extension.
-fn format_of(url: &str) -> String {
-    let path = url.split(['?', '#']).next().unwrap_or(url);
-    match path.rsplit('/').next().and_then(|n| n.rsplit_once('.')).map(|(_, e)| e.to_ascii_lowercase()) {
-        Some(e) if !e.is_empty() && e.len() <= 8 && e.chars().all(|c| c.is_ascii_alphanumeric()) => e,
-        _ => DEFAULT_MODEL3D_FORMAT.to_string(),
+/// The files a finished task names, of the containers its job wants (`ctx`),
+/// and its picture; or why it has failed.
+fn files_of(task: &Value, kind: &str, ctx: &Value) -> Result<Vec<ResultFile>, String> {
+    let made = &task["output"];
+    let glb_and_fbx = |glb: &Value, fbx: &Value| vec![("glb", glb.clone()), ("fbx", fbx.clone())];
+    let containers = match kind {
+        "rigging" => glb_and_fbx(&made["rigged_character_glb_url"], &made["rigged_character_fbx_url"]),
+        "animations" => {
+            // The fbx at the asked rate, when Meshy made one.
+            let at_rate = &made["processed_animation_fps_fbx_url"];
+            let at_rate = Some(at_rate).filter(|url| ctx["fps_fbx"] == true && url.is_string());
+            glb_and_fbx(&made["animation_glb_url"], at_rate.unwrap_or(&made["animation_fbx_url"]))
+        }
+        _ => ["glb", "fbx", "usdz", "obj"].map(|format| (format, made["model_urls"][format].clone())).to_vec(),
+    };
+    let wanted = |format: &str| match ctx["want"].as_array() {
+        Some(want) => want.iter().any(|w| w == format),
+        None => format == "glb",
+    };
+    let mut files = Vec::new();
+    for (format, link) in containers.iter().filter(|(format, _)| wanted(format)) {
+        let part = if *format == "glb" { Part::Mesh } else { Part::Container };
+        match link.as_str().filter(|url| !url.is_empty()) {
+            Some(url) => files.push(ResultFile::new(part, Some(*format), url)),
+            None if part == Part::Mesh => return Err(format!("Meshy's {kind} finished without a glb")),
+            None => {}
+        }
     }
+    files.extend(made["thumbnail_url"].as_str().filter(|url| !url.is_empty()).map(|url| ResultFile::new(Part::Preview, None, url)));
+    Ok(files)
 }
 
 #[async_trait]
@@ -616,18 +570,16 @@ impl Model3dProvider for MeshyModel3dProvider {
         "meshy"
     }
 
+    fn inlines_source(&self) -> bool {
+        true
+    }
+
     fn configure(&mut self, config: ProviderInstanceConfig) {
-        if !config.api_keys.is_empty() {
-            self.key_pool = Some(ApiKeyPool::shared(config.api_keys.clone()));
-        }
-        self.client = Self::api_client(&config.extra_headers);
-        self.config = Some(config);
+        self.api.configure(config);
     }
 
     fn is_configured(&self) -> bool {
-        self.config
-            .as_ref()
-            .is_some_and(|c| self.auth.is_satisfied_by(&c.credentials) || self.key_pool.is_some())
+        self.api.is_configured()
     }
 
     /// Meshy animates only a rig it made: a source without its rig task id is
@@ -652,6 +604,7 @@ impl Model3dProvider for MeshyModel3dProvider {
         match model.id.as_str() {
             "meshy/rig" => return self.submit_rig(model, extras).await,
             "meshy/animate" => return self.submit_animation(model, extras).await,
+            "meshy/remesh" => return self.submit_remesh(model, extras).await,
             _ => {}
         }
         if let Some(generator) = generator(&model.id) {
@@ -669,166 +622,48 @@ impl Model3dProvider for MeshyModel3dProvider {
         self.poll_status_gated(handle, &crate::providers::AlwaysFetch).await
     }
 
-    /// On success, `gate` decides whether this observer downloads the
-    /// result, or for a job that keeps nothing only checks its links; after
-    /// a long wait for it, the task is read again for links that have not
-    /// expired.
     async fn poll_status_gated(
         &self,
         handle: &Model3dGenerationHandle,
         gate: &dyn crate::providers::FetchGate,
     ) -> Result<Model3dGenerationPollResult, ProviderError> {
         let ctx = handle.stage_context.clone().unwrap_or(Value::Null);
-        let task = ctx["task_id"].as_str().filter(|t| !t.is_empty()).unwrap_or(&handle.provider_job_id).to_string();
+        let id = ctx["task_id"].as_str().filter(|id| !id.is_empty()).unwrap_or(&handle.provider_job_id);
         let kind = match ctx["kind"].as_str() {
-            Some(k @ ("rigging" | "animations" | "model")) => k.to_string(),
-            _ if handle.model == "meshy/animate" => "animations".to_string(),
-            _ if handle.model == "meshy/rig" => "rigging".to_string(),
-            _ => "model".to_string(),
+            Some(kind @ ("rigging" | "animations" | "model")) => kind,
+            _ if handle.model == "meshy/animate" => "animations",
+            _ if handle.model == "meshy/rig" => "rigging",
+            _ => "model",
         };
-        let t = self.call(self.request(Method::GET, &format!("v2/tasks/{task}"))?, "poll", false).await?;
-        let meta: HashMap<String, Value> = HashMap::from([("provider".to_string(), json!("meshy")), ("task_id".to_string(), json!(task))]);
-        let progress = t["progress"].as_u64().map(|p| p.min(100) as u8);
-        let reason = || described(&t["task_error"]).unwrap_or_else(|| "no reason given".to_string());
-        match t["status"].as_str().unwrap_or("") {
-            "PENDING" => Ok(poll(GenerationStatus::Pending, progress.unwrap_or(0), None, Vec::new(), meta)),
-            "SUCCEEDED" => {
-                let want: Vec<String> = ctx["want"]
-                    .as_array()
-                    .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
-                    .unwrap_or_else(|| vec!["glb".to_string()]);
-                // The files to download: (format, link), or why the job failed.
-                let wanted = |t: &Value| -> Result<Vec<(&'static str, String)>, String> {
-                    let r = &t["output"];
-                    let urls: Vec<(&'static str, Option<&str>)> = match kind.as_str() {
-                        "rigging" => vec![("glb", r["rigged_character_glb_url"].as_str()), ("fbx", r["rigged_character_fbx_url"].as_str())],
-                        "animations" => {
-                            let fbx = if ctx["fps_fbx"].as_bool() == Some(true) {
-                                r["processed_animation_fps_fbx_url"].as_str().or(r["animation_fbx_url"].as_str())
-                            } else {
-                                r["animation_fbx_url"].as_str()
-                            };
-                            vec![("glb", r["animation_glb_url"].as_str()), ("fbx", fbx)]
-                        }
-                        _ => ["glb", "fbx", "usdz"].map(|f| (f, r["model_urls"][f].as_str())).to_vec(),
-                    };
-                    let mut list = Vec::new();
-                    for (format, url) in urls {
-                        if !want.iter().any(|w| w == format) {
-                            continue;
-                        }
-                        match url.filter(|u| !u.is_empty()) {
-                            Some(url) => list.push((format, url.to_string())),
-                            None if format == "glb" => return Err(format!("meshy {kind} finished without a glb")),
-                            None => {}
-                        }
-                    }
-                    Ok(list)
-                };
-                let mut urls = match wanted(&t) {
-                    Ok(list) => list,
-                    Err(why) => return Ok(poll(GenerationStatus::Failed, 100, Some(why), Vec::new(), meta)),
-                };
-                let mut preview = t["output"]["thumbnail_url"].as_str().filter(|u| !u.is_empty()).map(str::to_string);
-                // Keeping nothing, the links are handed out: each is checked,
-                // no file is downloaded.
-                let mut links_only = false;
-                if !urls.is_empty() {
-                    let answer = gate.ask().await;
-                    links_only = matches!(answer, crate::providers::Fetch::LinksOnly { .. });
-                    match answer {
-                        crate::providers::Fetch::StandAside => {
-                            let mut aside = poll(GenerationStatus::Completed, 100, None, Vec::new(), meta);
-                            crate::proxy::model3d_deliver::stand_aside(&mut aside);
-                            return Ok(aside);
-                        }
-                        crate::providers::Fetch::Go { waited } | crate::providers::Fetch::LinksOnly { waited }
-                            if waited >= crate::providers::REFRESH_LINKS_AFTER =>
-                        {
-                            let again = self.call(self.request(Method::GET, &format!("v2/tasks/{task}"))?, "poll", false).await?;
-                            if again["status"].as_str() == Some("SUCCEEDED") {
-                                if let Ok(fresh) = wanted(&again) {
-                                    urls = fresh;
-                                    preview = again["output"]["thumbnail_url"].as_str().filter(|u| !u.is_empty()).map(str::to_string);
-                                }
-                            }
-                        }
-                        crate::providers::Fetch::Go { .. } | crate::providers::Fetch::LinksOnly { .. } => {}
-                    }
+        let task = self.task(id).await?;
+        let meta = HashMap::from([("provider".to_string(), json!("meshy")), ("task_id".to_string(), json!(id))]);
+        let progress = |unsaid: u8| task["progress"].as_u64().map_or(unsaid, |p| p.min(100) as u8);
+        let failed = |why: Failure| Model3dGenerationPollResult::failed(why, meta.clone());
+        Ok(match task["status"].as_str() {
+            Some("PENDING") => Model3dGenerationPollResult::at(GenerationStatus::Pending, progress(0), meta),
+            // Also a task "rescheduled from IN_PROGRESS back to PENDING".
+            Some("IN_PROGRESS") => Model3dGenerationPollResult::at(GenerationStatus::Processing, progress(50), meta),
+            Some("SUCCEEDED") => match files_of(&task, kind, &ctx) {
+                Ok(named) => {
+                    let again = async { Ok::<_, ProviderError>(files_of(&self.task(id).await?, kind, &ctx).ok()) };
+                    return self.files.deliver(gate, named, again, meta).await;
                 }
-                let mut files = Vec::new();
-                for (format, url) in &urls {
-                    let (format, url) = (*format, url.as_str());
-                    let primary = format == "glb";
-                    match self.fetch_or_check(url, links_only).await {
-                        Ok(got) => files.push(Model3dFile {
-                            kind: Model3dAssetKind::Mesh,
-                            format: if format_of(url) == format { format.to_string() } else { format_of(url) },
-                            content_type: crate::store::model3d_content_type(format, &got.content_type).to_string(),
-                            bytes: got.bytes,
-                            polycount: None,
-                            width: None,
-                            height: None,
-                            manifest: None,
-                            source_url: Some(url.to_string()),
-                            size_bytes: got.size_bytes,
-                        }),
-                        Err(AssetError::Transient(e)) => return Err(e),
-                        Err(AssetError::Gone(why)) if primary => {
-                            return Ok(poll(GenerationStatus::Failed, 100, Some(format!("meshy {kind} glb could not be downloaded: {why}")), Vec::new(), meta))
-                        }
-                        // Keeping nothing, litegen derives nothing: the fbx the
-                        // caller asked for can only be Meshy's own.
-                        Err(AssetError::Gone(why)) if links_only => {
-                            let error = format!(
-                                "meshy {kind} {format} could not be downloaded: {why}; this generation keeps nothing (keep_outputs: false), so litegen can't make it from the glb"
-                            );
-                            return Ok(poll(GenerationStatus::Failed, 100, Some(error), Vec::new(), meta));
-                        }
-                        Err(AssetError::Gone(why)) => tracing::warn!(reason = %why, format, "meshy's own container would not download; litegen derives it"),
-                    }
-                }
-                // A preview is a courtesy: one that will not download never
-                // fails a good mesh.
-                if let Some(url) = preview {
-                    match self.fetch_or_check(&url, links_only).await {
-                        Ok(got) => files.push(Model3dFile {
-                            kind: Model3dAssetKind::Preview,
-                            format: format_of(&url),
-                            content_type: got.content_type,
-                            bytes: got.bytes,
-                            polycount: None,
-                            width: None,
-                            height: None,
-                            manifest: None,
-                            source_url: Some(url),
-                            size_bytes: got.size_bytes,
-                        }),
-                        Err(_) => tracing::warn!(task = %task, "meshy preview could not be downloaded; skipped"),
-                    }
-                }
-                Ok(poll(GenerationStatus::Completed, 100, None, files, meta))
+                Err(why) => failed(why.into()),
+            },
+            // "Meshy refunds its credits", and "can't refund a task that a
+            // worker has started", so it cancels none.
+            // @see <https://docs.meshy.ai/en/api/errors> (2026-12-26)
+            Some("FAILED") => {
+                let why = described(&task["task_error"]).unwrap_or_else(|| "no reason given".to_string());
+                failed(Failure::by_vendor(format!("Meshy's {kind} failed: {why}")))
             }
-            "FAILED" => Ok(poll(GenerationStatus::Failed, 100, Some(format!("meshy {kind} failed: {}", reason())), Vec::new(), meta)),
-            "CANCELED" => Ok(poll(GenerationStatus::Failed, 100, Some(format!("meshy {kind} was canceled")), Vec::new(), meta)),
-            // IN_PROGRESS, and a task "rescheduled from IN_PROGRESS back to PENDING".
-            "IN_PROGRESS" => Ok(poll(GenerationStatus::Processing, progress.unwrap_or(50), None, Vec::new(), meta)),
-            other => Ok(poll(
-                GenerationStatus::Failed,
-                0,
-                Some(crate::providers::video::unknown_state_message("meshy", Some(other).filter(|s| !s.is_empty()))),
-                Vec::new(),
-                meta,
-            )),
-        }
-    }
-
-    async fn estimate_cost(&self, model: &ModelSchema, _request: &Model3dGenerationRequest) -> Result<CostEstimate, ProviderError> {
-        Ok(build_cost_estimate(model.pricing.base_cost_usd, 0.0, CostSource::Estimated, None))
+            Some("CANCELED") => failed(Failure::by_vendor(format!("Meshy's {kind} was canceled"))),
+            other => failed(crate::providers::video::unknown_state_message("meshy", other).into()),
+        })
     }
 
     async fn check_key(&self) -> KeyCheck {
-        KEY_QUESTION.ask(&self.client, self.api_base(), &self.auth, self.creds()).await
+        self.api.check_key(&KEY_QUESTION).await
     }
 }
 
@@ -836,16 +671,12 @@ impl Model3dProvider for MeshyModel3dProvider {
 mod tests {
     use super::*;
     use crate::providers::{AnimationClip, SourceDelivery, SourceInput};
-    use crate::proxy::materializer::Cleanup;
     use crate::proxy::materializer::{MaterializedRef, MaterializedRefForm};
     use wiremock::matchers::{body_partial_json, header, method, path};
     use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
     fn ref_schema(id: &str) -> ModelSchema {
-        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        p.pop();
-        p.push("models");
-        crate::capabilities::CapabilityRegistry::from_dir(&p).unwrap().get(id).unwrap().clone()
+        crate::capabilities::CapabilityRegistry::shipped().get(id).unwrap().clone()
     }
 
     fn provider(server: &MockServer) -> MeshyModel3dProvider {
@@ -855,7 +686,7 @@ mod tests {
             api_base: Some(format!("{}/openapi", server.uri())),
             ..Default::default()
         });
-        p.public_assets_only = false;
+        p.files.public_only = false;
         p
     }
 
@@ -868,11 +699,12 @@ mod tests {
 
     fn source(vendor_task_id: Option<&str>) -> SourceInput {
         SourceInput {
-            bytes: crate::providers::model3d::glb::generate_cube_glb("a knight"),
+            bytes: crate::providers::model3d::glb::generate_cube_glb("a knight").into(),
             format: "glb".into(),
             sha256: "00".into(),
             facts: crate::proxy::model3d_source::SourceFacts { triangles: 12, skinned: true, textured: true },
             vendor_task_id: vendor_task_id.map(str::to_string),
+            vendor_key: Default::default(),
             front: None,
             joint_naming: None,
             delivered: Default::default(),
@@ -884,7 +716,7 @@ mod tests {
             output_formats: formats.iter().map(|f| f.to_string()).collect(),
             texture: None, pbr: None, target_polycount: None, symmetry: None, topology: None, rig: None,
             skeleton: None, joint_naming: None, height_m: None, animations: Vec::new(), fps: None,
-            extra: None, source: Some(src), preflight: None, fbx_color_space: None, fbx_light_units: None, usd_light_units: None, dae_morphs: None, usdz_root: None, usd_clips: None, format_source:None, output_packages: None, ktx2_textures: None,
+            extra: None, source: Some(src), preflight: None, fbx_color_space: None, fbx_light_units: None, fbx_encoding: None, usd_light_units: None, dae_morphs: None, usdz_root: None, usd_clips: None, format_source:None, output_packages: None, ktx2_textures: None,
             texture_resolution: None, keep_uvs: None,
             ground: None, center: None,
         }
@@ -899,7 +731,7 @@ mod tests {
             output_formats: vec!["glb".into(), "fbx".into()],
             texture: None, pbr: None, target_polycount: None, symmetry: None, topology: None, rig: None,
             skeleton: None, joint_naming: None, height_m: None, animations: Vec::new(), fps: None,
-            extra: None, source: None, preflight: None, fbx_color_space: None, fbx_light_units: None, usd_light_units: None, dae_morphs: None, usdz_root: None, usd_clips: None, format_source:source, output_packages: None, ktx2_textures: None,
+            extra: None, source: None, preflight: None, fbx_color_space: None, fbx_light_units: None, fbx_encoding: None, usd_light_units: None, dae_morphs: None, usdz_root: None, usd_clips: None, format_source:source, output_packages: None, ktx2_textures: None,
             texture_resolution: None, keep_uvs: None,
             ground: None, center: None,
         };
@@ -913,7 +745,7 @@ mod tests {
     }
 
     fn no_refs() -> MaterializedRequest {
-        MaterializedRequest { refs: vec![], cleanup: Cleanup::empty() }
+        MaterializedRequest { refs: vec![] }
     }
 
     async fn mount_create(server: &MockServer, at: &str, id: &str) {
@@ -1385,7 +1217,6 @@ mod tests {
     fn refs(list: &[(&str, &str)]) -> MaterializedRequest {
         MaterializedRequest {
             refs: list.iter().map(|(role, url)| MaterializedRef { role: role.to_string(), form: MaterializedRefForm::Url(url.to_string()), time_s: None }).collect(),
-            cleanup: Cleanup::empty(),
         }
     }
 
@@ -1498,7 +1329,7 @@ mod tests {
     async fn a_finished_model_downloads_what_was_wanted_and_its_preview() {
         let server = MockServer::start().await;
         let glb = crate::providers::model3d::glb::generate_cube_glb("an owl");
-        for (at, bytes) in [("/cdn/model.glb", glb.clone()), ("/cdn/model.fbx", b"meshy fbx".to_vec()), ("/cdn/preview.png", b"\x89PNG".to_vec())] {
+        for (at, bytes) in [("/cdn/model.glb", glb.clone()), ("/cdn/model.fbx", b"meshy fbx".to_vec()), ("/cdn/model.obj", b"f 1 2 3 4".to_vec()), ("/cdn/preview.png", b"\x89PNG".to_vec())] {
             Mock::given(method("GET")).and(path(at)).respond_with(ResponseTemplate::new(200).set_body_bytes(bytes)).mount(&server).await;
         }
         Mock::given(method("GET"))
@@ -1509,6 +1340,7 @@ mod tests {
                     "model_urls": {
                         "glb": format!("{}/cdn/model.glb?Expires=1", server.uri()),
                         "fbx": format!("{}/cdn/model.fbx?Expires=1", server.uri()),
+                        "obj": format!("{}/cdn/model.obj?Expires=1", server.uri()),
                     },
                     "thumbnail_url": format!("{}/cdn/preview.png?Expires=1", server.uri()),
                     "face_count": 12,
@@ -1516,7 +1348,12 @@ mod tests {
             })))
             .mount(&server)
             .await;
-        for (want, formats) in [(json!(["glb", "fbx"]), vec!["glb", "fbx", "png"]), (json!(["glb"]), vec!["glb", "png"])] {
+        for (want, formats) in [
+            (json!(["glb", "fbx"]), vec!["glb", "fbx", "png"]),
+            (json!(["glb"]), vec!["glb", "png"]),
+            // A remesh's quads are in its obj too.
+            (json!(["glb", "obj"]), vec!["glb", "obj", "png"]),
+        ] {
             let h = Model3dGenerationHandle {
                 provider_job_id: "t-1".into(),
                 provider: "meshy".into(),
@@ -1606,12 +1443,40 @@ mod tests {
         assert!(server.received_requests().await.unwrap().is_empty());
     }
 
+    // ─── Remesh ─────────────────────────────────────────────────────────────
+    // @see <https://docs.meshy.ai/api/v2/remesh.md>
+
+    /// A remesh names its face count and topology. "To keep the quads, add `obj`
+    /// or `fbx`": a glb holds each as two triangles, and an obj litegen made from
+    /// it would too, so an obj of quads is Meshy's own.
+    #[tokio::test]
+    async fn a_remesh_asks_for_the_containers_that_keep_its_quads() {
+        let (id, at) = ("meshy/remesh", "/openapi/v2/remesh");
+        let x = extras(&["glb"], source(None));
+        let (body, h) = submitted(id, at, base(id), &x, no_refs()).await;
+        assert_eq!(body, json!({ "model_url": glb_uri(&x), "topology": "triangle", "target_polycount": 30_000, "target_formats": ["glb"] }));
+        assert_eq!((&h.stage_context.as_ref().unwrap()["kind"], &h.stage_context.as_ref().unwrap()["want"]), (&json!("model"), &json!(["glb"])));
+        assert_eq!(x.source.as_ref().unwrap().delivery(), Some(SourceDelivery::DataUri));
+
+        let native = crate::types::Model3dFormatSource::Native;
+        let glb = crate::types::Model3dFormatSource::Glb;
+        for (topology, asked, format_source, made) in [
+            ("quad", &["glb", "obj", "fbx", "stl"][..], None, json!(["glb", "fbx", "obj"])),
+            ("quad", &["obj"], Some(native), json!(["glb", "obj"])),
+            // Every container from the glb, as asked: triangles.
+            ("quad", &["obj", "fbx"], Some(glb), json!(["glb"])),
+            ("triangle", &["obj", "usdz"], None, json!(["glb", "usdz"])),
+        ] {
+            // Meshy's own model goes by its task.
+            let x = Model3dExtras { topology: Some(topology.into()), target_polycount: Some(5_000), format_source, ..extras(asked, source(Some("gen-9"))) };
+            let (body, _) = submitted(id, at, base(id), &x, no_refs()).await;
+            assert_eq!(body, json!({ "input_task_id": "gen-9", "topology": topology, "target_polycount": 5_000, "target_formats": made }), "{asked:?}");
+        }
+    }
+
     #[test]
     fn every_meshy_row_is_served_here_and_every_model_here_is_in_the_catalog() {
-        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        p.pop();
-        p.push("models");
-        let catalog = crate::capabilities::CapabilityRegistry::from_dir(&p).unwrap();
+        let catalog = crate::capabilities::CapabilityRegistry::shipped();
         let mut rows: Vec<String> = catalog.for_provider("meshy").map(|m| m.id.clone()).collect();
         rows.sort();
         let mut served: Vec<String> = MODELS.iter().map(|m| m.to_string()).collect();

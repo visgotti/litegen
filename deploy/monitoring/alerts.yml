@@ -1,0 +1,117 @@
+# When to wake somebody over litegen, for Prometheus' `rule_files` (docs/monitoring.md). `severity: page` is for now,
+# `ticket` for the next working day. `runbook_url` leads to what to do about it.
+groups:
+  - name: litegen
+    rules:
+      - alert: LitegenDown
+        expr: up{job="litegen"} == 0
+        for: 2m
+        labels: { severity: page }
+        annotations:
+          summary: litegen at {{ $labels.instance }} doesn't answer
+          description: Prometheus can't read its metrics. If others reach it, look at the token Prometheus sends.
+          runbook_url: https://github.com/visgotti/litegen/blob/main/docs/RUNBOOK.md#a-replica-crashed-or-was-killed
+
+      # A counter that begins at 1 has not increased yet, for Prometheus: hence the second half.
+      - alert: LitegenVendorRefusesTheKey
+        expr: |
+          sum by (provider, outcome) (increase(litegen_vendor_calls_total{key="gateway", outcome=~"refused_key|no_credit"}[15m])) > 0
+          or
+          sum by (provider, outcome) (
+            litegen_vendor_calls_total{key="gateway", outcome=~"refused_key|no_credit"}
+            unless litegen_vendor_calls_total{key="gateway", outcome=~"refused_key|no_credit"} offset 15m
+          ) > 0
+        labels: { severity: page }
+        annotations:
+          summary: "{{ $labels.provider }} won't work on a key of the gateway's: {{ $labels.outcome }}"
+          description: Generations there fail, unless it has another key, until somebody sees to this one or its account. GET /health says which key it is.
+          runbook_url: https://github.com/visgotti/litegen/blob/main/docs/RUNBOOK.md#the-gateways-account-at-a-vendor-is-refused-or-empty
+
+      - alert: LitegenVendorFails
+        expr: |
+          sum by (provider, media) (rate(litegen_vendor_calls_total{outcome=~"5xx|no_answer|timeout"}[10m]))
+            / sum by (provider, media) (rate(litegen_vendor_calls_total[10m])) > 0.5
+          and
+          sum by (provider, media) (increase(litegen_vendor_calls_total[10m])) >= 5
+        for: 5m
+        labels: { severity: page }
+        annotations:
+          summary: "{{ $labels.provider }} fails {{ $value | humanizePercentage }} of the {{ $labels.media }} calls"
+          description: Look at the vendor's status page. A model route with a deployment elsewhere takes over meanwhile.
+          runbook_url: https://github.com/visgotti/litegen/blob/main/docs/RUNBOOK.md#provider-returning-5xx-repeatedly
+
+      # A circuit is open for half a minute at a time, and opens again if the next try fails.
+      - alert: LitegenModelLeftAlone
+        expr: max by (provider, model) (max_over_time(litegen_circuit_open[2m])) == 1
+        for: 10m
+        labels: { severity: page }
+        annotations:
+          summary: "{{ $labels.provider }} has failed {{ $labels.model }} for ten minutes, and litegen sends it next to nothing"
+          description: Whoever asks for it gets a 503 circuit_open. The model * is every one there, on the gateway's own key. GET /health says what the vendor answers.
+          runbook_url: https://github.com/visgotti/litegen/blob/main/docs/RUNBOOK.md#provider-returning-5xx-repeatedly
+
+      - alert: LitegenFails
+        expr: sum by (instance, route) (increase(litegen_http_requests_total{status="500"}[10m])) > 0
+        for: 1m
+        labels: { severity: ticket }
+        annotations:
+          summary: litegen itself failed at {{ $labels.route }}
+          description: Every 500 has an ERROR in the log of {{ $labels.instance }}, with what failed.
+          runbook_url: https://github.com/visgotti/litegen/blob/main/docs/RUNBOOK.md#one-request-failed
+
+      - alert: LitegenTurnsRequestsAway
+        expr: litegen_requests_in_flight / litegen_requests_in_flight_limit > 0.9
+        for: 5m
+        labels: { severity: page }
+        annotations:
+          summary: "{{ $labels.instance }} works on {{ $value | humanizePercentage }} of the requests it takes at once"
+          description: The next ones get a 503. Raise backpressure.max_in_flight, or add a replica.
+          runbook_url: https://github.com/visgotti/litegen/blob/main/docs/RUNBOOK.md#everybody-gets-503-server_at_capacity
+
+      - alert: LitegenJobStuck
+        expr: max by (media) (litegen_jobs_oldest_seconds) > 3600
+        for: 5m
+        labels: { severity: ticket }
+        annotations:
+          summary: A {{ $labels.media }} job has been under way for {{ $value | humanizeDuration }}
+          description: Its vendor may be slow, or nobody can ask about it. The log's lines on "nothing came of this poll" say why. After two hours it fails and is refunded.
+          runbook_url: https://github.com/visgotti/litegen/blob/main/docs/RUNBOOK.md#jobs-stay-pending-or-processing
+
+      - alert: LitegenWebhooksWait
+        expr: max(litegen_webhooks_overdue_seconds) > 600 or max(litegen_webhooks_waiting) > 1000
+        for: 10m
+        labels: { severity: ticket }
+        annotations:
+          summary: Webhook deliveries pile up
+          description: Either no replica sends them, or a receiver is down. GET /v1/keys/{id}/webhook-deliveries shows a key's attempts.
+          runbook_url: https://github.com/visgotti/litegen/blob/main/docs/RUNBOOK.md#webhook-deliveries-failing
+
+      - alert: LitegenLoopStuck
+        expr: |
+          time() - litegen_loop_last_round_timestamp_seconds{loop!~"retention|mcp_sign_ins"} > 600
+          or
+          time() - litegen_loop_last_round_timestamp_seconds{loop=~"retention|mcp_sign_ins"} > 4 * 3600
+        for: 5m
+        labels: { severity: page }
+        annotations:
+          summary: The {{ $labels.loop }} loop of {{ $labels.instance }} hasn't finished a round for {{ $value | humanizeDuration }}
+          description: Its log says what it waits for, most likely a database that has gone silent. A restart gives its work to the others.
+          runbook_url: https://github.com/visgotti/litegen/blob/main/docs/RUNBOOK.md#database-connection-errors
+
+      - alert: LitegenDatabasePoolFull
+        expr: sum by (instance) (litegen_database_connections{state="used"}) / sum by (instance) (litegen_database_connections_limit) > 0.95
+        for: 5m
+        labels: { severity: ticket }
+        annotations:
+          summary: "{{ $labels.instance }} uses every connection to the database it may open"
+          description: Requests wait for one, for up to 30 seconds. Look for a slow query first; then raise LITEGEN_DATABASE_MAX_CONNECTIONS.
+          runbook_url: https://github.com/visgotti/litegen/blob/main/docs/RUNBOOK.md#database-connection-errors
+
+      - alert: LitegenRedisDown
+        expr: litegen_redis_up == 0
+        for: 5m
+        labels: { severity: ticket }
+        annotations:
+          summary: "{{ $labels.instance }} can't reach Redis"
+          description: litegen goes on without it, but each replica counts limits for itself (docs/scaling.md, "When Redis is down").
+          runbook_url: https://github.com/visgotti/litegen/blob/main/docs/scaling.md#when-redis-is-down

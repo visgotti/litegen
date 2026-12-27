@@ -4,8 +4,12 @@
 //! or `<n>mo` (calendar months). Windows are anchored at the moment the budget
 //! was set and roll forward in whole steps, so a `30d` budget set on the 3rd
 //! always resets on the 3rd + k·30 days, no matter when the next request lands.
+//!
+//! And the budget of whoever has none of its own: the gateway's default.
 
 use chrono::{DateTime, Duration, Months, Utc};
+
+use super::types::EntityLimits;
 
 /// A parsed budget window length.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,6 +97,36 @@ pub fn lapsed_window_next_reset(
     }
     let window = parse_duration(d).ok()?;
     Some(window.next_after(at, now))
+}
+
+/// The budget the gateway's settings give whoever has no limits of its own.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DefaultBudget {
+    pub max_usd: f64,
+    /// The window's length; None never resets.
+    pub duration: Option<String>,
+}
+
+impl DefaultBudget {
+    /// Whether `limits` hold this budget.
+    pub fn is_of(&self, limits: &EntityLimits) -> bool {
+        limits.max_budget_usd == Some(self.max_usd) && limits.budget_duration == self.duration
+    }
+
+    /// `limits`, those of somebody who follows the default, with this as their
+    /// budget. What they spent stays. A window of another length begins at
+    /// `now`, and a budget that was raised can be reached again.
+    pub fn over(&self, mut limits: EntityLimits, now: DateTime<Utc>) -> EntityLimits {
+        if limits.budget_duration != self.duration {
+            limits.budget_reset_at = initial_reset_at(self.duration.as_deref(), now).unwrap_or(None);
+            limits.budget_duration.clone_from(&self.duration);
+        }
+        if limits.max_budget_usd.is_none_or(|max| self.max_usd > max) {
+            limits.hard_budget_alerted_at = None;
+        }
+        limits.max_budget_usd = Some(self.max_usd);
+        limits
+    }
 }
 
 #[cfg(test)]

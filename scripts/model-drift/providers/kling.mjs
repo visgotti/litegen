@@ -203,6 +203,7 @@ function klingPrices(md) {
 }
 const prices = (key, page) => ({
   key,
+  prices: Object.keys(MODELS).filter((id) => id.startsWith('kling/video-') === (page === 'video')),
   index: true,
   url: `${DOCS}/pricing/base/${page}.md`,
   expect: 'text',
@@ -216,31 +217,33 @@ const apiPages = (md) =>
     .map((m) => m[1])
     .filter((p) => !/\/(?:create|query|delete|init|add|clear|preview|identify)-[\w-]+$/.test(p));
 
+// Image ids: the legacy `model_name` the image adapter sends
+// (litegen-core/src/providers/image/kling.rs resolve_model strips `kling/`),
+// or the path of the current design (image/kling.rs `path_model`).
+// Video ids: the current API's path model, which the video adapter sends
+// (video/kling.rs `path_model`, since 2026-11-03). The path namespace also
+// separates the ids the legacy API shared across endpoints (kling-v3 was
+// both Image 3.0 and Video 3.0), so a retired video model can show as missing.
+const MODELS = {
+  'kling/kling-v2-1': 'kling-v2-1',
+  'kling/kling-v3': 'kling-v3',
+  'kling/kling-v4': 'image-generation/kling-4.0',
+  'kling/kling-v3-omni': 'image-generation/kling-3.0-omni',
+  'kling/kling-image-o1': 'image-generation/kling-image-o1',
+  'kling/video-kling-v2-5-turbo': 'kling-2.5-turbo',
+  'kling/video-kling-v2-6': 'kling-2.6',
+  'kling/video-kling-v3': 'kling-3.0',
+  'kling/video-kling-v3-turbo': 'kling-3.0-turbo',
+  'kling/video-kling-v3-omni': 'kling-3.0-omni',
+  'kling/video-kling-o1': 'kling-o1',
+  'kling/video-kling-v4': 'kling-4.0',
+  'kling/video-kling-v4-flash': 'kling-4.0-flash',
+  'kling/video-kling-v4-5-preview': 'kling-4.5-preview',
+};
+
 export default {
   provider: 'kling',
-  // Image ids: the legacy `model_name` the image adapter sends
-  // (litegen-core/src/providers/image/kling.rs resolve_model strips `kling/`),
-  // or the path of the current design (image/kling.rs `path_model`).
-  // Video ids: the current API's path model, which the video adapter sends
-  // (video/kling.rs `path_model`, since 2026-11-03). The path namespace also
-  // separates the ids the legacy API shared across endpoints (kling-v3 was
-  // both Image 3.0 and Video 3.0), so a retired video model can show as missing.
-  models: {
-    'kling/kling-v2-1': 'kling-v2-1',
-    'kling/kling-v3': 'kling-v3',
-    'kling/kling-v4': 'image-generation/kling-4.0',
-    'kling/kling-v3-omni': 'image-generation/kling-3.0-omni',
-    'kling/kling-image-o1': 'image-generation/kling-image-o1',
-    'kling/video-kling-v2-5-turbo': 'kling-2.5-turbo',
-    'kling/video-kling-v2-6': 'kling-2.6',
-    'kling/video-kling-v3': 'kling-3.0',
-    'kling/video-kling-v3-turbo': 'kling-3.0-turbo',
-    'kling/video-kling-v3-omni': 'kling-3.0-omni',
-    'kling/video-kling-o1': 'kling-o1',
-    'kling/video-kling-v4': 'kling-4.0',
-    'kling/video-kling-v4-flash': 'kling-4.0-flash',
-    'kling/video-kling-v4-5-preview': 'kling-4.5-preview',
-  },
+  models: MODELS,
   sources: [
     legacyPage('images', 'image/2-1/image-generation', 'POST /v1/images/generations'),
     pathPage('image-3-0', 'image/3-0-omni/image-generation', 'image-generation'),

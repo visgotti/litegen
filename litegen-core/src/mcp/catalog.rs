@@ -57,11 +57,14 @@ impl Surfaces {
 pub enum Gate {
     /// `check_scope` on the route group.
     Scope(Scope),
+    /// `check_scope` on the route group, and the handler acts in the caller's
+    /// org (keys): the hosted master key acts in none.
+    OrgScope(Scope),
     /// `check_any_scope` on the route group.
     AnyScope(&'static [Scope]),
     /// `management::require_org` for a read.
     OrgRead(Permission),
-    /// `management::require_org` for a write.
+    /// `management::require_org` for a write; revoking a key asks the same.
     OrgWrite(Permission),
     /// `orgs::require_member_perm`: signed-in members (or the platform admin).
     Member(Permission),
@@ -72,11 +75,16 @@ pub enum Gate {
     Global(Permission),
     /// `management::require_gateway_admin`.
     GatewayAdmin,
+    /// `check_scope(Admin)` on the route group, plus `system::may_clear_cache`:
+    /// the cache is the whole deployment's.
+    ClearCache,
     /// `check_scope` on the route group, plus `require_deployment_reader` on
     /// the route: the deployment's own state (hosted: the platform admin).
     Deployment(Scope),
     /// The handler needs a signed-in user.
     User,
+    /// The handler answers a key about itself: an issued one, or the master key.
+    Key,
     /// Any authenticated caller.
     Any,
 }
@@ -91,7 +99,8 @@ pub struct ToolDef {
     pub toolset: &'static str,
     pub gate: Gate,
     pub title: &'static str,
-    /// Replaces the OpenAPI summary and description when set.
+    /// What it does, for an agent, where the OpenAPI text is written for
+    /// somebody else. Its arguments are described in the types they come from.
     pub description: Option<&'static str>,
     /// The path parameter whose `/` must reach the route unescaped (model ids).
     pub catch_all: Option<&'static str>,
@@ -121,11 +130,11 @@ pub static TOOLS: &[ToolDef] = &[
         name: "list_models",
         method: Http::Get,
         path: "/v1/models",
-        surfaces: Surfaces::Ai,
+        surfaces: Surfaces::Both,
         toolset: "catalog",
         gate: Gate::AnyScope(&[Scope::Generate, Scope::Read]),
         title: "List models",
-        description: Some("The models you can use right now, with provider, media type, status and pricing: your key or account allows them, and their provider is set up here. Filter with media_type (image, video, model3d) or provider. all: true lists every model the gateway knows, with is_available: false where the provider isn't set up."),
+        description: Some("The models you can use right now, with provider, media type, status and pricing: your key or account allows them, and their provider is set up here. Filter with media_type (image, video, model3d), provider, task (such as extend or rig), or supports: what a model must be able to do, such as transparent_background, image_to_image, loop or keyframes. all: true lists every model the gateway knows, with is_available: false where the provider isn't set up, or its key lacks what the model needs beside it (needs_setting)."),
         catch_all: None,
     },
     ToolDef {
@@ -136,7 +145,7 @@ pub static TOOLS: &[ToolDef] = &[
         toolset: "catalog",
         gate: Gate::AnyScope(&[Scope::Generate, Scope::Read]),
         title: "List providers",
-        description: None,
+        description: Some("The vendors LiteGen can work with, and the fields a key of each has. To choose what to make something with, use list_models, which says which vendors are set up."),
         catch_all: None,
     },
     ToolDef {
@@ -147,7 +156,7 @@ pub static TOOLS: &[ToolDef] = &[
         toolset: "generations",
         gate: Gate::Scope(Scope::Generate),
         title: "Cancel generation",
-        description: None,
+        description: Some("Cancel a job that hasn't finished, and give back what it was charged. Its vendor is asked to stop too: vendor_cancelled says whether it took that."),
         catch_all: None,
     },
     ToolDef {
@@ -158,7 +167,7 @@ pub static TOOLS: &[ToolDef] = &[
         toolset: "generations",
         gate: Gate::Scope(Scope::Generate),
         title: "Delete generation",
-        description: None,
+        description: Some("Delete a finished generation's files and its request (the prompt and the parameters). The billing record stays. A running one is cancelled first (cancel_generation)."),
         catch_all: None,
     },
     ToolDef {
@@ -180,7 +189,7 @@ pub static TOOLS: &[ToolDef] = &[
         toolset: "generations",
         gate: Gate::AnyScope(&[Scope::Generate, Scope::Read]),
         title: "Get generation",
-        description: None,
+        description: Some("One generation of any kind: how it stands, its files, what it cost and the request it was made from. A finished image or mesh comes with a small picture."),
         catch_all: None,
     },
     ToolDef {
@@ -191,7 +200,7 @@ pub static TOOLS: &[ToolDef] = &[
         toolset: "generations",
         gate: Gate::AnyScope(&[Scope::Generate, Scope::Read]),
         title: "Get generation asset",
-        description: None,
+        description: Some("One file of a generation, by its index in list_generation_assets. An image comes as a small preview, or as it is with preview: false; any other file is embedded, and one over 8 MiB linked."),
         catch_all: None,
     },
     ToolDef {
@@ -213,7 +222,7 @@ pub static TOOLS: &[ToolDef] = &[
         toolset: "generations",
         gate: Gate::AnyScope(&[Scope::Generate, Scope::Read]),
         title: "List generations",
-        description: None,
+        description: Some("What was made, the newest first, a line each: id, status, medium, model, time, cost, the beginning of the prompt, and the link or the error. Narrow it by status, media_type, model, day, key or end user. get_generation has all of one. A Member or a Viewer finds their own."),
         catch_all: None,
     },
     ToolDef {
@@ -224,7 +233,7 @@ pub static TOOLS: &[ToolDef] = &[
         toolset: "generations",
         gate: Gate::Scope(Scope::Generate),
         title: "Revoke generation links",
-        description: None,
+        description: Some("End every link LiteGen signed for one generation's files. A bucket's own signed links work until they expire."),
         catch_all: None,
     },
     ToolDef {
@@ -246,7 +255,7 @@ pub static TOOLS: &[ToolDef] = &[
         toolset: "images",
         gate: Gate::Scope(Scope::Generate),
         title: "Generate image",
-        description: Some("Generate or edit images with any image model LiteGen serves. Returns a link to each finished image (or the image itself, embedded, when no copy is kept), plus small previews. Find a model with list_models (media_type image) and its parameters with get_model; quote first with estimate_image_cost. Spends your budget."),
+        description: Some("Generate or edit images with any image model LiteGen serves. Returns a link to each finished image (or the image itself, embedded, when no copy is kept), plus small previews. An image that isn't ready after timeout_seconds comes as a job's id for wait_for_generation. With an idempotency_key, a call that was cut off can be sent again and isn't billed twice. Find a model with list_models (media_type image) and its parameters with get_model; quote first with estimate_image_cost. Spends your budget."),
         catch_all: None,
     },
     ToolDef {
@@ -268,7 +277,7 @@ pub static TOOLS: &[ToolDef] = &[
         toolset: "models3d",
         gate: Gate::Scope(Scope::Generate),
         title: "Convert 3D model",
-        description: Some("Convert a mesh between formats on LiteGen itself: no AI model, no charge. Give the mesh as source_url or data_base64; list_3d_convert_formats says what converts to what."),
+        description: Some("Convert a mesh between formats on LiteGen itself: no AI model, no charge. Name the mesh by what made it (source_generation_id), by its upload (source_upload_id) or by its URL. The converted file comes embedded, up to 8 MiB, with a note of what its format can't hold."),
         catch_all: None,
     },
     ToolDef {
@@ -312,7 +321,7 @@ pub static TOOLS: &[ToolDef] = &[
         toolset: "models3d",
         gate: Gate::AnyScope(&[Scope::Generate, Scope::Read]),
         title: "List 3D convert formats",
-        description: None,
+        description: Some("The mesh formats that convert_3d_model reads and writes, from any to any, and how large a file it takes."),
         catch_all: None,
     },
     ToolDef {
@@ -345,7 +354,7 @@ pub static TOOLS: &[ToolDef] = &[
         toolset: "videos",
         gate: Gate::Scope(Scope::Generate),
         title: "Get video status",
-        description: Some("The current state of a video job: queued, processing, completed (with video_url) or failed."),
+        description: Some("The current state of a video job: pending, processing, completed (with video_url), failed or cancelled."),
         catch_all: None,
     },
     ToolDef {
@@ -357,6 +366,17 @@ pub static TOOLS: &[ToolDef] = &[
         gate: Gate::User,
         title: "Get current user",
         description: Some("The account you are acting as, and its organizations, with your role and permissions in each."),
+        catch_all: None,
+    },
+    ToolDef {
+        name: "get_current_key",
+        method: Http::Get,
+        path: "/v1/auth/key",
+        surfaces: Surfaces::Admin,
+        toolset: "account",
+        gate: Gate::Key,
+        title: "Get current key",
+        description: Some("The API key you are acting as: its name, its scopes, the organization and the application it acts in, and what it may do there."),
         catch_all: None,
     },
     ToolDef {
@@ -378,7 +398,7 @@ pub static TOOLS: &[ToolDef] = &[
         toolset: "apps",
         gate: Gate::Member(Permission::AppWrite),
         title: "Create app",
-        description: None,
+        description: Some("Create an app in the organization. A key belongs to an app, and an app can have a budget, models and storage of its own."),
         catch_all: None,
     },
     ToolDef {
@@ -389,7 +409,7 @@ pub static TOOLS: &[ToolDef] = &[
         toolset: "apps",
         gate: Gate::Member(Permission::AppDelete),
         title: "Delete app",
-        description: None,
+        description: Some("Delete an app with its keys, its generations and the files LiteGen keeps for them. It can't be undone."),
         catch_all: None,
     },
     ToolDef {
@@ -400,7 +420,7 @@ pub static TOOLS: &[ToolDef] = &[
         toolset: "apps",
         gate: Gate::Member(Permission::StorageCredDelete),
         title: "Delete app storage",
-        description: None,
+        description: Some("Forget the app's own bucket: its new files go to LiteGen's store. What is in the bucket stays there."),
         catch_all: None,
     },
     ToolDef {
@@ -411,7 +431,7 @@ pub static TOOLS: &[ToolDef] = &[
         toolset: "apps",
         gate: Gate::Member(Permission::AppRead),
         title: "Get app",
-        description: None,
+        description: Some("One app: its name, and the organization it belongs to."),
         catch_all: None,
     },
     ToolDef {
@@ -433,7 +453,7 @@ pub static TOOLS: &[ToolDef] = &[
         toolset: "apps",
         gate: Gate::Member(Permission::AppRead),
         title: "Get app allowed models",
-        description: None,
+        description: Some("Which of the organization's models the app's keys may use: `all`, or the ones selected."),
         catch_all: None,
     },
     ToolDef {
@@ -444,7 +464,7 @@ pub static TOOLS: &[ToolDef] = &[
         toolset: "apps",
         gate: Gate::Member(Permission::StorageCredRead),
         title: "Get app storage",
-        description: None,
+        description: Some("The app's own bucket, if it has one: where it is, and how LiteGen signs in there. Never its secret."),
         catch_all: None,
     },
     ToolDef {
@@ -455,7 +475,7 @@ pub static TOOLS: &[ToolDef] = &[
         toolset: "apps",
         gate: Gate::Member(Permission::AppRead),
         title: "List apps",
-        description: None,
+        description: Some("The organization's apps, the oldest first."),
         catch_all: None,
     },
     ToolDef {
@@ -477,7 +497,7 @@ pub static TOOLS: &[ToolDef] = &[
         toolset: "apps",
         gate: Gate::Member(Permission::StorageCredWrite),
         title: "Set app access",
-        description: None,
+        description: Some("Who may open the app's stored files, how long a link to one works, and whether and for how long files are kept. A setting the app doesn't have follows the gateway's."),
         catch_all: None,
     },
     ToolDef {
@@ -488,7 +508,7 @@ pub static TOOLS: &[ToolDef] = &[
         toolset: "apps",
         gate: Gate::Member(Permission::AppWrite),
         title: "Set app allowed models",
-        description: None,
+        description: Some("Set which of the organization's models the app's keys may use: mode `all`, or `select` with the models. It replaces the list there is."),
         catch_all: None,
     },
     ToolDef {
@@ -499,7 +519,7 @@ pub static TOOLS: &[ToolDef] = &[
         toolset: "apps",
         gate: Gate::Member(Permission::StorageCredWrite),
         title: "Set app storage",
-        description: None,
+        description: Some("Keep the app's files in a bucket of its own: S3, or any store that speaks it (endpoint_url). The access key stays when it is left out."),
         catch_all: None,
     },
     ToolDef {
@@ -521,6 +541,17 @@ pub static TOOLS: &[ToolDef] = &[
         toolset: "audit",
         gate: Gate::Scope(Scope::Admin),
         title: "List audit log",
+        description: Some("Who changed what, the newest first: keys, limits, members, settings and the rest. An entry whose `before_json` or `after_json` is over 16 KiB names it in `left_out`, and get_audit_entry has it."),
+        catch_all: None,
+    },
+    ToolDef {
+        name: "get_audit_entry",
+        method: Http::Get,
+        path: "/v1/audit/{id}",
+        surfaces: Surfaces::Admin,
+        toolset: "audit",
+        gate: Gate::Scope(Scope::Admin),
+        title: "Get audit log entry",
         description: None,
         catch_all: None,
     },
@@ -840,7 +871,7 @@ pub static TOOLS: &[ToolDef] = &[
         toolset: "gateway",
         gate: Gate::GatewayAdmin,
         title: "Create gateway model",
-        description: None,
+        description: Some("Add a model that the catalog doesn't have, whole. Begin with one like it: get_gateway_model shows its schema. The vendor is asked for the part of the id after `<provider>/`, unless the provider's `model_mapping` has another name for it."),
         catch_all: None,
     },
     ToolDef {
@@ -851,7 +882,7 @@ pub static TOOLS: &[ToolDef] = &[
         toolset: "gateway",
         gate: Gate::GatewayAdmin,
         title: "Delete gateway model",
-        description: None,
+        description: Some("Remove a model that was added here. One of the catalog can't be removed: update_gateway_model switches it off."),
         catch_all: Some("id"),
     },
     ToolDef {
@@ -910,6 +941,83 @@ pub static TOOLS: &[ToolDef] = &[
         catch_all: None,
     },
     ToolDef {
+        name: "delete_org_cap",
+        method: Http::Delete,
+        path: "/v1/admin/orgs/{id}/limits",
+        surfaces: Surfaces::Admin,
+        toolset: "gateway",
+        gate: Gate::GatewayAdmin,
+        title: "Delete what an organization may use",
+        description: None,
+        catch_all: None,
+    },
+    ToolDef {
+        name: "get_org_cap",
+        method: Http::Get,
+        path: "/v1/admin/orgs/{id}/limits",
+        surfaces: Surfaces::Admin,
+        toolset: "gateway",
+        gate: Gate::GatewayAdmin,
+        title: "Get what an organization may use",
+        description: None,
+        catch_all: None,
+    },
+    ToolDef {
+        name: "list_org_caps",
+        method: Http::Get,
+        path: "/v1/admin/orgs/limits",
+        surfaces: Surfaces::Admin,
+        toolset: "gateway",
+        gate: Gate::GatewayAdmin,
+        title: "List what organizations may use",
+        description: None,
+        catch_all: None,
+    },
+    ToolDef {
+        name: "reset_org_cap",
+        method: Http::Post,
+        path: "/v1/admin/orgs/{id}/limits/reset",
+        surfaces: Surfaces::Admin,
+        toolset: "gateway",
+        gate: Gate::GatewayAdmin,
+        title: "Reset what an organization has used",
+        description: None,
+        catch_all: None,
+    },
+    ToolDef {
+        name: "resume_org",
+        method: Http::Post,
+        path: "/v1/admin/orgs/{id}/resume",
+        surfaces: Surfaces::Admin,
+        toolset: "gateway",
+        gate: Gate::GatewayAdmin,
+        title: "Resume a suspended organization",
+        description: None,
+        catch_all: None,
+    },
+    ToolDef {
+        name: "suspend_org",
+        method: Http::Post,
+        path: "/v1/admin/orgs/{id}/suspend",
+        surfaces: Surfaces::Admin,
+        toolset: "gateway",
+        gate: Gate::GatewayAdmin,
+        title: "Suspend an organization",
+        description: None,
+        catch_all: None,
+    },
+    ToolDef {
+        name: "set_org_cap",
+        method: Http::Put,
+        path: "/v1/admin/orgs/{id}/limits",
+        surfaces: Surfaces::Admin,
+        toolset: "gateway",
+        gate: Gate::GatewayAdmin,
+        title: "Set what an organization may use",
+        description: None,
+        catch_all: None,
+    },
+    ToolDef {
         name: "get_gateway_settings",
         method: Http::Get,
         path: "/v1/admin/settings",
@@ -917,6 +1025,17 @@ pub static TOOLS: &[ToolDef] = &[
         toolset: "gateway",
         gate: Gate::GatewayAdmin,
         title: "Get gateway settings",
+        description: None,
+        catch_all: None,
+    },
+    ToolDef {
+        name: "check_gateway_provider",
+        method: Http::Post,
+        path: "/v1/admin/providers/{name}/check",
+        surfaces: Surfaces::Admin,
+        toolset: "gateway",
+        gate: Gate::GatewayAdmin,
+        title: "Check whether a vendor takes the gateway's key",
         description: None,
         catch_all: None,
     },
@@ -939,7 +1058,7 @@ pub static TOOLS: &[ToolDef] = &[
         toolset: "gateway",
         gate: Gate::GatewayAdmin,
         title: "List gateway models",
-        description: None,
+        description: Some("Every model the gateway has, the disabled ones too, a line each. Narrow it by provider, media_type, source (`runtime`: added here) or disabled. get_gateway_model has all of one. The ones that can be used now are in list_models."),
         catch_all: None,
     },
     ToolDef {
@@ -983,7 +1102,7 @@ pub static TOOLS: &[ToolDef] = &[
         toolset: "gateway",
         gate: Gate::GatewayAdmin,
         title: "Set gateway provider",
-        description: None,
+        description: Some("Set a vendor up for the gateway, or change how it is reached: its key, address, headers, options, and whether it is used. A key that is left out stays; `api_key` and `api_keys` are one setting. Jobs that run finish as they began. To change one setting, update_gateway_provider is simpler: it keeps the rest."),
         catch_all: None,
     },
     ToolDef {
@@ -994,6 +1113,17 @@ pub static TOOLS: &[ToolDef] = &[
         toolset: "gateway",
         gate: Gate::GatewayAdmin,
         title: "Set gateway routes",
+        description: Some("Set which providers serve which models, and in what order they are tried. It replaces every route there is, so send the ones to keep too (get_gateway_routes). The first route whose pattern has a model serves it. A route that couldn't work is refused with the reason: a pattern no model has, or a provider that doesn't have the model it would be sent."),
+        catch_all: None,
+    },
+    ToolDef {
+        name: "test_alert_webhook",
+        method: Http::Post,
+        path: "/v1/admin/alerts/test",
+        surfaces: Surfaces::Admin,
+        toolset: "gateway",
+        gate: Gate::GatewayAdmin,
+        title: "Test alert webhook",
         description: None,
         catch_all: None,
     },
@@ -1005,7 +1135,7 @@ pub static TOOLS: &[ToolDef] = &[
         toolset: "gateway",
         gate: Gate::GatewayAdmin,
         title: "Set gateway settings",
-        description: None,
+        description: Some("Change the gateway's settings: markup, alert webhook, default budgets, access to files, cache, retries, timeouts. The default budgets, their windows and encrypt_provider_credentials stay as they are until they are sent."),
         catch_all: None,
     },
     ToolDef {
@@ -1047,9 +1177,9 @@ pub static TOOLS: &[ToolDef] = &[
         path: "/v1/keys",
         surfaces: Surfaces::Admin,
         toolset: "keys",
-        gate: Gate::Scope(Scope::Admin),
+        gate: Gate::OrgScope(Scope::Admin),
         title: "Create API key",
-        description: None,
+        description: Some("Create an API key. Its secret is in this answer and nowhere after, so hand it to the user. What it may do is its `scopes`, and what it may spend its `limits`, which set_key_limits can change."),
         catch_all: None,
     },
     ToolDef {
@@ -1058,7 +1188,7 @@ pub static TOOLS: &[ToolDef] = &[
         path: "/v1/keys/{id}",
         surfaces: Surfaces::Admin,
         toolset: "keys",
-        gate: Gate::Scope(Scope::Admin),
+        gate: Gate::OrgScope(Scope::Admin),
         title: "Get API key",
         description: None,
         catch_all: None,
@@ -1069,9 +1199,9 @@ pub static TOOLS: &[ToolDef] = &[
         path: "/v1/keys",
         surfaces: Surfaces::Admin,
         toolset: "keys",
-        gate: Gate::Scope(Scope::Admin),
+        gate: Gate::OrgScope(Scope::Admin),
         title: "List API keys",
-        description: None,
+        description: Some("The organization's API keys, the newest first. Never a secret."),
         catch_all: None,
     },
     ToolDef {
@@ -1080,9 +1210,20 @@ pub static TOOLS: &[ToolDef] = &[
         path: "/v1/keys/{id}/webhook-deliveries",
         surfaces: Surfaces::Admin,
         toolset: "keys",
-        gate: Gate::Scope(Scope::Admin),
+        gate: Gate::OrgScope(Scope::Admin),
         title: "List webhook deliveries",
-        description: None,
+        description: Some("What LiteGen sent to a key's webhook, the newest attempt first, and what came back."),
+        catch_all: None,
+    },
+    ToolDef {
+        name: "get_webhook_delivery",
+        method: Http::Get,
+        path: "/v1/keys/{id}/webhook-deliveries/{attempt_id}",
+        surfaces: Surfaces::Admin,
+        toolset: "keys",
+        gate: Gate::OrgScope(Scope::Admin),
+        title: "Get webhook delivery",
+        description: Some("One attempt at a webhook delivery, whole: what was sent, and what came back."),
         catch_all: None,
     },
     ToolDef {
@@ -1091,7 +1232,7 @@ pub static TOOLS: &[ToolDef] = &[
         path: "/v1/keys/{id}/webhook-deliveries/{delivery_id}/redeliver",
         surfaces: Surfaces::Admin,
         toolset: "keys",
-        gate: Gate::Scope(Scope::Admin),
+        gate: Gate::OrgScope(Scope::Admin),
         title: "Redeliver webhook delivery",
         description: None,
         catch_all: None,
@@ -1102,7 +1243,7 @@ pub static TOOLS: &[ToolDef] = &[
         path: "/v1/keys/{id}",
         surfaces: Surfaces::Admin,
         toolset: "keys",
-        gate: Gate::Scope(Scope::Admin),
+        gate: Gate::OrgWrite(Permission::KeyDeleteOwn),
         title: "Revoke API key",
         description: None,
         catch_all: None,
@@ -1113,7 +1254,7 @@ pub static TOOLS: &[ToolDef] = &[
         path: "/v1/keys/{id}/rotate",
         surfaces: Surfaces::Admin,
         toolset: "keys",
-        gate: Gate::Scope(Scope::Admin),
+        gate: Gate::OrgScope(Scope::Admin),
         title: "Rotate API key",
         description: None,
         catch_all: None,
@@ -1124,7 +1265,7 @@ pub static TOOLS: &[ToolDef] = &[
         path: "/v1/keys/{id}/test-webhook",
         surfaces: Surfaces::Admin,
         toolset: "keys",
-        gate: Gate::Scope(Scope::Admin),
+        gate: Gate::OrgScope(Scope::Admin),
         title: "Test API key webhook",
         description: None,
         catch_all: None,
@@ -1146,8 +1287,19 @@ pub static TOOLS: &[ToolDef] = &[
         path: "/v1/keys/{id}",
         surfaces: Surfaces::Admin,
         toolset: "keys",
-        gate: Gate::Scope(Scope::Admin),
+        gate: Gate::OrgScope(Scope::Admin),
         title: "Update API key",
+        description: Some("Change an API key: its name, scopes, expiry, webhook, quota or requests a minute. What is left out stays."),
+        catch_all: None,
+    },
+    ToolDef {
+        name: "get_request_log",
+        method: Http::Get,
+        path: "/v1/logs/{id}",
+        surfaces: Surfaces::Admin,
+        toolset: "logs",
+        gate: Gate::Scope(Scope::Read),
+        title: "Get request log",
         description: None,
         catch_all: None,
     },
@@ -1157,9 +1309,9 @@ pub static TOOLS: &[ToolDef] = &[
         path: "/v1/logs/{id}/artifact",
         surfaces: Surfaces::Admin,
         toolset: "logs",
-        gate: Gate::Scope(Scope::Read),
+        gate: Gate::OrgScope(Scope::Read),
         title: "Get request log artifact",
-        description: None,
+        description: Some("What was asked in one logged request, and what came of it: the prompt, the parameters and the output, as far as they are kept."),
         catch_all: None,
     },
     ToolDef {
@@ -1170,7 +1322,7 @@ pub static TOOLS: &[ToolDef] = &[
         toolset: "logs",
         gate: Gate::Scope(Scope::Read),
         title: "Get usage stats",
-        description: None,
+        description: Some("Usage in figures over the last 30 days, or the `days` asked for (365 at most): requests, spend, failures, speed. `requests_per_minute` is the last minute's, and `latency_percentiles` the last hour's. metadata narrows it to the requests that carried it: spend per project, say."),
         catch_all: None,
     },
     ToolDef {
@@ -1181,7 +1333,7 @@ pub static TOOLS: &[ToolDef] = &[
         toolset: "logs",
         gate: Gate::Scope(Scope::Read),
         title: "List request logs",
-        description: None,
+        description: Some("Every request and how it ended, the newest first: whose it was, model, status, error, cost and time taken. Narrow it by any of those, by day, or by the metadata the requests carried. format `csv` answers with a file. An `error` over 16 KiB is named in `left_out`, and get_request_log has it. A Member or a Viewer finds their own."),
         catch_all: None,
     },
     ToolDef {
@@ -1192,7 +1344,7 @@ pub static TOOLS: &[ToolDef] = &[
         toolset: "members",
         gate: Gate::Member(Permission::MemberInvite),
         title: "Invite member",
-        description: None,
+        description: Some("Invite somebody to the organization by e-mail address, in a role below your own. LiteGen sends no mail: give them the link in the answer."),
         catch_all: None,
     },
     ToolDef {
@@ -1203,7 +1355,7 @@ pub static TOOLS: &[ToolDef] = &[
         toolset: "members",
         gate: Gate::Member(Permission::MemberInvite),
         title: "List invitations",
-        description: None,
+        description: Some("The organization's invitations that are open still, the newest first."),
         catch_all: None,
     },
     ToolDef {
@@ -1214,7 +1366,7 @@ pub static TOOLS: &[ToolDef] = &[
         toolset: "members",
         gate: Gate::Member(Permission::MemberRead),
         title: "List members",
-        description: None,
+        description: Some("The organization's members and their roles, the newest last."),
         catch_all: None,
     },
     ToolDef {
@@ -1236,7 +1388,7 @@ pub static TOOLS: &[ToolDef] = &[
         toolset: "members",
         gate: Gate::Member(Permission::InvitationRevoke),
         title: "Revoke invitation",
-        description: None,
+        description: Some("Withdraw an invitation: its link accepts nothing any more."),
         catch_all: None,
     },
     ToolDef {
@@ -1247,7 +1399,7 @@ pub static TOOLS: &[ToolDef] = &[
         toolset: "members",
         gate: Gate::Member(Permission::MemberWrite),
         title: "Update member",
-        description: None,
+        description: Some("Change a member's role in the organization. You must be above both the old one and the new."),
         catch_all: None,
     },
     ToolDef {
@@ -1258,6 +1410,17 @@ pub static TOOLS: &[ToolDef] = &[
         toolset: "orgs",
         gate: Gate::Member(Permission::OrgDelete),
         title: "Delete org",
+        description: Some("Delete an organization with its apps, keys, generations and the files LiteGen keeps for them. It can't be undone."),
+        catch_all: None,
+    },
+    ToolDef {
+        name: "check_org_provider_credential",
+        method: Http::Post,
+        path: "/v1/orgs/{org_id}/provider-credentials/{provider}/check",
+        surfaces: Surfaces::Admin,
+        toolset: "orgs",
+        gate: Gate::Member(Permission::ProviderCredWrite),
+        title: "Check whether a vendor takes the org's own key",
         description: None,
         catch_all: None,
     },
@@ -1269,7 +1432,7 @@ pub static TOOLS: &[ToolDef] = &[
         toolset: "orgs",
         gate: Gate::Member(Permission::ProviderCredDelete),
         title: "Delete org provider credential",
-        description: None,
+        description: Some("Remove the organization's own key for a vendor. Its requests to that vendor run on the gateway's key again, if there is one."),
         catch_all: None,
     },
     ToolDef {
@@ -1280,7 +1443,7 @@ pub static TOOLS: &[ToolDef] = &[
         toolset: "orgs",
         gate: Gate::Member(Permission::OrgRead),
         title: "Get org",
-        description: None,
+        description: Some("One organization: its name, plan and status."),
         catch_all: None,
     },
     ToolDef {
@@ -1291,7 +1454,7 @@ pub static TOOLS: &[ToolDef] = &[
         toolset: "orgs",
         gate: Gate::Member(Permission::OrgRead),
         title: "Get org allowed models",
-        description: None,
+        description: Some("The models the organization may use: `all`, or the ones selected."),
         catch_all: None,
     },
     ToolDef {
@@ -1302,7 +1465,7 @@ pub static TOOLS: &[ToolDef] = &[
         toolset: "orgs",
         gate: Gate::Member(Permission::ProviderCredRead),
         title: "List org provider credentials",
-        description: None,
+        description: Some("The vendors the organization has stored a key of its own for, with a hint of each key. Never a key."),
         catch_all: None,
     },
     ToolDef {
@@ -1313,7 +1476,7 @@ pub static TOOLS: &[ToolDef] = &[
         toolset: "orgs",
         gate: Gate::User,
         title: "List orgs",
-        description: None,
+        description: Some("The organizations you belong to, the oldest first."),
         catch_all: None,
     },
     ToolDef {
@@ -1324,7 +1487,7 @@ pub static TOOLS: &[ToolDef] = &[
         toolset: "orgs",
         gate: Gate::Member(Permission::OrgWrite),
         title: "Set org allowed models",
-        description: None,
+        description: Some("Set the models the organization may use: mode `all`, or `select` with the models. It replaces the list there is."),
         catch_all: None,
     },
     ToolDef {
@@ -1335,7 +1498,7 @@ pub static TOOLS: &[ToolDef] = &[
         toolset: "orgs",
         gate: Gate::Member(Permission::ProviderCredWrite),
         title: "Set org provider credential",
-        description: None,
+        description: Some("Store the organization's own key for a vendor, encrypted: its requests to that vendor then run on it. It replaces the one stored, with what stood beside it (`settings`). list_providers on /mcp says which fields a vendor's key has."),
         catch_all: None,
     },
     ToolDef {
@@ -1346,7 +1509,7 @@ pub static TOOLS: &[ToolDef] = &[
         toolset: "orgs",
         gate: Gate::Member(Permission::OrgTransferOwner),
         title: "Transfer org ownership",
-        description: None,
+        description: Some("Make another member the organization's Owner in your place."),
         catch_all: None,
     },
     ToolDef {
@@ -1388,9 +1551,9 @@ pub static TOOLS: &[ToolDef] = &[
         path: "/v1/cache",
         surfaces: Surfaces::Admin,
         toolset: "system",
-        gate: Gate::Scope(Scope::Admin),
+        gate: Gate::ClearCache,
         title: "Clear cache",
-        description: None,
+        description: Some("Empty the cache of image answers, for everybody on this deployment. The next request of each is made anew, and billed."),
         catch_all: None,
     },
     ToolDef {
@@ -1412,7 +1575,7 @@ pub static TOOLS: &[ToolDef] = &[
         toolset: "users",
         gate: Gate::Global(Permission::UserDeleteAny),
         title: "Delete user",
-        description: None,
+        description: Some("Deactivate a user: they are signed out everywhere, and can't sign in until update_user activates them again."),
         catch_all: None,
     },
     ToolDef {
@@ -1423,7 +1586,7 @@ pub static TOOLS: &[ToolDef] = &[
         toolset: "users",
         gate: Gate::Perm(Permission::InvitationSend),
         title: "Invite user",
-        description: None,
+        description: Some("Invite somebody by e-mail address to the organization you act in, in a role below your own. LiteGen sends no mail: give them the link in the answer."),
         catch_all: None,
     },
     ToolDef {
@@ -1434,7 +1597,7 @@ pub static TOOLS: &[ToolDef] = &[
         toolset: "users",
         gate: Gate::Global(Permission::UserReadAny),
         title: "List users",
-        description: None,
+        description: Some("Every account on this deployment, the newest first."),
         catch_all: None,
     },
     ToolDef {
@@ -1445,7 +1608,7 @@ pub static TOOLS: &[ToolDef] = &[
         toolset: "users",
         gate: Gate::Global(Permission::SystemTransferOwner),
         title: "Transfer platform ownership",
-        description: None,
+        description: Some("Make another user the deployment's Owner in your place. Where each organization has its own Owner, use transfer_org_ownership."),
         catch_all: None,
     },
     ToolDef {
@@ -1456,7 +1619,7 @@ pub static TOOLS: &[ToolDef] = &[
         toolset: "users",
         gate: Gate::Global(Permission::UserWriteAny),
         title: "Update user",
-        description: None,
+        description: Some("Change a user's role or e-mail address, or deactivate or activate them. You must be above them."),
         catch_all: None,
     },
     ToolDef {
@@ -1485,6 +1648,40 @@ pub static TOOLS: &[ToolDef] = &[
     },
 ];
 
+/// The tool that calls `path`, an address as it is documented or as it is asked
+/// for, and what that says in the places the tool's own leaves open: the one for
+/// `method` or, where a text names none, the one that makes something there.
+pub(super) fn tool_for(method: Option<&str>, path: &str) -> Option<(&'static ToolDef, Vec<(&'static str, String)>)> {
+    const MAKES_FIRST: [Http; 5] = [Http::Post, Http::Put, Http::Get, Http::Patch, Http::Delete];
+    let there = TOOLS.iter().filter(|tool| method.is_none_or(|method| tool.method.as_str() == method));
+    let there = there.filter_map(|tool| Some((tool, filled_in(tool, path)?)));
+    // `/v1/models3d/cost` is that quote, and no job called `cost`.
+    there.min_by_key(|(tool, filled)| (filled.len(), MAKES_FIRST.iter().position(|first| *first == tool.method)))
+}
+
+/// What `path` says for each parameter in the path of `tool`, if it is one of
+/// the tool's. As it is documented it says nothing: `{id}`.
+fn filled_in(tool: &'static ToolDef, path: &str) -> Option<Vec<(&'static str, String)>> {
+    let (mut asked, mut filled) = (path.split('/'), Vec::new());
+    for part in tool.path.split('/') {
+        let Some(name) = part.strip_prefix('{').and_then(|part| part.strip_suffix('}')) else {
+            if asked.next()? != part {
+                return None;
+            }
+            continue;
+        };
+        // A model's id may contain a `/`, and ends its path.
+        let said = if tool.catch_all == Some(name) { asked.by_ref().collect::<Vec<_>>().join("/") } else { asked.next()?.to_string() };
+        if said.is_empty() {
+            return None;
+        }
+        if !said.starts_with('{') {
+            filled.push((name, said));
+        }
+    }
+    asked.next().is_none().then_some(filled)
+}
+
 pub static EXCLUDED: &[Excluded] = &[
     Excluded { method: Http::Get, path: "/auth/redirect", reason: "browser sign-in flow; MCP clients connect with an API key or OAuth" },
     Excluded { method: Http::Get, path: "/v1/auth/config", reason: "browser sign-in flow; MCP clients connect with an API key or OAuth" },
@@ -1500,15 +1697,18 @@ pub static EXCLUDED: &[Excluded] = &[
         reason: "a password reset link can take over an account and is meant for a person: issue it from the dashboard or the API",
     },
     Excluded { method: Http::Get, path: "/v1/auth/oauth/github/start", reason: "browser sign-in flow; MCP clients connect with an API key or OAuth" },
-    Excluded { method: Http::Get, path: "/v1/auth/oauth/github/callback", reason: "browser sign-in flow; MCP clients connect with an API key or OAuth" },
     Excluded { method: Http::Get, path: "/v1/auth/oauth/google/start", reason: "browser sign-in flow; MCP clients connect with an API key or OAuth" },
-    Excluded { method: Http::Get, path: "/v1/auth/oauth/google/callback", reason: "browser sign-in flow; MCP clients connect with an API key or OAuth" },
     Excluded { method: Http::Get, path: "/v1/auth/invitations/{token}", reason: "invitation link meant for a person" },
     Excluded { method: Http::Post, path: "/v1/auth/invitations/{token}/accept", reason: "invitation link meant for a person" },
+    Excluded { method: Http::Post, path: "/v1/account/invitations/{token}/accept", reason: "invitation link meant for a person" },
     Excluded { method: Http::Get, path: "/v1/account", reason: "browser-session settings" },
     Excluded { method: Http::Patch, path: "/v1/account", reason: "browser-session settings" },
     Excluded { method: Http::Get, path: "/v1/account/sessions", reason: "browser-session settings" },
     Excluded { method: Http::Delete, path: "/v1/account/sessions/{id}", reason: "browser-session settings" },
+    Excluded { method: Http::Post, path: "/v1/account/connections/{provider}", reason: "browser-session settings" },
+    Excluded { method: Http::Delete, path: "/v1/account/connections/{provider}", reason: "browser-session settings" },
+    Excluded { method: Http::Get, path: "/v1/images/{id}", reason: "get_generation and wait_for_generation answer for an image, by the same id" },
+    Excluded { method: Http::Post, path: "/v1/images/edits", reason: "OpenAI's form of generate_image, for its SDKs; an agent edits with generate_image and reference_images" },
     Excluded { method: Http::Get, path: "/health/live", reason: "infrastructure probe" },
     Excluded { method: Http::Get, path: "/health/ready", reason: "infrastructure probe" },
     Excluded {

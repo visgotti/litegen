@@ -2,7 +2,7 @@
 // litegen's — and print what a consumer of the file sees, as JSON: each
 // animation (name, channel count, last key time), the skins' joint names and
 // the extensions the file requires. The PixelGenie §3J chain test
-// (litegen-core/tests/model3d_chain.rs) runs it on the chain's final GLB.
+// (litegen-core/tests/api/model3d_chain.rs) runs it on the chain's final GLB.
 //
 //   node read-gltf.mjs <file.glb>
 import { NodeIO } from '@gltf-transform/core';

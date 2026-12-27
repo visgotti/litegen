@@ -2,8 +2,10 @@
 
 By default litegen keeps every result it produces: images, videos, 3D meshes
 and the formats it converts them to. They live in your app's own bucket (see
-[Your app's own bucket](#your-apps-own-bucket)) or in litegen's store. This
-page covers:
+[Your app's own bucket](#your-apps-own-bucket)) or in litegen's store: a bucket
+of its own, or, unless you give it one, its own disk. **That disk deletes each
+file after 7 days while nobody sets another time**
+([Retention](#retention-and-deleting)). This page covers:
 
 - keeping nothing;
 - how long kept files stay, and deleting them;
@@ -26,11 +28,11 @@ app's bucket, not to litegen's store, not to the image cache, not to the
 request log. You need no bucket and no disk for outputs.
 
 - **Images** come back inline, as `b64_json`, whatever `response_format` says,
-  with `url: null`. Nothing is uploaded, and the cache is bypassed
+  and without a `url`. Nothing is uploaded, and the cache is bypassed
   (`X-Litegen-Cache: bypass`).
 - **Video** answers carry the vendor's own link. Nothing is downloaded, and
   `media` stays empty. A model whose vendor returns the video's bytes, or a
-  link only it can read (Google Veo, Bedrock's `s3://` output), has nothing
+  link only it can read (Bedrock's `s3://` output), has nothing
   to hand out: a request that keeps nothing is refused, 400
   `keep_outputs_unsupported`, before the vendor is called.
 - **3D** answers carry the vendor's own files, unconverted and
@@ -73,8 +75,9 @@ request log. You need no bucket and no disk for outputs.
   a change of setting while a video or 3D job runs doesn't change what that
   job does.
 - **Not covered by keeping nothing:**
-  - An uploaded reference image is still published for the vendor to fetch,
-    and deleted within the hour.
+  - A reference image you send in the request is still published for a vendor
+    that takes only URLs: at an unguessable address, for an hour, and then
+    deleted from litegen's store (its S3 bucket too).
   - An `Idempotency-Key` request stores its answer for the 24-hour replay,
     inline images included.
 - **A client that hangs up** doesn't stop its request: it runs to its end
@@ -91,6 +94,12 @@ request log. You need no bucket and no disk for outputs.
 
 - **`public` is the default,** so a deployment that sets nothing answers
   exactly as before. For a new deployment we recommend `signed`.
+- **Nobody can work a `public` address out.** Part of each file's name is made
+  with a secret of your deployment, so whoever sees a generation's id, in a
+  spend report or a log, doesn't know where its files are. The version of 23
+  December 2026 and earlier ones gave names that follow from the id: `signed`
+  or `private` closes those files on litegen's own disk. In a bucket that
+  anybody can read they stay open until they are deleted.
 - **Who signs a signed link** is `signed_links`:
   - `store` (default): the store that holds the file. A bucket signs its own
     (an S3 presigned GET, at most a week); litegen's local store signs with an
@@ -117,6 +126,11 @@ request log. You need no bucket and no disk for outputs.
   From the operator's own bucket, litegen reads with a presigned GET through
   its own HTTP client (no redirects, the environment's proxy, a stalled read
   cut off after 60 s), and refuses an object over 1 GiB, the most it keeps.
+- **A small picture for a list:** `?thumbnail=true` on the file route answers a
+  kept picture at most 96 pixels wide and high, to whoever may open the file:
+  a JPEG of a few kilobytes, or a PNG where part of the picture is
+  transparent. What has none (a clip, a mesh, a picture that is as small
+  already, one litegen didn't keep) comes as it is.
 - **Whatever litegen serves from its own origin** (the file route, and the
   local store's asset route) carries `X-Content-Type-Options: nosniff` and
   `Content-Security-Policy: sandbox`. A browser that opens a file, an SVG
@@ -124,8 +138,11 @@ request log. You need no bucket and no disk for outputs.
 
 ## Who may open a file: the owner scope
 
-Reading a generation (`GET /v1/generations/{id}`) is org-wide, as it always
-was. **Opening its files** through litegen follows the owner scope:
+An API key that may read reads every generation of its org
+(`GET /v1/generations/{id}`). So does a person who holds
+`generation:read:any`; one who holds only `generation:read:own`, a Member or a
+Viewer, reads those they made, signed in or with a key they own. **Opening a
+generation's files** through litegen also follows the owner scope:
 
 | owner scope | API keys that may open a file |
 |---|---|
@@ -133,9 +150,9 @@ was. **Opening its files** through litegen follows the owner scope:
 | `app` | any key of the same app |
 | `org` | any key of the same org |
 
-- **Always allowed:** the master key, and dashboard sessions with their
-  usual rights. `generation:read:any` opens any file; `generation:read:own`
-  opens the files of your own keys.
+- **Always allowed:** a signed-in person, who may open the files of every
+  generation they may read, and the master key of a single-tenant deployment.
+  A hosted one's acts in no organization, so it opens nobody's.
 - **In `signed` mode** a caller outside the scope still reads the generation,
   but its URLs are the file route, which refuses it. It never holds a working
   link to a file the scope keeps from it.
@@ -158,7 +175,7 @@ storage_access:
   owner_scope: key              # key | app | org
   signed_url_ttl_seconds: 3600  # 60 to 604800 (a week)
   keep_outputs: true            # false keeps nothing
-  retention_days: 0             # 0 to 36500; 0 keeps files until they are deleted
+  retention_days: 0             # 0 to 36500; 0 keeps files until they are deleted. Unset: see below
   signed_links: store           # store | litegen
 ```
 
@@ -172,7 +189,7 @@ would hand out `public` links the operator meant to close.
 | who may open a file | `owner_scope` | `storage_access_owner_scope` | `owner_scope` | `key` |
 | a signed link's life | `signed_url_ttl_seconds` | `storage_access_signed_url_ttl_seconds` | `signed_url_ttl_seconds` | 3600 |
 | keep outputs | `keep_outputs` | `storage_access_keep_outputs` | `keep_outputs` | `true` |
-| delete kept files after (days) | `retention_days` | `storage_access_retention_days` | `retention_days` | 0 (never) |
+| delete kept files after (days) | `retention_days` | `storage_access_retention_days` | `retention_days` | none: a bucket keeps them until they are deleted, litegen's own disk [for 7 days](#retention-and-deleting) |
 | who signs a signed link | `signed_links` | `storage_access_signed_links` | `signed_links` | `store` |
 
 **Gateway-wide, at runtime,** on the dashboard (Gateway → Settings → Stored
@@ -184,8 +201,9 @@ curl -X PUT http://localhost:4000/v1/admin/settings \
   -d '{"storage_access_mode": "signed", "storage_access_signed_url_ttl_seconds": 900}'
 ```
 
-`PUT /v1/admin/settings` replaces every gateway setting, so send the others
-you keep along with it. `effective_storage_access` in the answer shows what
+`PUT /v1/admin/settings` replaces the gateway settings, so send the others
+you keep along with it (but for [the few that stay](gateway-settings.md#the-settings)).
+`effective_storage_access` in the answer shows what
 applies to apps with no setting of their own.
 
 **Per app,** on the dashboard (Organization → Access to stored files) or
@@ -200,8 +218,10 @@ curl -X PUT http://localhost:4000/v1/apps/$APP_ID/access \
 ```json
 {
   "app_id": "…",
-  "overrides": { "mode": "private", "owner_scope": "app", "signed_url_ttl_seconds": null },
-  "effective": { "mode": "private", "owner_scope": "app", "signed_url_ttl_seconds": 900 },
+  "overrides": { "mode": "private", "owner_scope": "app", "signed_url_ttl_seconds": null, "keep_outputs": null,
+                 "retention_days": null, "signed_links": null },
+  "effective": { "mode": "private", "owner_scope": "app", "signed_url_ttl_seconds": 900, "keep_outputs": true,
+                 "retention_days": 0, "local_store_days": 7, "signed_links": "store" },
   "updated_at": "2026-11-02T16:00:00Z"
 }
 ```
@@ -216,8 +236,20 @@ curl -X PUT http://localhost:4000/v1/apps/$APP_ID/access \
 ## Retention and deleting
 
 - **`retention_days`** deletes an app's kept files that many days after they
-  were made; 0 (the default) keeps them until they are deleted. An app's own
-  value, 0 included, wins over the gateway's.
+  were made; 0 keeps them until they are deleted. An app's own value, 0
+  included, wins over the gateway's, and that over `litegen.yaml`'s. Whoever
+  sets it, it holds in every store: a bucket, and litegen's own disk.
+- **With no `retention_days` set anywhere, it depends on the store.** A bucket
+  keeps files until they are deleted. **litegen's own disk keeps each for 7
+  days,** then deletes it, so that a small server doesn't fill up. A start says
+  so in the log, and `local_store_days` says so in the answers of
+  `GET /v1/admin/settings` and `GET /v1/apps/{app_id}/access`. To keep files
+  longer on that disk:
+  - set a `retention_days`, 0 for until they are deleted (and watch the disk); or
+  - raise what the disk does by itself: `image_storage.retention_days`, or
+    `LITEGEN_ASSET_RETENTION_DAYS` (7 days at least); or
+  - give litegen, or the app, a bucket.
+- **How the sweep works:**
   - Every replica sweeps hourly, deleting each file from the store that holds
     it: the app's bucket or litegen's. Ages are judged on the database's
     clock, so a replica whose own clock runs ahead deletes nothing early. The
@@ -237,19 +269,33 @@ curl -X PUT http://localhost:4000/v1/apps/$APP_ID/access \
     row behind the rows not yet tried, so a bucket that keeps refusing doesn't
     hold up the others: the row is tried again at the end of its pass if that
     pass is still deleting, or else by a later sweep.
-  - The record stays. `files_deleted_at` and `files_deleted_reason`
-    (`retention`) appear on the generation, and the file route answers 410
-    `files_deleted`.
-  - The request log's copy of the output goes with the files. An image's
-    artifact kept up to 2 MiB of it inline; now its `output_value` is
+  - The record stays. `files_deleted_at` and `files_deleted_reason` appear on
+    the generation, and the file route answers 410 `files_deleted`. The reason
+    is `retention`, or `local_store` where litegen's own disk let the files go
+    for want of a retention.
+  - **A file litegen can't reach isn't called deleted.** `files_left` on the
+    generation says how many of its files were in none of the stores litegen
+    uses now: in a bucket the app has given up, say. They stay where they
+    are, and are yours to delete.
+  - What the request log has of the output goes with the files: the link to
+    it, or for an image that no file could be kept of, and one that an older
+    version logged, up to 2 MiB of the image itself. Its `output_value` is
     cleared and its `output_kind` says `deleted`
     (`GET /v1/logs/{id}/artifact`). The prompt and params stay: delete the
-    generation to remove them. The copy is cleared before the row is
+    generation to remove them. It is cleared before the row is
     marked, so a failure leaves the row due for the next try. Migration 040
     clears the copies that sweeps before it left.
-  - litegen's local disk store also keeps its own cap,
-    `image_storage.retention_days` (at least 7 days), whatever an app sets.
-    For a longer retention, raise it, or use a bucket.
+  - **What litegen's own disk lets go by itself** leaves the request log as it
+    was: the log has [a retention of its own](RUNBOOK.md#database-growing-what-grows-and-how-to-bound-it),
+    and nobody asked for it to go. A `retention_days` you set later clears what
+    the log has of it too, once it is due.
+  - **What no generation names goes from litegen's own disk** once it is as old
+    as that disk keeps a file: what a delivery that was cut left, say. That is
+    looked for at every start and then daily. A file of a generation this
+    database has never heard of stays if it is from before the database's first
+    generation, and the log says how many there are: litegen may have been
+    started on the wrong database. Two gateways with a database each need a
+    folder each (`LITEGEN_ASSET_DIR`), or one deletes what the other keeps.
 - **`DELETE /v1/generations/{id}`** deletes a finished generation's kept files
   and its request (the prompt and params, on the row and in the request log),
   and keeps its billing record. It answers the generation with
@@ -258,7 +304,8 @@ curl -X PUT http://localhost:4000/v1/apps/$APP_ID/access \
   - It needs `generation:delete:own|any` for a dashboard session; an API key
     must pass the app's owner scope.
   - Files in an app's own bucket are deleted too. A vendor's own file
-    (`kept: false`) is the vendor's to delete.
+    (`kept: false`) is the vendor's to delete. `files_left` counts what
+    litegen couldn't reach, as above.
   - The request log's entries of the cache hits it answered go too: their
     artifacts carry the same prompt and params. Their log rows (billing
     records) stay. On the dashboard, "Delete files" on a hit's trace deletes
@@ -302,6 +349,21 @@ curl -X PUT http://localhost:4000/v1/apps/$APP_ID/access \
     times out on a large org, say). Ask again: a 404 means it went through.
   - What is still to be deleted, and why: [RUNBOOK](RUNBOOK.md#a-deleted-orgs-or-apps-files).
 
+## When an address changes
+
+You can put litegen behind another address (`server.public_base_url`), or a
+bucket behind a CDN (`custom_public_url`), at any time. Each generation
+records which store has its files and under what key, so litegen still serves,
+reuses and deletes the files it kept before.
+
+- In `public` mode an answer gives a file of litegen's own store the address
+  it has today. A URL you saved earlier stays what it was: read the generation
+  again for the new one.
+- To move to another bucket, or from disk to a bucket, copy the files under
+  their keys (`litegen/…`) before you switch. litegen looks for each one there.
+- An app that changes buckets has to copy its files too. litegen can't reach
+  what stays behind, and says so when they are deleted (`files_left`).
+
 ## Revoking links
 
 - **`POST /v1/apps/{app_id}/access/revoke-links`** (storage permission)
@@ -323,9 +385,24 @@ generation deletes its files, which ends every link to them.
 
 ## Your app's own bucket
 
-An app's bucket (`PUT /v1/apps/{app_id}/storage`, Organization → Storage on
-the dashboard) holds its files instead of litegen's store. litegen reaches it
-in one of two ways:
+An app's bucket holds its files instead of litegen's store. It can be any that
+speaks S3: AWS, MinIO, Cloudflare R2, DigitalOcean Spaces. Set it on the
+dashboard (Organization → Storage), or with `PUT /v1/apps/{app_id}/storage`:
+
+| Field | |
+|---|---|
+| `bucket_name` | required |
+| `region`, `endpoint_url` | where it is; the address for anything but AWS |
+| `access_key_id`, `secret_access_key` | a key pair, both or neither. `GET` never shows them. Left out, the stored pair stays |
+| `credential_mode`, `role_arn` | a role instead of a key pair (below) |
+| `path_prefix` | the folder in the bucket |
+| `custom_public_url` | the address files are handed out at, a CDN's say |
+| `fallback_to_litegen_store` | whether litegen's own store takes the files while the bucket can't be reached (below) |
+
+`GET` on the same path shows what is set, and `DELETE` goes back to the gateway's
+store: its own bucket if it has one, else its disk. The key pair is stored
+encrypted, which takes `LITEGEN__SECRETS_KEY`. litegen reaches the bucket in one
+of two ways:
 
 - **`credential_mode: access_key`** (default): an access key pair, stored
   encrypted.
@@ -344,6 +421,10 @@ in one of two ways:
   - Sessions last an hour and are renewed five minutes before they end. A
     presigned link can't outlive the session that signed it, so a signed link
     longer than the session left is litegen's own.
+  - An answer waits two seconds at most for the session that signs its links. If
+    AWS hasn't handed it out by then, or refuses the role, litegen signs them
+    itself, and asks AWS again for links a minute later. Reading a file, keeping
+    one and saving the role ask at once.
   - **litegen's own AWS identity** comes from `aws` in `litegen.yaml`
     (`access_key_id`, `secret_access_key`, `session_token`, `region`,
     `sts_endpoint`, and `principal_arn` to show customers), or else the
@@ -352,6 +433,10 @@ in one of two ways:
   - **The external ID is derived from `LITEGEN__SECRETS_KEY`,** so rotating
     that key changes every app's external ID. Update the trust policies when
     you do.
+- **Each file lies in a folder named by its generation's id:**
+  `{path_prefix}/{id}/image_0.png`, `…/video.mp4`, `…/model.glb`. Without a
+  `path_prefix`, images go under `litegen/images`, videos under
+  `litegen/video` and 3D files under `litegen/3d`.
 - **`fallback_to_litegen_store`** (default `true`) says what happens while the
   bucket can't be reached (a revoked key, a role that no longer trusts
   litegen):
@@ -370,21 +455,23 @@ stored URL leaves litegen follows the mode:
 
 - `POST /v1/images/generations`: `data[].url`, when images go to an S3 image
   store. Inline `b64_json` images are the caller's already.
+- `GET /v1/images/{id}`: `data[].url`.
 - `GET /v1/videos/{id}`: `video_url`.
 - `POST /v1/models3d/generations` and `GET /v1/models3d/{id}`: `assets[].url`.
 - `GET /v1/generations` and `GET /v1/generations/{id}`: `result_url` and
   `metadata.assets[].url`.
 - `GET /v1/generations/{id}/assets`: `data[].url`.
-- `GET /v1/logs/{id}/artifact`: `output_value`. Under `signed` or
-  `private`, an image the log keeps inline (base64) goes out only inside the
-  owner scope: a key outside it gets `output_kind: "url"` with the file route
-  (which refuses it), or no value when nothing was kept. Under `public`, any
-  key that may read the log gets the image, as before.
+- `GET /v1/logs/{id}/artifact`: `output_value`. An image that the log holds
+  itself (no file of it could be kept, or an older version logged it) goes out
+  only inside the owner scope under `signed` or `private`: a key outside it
+  gets the file route (which refuses it), or no value when nothing was kept.
 - **Webhooks:** the key's own webhook gets the links that key may use.
 
-Every signed link comes with **when it stops working**: `expires_at` beside
-each asset's `url`, and `video_url_expires_at` beside a video's. Read the
-generation again for a fresh link.
+A signed link comes with **when it stops working**: `expires_at` beside each
+asset's `url`, and `video_url_expires_at` beside a video's. A generation's
+`result_url` and a request log's `output_value` are links to the same files,
+made in the same answer: they last as long. Read the generation again for a
+fresh link.
 
 ## Keep the bucket private
 
@@ -487,30 +574,28 @@ through `pre_call` (see the cookie example in docs/hooks.md).
     write there; if it can't, it logs a warning and uses the system temp dir
     (`TMPDIR`). A video in flight takes disk, up to 1 GiB each, never RAM. A
     spool file is removed when its video is kept or fails; what a crash leaves
-    is removed at the next start once it is a day old. A failure to write the
+    is removed within the hour once it is three hours old. A failure to write the
     spool (a full disk) is passing: the next poll tries again.
-  - **How many at once:** each replica keeps up to 8 videos at a time; the rest
-    wait their turn. Veo, Bedrock and Sora hand a video over whole (up to 1 GiB
-    each, Sora now capped like the others), so up to 8 such videos can be in
-    memory at once on a replica, once each.
+  - **How many at once:** each replica keeps up to 8 videos and late images at
+    a time, at most 6 of one org's; the rest wait their turn. Bedrock leaves a
+    video in a bucket that only the key can read, so litegen fetches it with
+    that, into the same spool and with the same limit of 1 GiB.
   - **Into a bucket:** a kept video goes in with one presigned PUT through
-    litegen's own HTTP client, whether a link named it or the vendor handed
-    it over as bytes (Veo, Bedrock, Sora), into the operator's bucket and a
+    litegen's own HTTP client, into the operator's bucket and a
     tenant's alike; so does every other file litegen keeps there (3D files,
-    late images). Such an upload may take up to an hour while it keeps
-    moving. One that stops moving for 60 s (the bucket takes nothing more,
-    or hasn't answered 60 s after the last byte) is cut off, and the next
-    poll tries again. Only an image a generation call answers with still
-    goes into the operator's own bucket through rust-s3, which gives the
-    whole upload 60 s.
-  - **The claim** lasts 15 minutes. It is renewed as the keep starts (Veo,
-    Bedrock and Sora are claimed before their download, which may take up
-    to 10 minutes) and while a large upload runs.
+    images). Such an upload goes on while it keeps moving. One that stops
+    moving for 60 s (the bucket takes nothing more, or hasn't answered 60 s
+    after the last byte) is cut off, and the next poll tries again. An image
+    that a generation call answers with goes out inline then.
+  - **How long it may take:** 20 minutes for the whole of it, the download
+    and the upload together, and as long for all the files of a 3D job. What
+    takes longer is stopped and tried again at a later poll. So the largest
+    video, 1 GiB, needs a bucket that takes about 1 MB a second.
+  - **The claim** is renewed every minute for as long as the keep runs. If the
+    replica dies, another takes the video over 3 minutes later.
 
 ## Not covered yet
 
-- A vendor link that needs the vendor's key (Google Veo's) can be neither kept
-  nor handed out, so no such model is carried.
+- A video behind the vendor's own key (Bedrock's) is kept, but an app that
+  keeps nothing has no link to hand out for it, so it is refused one.
 - Retention per end user, and object lock or legal hold.
-- In `signed` mode, a GIF video behind litegen's signed link previews as a
-  video on the dashboard (only the mock models make GIF video).

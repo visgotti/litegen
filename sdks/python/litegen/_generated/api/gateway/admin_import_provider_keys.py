@@ -42,10 +42,34 @@ def _parse_response(
         response_400 = ErrorResponse.from_dict(response.json())
 
         return response_400
+    if response.status_code == 401:
+        response_401 = ErrorResponse.from_dict(response.json())
+
+        return response_401
     if response.status_code == 403:
         response_403 = ErrorResponse.from_dict(response.json())
 
         return response_403
+    if response.status_code == 408:
+        response_408 = ErrorResponse.from_dict(response.json())
+
+        return response_408
+    if response.status_code == 413:
+        response_413 = ErrorResponse.from_dict(response.json())
+
+        return response_413
+    if response.status_code == 415:
+        response_415 = ErrorResponse.from_dict(response.json())
+
+        return response_415
+    if response.status_code == 422:
+        response_422 = ErrorResponse.from_dict(response.json())
+
+        return response_422
+    if response.status_code == 503:
+        response_503 = ErrorResponse.from_dict(response.json())
+
+        return response_503
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
     else:
@@ -70,8 +94,9 @@ def sync_detailed(
 ) -> Response[Union[ErrorResponse, ImportProviderKeysResponse]]:
     """POST /v1/admin/providers/import-keys — Copy provider API keys from a file
     on the server's disk into its database, encrypted, without showing them.
-    The file is a `.env` file, a YAML or JSON file of variables, or a
-    litegen.yaml; its vendor variables (`OPENAI_API_KEY`, `FAL_KEY`, …) say
+    The file is a `.env` file, a file of variables in a format litegen's config
+    file may have (YAML, JSON, JSON5, TOML, INI, RON), or that config file
+    itself, whose `providers` are read; its vendor variables (`OPENAI_API_KEY`, `FAL_KEY`, …) say
     whose key each is, with the region, api_base or workspace set beside them.
     Only files the operator listed in `provider_key_files` can be read. Each key is shown
     to its vendor first, with a request that costs nothing, and one the vendor
@@ -108,8 +133,9 @@ def sync(
 ) -> Optional[Union[ErrorResponse, ImportProviderKeysResponse]]:
     """POST /v1/admin/providers/import-keys — Copy provider API keys from a file
     on the server's disk into its database, encrypted, without showing them.
-    The file is a `.env` file, a YAML or JSON file of variables, or a
-    litegen.yaml; its vendor variables (`OPENAI_API_KEY`, `FAL_KEY`, …) say
+    The file is a `.env` file, a file of variables in a format litegen's config
+    file may have (YAML, JSON, JSON5, TOML, INI, RON), or that config file
+    itself, whose `providers` are read; its vendor variables (`OPENAI_API_KEY`, `FAL_KEY`, …) say
     whose key each is, with the region, api_base or workspace set beside them.
     Only files the operator listed in `provider_key_files` can be read. Each key is shown
     to its vendor first, with a request that costs nothing, and one the vendor
@@ -141,8 +167,9 @@ async def asyncio_detailed(
 ) -> Response[Union[ErrorResponse, ImportProviderKeysResponse]]:
     """POST /v1/admin/providers/import-keys — Copy provider API keys from a file
     on the server's disk into its database, encrypted, without showing them.
-    The file is a `.env` file, a YAML or JSON file of variables, or a
-    litegen.yaml; its vendor variables (`OPENAI_API_KEY`, `FAL_KEY`, …) say
+    The file is a `.env` file, a file of variables in a format litegen's config
+    file may have (YAML, JSON, JSON5, TOML, INI, RON), or that config file
+    itself, whose `providers` are read; its vendor variables (`OPENAI_API_KEY`, `FAL_KEY`, …) say
     whose key each is, with the region, api_base or workspace set beside them.
     Only files the operator listed in `provider_key_files` can be read. Each key is shown
     to its vendor first, with a request that costs nothing, and one the vendor
@@ -177,8 +204,9 @@ async def asyncio(
 ) -> Optional[Union[ErrorResponse, ImportProviderKeysResponse]]:
     """POST /v1/admin/providers/import-keys — Copy provider API keys from a file
     on the server's disk into its database, encrypted, without showing them.
-    The file is a `.env` file, a YAML or JSON file of variables, or a
-    litegen.yaml; its vendor variables (`OPENAI_API_KEY`, `FAL_KEY`, …) say
+    The file is a `.env` file, a file of variables in a format litegen's config
+    file may have (YAML, JSON, JSON5, TOML, INI, RON), or that config file
+    itself, whose `providers` are read; its vendor variables (`OPENAI_API_KEY`, `FAL_KEY`, …) say
     whose key each is, with the region, api_base or workspace set beside them.
     Only files the operator listed in `provider_key_files` can be read. Each key is shown
     to its vendor first, with a request that costs nothing, and one the vendor

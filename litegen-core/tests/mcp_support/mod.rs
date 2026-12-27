@@ -93,6 +93,16 @@ impl<'a> Mcp<'a> {
     /// the per-request `_meta` protocol fields and the `Mcp-Method` /
     /// `Mcp-Name` headers, as 2026-07-28 clients send them.
     pub async fn rpc(&self, method: &str, params: Value) -> Rpc {
+        let resp = self.answer(method, params).await;
+        let status = resp.status();
+        let headers = resp.headers().clone();
+        let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024 * 1024).await.unwrap();
+        let text = String::from_utf8_lossy(&bytes).to_string();
+        parse(status, headers, text)
+    }
+
+    /// The answer to one, of which nothing has been read.
+    pub async fn answer(&self, method: &str, params: Value) -> axum::response::Response {
         let mut params = if params.is_null() { json!({}) } else { params };
         if self.protocol == CURRENT {
             let meta = params.as_object_mut().unwrap().entry("_meta").or_insert_with(|| json!({}));
@@ -121,12 +131,7 @@ impl<'a> Mcp<'a> {
         for (k, v) in &self.extra {
             req = req.header(k.as_str(), v.as_str());
         }
-        let resp = self.app.clone().oneshot(req.body(Body::from(body.to_string())).unwrap()).await.unwrap();
-        let status = resp.status();
-        let headers = resp.headers().clone();
-        let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024 * 1024).await.unwrap();
-        let text = String::from_utf8_lossy(&bytes).to_string();
-        parse(status, headers, text)
+        self.app.clone().oneshot(req.body(Body::from(body.to_string())).unwrap()).await.unwrap()
     }
 
     /// The `result` of a request that must succeed at the JSON-RPC level.

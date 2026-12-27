@@ -791,6 +791,7 @@ models:
         kind: source_video
         formats: [gif]
         max_duration_s: 60
+        max_bytes: 50000000
         extend_output: full
         label: Source clip
         description: The clip to extend.
@@ -815,6 +816,7 @@ models:
         kind: source_video
         formats: [gif]
         max_duration_s: 60
+        max_bytes: 50000000
         label: Source clip
         description: The clip to retake a window of.
       time_range: { kind: time_range, min_window_s: 0.5, label: Window, description: The seconds to regenerate. }
@@ -854,6 +856,7 @@ models:
         kind: source_video
         formats: [gif]
         max_duration_s: 60
+        max_bytes: 50000000
         own_generations_only: true
         label: Source clip
         description: A clip this vendor made, on this account.
@@ -1046,6 +1049,21 @@ models:
       quality: { kind: string, enum_values: [standard, hd] }
     tags: [mock, test, pricing]
 
+  - id: mock/priced-prompt-image
+    provider: mock
+    media_type: image
+    display_name: Mock Priced Prompt Image
+    description: >-
+      Priced like a model whose vendor bills text by the token: $0.05 an image,
+      and $10 per million tokens of a prompt past its first 1,000.
+    pricing:
+      base_cost_usd: 0.05
+      variable_pricing:
+        - { add_per_item_usd: 0.00001, per_item: prompt_tokens_over_1000 }
+    capabilities: { text_to_image: true }
+    prompt: { required: true }
+    tags: [mock, test, pricing]
+
   - id: mock/priced-video
     provider: mock
     media_type: video
@@ -1086,6 +1104,7 @@ models:
         kind: source_video
         formats: [gif]
         min_duration_s: 1
+        max_bytes: 1000000
         max_duration_s: 60
         label: Source clip
         description: A clip of 1 to 60 s.

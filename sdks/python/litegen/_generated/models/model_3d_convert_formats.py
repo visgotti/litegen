@@ -16,7 +16,8 @@ class Model3DConvertFormats:
         formats (List[Model3DFormat]): Containers accepted as both `from` and `to`. Every pair converts, in
             both directions. Today every `Model3dFormat`; it follows litegen's
             converter, so read it rather than hardcoding it.
-        max_input_bytes (int): Largest request body accepted, in bytes. Larger bodies get `413`.
+        max_input_bytes (int): Largest request body accepted, in bytes. Larger bodies get `413`. Less
+            than 128 MiB where litegen runs with little memory.
     """
 
     formats: List[Model3DFormat]

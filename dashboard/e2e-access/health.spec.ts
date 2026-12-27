@@ -17,6 +17,37 @@ const BACKEND = 'http://127.0.0.1:5399';
 const MASTER_KEY = 'access-e2e-master';
 const auth = { authorization: `Bearer ${MASTER_KEY}` };
 
+/** `GET /health` with a vendor whose account is empty, one that keeps failing, and one of whose keys is turned down. */
+const TROUBLE = {
+  status: 'degraded',
+  version: { version: '9.8.7', commit: 'abc1234' },
+  cache: { enabled: true, entries: 12 },
+  circuits: [
+    { provider: 'openai', model: 'openai/gpt-image-2', for_seconds: 40 },
+    { provider: 'fal', model: null, for_seconds: 540 },
+  ],
+  providers: [
+    {
+      provider: 'openai', modality: 'image', healthy: true, key: 'accepted', no_credit: false, message: 'OpenAI accepted the key', latency_ms: 320, last_checked: new Date().toISOString(),
+      keys: [{ name: '…1234', key: 'accepted', no_credit: false, message: 'OpenAI accepted the key', left_alone: null }],
+      recent: { minutes: 15, requests: 9, failed: 8 },
+    },
+    {
+      provider: 'google', modality: 'video', healthy: false, key: 'accepted', no_credit: true, message: 'Google accepted the key, but the account has no credit', latency_ms: 2210, last_checked: new Date().toISOString(),
+      keys: [{ name: '…9999', key: 'accepted', no_credit: true, message: 'Google accepted the key, but the account has no credit', left_alone: null }],
+      recent: { minutes: 15, requests: 0, failed: 0 },
+    },
+    {
+      provider: 'replicate', modality: 'model3d', healthy: true, key: 'accepted', no_credit: false, message: '1 of 2 keys can be used. old: Replicate refused the key (HTTP 401)', latency_ms: 88, last_checked: new Date().toISOString(),
+      keys: [
+        { name: 'new', key: 'accepted', no_credit: false, message: 'Replicate accepted the key', left_alone: null },
+        { name: 'old', key: 'refused', no_credit: false, message: 'Replicate refused the key (HTTP 401)', left_alone: { why: 'refused', for_seconds: 540 } },
+      ],
+      recent: { minutes: 15, requests: 12, failed: 0 },
+    },
+  ],
+};
+
 type Health = { status: string; providers: Array<{ provider: string; healthy: boolean; key: string; message?: string | null }> };
 
 test("a provider that is down, or refuses its key: the Health page shows /health's 503 table, not an error", async ({ page, request }) => {
@@ -83,4 +114,78 @@ test("a provider that is down, or refuses its key: the Health page shows /health
     refusing.close();
     await request.delete(`${BACKEND}/v1/admin/providers/openai`, { headers: auth });
   }
+});
+
+test('a model that keeps failing is left alone, and Health says so though its vendor takes the key', async ({ page, request }) => {
+  await feature('A vendor that knows the key, and fails at every picture');
+  const model = 'openai/gpt-image-2.5-flare';
+  const vendor = createServer((asked, answer) => {
+    asked.resume();
+    const list = asked.url!.includes('/models');
+    answer.writeHead(list ? 200 : 500, { 'content-type': 'application/json' });
+    answer.end(JSON.stringify(list ? { object: 'list', data: [] } : { error: { message: 'The server had an error while processing your request' } }));
+  });
+  await new Promise<void>(up => vendor.listen(0, '127.0.0.1', up));
+  try {
+    const put = await request.put(`${BACKEND}/v1/admin/providers/openai`, { headers: auth, data: { api_key: 'sk-e2e-health-not-a-key', api_base: `http://127.0.0.1:${(vendor.address() as AddressInfo).port}/v1` } });
+    expect(put.status(), await put.text()).toBe(200);
+    const signup = await request.post(`${BACKEND}/v1/auth/signup`, { data: { email: `health-${Date.now()}@health.example`, password: 'Password123!', org_name: 'Health Co' } });
+    expect(signup.ok(), await signup.text()).toBe(true);
+    const { csrf_token } = (await (await request.get(`${BACKEND}/v1/auth/csrf`)).json()) as { csrf_token: string };
+    const codes: string[] = [];
+    while (codes.length < 10 && codes.at(-1) !== 'circuit_open') {
+      const refused = await request.post(`${BACKEND}/v1/images/generations`, { headers: { 'x-csrf-token': csrf_token }, data: { model, prompt: 'a lighthouse' } });
+      codes.push(((await refused.json()) as { error: { code: string } }).error.code);
+    }
+    expect(codes.at(-1), codes.join()).toBe('circuit_open');
+
+    await feature('The Health page: the key is good, the model is left alone, and its requests failed');
+    await page.addInitScript(k => localStorage.setItem('litegen_api_key', k), MASTER_KEY);
+    await page.goto('/status');
+    await expect(page.getByTestId('health-overall')).toHaveText('degraded');
+    await expect(page.getByTestId('health-circuits')).toContainText(model);
+    const openai = page.getByRole('row').filter({ has: page.getByText('openai', { exact: true }) }).filter({ hasText: 'image' });
+    await expect(openai.locator('.badge.healthy')).toHaveText('healthy');
+    await expect(openai).toContainText(`${codes.length} of ${codes.length} failed`);
+
+    await feature('What failed, and why, is one press away');
+    await page.getByTestId('health-circuits').getByRole('link').click();
+    await expect(page.locator('[data-testid^="logs-row-"]')).toHaveCount(codes.length);
+    // In whatever order: SQLite's log keeps the second a request came in, and all of these may have come in one.
+    await expect(page.locator('[data-testid^="logs-row-"]').filter({ hasText: 'The server had an error' })).toHaveCount(codes.length - 1);
+  } finally {
+    vendor.close();
+    await request.delete(`${BACKEND}/v1/admin/providers/openai`, { headers: auth });
+  }
+});
+
+test('an account without credit is not shown as healthy, and each of several keys is told apart', async ({ page }) => {
+  await page.addInitScript(k => localStorage.setItem('litegen_api_key', k), MASTER_KEY);
+  await page.route(u => u.pathname === '/health', route => route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify(TROUBLE) }));
+  await page.goto('/status');
+  const row = (provider: string) => page.getByRole('row').filter({ has: page.getByText(provider, { exact: true }) });
+
+  await feature('What kept failing is left alone, and for how long yet');
+  const circuits = page.getByTestId('health-circuits');
+  await expect(circuits).toContainText('openai/gpt-image-2');
+  await expect(circuits).toContainText('40 seconds');
+  await expect(circuits).toContainText('every model');
+  await expect(circuits).toContainText('about 9 minutes');
+  await expect(circuits.getByRole('link').first()).toHaveAttribute('href', /^\/logs\?provider=openai&model=openai%2Fgpt-image-2&status=failed$/);
+
+  await feature('An account without credit is no healthy one, and what failed lately is counted');
+  await expect(row('google').locator('.badge.unhealthy')).toHaveText('no credit');
+  await expect(page.locator('td:nth-child(3) .badge.healthy'), 'openai and replicate').toHaveCount(2);
+  await expect(row('openai')).toContainText('8 of 9 failed');
+  await expect(row('openai')).toContainText('320 ms');
+  await expect(row('google')).toContainText('2.2 s');
+  await expect(row('google')).toContainText('no requests');
+
+  await feature('Of several keys each is named, and the one that is left alone');
+  await expect(row('replicate')).toContainText('left alone for about 9 minutes: the vendor refuses it');
+  await expect(row('openai')).not.toContainText('…1234');
+
+  await feature('Which litegen this is');
+  await expect(page.getByTestId('health-version')).toContainText('9.8.7');
+  await expect(page.getByTestId('health-version')).toContainText('abc1234');
 });

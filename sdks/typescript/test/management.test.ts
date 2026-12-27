@@ -1,6 +1,8 @@
+import { readFile } from "node:fs/promises";
 import { describe, it, expect, expectTypeOf, vi } from "vitest";
 import {
   LiteGenClient,
+  RoutingStrategy,
   type AuditLogEntry,
   type WebhookDelivery,
   type WebhookDeliveryState,
@@ -11,6 +13,7 @@ import {
   type PatchKeyBody,
   type ImportProviderKeysRequest,
   type ImportProviderKeysResponse,
+  type OrgCapView,
   type PatchProviderConfigRequest,
   type PendingInvitation,
   type ProviderConfigView,
@@ -44,8 +47,27 @@ function recordingClient(reply: unknown = {}) {
 
 const limits = { max_budget_usd: 10, budget_duration: "30d" as string | null };
 
+describe("what the operator lets each organization use", () => {
+  it("lists every organization a page at a time, as long as the server's unless told", async () => {
+    const { client, last } = recordingClient({ data: [], total: 0, page: 1, per_page: 500, total_pages: 0 });
+    await client.admin.orgLimits.listPage({ page: 2 });
+    expect(last()).toEqual({ method: "GET", path: "/v1/admin/orgs/limits", query: { page: "2" }, body: undefined });
+    await client.admin.orgLimits.listPage({ page: 3, perPage: 500 });
+    expect(last().query).toEqual({ page: "3", per_page: "500" });
+    expectTypeOf<OrgCapView["limits"]>().toMatchTypeOf<{ follows_default?: boolean } | null | undefined>();
+  });
+});
+
 describe("limits on keys, orgs, members and apps", () => {
   const cases: Array<[string, (c: LiteGenClient) => Promise<unknown>, string, string, unknown]> = [
+    ["logs.get", (c) => c.logs.get("litegen-img-1"), "GET", "/v1/logs/litegen-img-1", undefined],
+    ["account.connect", (c) => c.account.connect("github"), "POST", "/v1/account/connections/github", undefined],
+    ["account.disconnect", (c) => c.account.disconnect("github"), "DELETE", "/v1/account/connections/github", undefined],
+    ["account.acceptInvitation", (c) => c.account.acceptInvitation("t/1"), "POST", "/v1/account/invitations/t%2F1/accept", undefined],
+    ["admin.orgLimits.get", (c) => c.admin.orgLimits.get("o/1"), "GET", "/v1/admin/orgs/o%2F1/limits", undefined],
+    ["admin.orgLimits.set", (c) => c.admin.orgLimits.set("o1", limits), "PUT", "/v1/admin/orgs/o1/limits", limits],
+    ["admin.orgLimits.delete", (c) => c.admin.orgLimits.delete("o1"), "DELETE", "/v1/admin/orgs/o1/limits", undefined],
+    ["admin.orgLimits.resetSpend", (c) => c.admin.orgLimits.resetSpend("o1"), "POST", "/v1/admin/orgs/o1/limits/reset", undefined],
     ["keys.limits.get", (c) => c.keys.limits.get("k/1"), "GET", "/v1/keys/k%2F1/limits", undefined],
     ["keys.limits.set", (c) => c.keys.limits.set("k1", limits), "PUT", "/v1/keys/k1/limits", limits],
     ["keys.limits.delete", (c) => c.keys.limits.delete("k1"), "DELETE", "/v1/keys/k1/limits", undefined],
@@ -282,7 +304,7 @@ describe("keys.patch, a merge patch", () => {
   });
 });
 
-describe("the audit log and webhook deliveries, as round 3 serves them", () => {
+describe("the audit log and webhook deliveries", () => {
   it("an audit entry names the org it is filed under, absent for one filed under none", () => {
     expectTypeOf<AuditLogEntry["org_id"]>().toEqualTypeOf<string | null | undefined>();
   });
@@ -297,6 +319,17 @@ describe("the audit log and webhook deliveries, as round 3 serves them", () => {
     expect(last().query).not.toHaveProperty("org_id");
   });
 
+  it("audit.get reads one entry whole, which a list may have left something out of", async () => {
+    expectTypeOf<AuditLogEntry["left_out"]>().toEqualTypeOf<string[] | undefined>();
+    const { client, last } = recordingClient({ id: "e/1" });
+    await client.audit.get("e/1");
+    expect(last()).toMatchObject({ method: "GET", path: "/v1/audit/e%2F1", query: {} });
+    // The master key reads another organization's, as with `list`.
+    await client.audit.get("e1", { org_id: "o/2" });
+    expect(last()).toMatchObject({ method: "GET", path: "/v1/audit/e1", query: { org_id: "o/2" } });
+    expectTypeOf<WebhookDelivery["left_out"]>().toEqualTypeOf<string[] | undefined>();
+  });
+
   it("a webhook delivery attempt names the delivery it belongs to", async () => {
     expectTypeOf<WebhookDelivery["delivery_id"]>().toEqualTypeOf<string | null>();
     const row = {
@@ -306,6 +339,12 @@ describe("the audit log and webhook deliveries, as round 3 serves them", () => {
     } satisfies WebhookDelivery;
     const { client } = recordingClient({ data: [row], total: 1, page: 1, per_page: 20, total_pages: 1 });
     expect((await client.keys.listWebhookDeliveries("k1", { page: 1, per_page: 20 })).data[0]?.delivery_id).toBe(row.delivery_id);
+  });
+
+  it("an attempt a list leaves something out of is read with its own id", async () => {
+    const { client, last } = recordingClient({ id: "wh/1", payload_json: "{}" });
+    expect((await client.keys.getWebhookDelivery("k/1", "wh/1")).payload_json).toBe("{}");
+    expect(last()).toEqual({ method: "GET", path: "/v1/keys/k%2F1/webhook-deliveries/wh%2F1", query: {}, body: undefined });
   });
 });
 
@@ -320,6 +359,103 @@ describe("keys.redeliverWebhookDelivery", () => {
     expect(await client.keys.redeliverWebhookDelivery("k/1", "whd-1")).toEqual(state);
     expect(last()).toEqual({ method: "POST", path: "/v1/keys/k%2F1/webhook-deliveries/whd-1/redeliver", query: {}, body: undefined });
     expectTypeOf(client.keys.redeliverWebhookDelivery).returns.resolves.toEqualTypeOf<WebhookDeliveryState>();
+  });
+});
+
+describe("lists the server answers in pages", () => {
+  /** A gateway holding `pages`; it records the query of each request. */
+  function paged(pages: unknown[][]) {
+    const queries: Array<Record<string, string>> = [];
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      const query = Object.fromEntries(new URL(String(input)).searchParams);
+      queries.push(query);
+      const page = Number(query.page ?? 1);
+      const answer = { data: pages[page - 1] ?? [], total: pages.flat().length, page, per_page: 2, total_pages: pages.length };
+      return new Response(JSON.stringify(answer), { status: 200, headers: { "Content-Type": "application/json" } });
+    }) as unknown as typeof fetch;
+    return { client: new LiteGenClient({ baseUrl: "http://gw", fetch: fetchImpl }), queries };
+  }
+
+  it("list reads them all, and a row that moved down a page meanwhile comes once", async () => {
+    const users = paged([[{ id: "c" }, { id: "b" }], [{ id: "b" }, { id: "a" }], [{ id: "z" }]]);
+    expect(await users.client.endUsers.list({ orgId: "o1" })).toEqual([{ id: "c" }, { id: "b" }, { id: "a" }, { id: "z" }]);
+    expect(users.queries).toEqual([{ org_id: "o1" }, { org_id: "o1", page: "2" }, { org_id: "o1", page: "3" }]);
+
+    const row = (entity_type: string, entity_id: string) => ({ entity_type, entity_id });
+    const limits = paged([[row("key", "1"), row("app", "1")], [row("app", "1"), row("key", "2")]]);
+    expect(await limits.client.limits.list({ entityType: "key" })).toEqual([row("key", "1"), row("app", "1"), row("key", "2")]);
+    expect(limits.queries).toEqual([{ entity_type: "key" }, { entity_type: "key", page: "2" }]);
+  });
+
+  it("listPage reads one, with the totals beside it", async () => {
+    const { client, queries } = paged([[{ id: "c" }, { id: "b" }], [{ id: "a" }]]);
+    expect(await client.endUsers.listPage({ page: 2, perPage: 2 })).toEqual({ data: [{ id: "a" }], total: 3, page: 2, per_page: 2, total_pages: 2 });
+    await client.limits.listPage({ entityType: "app", perPage: 10 });
+    expect(queries).toEqual([{ page: "2", per_page: "2" }, { entity_type: "app", per_page: "10" }]);
+  });
+});
+
+describe("lists that have no page size", () => {
+  const lists: Array<[string, (c: LiteGenClient) => Promise<unknown>, string]> = [
+    ["/v1/keys", c => c.keys.list(), "id"],
+    ["/v1/users", c => c.users.list(), "id"],
+    ["/v1/account/sessions", c => c.account.listSessions(), "id"],
+    ["/v1/oauth/grants", c => c.oauth.listGrants(), "id"],
+    ["/v1/orgs", c => c.orgs.list(), "id"],
+    ["/v1/orgs/o1/apps", c => c.orgs.apps.list("o1"), "id"],
+    ["/v1/orgs/o1/members", c => c.orgs.members.list("o1"), "user_id"],
+    ["/v1/orgs/o1/invitations", c => c.orgs.invitations.list("o1"), "id"],
+  ];
+  /** A gateway with `pages` of such a list; it says how many rows there are when they aren't all in the answer. */
+  function gateway(pages: unknown[][], total?: number) {
+    const asked: string[] = [];
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      asked.push(url.pathname + url.search);
+      const rows = pages[Number(url.searchParams.get("page") ?? 1) - 1] ?? [];
+      const headers: Record<string, string> = { "Content-Type": "application/json", ...(total && { "X-Litegen-Truncated": `${rows.length} of ${total}` }) };
+      return new Response(JSON.stringify(url.pathname === "/v1/keys" ? { data: rows } : rows), { status: 200, headers });
+    }) as unknown as typeof fetch;
+    return { client: new LiteGenClient({ baseUrl: "http://gw", fetch: fetchImpl }), asked };
+  }
+
+  it.each(lists)("%s is read to its end", async (path, ask, id) => {
+    const row = (n: string) => ({ [id]: n });
+    const long = gateway([[row("c"), row("b")], [row("b"), row("a")]], 10_003);
+    expect(await ask(long.client)).toEqual([row("c"), row("b"), row("a")]);
+    expect(long.asked).toEqual([path, `${path}?page=2`]);
+    const short = gateway([[row("c")]]);
+    expect(await ask(short.client)).toEqual([row("c")]);
+    expect(short.asked).toEqual([path]);
+  });
+});
+
+describe("what the last days came to", () => {
+  it("stats.get counts back `days`, and a spend report groups by the hour", async () => {
+    const { client, last } = recordingClient({ data: [] });
+    await client.stats.get({ days: 7, metadata: { project: "castle" } });
+    expect(last()).toMatchObject({ path: "/v1/stats", query: { days: "7", "metadata.project": "castle" } });
+    await client.spend.report({ groupBy: "hour" as never });
+    expect(last()).toMatchObject({ path: "/v1/spend/report", query: { group_by: "hour" } });
+  });
+});
+
+describe("RoutingStrategy", () => {
+  it("has the values a route's `strategy` takes, as the document lists them", async () => {
+    const spec = JSON.parse(await readFile(new URL("../../openapi.json", import.meta.url), "utf8"));
+    const listed = spec.components.schemas.RouteSpec.properties.strategy.description.match(/(?<=`)\w+(?=`)/g);
+    expect(Object.values(RoutingStrategy).sort()).toEqual(listed.sort());
+  });
+});
+
+describe("an organization's models", () => {
+  it("allowedModels.set takes a mode, or models alone as before", async () => {
+    const { client, last } = recordingClient({ mode: "select", models: ["fal/flux-dev"] });
+    expectTypeOf(client.orgs.allowedModels.get).returns.resolves.toEqualTypeOf<{ mode: "all" | "select"; models: string[] }>();
+    await client.orgs.allowedModels.set("o1", { mode: "all" });
+    expect(last()).toMatchObject({ method: "PUT", path: "/v1/orgs/o1/allowed-models", body: { mode: "all" } });
+    await client.orgs.allowedModels.set("o1", { models: ["fal/flux-dev"] });
+    expect(last().body).toEqual({ models: ["fal/flux-dev"] });
   });
 });
 

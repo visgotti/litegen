@@ -1,469 +1,163 @@
-import { useCallback, useEffect, useState } from 'react';
-import { client } from '../sdk-client';
-import { LiteGenAPIError } from '@litegen/sdk';
-import type { AppAccessSettings, AppStorageInfo, PutAppStorageRequest } from '@litegen/sdk';
-import { showToast } from '../components/toast-store';
-import { useTenant } from '../context/tenant';
+import { useState, type FormEvent } from 'react';
+import type { Application } from '@litegen/sdk';
+import AppAccessCard from '../components/AppAccessCard';
+import AppStorageCard from '../components/AppStorageCard';
+import ErrorBanner from '../components/ErrorBanner';
+import NewOrganization from '../components/NewOrganization';
+import { useConfirm } from '../components/confirm';
 import { useCan } from '../components/useCan';
-import { accessBody, describeAccess, type AccessForm } from '../components/access';
-import { storageBody } from '../components/storage';
+import { useTenant } from '../context/tenant';
+import { useAction } from '../hooks/useAction';
+import { client } from '../sdk-client';
+import '../management.css';
 
-/** The access form for an app's stored settings (blank = use the gateway's). */
-function accessFormOf(a: AppAccessSettings | null): AccessForm {
-  const keep = a?.overrides.keep_outputs;
-  return {
-    mode: a?.overrides.mode ?? '',
-    ownerScope: a?.overrides.owner_scope ?? '',
-    ttl: a?.overrides.signed_url_ttl_seconds?.toString() ?? '',
-    keepOutputs: keep === undefined || keep === null ? '' : String(keep),
-    retentionDays: a?.overrides.retention_days?.toString() ?? '',
-    signedLinks: a?.overrides.signed_links ?? '',
-  };
-}
+// What a single-tenant gateway runs on, made with its database: the server
+// keeps both, so neither is offered for deletion.
+const DEPLOYMENT_ORG = '00000000-0000-0000-0000-000000000001';
+const DEPLOYMENT_APP = '00000000-0000-0000-0000-000000000002';
 
+/** The active organization: its name, its applications, and where the active one keeps its files. */
 export default function Organization() {
-  const { orgs, activeOrg, activeApp, apps, refresh } = useTenant();
-  // What this role may change (README roles: an app's settings, storage and
-  // access are an Owner's or an Admin's); the rest is shown read-only.
+  const { orgs, activeOrg, activeApp, apps, hosted, refresh } = useTenant();
+  // What this role may change; the rest is shown read-only.
   const can = useCan();
-  const canRename = can('org:write');
-  const canEditApps = can('app:write');
-  const canDeleteApps = can('app:delete');
-  const canEditStorage = can('storage_cred:write');
-
-  const currentOrg = orgs.find(o => o.id === activeOrg) ?? null;
-  const loadedOrgName = currentOrg?.name ?? '';
-
-  // Rename org. `seenOrgName` lets us reset the editable field when the active
-  // org's name changes (without a setState-in-effect), per React docs guidance.
-  const [orgNameDraft, setOrgNameDraft] = useState<string | null>(null);
-  const [seenOrgName, setSeenOrgName] = useState(loadedOrgName);
-  if (loadedOrgName !== seenOrgName) {
-    setSeenOrgName(loadedOrgName);
-    setOrgNameDraft(null);
-  }
-  const orgName = orgNameDraft ?? loadedOrgName;
-  const setOrgName = (v: string) => setOrgNameDraft(v);
-
-  // Create app
-  const [newAppName, setNewAppName] = useState('');
-
-  // App storage (BYO S3)
-  const [storage, setStorage] = useState<AppStorageInfo | null>(null);
-  const [stBucket, setStBucket] = useState('');
-  const [stRegion, setStRegion] = useState('us-east-1');
-  const [stEndpoint, setStEndpoint] = useState('');
-  const [stPublicUrl, setStPublicUrl] = useState('');
-  const [stPrefix, setStPrefix] = useState('');
-  const [stAccessKeyId, setStAccessKeyId] = useState('');
-  const [stSecret, setStSecret] = useState('');
-  const [stMode, setStMode] = useState<'access_key' | 'assume_role'>('access_key');
-  const [stRoleArn, setStRoleArn] = useState('');
-  const [stFallback, setStFallback] = useState(true);
-
-  const loadStorage = useCallback(async () => {
-    if (!activeApp) return null;
-    try {
-      return await client.apps.storage.get(activeApp);
-    } catch {
-      return null;
-    }
-  }, [activeApp]);
-
-  useEffect(() => {
-    let cancelled = false;
-    void loadStorage().then(s => {
-      if (cancelled) return;
-      setStorage(s);
-      setStBucket(s?.bucket_name ?? '');
-      setStRegion(s?.region ?? 'us-east-1');
-      setStEndpoint(s?.endpoint_url ?? '');
-      setStPublicUrl(s?.custom_public_url ?? '');
-      setStPrefix(s?.path_prefix ?? '');
-      setStAccessKeyId('');
-      setStSecret('');
-      setStMode(s?.credential_mode === 'assume_role' ? 'assume_role' : 'access_key');
-      setStRoleArn(s?.role_arn ?? '');
-      setStFallback(s?.fallback_to_litegen_store ?? true);
-    });
-    return () => { cancelled = true; };
-  }, [loadStorage]);
-
-  const saveStorage = async () => {
-    if (!activeApp) return;
-    const { body, error } = storageBody({
-      bucket: stBucket, region: stRegion, endpoint: stEndpoint, publicUrl: stPublicUrl, prefix: stPrefix,
-      accessKeyId: stAccessKeyId, secret: stSecret, credentialMode: stMode, roleArn: stRoleArn, fallback: stFallback,
-    });
-    if (!body) {
-      showToast(error ?? 'Invalid storage settings', 'error');
-      return;
-    }
-    try {
-      const updated = await client.apps.storage.put(activeApp, body as PutAppStorageRequest);
-      setStorage(updated);
-      setStAccessKeyId('');
-      setStSecret('');
-      showToast('Storage configuration saved', 'info');
-    } catch (err) {
-      if (err instanceof LiteGenAPIError) showToast(err.message ?? 'Save failed', 'error');
-    }
-  };
-
-  const removeStorage = async () => {
-    if (!activeApp) return;
-    try {
-      await client.apps.storage.delete(activeApp);
-      setStorage(await loadStorage());
-      setStBucket(''); setStEndpoint(''); setStPublicUrl(''); setStPrefix('');
-      setStAccessKeyId(''); setStSecret('');
-      showToast('Storage configuration removed', 'info');
-    } catch (err) {
-      if (err instanceof LiteGenAPIError) showToast(err.message ?? 'Remove failed', 'error');
-    }
-  };
-
-  // Who may open the app's stored files (docs/storage-access.md).
-  const [access, setAccess] = useState<AppAccessSettings | null>(null);
-  const [acForm, setAcForm] = useState<AccessForm>(() => accessFormOf(null));
-  const [acError, setAcError] = useState('');
-  // Another app (or none): nothing of the previous one's stays on screen while
-  // the next one loads.
-  const [accessApp, setAccessApp] = useState(activeApp);
-  if (activeApp !== accessApp) {
-    setAccessApp(activeApp);
-    setAccess(null);
-    setAcForm(accessFormOf(null));
-    setAcError('');
-  }
-
-  useEffect(() => {
-    if (!activeApp) return;
-    let cancelled = false;
-    client.apps.access.get(activeApp)
-      .then(a => { if (!cancelled) { setAccess(a); setAcForm(accessFormOf(a)); } })
-      .catch(() => { if (!cancelled) { setAccess(null); setAcForm(accessFormOf(null)); } });
-    return () => { cancelled = true; };
-  }, [activeApp]);
-
-  const saveAccess = async () => {
-    if (!activeApp) return;
-    const { body, error } = accessBody(acForm);
-    if (!body) {
-      setAcError(error ?? 'Invalid settings');
-      return;
-    }
-    setAcError('');
-    try {
-      const updated = await client.apps.access.put(activeApp, body);
-      setAccess(updated);
-      setAcForm(accessFormOf(updated));
-      showToast('Access settings saved', 'info');
-    } catch (err) {
-      setAcError(err instanceof LiteGenAPIError ? (err.message ?? 'Save failed') : 'Save failed');
-    }
-  };
-
-  const revokeLinks = async () => {
-    if (!activeApp) return;
-    try {
-      await client.apps.access.revokeLinks(activeApp);
-      setAccess(await client.apps.access.get(activeApp));
-      showToast('Links revoked', 'info');
-    } catch (err) {
-      setAcError(err instanceof LiteGenAPIError ? (err.message ?? 'Revoke failed') : 'Revoke failed');
-    }
-  };
-
-  const saveOrgName = async () => {
-    if (!activeOrg || !orgName.trim()) return;
-    try {
-      await client.orgs.update(activeOrg, { name: orgName.trim() });
-      setOrgNameDraft(null);
-      await refresh();
-      showToast('Organization renamed', 'info');
-    } catch (err) {
-      if (err instanceof LiteGenAPIError) showToast(err.message ?? 'Rename failed', 'error');
-    }
-  };
-
-  const createApp = async () => {
-    if (!activeOrg || !newAppName.trim()) return;
-    try {
-      await client.orgs.apps.create(activeOrg, { name: newAppName.trim() });
-      setNewAppName('');
-      await refresh();
-      showToast('Application created', 'info');
-    } catch (err) {
-      if (err instanceof LiteGenAPIError) showToast(err.message ?? 'Create failed', 'error');
-    }
-  };
-
-  const deleteApp = async (appId: string) => {
-    try {
-      await client.apps.delete(appId);
-      await refresh();
-      showToast('Application deleted', 'info');
-    } catch (err) {
-      if (err instanceof LiteGenAPIError) showToast(err.message ?? 'Delete failed', 'error');
-    }
-  };
-
-  if (!activeOrg) {
-    return (
-      <div style={{ padding: 24, color: '#8b949e' }} data-testid="org-no-active">
-        No active organization. Sign in to a hosted account to manage organizations.
-      </div>
-    );
-  }
-
-  const cardStyle: React.CSSProperties = {
-    background: '#161b22',
-    border: '1px solid #30363d',
-    borderRadius: 10,
-    padding: 20,
-    marginBottom: 24,
-  };
-  const sectionTitle: React.CSSProperties = { margin: '0 0 16px', color: '#e6edf3', fontSize: 18, fontWeight: 600 };
+  const org = orgs.find(o => o.id === activeOrg)!; // a person's page: they act in one
+  const app = apps.find(a => a.id === activeApp);
+  const readOnly = !(can('org:write') && can('app:write') && can('app:delete') && can('storage_cred:write'));
 
   return (
-    <div style={{ padding: '0 0 32px' }}>
-      <h2 style={{ margin: '0 0 24px', color: '#e6edf3', fontSize: 22, fontWeight: 600 }}>Organization</h2>
+    <div>
+      <h2 className="page-title">Organization</h2>
+      {readOnly && <p data-testid="org-readonly-note" className="mg-hint">Only an owner or an admin can change these settings; your role reads them.</p>}
 
-      {!(canRename && canEditApps && canDeleteApps && canEditStorage) && (
-        <div data-testid="org-readonly-note" style={{ color: '#8b949e', fontSize: 13, margin: '-12px 0 20px' }}>
-          Only an owner or an admin can change these settings; your role reads them.
-        </div>
+      <section className="card">
+        <h3 className="card-title">Name</h3>
+        {can('org:write') ? <RenameOrganization key={org.name} id={org.id} name={org.name} /> : <div data-testid="org-name">{org.name}</div>}
+      </section>
+      <Applications />
+      {app ? (
+        <>
+          <AppStorageCard appId={app.id} name={app.name} />
+          <AppAccessCard appId={app.id} name={app.name} />
+        </>
+      ) : <p className="mg-hint">An application has the settings of its storage here: create one first.</p>}
+
+      {/* On a single-tenant gateway it is whoever runs it that makes them. */}
+      {(hosted || can('system:config')) && (
+        <section className="card">
+          <h3 className="card-title">Another organization</h3>
+          <p className="mg-hint">With its own people, applications, keys and budgets. You become its Owner.</p>
+          <NewOrganization tid="org-new" />
+        </section>
       )}
+      {can('org:delete') && (hosted || org.id !== DEPLOYMENT_ORG) && <DeleteOrganization id={org.id} name={org.name} onDone={refresh} />}
+    </div>
+  );
+}
 
-      {/* Rename org */}
-      <div style={cardStyle}>
-        <h3 style={sectionTitle}>Name</h3>
-        {canRename ? (
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-            <input
-              className="input"
-              data-testid="org-name-input"
-              value={orgName}
-              onChange={e => setOrgName(e.target.value)}
-              placeholder="Organization name"
-              style={{ maxWidth: 320 }}
-            />
-            <button className="btn btn-primary" data-testid="org-name-save" onClick={saveOrgName}>
-              Save
-            </button>
-          </div>
-        ) : (
-          <div data-testid="org-name" style={{ color: '#e6edf3', fontSize: 14 }}>{loadedOrgName}</div>
-        )}
-      </div>
+function RenameOrganization({ id, name }: { id: string; name: string }) {
+  const { refresh } = useTenant();
+  const [typed, setTyped] = useState(name);
+  const save = useAction();
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    void save.run(async () => {
+      await client.orgs.update(id, { name: typed.trim() });
+      await refresh();
+    }, { done: 'Organization renamed' });
+  };
+  return (
+    <>
+      <form className="row-actions" onSubmit={submit}>
+        <input className="input" aria-label="Organization name" data-testid="org-name-input" value={typed} onChange={e => setTyped(e.target.value)} />
+        <button type="submit" className="btn btn-primary" data-testid="org-name-save" disabled={save.busy || !typed.trim() || typed.trim() === name}>Save</button>
+      </form>
+      <ErrorBanner error={save.error} testid="org-name-error" />
+    </>
+  );
+}
 
-      {/* Apps */}
-      <div style={cardStyle}>
-        <h3 style={sectionTitle}>Applications</h3>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 16 }}>
-          {apps.length === 0 && (
-            <div style={{ color: '#8b949e', fontSize: 14 }}>No applications yet.</div>
-          )}
-          {apps.map(a => (
-            <div
-              key={a.id}
-              data-testid={`app-row-${a.id}`}
-              style={{
-                display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-                padding: '10px 14px', background: '#0d1117', border: '1px solid #30363d', borderRadius: 8,
-              }}
-            >
-              <span style={{ color: '#e6edf3', fontSize: 14 }}>{a.name}</span>
-              {canDeleteApps && (
-                <button
-                  className="btn btn-danger"
-                  data-testid={`app-delete-${a.id}`}
-                  onClick={() => deleteApp(a.id)}
-                  style={{ fontSize: 12, padding: '4px 10px' }}
-                >
-                  Delete
-                </button>
-              )}
-            </div>
-          ))}
-        </div>
-        {canEditApps && (
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-            <input
-              className="input"
-              data-testid="app-create-name"
-              value={newAppName}
-              onChange={e => setNewAppName(e.target.value)}
-              onKeyDown={e => e.key === 'Enter' && createApp()}
-              placeholder="New application name"
-              style={{ maxWidth: 320 }}
-            />
-            <button className="btn btn-primary" data-testid="app-create-submit" onClick={createApp}>
-              Create app
-            </button>
-          </div>
-        )}
-      </div>
+function Applications() {
+  const { activeOrg, apps, hosted, refresh } = useTenant();
+  const can = useCan();
+  const change = useAction();
+  const confirm = useConfirm();
+  const [name, setName] = useState('');
+  const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null);
 
-      {/* App storage (BYO S3) */}
-      <div style={cardStyle}>
-        <h3 style={sectionTitle}>Storage (BYO S3)</h3>
-        <p style={{ color: '#8b949e', fontSize: 13, margin: '0 0 16px' }}>
-          Generated images upload to this app's own bucket. Leave unset to use the platform default.
-          {activeApp ? '' : ' — select an app to configure.'}
-        </p>
-        {storage?.configured && (
-          <div data-testid="storage-configured" style={{ color: '#8b949e', fontSize: 13, marginBottom: 12 }}>
-            Configured · bucket <strong style={{ color: '#e6edf3' }}>{storage.bucket_name}</strong>
-            {storage.access_key_id_hint && (
-              <span style={{ fontFamily: 'monospace', marginLeft: 8 }}>key {storage.access_key_id_hint}</span>
-            )}
-          </div>
-        )}
-        {canEditStorage && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 8, maxWidth: 460 }}>
-            <input className="input" data-testid="storage-bucket" value={stBucket}
-              onChange={e => setStBucket(e.target.value)} placeholder="bucket name" disabled={!activeApp} />
-            <input className="input" data-testid="storage-region" value={stRegion}
-              onChange={e => setStRegion(e.target.value)} placeholder="region (e.g. us-east-1)" disabled={!activeApp} />
-            <input className="input" data-testid="storage-endpoint" value={stEndpoint}
-              onChange={e => setStEndpoint(e.target.value)} placeholder="endpoint URL (MinIO/R2/Spaces, optional)" disabled={!activeApp} />
-            <input className="input" data-testid="storage-public-url" value={stPublicUrl}
-              onChange={e => setStPublicUrl(e.target.value)} placeholder="custom public URL / CDN (optional)" disabled={!activeApp} />
-            <input className="input" data-testid="storage-prefix" value={stPrefix}
-              onChange={e => setStPrefix(e.target.value)} placeholder="path prefix (default litegen/images)" disabled={!activeApp} />
-            <label style={{ color: '#8b949e', fontSize: 13 }}>How litegen reaches the bucket
-              <select className="input" data-testid="storage-credential-mode" value={stMode} disabled={!activeApp}
-                onChange={e => setStMode(e.target.value === 'assume_role' ? 'assume_role' : 'access_key')}>
-                <option value="access_key">An access key pair</option>
-                <option value="assume_role">A cross-account IAM role (AWS)</option>
-              </select>
-            </label>
-            {stMode === 'access_key' ? (
-              <>
-                <input className="input" data-testid="storage-access-key-id" value={stAccessKeyId}
-                  onChange={e => setStAccessKeyId(e.target.value)}
-                  placeholder={storage?.configured ? 'access key id (leave blank to keep)' : 'access key id'} disabled={!activeApp} />
-                <input className="input" data-testid="storage-secret" type="password" value={stSecret}
-                  onChange={e => setStSecret(e.target.value)}
-                  placeholder={storage?.configured ? 'secret access key (leave blank to keep)' : 'secret access key'} disabled={!activeApp} />
-              </>
+  const act = (fn: () => Promise<unknown>, done: string) => change.run(async () => { await fn(); await refresh(); }, { done });
+
+  const create = async (e: FormEvent) => {
+    e.preventDefault();
+    if (await act(() => client.orgs.apps.create(activeOrg!, { name: name.trim() }), 'Application created')) setName('');
+  };
+  const rename = async (e: FormEvent) => {
+    e.preventDefault();
+    if (renaming && await act(() => client.apps.update(renaming.id, { name: renaming.name.trim() }), 'Application renamed')) setRenaming(null);
+  };
+  const remove = async (a: Application) => {
+    const yes = await confirm({
+      title: `Delete the application “${a.name}”?`,
+      body: 'Its API keys stop working at once. Its generations, their files in litegen’s store, its logs, uploads and settings are deleted with it. Files in a bucket of its own stay there.',
+      action: 'Delete application',
+    });
+    if (yes) void act(() => client.apps.delete(a.id), 'Application deleted');
+  };
+
+  return (
+    <section className="card">
+      <h3 className="card-title">Applications</h3>
+      <div className="form-stack">
+        {apps.length === 0 && <div className="mg-muted">No applications yet.</div>}
+        {apps.map(a => (
+          <div key={a.id} className="list-row" data-testid={`app-row-${a.id}`}>
+            {renaming?.id === a.id ? (
+              <form className="row-actions" onSubmit={rename}>
+                <input className="input" aria-label={`Name of ${a.name}`} data-testid="app-rename-name" autoFocus value={renaming.name} onChange={e => setRenaming({ id: a.id, name: e.target.value })} />
+                <button type="submit" className="btn btn-primary btn-small" data-testid="app-rename-save" disabled={change.busy || !renaming.name.trim()}>Save</button>
+                <button type="button" className="btn btn-secondary btn-small" onClick={() => setRenaming(null)}>Cancel</button>
+              </form>
             ) : (
               <>
-                <input className="input" data-testid="storage-role-arn" value={stRoleArn}
-                  onChange={e => setStRoleArn(e.target.value)} placeholder="role ARN (arn:aws:iam::123456789012:role/name)" disabled={!activeApp} />
-                <div data-testid="storage-role-trust" style={{ color: '#8b949e', fontSize: 12, lineHeight: 1.6 }}>
-                  The role's trust policy must trust{' '}
-                  <code data-testid="storage-principal" style={{ color: '#e6edf3' }}>{storage?.litegen_principal_arn ?? "litegen's AWS account"}</code>
-                  {' '}with the external ID{' '}
-                  <code data-testid="storage-external-id" style={{ color: '#e6edf3' }}>{storage?.external_id ?? '(set a secrets key)'}</code>.
-                  litegen assumes the role when you save.
-                </div>
+                <span>{a.name}</span>
+                <span className="row-actions">
+                  {can('app:write') && <button type="button" className="btn btn-secondary btn-small" data-testid={`app-rename-${a.id}`} onClick={() => setRenaming({ id: a.id, name: a.name })}>Rename</button>}
+                  {can('app:delete') && (hosted || a.id !== DEPLOYMENT_APP) && <button type="button" className="btn btn-danger btn-small" data-testid={`app-delete-${a.id}`} disabled={change.busy} onClick={() => void remove(a)}>Delete</button>}
+                </span>
               </>
             )}
-            <label style={{ color: '#8b949e', fontSize: 13, display: 'flex', gap: 8, alignItems: 'center' }}>
-              <input type="checkbox" data-testid="storage-fallback" checked={stFallback} disabled={!activeApp}
-                onChange={e => setStFallback(e.target.checked)} />
-              While the bucket can't be reached, keep this app's files in litegen's own store
-            </label>
-            <div style={{ display: 'flex', gap: 8 }}>
-              <button className="btn btn-primary" data-testid="storage-save" onClick={saveStorage} disabled={!activeApp}>
-                Save storage
-              </button>
-              {storage?.configured && (
-                <button className="btn btn-danger" data-testid="storage-remove" onClick={removeStorage} disabled={!activeApp}>
-                  Remove storage
-                </button>
-              )}
-            </div>
           </div>
+        ))}
+        {can('app:write') && (
+          <form className="row-actions" onSubmit={create}>
+            <input className="input" aria-label="New application name" data-testid="app-create-name" placeholder="New application name" value={name} onChange={e => setName(e.target.value)} />
+            <button type="submit" className="btn btn-primary" data-testid="app-create-submit" disabled={change.busy || !name.trim()}>Create app</button>
+          </form>
         )}
+        <ErrorBanner error={change.error} testid="apps-error" />
       </div>
+    </section>
+  );
+}
 
-      {/* Who may open the app's stored files */}
-      <div style={cardStyle} data-testid="access-card">
-        <h3 style={sectionTitle}>Access to stored files</h3>
-        <p style={{ color: '#8b949e', fontSize: 13, margin: '0 0 16px' }}>
-          How the URLs of this app's images, videos and 3D files work, and who may open them.
-          A field left on default follows the gateway's setting.
-          {activeApp ? '' : ' — select an app to configure.'}
-        </p>
-        {access && (
-          <div data-testid="access-effective" style={{ color: '#8b949e', fontSize: 13, marginBottom: 12 }}>
-            Files follow: <strong style={{ color: '#e6edf3' }}>{describeAccess(access.effective)}</strong>
-          </div>
-        )}
-        {canEditStorage && (
-          <>
-            {acError && <div className="alert alert-error" data-testid="access-error" style={{ marginBottom: 12 }}>{acError}</div>}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, maxWidth: 460 }}>
-              <label style={{ color: '#8b949e', fontSize: 13 }}>Links
-                <select className="input" data-testid="access-mode" value={acForm.mode} disabled={!activeApp}
-                  onChange={e => setAcForm({ ...acForm, mode: e.target.value })}>
-                  <option value="">Gateway default</option>
-                  <option value="public">Public: the stored URL itself</option>
-                  <option value="signed">Signed: links that expire</option>
-                  <option value="private">Private: litegen's file route, with a key</option>
-                </select>
-              </label>
-              <label style={{ color: '#8b949e', fontSize: 13 }}>Who may open a file through litegen
-                <select className="input" data-testid="access-scope" value={acForm.ownerScope} disabled={!activeApp}
-                  onChange={e => setAcForm({ ...acForm, ownerScope: e.target.value })}>
-                  <option value="">Gateway default</option>
-                  <option value="key">The key that made it</option>
-                  <option value="app">Any key of this app</option>
-                  <option value="org">Any key of the organization</option>
-                </select>
-              </label>
-              <label style={{ color: '#8b949e', fontSize: 13 }}>Signed link life, in seconds
-                <input className="input" data-testid="access-ttl" value={acForm.ttl} placeholder="gateway default"
-                  disabled={!activeApp} onChange={e => setAcForm({ ...acForm, ttl: e.target.value })} />
-              </label>
-              <label style={{ color: '#8b949e', fontSize: 13 }}>Who signs a signed link
-                <select className="input" data-testid="access-signed-links" value={acForm.signedLinks} disabled={!activeApp}
-                  onChange={e => setAcForm({ ...acForm, signedLinks: e.target.value })}>
-                  <option value="">Gateway default</option>
-                  <option value="store">The store that holds the file (a bucket's link can't be revoked)</option>
-                  <option value="litegen">litegen, for every file (revocable)</option>
-                </select>
-              </label>
-              <label style={{ color: '#8b949e', fontSize: 13 }}>Keep outputs
-                <select className="input" data-testid="access-keep" value={acForm.keepOutputs} disabled={!activeApp}
-                  onChange={e => setAcForm({ ...acForm, keepOutputs: e.target.value })}>
-                  <option value="">Gateway default</option>
-                  <option value="true">Keep a copy of every output</option>
-                  <option value="false">Keep nothing: images come back inline, video and 3D as the vendor's own links</option>
-                </select>
-              </label>
-              <label style={{ color: '#8b949e', fontSize: 13 }}>Delete kept files after, in days
-                <input className="input" data-testid="access-retention" value={acForm.retentionDays} placeholder="gateway default (0 keeps them until deleted)"
-                  disabled={!activeApp} onChange={e => setAcForm({ ...acForm, retentionDays: e.target.value })} />
-              </label>
-              {access && access.effective.mode !== 'public' && (
-                <p data-testid="access-bucket-note" style={{ color: '#e3b341', fontSize: 12, margin: 0 }}>
-                  Signed and private links protect nothing while the bucket itself is public: keep the bucket
-                  private (S3 Block Public Access).
-                </p>
-              )}
-              <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-                <button className="btn btn-primary" data-testid="access-save" onClick={saveAccess} disabled={!activeApp}>
-                  Save access
-                </button>
-                <button className="btn btn-danger" data-testid="access-revoke" onClick={revokeLinks} disabled={!activeApp}>
-                  Revoke links
-                </button>
-                {access?.links_revoked_at && (
-                  <span data-testid="access-revoked-at" style={{ color: '#8b949e', fontSize: 12 }}>
-                    Links issued before {new Date(access.links_revoked_at).toLocaleString()} are refused.
-                    A bucket's own links work until they expire.
-                  </span>
-                )}
-              </div>
-            </div>
-          </>
-        )}
-      </div>
-    </div>
+function DeleteOrganization({ id, name, onDone }: { id: string; name: string; onDone: () => Promise<void> }) {
+  const confirm = useConfirm();
+  const remove = useAction();
+  const press = async () => {
+    const yes = await confirm({
+      title: `Delete the organization “${name}”?`,
+      body: 'Everything in it is deleted: its applications and API keys, generations and their files in litegen’s store, logs, budgets, vendor keys and invitations. Its people lose access at once. Nothing of it can be brought back.',
+      action: 'Delete organization',
+      typed: name,
+    });
+    if (yes) void remove.run(async () => { await client.orgs.delete(id); await onDone(); }, { done: `${name} deleted` });
+  };
+  return (
+    <section className="card">
+      <h3 className="card-title">Delete this organization</h3>
+      <p className="mg-hint">With everything in it, for everyone, for good.</p>
+      <ErrorBanner error={remove.error} testid="org-delete-error" />
+      <button type="button" className="btn btn-danger" data-testid="org-delete" disabled={remove.busy} onClick={() => void press()}>Delete organization</button>
+    </section>
   );
 }

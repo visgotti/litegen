@@ -1,109 +1,58 @@
 /**
- * Pure decisions behind resolving an async request artifact to its generation
- * row (Logs → trace panel → Visual tab). Kept out of the component files so
- * they are unit-testable without a DOM and so the component modules export
- * only components (react-refresh requires that for hot reload).
- *
- * Why resolve at all: an async (video / model3d) artifact is written at submit
- * time, before the result exists, and is never updated. The generation row —
- * same id as the artifact's `request_id` — is the single source of truth for
- * status, progress, the result URL and the 3D asset list.
+ * Pure decisions behind showing a request's result (the trace panel, the
+ * Generations page). Kept out of the component files so they are
+ * unit-testable without a DOM and so the component modules export only
+ * components (react-refresh requires that for hot reload).
  */
-import type { RequestArtifact } from '@litegen/sdk';
+import type { Generation, RequestArtifact } from '@litegen/sdk';
 import { extensionOf, isBrowserImage } from './model3d-assets';
 
-/** How often a non-terminal generation is re-fetched. */
+/** How often a list or a panel asks again while a generation in it still runs. */
 export const POLL_INTERVAL_MS = 3000;
 
-/**
- * Consecutive 404s tolerated before giving up (~60 s at 3 s). The spawned
- * backend task awaits `insert_generation` before this artifact is ever
- * visible (see `generate_video` / `generate_3d` in `handlers/mod.rs`), so by
- * the time the client can poll, the row should already exist; the retry
- * budget is a safety margin for scheduling jitter, not evidence of a race. A
- * 404 that persists past the budget means the insert failed (it is wrapped
- * in `let _ =` and its error discarded) or the row is in another org, and
- * polling it forever would hide that behind a spinner.
- */
-export const MAX_NOT_FOUND_POLLS = 20;
+const RUNNING = new Set(['pending', 'processing']);
 
-const TERMINAL = new Set(['completed', 'failed', 'cancelled']);
-const IN_FLIGHT = new Set(['pending', 'processing']);
-
-/**
- * Consecutive transient errors (5xx, a request timeout/rate limit, or no
- * HTTP status at all — a network error) tolerated before giving up on a
- * minutes-long 3D/video poll. Unlike a 404, these say nothing about whether
- * the generation row exists — just that one request in a long-running poll
- * loop hiccupped — so the caller keeps showing the last known generation
- * with a "reconnecting…" note instead of discarding it.
- */
-export const MAX_TRANSIENT_ERROR_STREAK = 3;
-
-export function isTerminalStatus(status: string): boolean {
-  return TERMINAL.has(status);
+/** Whether the generation may still change by itself. A status added later is not known to, so it is not asked about for ever. */
+export function isRunning(status: string): boolean {
+  return RUNNING.has(status);
 }
 
-/** The outcome of one `generations.get` attempt. */
-export type PollResult =
-  | { kind: 'generation'; status: string }
-  | { kind: 'error'; httpStatus?: number };
-
-/**
- * Whether an HTTP status observed while polling is worth retrying quietly: a
- * 5xx, a request timeout (408) or rate limit (429), or no HTTP status at all
- * (a network error / a request that never got a response). A 404 is
- * deliberately excluded — it has its own bounded retry via
- * `MAX_NOT_FOUND_POLLS` and a distinct meaning (see above). Any other 4xx is
- * a real client-side problem and is never retried.
- */
-export function isTransientError(httpStatus: number | undefined): boolean {
-  if (httpStatus === undefined) return true;
-  if (httpStatus === 408 || httpStatus === 429) return true;
-  return httpStatus >= 500 && httpStatus < 600;
+/** What was asked for, in the words of the request, as far as the row has them: a mesh made from pictures has none. */
+export function promptOf(g: Pick<Generation, 'metadata'>): string {
+  const request = g.metadata?.request as { prompt?: unknown } | null | undefined;
+  return typeof request?.prompt === 'string' ? request.prompt : '';
 }
 
-/**
- * The transient-error streak to carry into the next poll. Increments on a
- * transient error; resets to 0 on a successful poll or on any error that
- * isn't transient (a 404 keeps its own separate streak via `notFoundStreak`,
- * and a non-transient error stops polling outright, so its reset here is
- * moot but keeps the counter honest for a caller that inspects it anyway).
- */
-export function nextTransientStreak(result: PollResult, prevStreak: number): number {
-  if (result.kind === 'error' && isTransientError(result.httpStatus)) return prevStreak + 1;
-  return 0;
+/** That some of a deleted generation's files could not be, and whose they are to delete; '' when all went. */
+export function filesLeft(g: Generation): string {
+  const n = g.files_left ?? 0;
+  if (n === 0) return '';
+  const [files, they, are] = n === 1 ? ['1 file', 'it', 'is'] : [`${n} files`, 'they', 'are'];
+  return `${files} could not be deleted: ${they} ${are} in a place litegen no longer uses, such as the application's former bucket, and ${are} yours to delete.`;
 }
 
-/**
- * Whether to schedule another poll after `result`. `notFoundStreak` is the
- * number of consecutive 404s, including this one; `transientStreak` is the
- * number of consecutive transient errors (see `isTransientError`), including
- * this one — typically produced by `nextTransientStreak`.
- *
- * Only a known in-flight status keeps polling: an unrecognised status stops,
- * so a status added server-side later cannot turn into an unbounded poll
- * loop. A 404 keeps polling within its own budget. A transient error keeps
- * polling within `MAX_TRANSIENT_ERROR_STREAK`. Every other error — a
- * non-transient 4xx, or a streak that has run out — is final and the caller
- * renders it.
- */
-export function shouldKeepPolling(result: PollResult, notFoundStreak = 0, transientStreak = 0): boolean {
-  if (result.kind === 'generation') return IN_FLIGHT.has(result.status);
-  if (result.httpStatus === 404) return notFoundStreak < MAX_NOT_FOUND_POLLS;
-  return isTransientError(result.httpStatus) && transientStreak < MAX_TRANSIENT_ERROR_STREAK;
+/** That a generation's files are gone, when, why, and which are not; '' while they are kept. */
+export function filesDeleted(g: Generation): string {
+  if (!g.files_deleted_at) return '';
+  const when = new Date(g.files_deleted_at).toLocaleString();
+  const why = {
+    retention: ', once the application had kept them as long as it does',
+    local_store: ': nobody had set how long to keep them, and this gateway’s own disk does for so many days',
+  }[g.files_deleted_reason ?? ''] ?? '';
+  return [`Its files were deleted on ${when}${why}.`, filesLeft(g)].filter(Boolean).join(' ');
 }
 
-/** The HTTP status carried by a thrown `LiteGenAPIError`, if any. Duck-typed
- *  rather than `instanceof`, which is fragile across the symlinked SDK copy. */
-export function httpStatusOf(err: unknown): number | undefined {
-  const status = (err as { status?: unknown } | null | undefined)?.status;
-  return typeof status === 'number' ? status : undefined;
+/** The answer to a deletion somebody asked for: throws what to say when some of the files are still there. */
+export function checkAllDeleted(answer: Generation): void {
+  const left = filesLeft(answer);
+  if (left) throw new Error(left);
 }
 
 /**
  * Whether the Visual tab should render this artifact from its generation row
- * instead of from the artifact itself.
+ * instead of from the artifact itself. An async (video, 3D) artifact is
+ * written at submit time, before the result exists, and is never updated: the
+ * generation row, whose id is the artifact's `request_id`, has the result.
  *
  * - video: only while the artifact has no URL. A provider that answers
  *   synchronously already put the final URL on the artifact.
@@ -151,11 +100,11 @@ export function deleteTarget(logId: string, artifact: RequestArtifact | null): {
     const id = artifact.output_value;
     return {
       generationId: id,
-      confirm: `This request was served from the cache, from generation ${id}. Delete that generation's files and prompt? `
-        + 'The log entries of the requests served from it go too. Billing records stay.',
+      confirm: `This request was served from the cache, from generation ${id}. That generation's files and prompt are deleted, `
+        + 'and the log entries of every request served from it. Billing records stay.',
     };
   }
-  return { generationId: logId, confirm: "Delete this generation's files and its prompt? Its billing record stays." };
+  return { generationId: logId, confirm: "This generation's files and its prompt are deleted for good. Its billing record stays." };
 }
 
 /**

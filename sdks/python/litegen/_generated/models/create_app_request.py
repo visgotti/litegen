@@ -10,7 +10,7 @@ T = TypeVar("T", bound="CreateAppRequest")
 class CreateAppRequest:
     """
     Attributes:
-        name (str):
+        name (str): The app's name.
     """
 
     name: str

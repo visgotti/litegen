@@ -8,7 +8,7 @@
  *     bends the nearby light-paths around the pointer,
  *   - gently-bowed glowing spokes from the central gateway to every provider,
  *     carrying faint outbound "request" dots and bright inbound "media tiles"
- *     (the generated image/video flowing back), tinted by each provider's kind,
+ *     (the generated image, video or 3D model flowing back), tinted by its kind,
  *   - a slow rotating conic *scan beam* sweeping the hub that lifts whatever
  *     spoke it crosses — an always-on "the GPU is doing real work" heartbeat,
  *   - a soft pulsing gateway hub core,
@@ -23,20 +23,20 @@
  *   res   : vec4  = (canvas.x, canvas.y, dpr, nodeCount)
  *   ctl   : vec4  = (time seconds, reducedMotion 0|1, pad, pad)
  *   mouse : vec4  = (pointer.x uv, pointer.y uv, inside 0|1, pad)
- *   geom  : vec4[24] = per node (centerX uv, centerY uv, radius uv-x, focus 0..1)
- *   meta  : vec4[24] = per node (role 0app/1gate/2prov, kind 0img/1vid,
+ *   geom  : vec4[32] = per node (centerX uv, centerY uv, radius uv-x, focus 0..1)
+ *   meta  : vec4[32] = per node (role 0app/1gate/2prov, kind 0img/1vid/2 3D,
  *                                halfWidth/stageW, halfHeight/stageH)
- *   nodeFlags : vec4[24] = per node (.x input-vocab bitmask text1|image2|multi4,
- *                                    .y output-modality bitmask image1|video2, .zw pad)
+ *   nodeFlags : vec4[32] = per node (.x input-vocab bitmask text1|image2|multi4,
+ *                                    .y output-modality bitmask image1|video2|3D4, .zw pad)
  */
 export const FLOW_WGSL = /* wgsl */ `
 struct U {
   res   : vec4<f32>,
   ctl   : vec4<f32>,
   mouse : vec4<f32>,
-  geom  : array<vec4<f32>, 24>,
-  nodeMeta : array<vec4<f32>, 24>,   // 'meta' is a reserved word in WGSL
-  nodeFlags : array<vec4<f32>, 24>,  // (.x=input bitmask text1|image2|multi4, .y=output bitmask image1|video2)
+  geom  : array<vec4<f32>, 32>,
+  nodeMeta : array<vec4<f32>, 32>,   // 'meta' is a reserved word in WGSL
+  nodeFlags : array<vec4<f32>, 32>,  // (.x=input bitmask text1|image2|multi4, .y=output bitmask image1|video2|3D4)
 };
 @group(0) @binding(0) var<uniform> u : U;
 
@@ -127,13 +127,14 @@ fn pickVocab(mask : i32, r : f32) -> i32 {
 }
 
 // Choose one output modality for a returning media tile. mask bits: image=1,
-// video=2. r in [0,1). Returns 0=image, 1=video. A both-capable provider (mask
-// 3) alternates, so the diagram shows that a vendor returns more than one kind.
+// video=2, 3D=4. r in [0,1). Returns 0=image, 1=video, 2=3D. A provider of
+// several alternates, so the diagram shows that it returns more than one kind.
 fn pickOutput(mask : i32, r : f32) -> i32 {
-  var opts = array<i32, 2>(0, 0);
+  var opts = array<i32, 3>(0, 0, 0);
   var n = 0;
   if ((mask & 1) != 0) { opts[n] = 0; n = n + 1; }
   if ((mask & 2) != 0) { opts[n] = 1; n = n + 1; }
+  if ((mask & 4) != 0) { opts[n] = 2; n = n + 1; }
   if (n == 0) { return 0; }
   let idx = clamp(i32(floor(r * f32(n))), 0, n - 1);
   return opts[idx];
@@ -233,6 +234,7 @@ fn packets(p : vec2<f32>, app : vec2<f32>, gate : vec2<f32>, model : vec2<f32>,
   let c = (gate + model) * 0.5 + perp * (len * 0.12);   // control for the spoke leg
   let imgTint = vec3<f32>(1.0, 0.30, 0.85);   // hot magenta — image
   let vidTint = vec3<f32>(0.18, 0.80, 1.0);   // electric cyan — video
+  let modTint = vec3<f32>(1.0, 0.66, 0.16);   // amber — 3D
 
   // OUTBOUND request: client -> gateway -> model.
   // Speed is CONSTANT (not boost-scaled). Phase is mt*spd and mt grows unbounded,
@@ -256,14 +258,14 @@ fn packets(p : vec2<f32>, app : vec2<f32>, gate : vec2<f32>, model : vec2<f32>,
 
   // INBOUND result: the generated media travels model -> gateway -> client,
   // growing + gaining vibrancy across the whole trip so it reads as "resolving"
-  // and then delivered to you. A both-capable provider alternates an image tile
-  // vs an animated video film-strip. Parks mid-route + freezes under rm.
+  // and then delivered to you: a picture, an animated film-strip, or a cube for a
+  // 3D model. Parks mid-route + freezes under rm.
   let tspd = 0.075;   // constant — see the OUTBOUND note on why speed isn't boost-scaled
   let tRaw = mt * tspd + hash1(spokeId * 5.41 + 2.0);
   let tFrac = select(fract(tRaw), 0.30, rm > 0.5);
   if (tFrac < 0.5) {
     let tCyc = select(floor(tRaw), 0.0, rm > 0.5);
-    let isVid = pickOutput(i32(outMask), hash1(spokeId * 9.7 + tCyc * 2.3)) == 1;
+    let media_kind = pickOutput(i32(outMask), hash1(spokeId * 9.7 + tCyc * 2.3));
     let ph = tFrac / 0.5;
     let center = routePos(app, gate, model, c, 1.0 - ph);   // model (ph=0) -> client (ph=1)
     let q = p - center;
@@ -276,7 +278,7 @@ fn packets(p : vec2<f32>, app : vec2<f32>, gate : vec2<f32>, model : vec2<f32>,
       let lx = q.x / hsz;
       let ly = q.y / hsz;
       var content = 0.0;
-      if (isVid) {
+      if (media_kind == 1) {
         // Animated film-strip: scrolling sprocket holes, drifting content bands,
         // and a playhead sweeping left->right (freezes to a frame under rm).
         let vt = mt * 1.6;
@@ -287,6 +289,12 @@ fn packets(p : vec2<f32>, app : vec2<f32>, gate : vec2<f32>, model : vec2<f32>,
         let playX = -0.85 + 1.7 * fract(vt * 0.55);
         let playhead = smoothstep(0.10, 0.0, abs(lx - playX)) * step(abs(ly), 0.56);
         content = inBox * (bands * 0.65 + holes * 0.9 + playhead * 1.1);
+      } else if (media_kind == 2) {
+        // 3D model: a cube seen from a corner, its three faces lit one after another.
+        let hex = max(abs(lx), abs(lx) * 0.5 + abs(ly) * 0.8660254);
+        let face = floor(fract((atan2(ly, lx) + 0.5235988) / 6.2831853) * 3.0);
+        let lit = 0.45 + 0.55 * (0.5 + 0.5 * cos(mt * 2.2 + face * 2.0943951));
+        content = smoothstep(0.08, 0.0, hex - 0.66) * lit * 1.05;
       } else {
         // Still image: a shimmering framed picture.
         let shimmer = 0.72 + 0.28 * sin((q.x - q.y) * 150.0 + mt * 7.0);
@@ -295,7 +303,7 @@ fn packets(p : vec2<f32>, app : vec2<f32>, gate : vec2<f32>, model : vec2<f32>,
       let life = smoothstep(0.0, 0.10, ph) * smoothstep(0.0, 0.16, 1.0 - ph);
       let hue = ph * 1.15 + (q.x + q.y) * 1.4;
       let irid = 0.5 + 0.5 * cos(6.2831853 * (vec3<f32>(1.0, 0.85, 0.7) * hue + vec3<f32>(0.0, 0.25, 0.5)));
-      let baseTint = select(imgTint, vidTint, isVid);
+      let baseTint = select(select(imgTint, vidTint, media_kind == 1), modTint, media_kind == 2);
       let media0 = mix(baseTint, irid, 0.42);
       let lum = dot(media0, vec3<f32>(0.3, 0.59, 0.11));
       let media = clamp(vec3<f32>(lum) + (media0 - vec3<f32>(lum)) * 1.8, vec3<f32>(0.0), vec3<f32>(1.3));
@@ -372,9 +380,10 @@ fn fs(in : VSOut) -> @location(0) vec4<f32> {
   let scan = beamWedge * beamFall;
 
   // Saturated media-kind colours — hot magenta for image, electric cyan for
-  // video. Kept pure (low minimum channel) so the returning tiles stay vivid.
+  // video, amber for 3D. Kept pure (low minimum channel) so they stay vivid.
   let imgTint = vec3<f32>(1.0, 0.30, 0.85);
   let vidTint = vec3<f32>(0.18, 0.80, 1.0);
+  let modTint = vec3<f32>(1.0, 0.66, 0.16);
 
   // app <-> gateway trunk (straight; the prompt's way in), lit whenever any
   // route downstream is active.
@@ -425,7 +434,7 @@ fn fs(in : VSOut) -> @location(0) vec4<f32> {
     let pc = u.geom[i].xy * ax;
     let kind = u.nodeMeta[i].y;
     let ext = vec2<f32>(u.nodeMeta[i].z * aspect, u.nodeMeta[i].w);
-    let tint = mix(imgTint, vidTint, kind);
+    let tint = select(mix(imgTint, vidTint, min(kind, 1.0)), modTint, kind > 1.5);
     // the sweeping beam gives a passing provider a brief extra bloom
     let sdir = (pc - gate) / max(length(pc - gate), 1.0e-4);
     let spokeBeam = smoothstep(0.985, 1.0, dot(beamDir, sdir));

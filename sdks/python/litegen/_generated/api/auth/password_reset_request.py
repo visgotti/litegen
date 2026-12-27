@@ -1,10 +1,11 @@
 from http import HTTPStatus
-from typing import Any, Dict, Optional, Union
+from typing import Any, Dict, Optional, Union, cast
 
 import httpx
 
 from ... import errors
 from ...client import AuthenticatedClient, Client
+from ...models.error_response import ErrorResponse
 from ...models.password_reset_request_body import PasswordResetRequestBody
 from ...types import Response
 
@@ -31,9 +32,42 @@ def _get_kwargs(
 
 def _parse_response(
     *, client: Union[AuthenticatedClient, Client], response: httpx.Response
-) -> Optional[Any]:
+) -> Optional[Union[Any, ErrorResponse]]:
     if response.status_code == 200:
-        return None
+        response_200 = cast(Any, None)
+        return response_200
+    if response.status_code == 400:
+        response_400 = ErrorResponse.from_dict(response.json())
+
+        return response_400
+    if response.status_code == 403:
+        response_403 = ErrorResponse.from_dict(response.json())
+
+        return response_403
+    if response.status_code == 408:
+        response_408 = ErrorResponse.from_dict(response.json())
+
+        return response_408
+    if response.status_code == 413:
+        response_413 = ErrorResponse.from_dict(response.json())
+
+        return response_413
+    if response.status_code == 415:
+        response_415 = ErrorResponse.from_dict(response.json())
+
+        return response_415
+    if response.status_code == 422:
+        response_422 = ErrorResponse.from_dict(response.json())
+
+        return response_422
+    if response.status_code == 429:
+        response_429 = ErrorResponse.from_dict(response.json())
+
+        return response_429
+    if response.status_code == 503:
+        response_503 = ErrorResponse.from_dict(response.json())
+
+        return response_503
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
     else:
@@ -42,7 +76,7 @@ def _parse_response(
 
 def _build_response(
     *, client: Union[AuthenticatedClient, Client], response: httpx.Response
-) -> Response[Any]:
+) -> Response[Union[Any, ErrorResponse]]:
     return Response(
         status_code=HTTPStatus(response.status_code),
         content=response.content,
@@ -55,8 +89,14 @@ def sync_detailed(
     *,
     client: Union[AuthenticatedClient, Client],
     body: PasswordResetRequestBody,
-) -> Response[Any]:
-    """POST /v1/auth/password-reset/request — Request a password reset email.
+) -> Response[Union[Any, ErrorResponse]]:
+    """POST /v1/auth/password-reset/request — Ask for a password reset. LiteGen sends no email, so this
+    does nothing.
+
+     It answers the same for every address, and tells nobody which have an account. Don't tell people to
+    check their
+    inbox: a reset link comes from someone who may issue one (`POST /v1/users/{id}/password-reset`), who
+    hands it on.
 
     Args:
         body (PasswordResetRequestBody):
@@ -66,7 +106,7 @@ def sync_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Any]
+        Response[Union[Any, ErrorResponse]]
     """
 
     kwargs = _get_kwargs(
@@ -80,12 +120,18 @@ def sync_detailed(
     return _build_response(client=client, response=response)
 
 
-async def asyncio_detailed(
+def sync(
     *,
     client: Union[AuthenticatedClient, Client],
     body: PasswordResetRequestBody,
-) -> Response[Any]:
-    """POST /v1/auth/password-reset/request — Request a password reset email.
+) -> Optional[Union[Any, ErrorResponse]]:
+    """POST /v1/auth/password-reset/request — Ask for a password reset. LiteGen sends no email, so this
+    does nothing.
+
+     It answers the same for every address, and tells nobody which have an account. Don't tell people to
+    check their
+    inbox: a reset link comes from someone who may issue one (`POST /v1/users/{id}/password-reset`), who
+    hands it on.
 
     Args:
         body (PasswordResetRequestBody):
@@ -95,7 +141,37 @@ async def asyncio_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Any]
+        Union[Any, ErrorResponse]
+    """
+
+    return sync_detailed(
+        client=client,
+        body=body,
+    ).parsed
+
+
+async def asyncio_detailed(
+    *,
+    client: Union[AuthenticatedClient, Client],
+    body: PasswordResetRequestBody,
+) -> Response[Union[Any, ErrorResponse]]:
+    """POST /v1/auth/password-reset/request — Ask for a password reset. LiteGen sends no email, so this
+    does nothing.
+
+     It answers the same for every address, and tells nobody which have an account. Don't tell people to
+    check their
+    inbox: a reset link comes from someone who may issue one (`POST /v1/users/{id}/password-reset`), who
+    hands it on.
+
+    Args:
+        body (PasswordResetRequestBody):
+
+    Raises:
+        errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
+        httpx.TimeoutException: If the request takes longer than Client.timeout.
+
+    Returns:
+        Response[Union[Any, ErrorResponse]]
     """
 
     kwargs = _get_kwargs(
@@ -105,3 +181,35 @@ async def asyncio_detailed(
     response = await client.get_async_httpx_client().request(**kwargs)
 
     return _build_response(client=client, response=response)
+
+
+async def asyncio(
+    *,
+    client: Union[AuthenticatedClient, Client],
+    body: PasswordResetRequestBody,
+) -> Optional[Union[Any, ErrorResponse]]:
+    """POST /v1/auth/password-reset/request — Ask for a password reset. LiteGen sends no email, so this
+    does nothing.
+
+     It answers the same for every address, and tells nobody which have an account. Don't tell people to
+    check their
+    inbox: a reset link comes from someone who may issue one (`POST /v1/users/{id}/password-reset`), who
+    hands it on.
+
+    Args:
+        body (PasswordResetRequestBody):
+
+    Raises:
+        errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
+        httpx.TimeoutException: If the request takes longer than Client.timeout.
+
+    Returns:
+        Union[Any, ErrorResponse]
+    """
+
+    return (
+        await asyncio_detailed(
+            client=client,
+            body=body,
+        )
+    ).parsed

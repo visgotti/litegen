@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { vendorsSay } from './support';
 
 // Backend (litegen binary, hosted mode) is served directly on :5199 by the
 // playwright.multitenant.config.ts webServer. The dashboard (vite on :5274)
@@ -38,8 +39,8 @@ test('hosted multi-tenant: signup, apps, keys, BYO creds, invites, isolation, re
   });
   const orgSwitcher = page.locator('[data-testid="org-switcher"]');
   await expect(orgSwitcher).toBeVisible({ timeout: 15_000 });
-  // Selected option label is "Acme A".
-  await expect(orgSwitcher.locator('option:checked')).toHaveText('Acme A');
+  // The only one they are in: there is nothing to choose.
+  await expect(orgSwitcher).toHaveText('Acme A');
 
   // ─── 2. Create a 2nd app ─────────────────────────────────────────────────────
   await page.goto('/organization');
@@ -67,20 +68,21 @@ test('hosted multi-tenant: signup, apps, keys, BYO creds, invites, isolation, re
   expect(publicId.startsWith('pk_live_')).toBe(true);
 
   // ─── 4. Configure org-level provider key on /providers ──────────────────────
-  const rawCredSecret = 'sk-mock-abcd1234';
+  await vendorsSay(page);
+  const rawCredSecret = 'fal-made-up-abcd1234';
   await page.goto('/providers');
-  await page.locator('[data-testid="provider-toggle-mock"]').click();
-  await expect(page.locator('[data-testid="provider-key-field-mock-key-0"]')).toBeVisible();
-  await page.locator('[data-testid="provider-key-field-mock-key-0"]').fill(rawCredSecret);
-  await page.locator('[data-testid="provider-key-save-mock"]').click();
-  await expect(page.locator('[data-testid="provider-section-mock"]')).toContainText('configured', {
+  await page.locator('[data-testid="provider-toggle-fal"]').click();
+  await page.locator('[data-testid="provider-key-field-fal-key-0"]').fill(rawCredSecret);
+  await page.locator('[data-testid="provider-key-save-fal"]').click();
+  await expect(page.locator('[data-testid="provider-section-fal"]')).toContainText('configured', {
     timeout: 15_000,
   });
   // The raw secret must never be rendered back to the page.
   await expect(page.locator('body')).not.toContainText(rawCredSecret);
 
-  // Enabling a model auto-saves to the org pool (no save button).
-  await page.locator('[data-testid="provider-model-enable-mock/image-gen"]').check();
+  // A new organization may use every model, until it chooses among them.
+  await page.locator('[data-testid="provider-toggle-mock"]').click();
+  await expect(page.getByTestId('pool-mode-all')).toBeChecked();
   await expect(page.locator('[data-testid="provider-model-enable-mock/image-gen"]')).toBeChecked();
 
   // Model detail drawer shows pricing info.
@@ -155,9 +157,7 @@ test('hosted multi-tenant: signup, apps, keys, BYO creds, invites, isolation, re
 
     const orgSwitcherB = pb.locator('[data-testid="org-switcher"]');
     await expect(orgSwitcherB).toBeVisible({ timeout: 15_000 });
-    const optionTexts = await orgSwitcherB.locator('option').allTextContents();
-    expect(optionTexts).toContain('Acme B');
-    expect(optionTexts).not.toContain('Acme A');
+    await expect(orgSwitcherB, 'and no other to choose').toHaveText('Acme B');
 
     // Org B has no keys.
     await pb.goto('http://127.0.0.1:5274/keys');
@@ -241,6 +241,7 @@ test('hosted multi-tenant: a pending invitation is listed, and a revoked one no 
   const listed = page.waitForResponse(r => r.request().method() === 'GET' && /^\/v1\/orgs\/[^/]+\/invitations$/.test(new URL(r.url()).pathname));
   const gone = page.waitForResponse(r => r.request().method() === 'DELETE' && /^\/v1\/orgs\/[^/]+\/invitations\/[^/]+$/.test(new URL(r.url()).pathname));
   await page.getByTestId(`invitation-revoke-${revoked}`).click();
+  await page.getByTestId('confirm-ok').click();
   expect((await gone).status()).toBe(204);
   await listed;
   await expect(page.getByTestId(`invitation-row-${revoked}`)).toHaveCount(0);
@@ -296,5 +297,6 @@ test('hosted multi-tenant: BYO S3 storage configure, persist-without-secret, rem
 
   // Remove → configured banner disappears.
   await page.locator('[data-testid="storage-remove"]').click();
+  await page.getByTestId('confirm-ok').click();
   await expect(page.locator('[data-testid="storage-configured"]')).toHaveCount(0, { timeout: 15_000 });
 });

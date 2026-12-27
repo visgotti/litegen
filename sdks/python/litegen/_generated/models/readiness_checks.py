@@ -10,7 +10,7 @@ T = TypeVar("T", bound="ReadinessChecks")
 class ReadinessChecks:
     """
     Attributes:
-        db (bool):
+        db (bool): Whether the database answers.
         providers (List[str]): The providers configured with the gateway's own keys, by name, each
             once. Readiness doesn't call them; `GET /health` checks each one.
     """

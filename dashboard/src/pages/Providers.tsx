@@ -1,98 +1,145 @@
-import { useCallback, useEffect, useState } from 'react';
-import { client } from '../sdk-client';
-import { LiteGenAPIError } from '@litegen/sdk';
-import type { ProviderCatalogEntry, ModelInfo, ProviderCredentialInfo } from '@litegen/sdk';
-import { showToast } from '../components/toast-store';
-import { useTenant } from '../context/tenant';
-import ProviderSection from '../components/ProviderSection';
-import ModelDetail from '../components/ModelDetail';
+import { useMemo, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
+import type { ModelInfo } from '@litegen/sdk';
 import AppModelAccessCard from '../components/AppModelAccessCard';
+import ErrorBanner from '../components/ErrorBanner';
+import ModelDetail from '../components/ModelDetail';
+import ProviderSection from '../components/ProviderSection';
+import { allows, ticked, withMode } from '../components/model-pool';
+import { namedModels } from '../components/limits';
+import { useCan } from '../components/useCan';
+import { useTenant } from '../context/tenant';
+import { codeOf } from '../errors';
+import { useLoad } from '../hooks/useLoad';
+import { usePool } from '../hooks/usePool';
+import { readOrgCap } from '../org-cap';
+import { client } from '../sdk-client';
+import '../management.css';
 
+/** The vendors an organization runs on: its own keys for them, and which models it and its application may use. */
 export default function Providers() {
-  const { activeOrg, activeApp, activePermissions } = useTenant();
-  const [catalog, setCatalog] = useState<ModelInfo[]>([]);
-  const [providers, setProviders] = useState<ProviderCatalogEntry[]>([]);
-  const [creds, setCreds] = useState<ProviderCredentialInfo[]>([]);
-  const [enabled, setEnabled] = useState<Set<string>>(new Set());
+  const { activeOrg, activeApp, apps } = useTenant();
+  const org = activeOrg!; // a person's page: they act in one
+  const can = useCan();
+  // Every model served, not only the allowed ones: this page is where the others are allowed again.
+  const models = useLoad('models', signal => client.models.list({ all: true }, signal));
+  const providers = useLoad('providers', signal => client.providers.list(signal));
+  const keys = useLoad('provider-keys', signal => client.orgs.providerCredentials.list(org, signal));
+  // The gateway's operator may let the organization use fewer, whatever is ticked here.
+  const operators = useLoad('org-cap', readOrgCap);
+  const only = operators.data?.allowed_models;
+  const pool = useLoad('pool', signal => client.orgs.allowedModels.get(org, signal));
+  const { pool: now, changed, change, busy, error: saveError, save, discard } = usePool(pool, {
+    read: () => client.orgs.allowedModels.get(org),
+    send: async picked => {
+      // One of them may be gone from the gateway since this page was opened, and
+      // would have the whole list refused: then those that are left are saved. So
+      // are those the organization has: one may only be switched off for now.
+      for (let left = picked.models, tries = 3; ; tries--) {
+        try {
+          const stored = await client.orgs.allowedModels.set(org, { ...picked, models: left });
+          if (left !== picked.models) models.reload();
+          return stored;
+        } catch (e) {
+          if (codeOf(e) !== 'unknown_model' || tries === 0) throw e;
+          const served = new Set((await client.models.list({ all: true })).map(m => m.id));
+          left = left.filter(id => served.has(id) || pool.data?.models.includes(id));
+        }
+      }
+    },
+    done: 'Allowed models saved',
+  });
+  const [params] = useSearchParams();
+  const [filter, setFilter] = useState('');
   const [detail, setDetail] = useState<ModelInfo | null>(null);
 
-  // Every served model, not only the org pool's: this page edits the pool,
-  // so a model it leaves out must stay listed to be enabled again.
-  useEffect(() => { void client.models.list({ all: true }).then(setCatalog).catch(() => {}); }, []);
-  useEffect(() => { void client.providers.list().then(setProviders).catch(() => {}); }, []);
+  const every = useMemo(() => models.data?.map(m => m.id) ?? [], [models.data]);
+  const mayChange = can('org:write') && !busy;
+  const allowed = now ? every.filter(id => allows(now, id) && (only?.includes(id) ?? true)).length : 0;
 
-  const loadCreds = useCallback(async () => {
-    if (!activeOrg) return;
-    try { setCreds(await client.orgs.providerCredentials.list(activeOrg)); } catch { /* ignore */ }
-  }, [activeOrg]);
-  useEffect(() => { void loadCreds(); }, [loadCreds]);
-
-  useEffect(() => {
-    if (!activeOrg) return;
-    let cancelled = false;
-    void client.orgs.allowedModels.get(activeOrg).then(r => { if (!cancelled) setEnabled(new Set(r.models)); }).catch(() => {});
-    return () => { cancelled = true; };
-  }, [activeOrg]);
-
-  // Auto-save a model toggle straight to the org pool.
-  const toggleModel = async (id: string) => {
-    if (!activeOrg) return;
-    const next = new Set(enabled);
-    if (next.has(id)) next.delete(id); else next.add(id);
-    setEnabled(next); // optimistic
-    try {
-      const r = await client.orgs.allowedModels.set(activeOrg, { models: [...next] });
-      setEnabled(new Set(r.models));
-    } catch (err) {
-      setEnabled(enabled); // revert
-      if (err instanceof LiteGenAPIError) showToast(err.message ?? 'Save failed', 'error');
-    }
-  };
-
-  const saveKey = (name: string) => async (poolField: string, entries: Record<string, unknown>[]) => {
-    if (!activeOrg) return;
-    try {
-      await client.orgs.providerCredentials.create(activeOrg, { provider: name, credentials: { [poolField]: entries } });
-      await loadCreds();
-      showToast(`${name} key saved`, 'info');
-    } catch (err) { if (err instanceof LiteGenAPIError) showToast(err.message ?? 'Save failed', 'error'); }
-  };
-  const deleteKey = (name: string) => async () => {
-    if (!activeOrg) return;
-    try { await client.orgs.providerCredentials.delete(activeOrg, name); await loadCreds(); showToast(`${name} key removed`, 'info'); }
-    catch (err) { if (err instanceof LiteGenAPIError) showToast(err.message ?? 'Remove failed', 'error'); }
-  };
-
-  if (!activeOrg) return <div style={{ padding: 24, color: '#8b949e' }}>No active organization.</div>;
-  // The org's vendor keys are this page's: offered to whoever holds
-  // provider_cred:write in the active org, as /v1/auth/me serves it.
-  if (!activePermissions.includes('provider_cred:write'))
-    return <div data-testid="providers-forbidden" style={{ padding: '24px 32px', background: '#3d1a1a', border: '1px solid #f85149', borderRadius: 8, color: '#f85149', margin: 24 }}>You need <code>provider_cred:write</code> in this organization to manage its providers.</div>;
-
-  const byProvider: Record<string, ModelInfo[]> = {};
-  for (const m of catalog) (byProvider[m.provider] ??= []).push(m);
-  const credByProvider = new Map(creds.map(c => [c.provider, c]));
-  const sorted = [...providers].sort((a, b) => (credByProvider.has(b.name) ? 1 : 0) - (credByProvider.has(a.name) ? 1 : 0) || a.name.localeCompare(b.name));
+  const q = filter.trim().toLowerCase();
+  const own = new Map(keys.data?.map(k => [k.provider, k]));
+  // Those with a key of its own come first, as they were when the page was opened: one that gets a key now stays where its form is.
+  const [ownAtFirst, setOwnAtFirst] = useState<ReadonlySet<string>>();
+  if (keys.data && !ownAtFirst) setOwnAtFirst(new Set(own.keys()));
+  const sections = (providers.data ?? [])
+    .map(p => ({ p, models: (models.data ?? []).filter(m => m.provider === p.name) }))
+    .map(s => ({ ...s, serves: s.models.some(m => m.is_available), models: s.p.name.includes(q) ? s.models : s.models.filter(m => m.id.toLowerCase().includes(q)) }))
+    .filter(s => !q || s.p.name.includes(q) || s.models.length > 0)
+    .sort((a, b) => Number(ownAtFirst?.has(b.p.name) ?? false) - Number(ownAtFirst?.has(a.p.name) ?? false) || a.p.name.localeCompare(b.p.name));
+  const settled = (l: { data: unknown; error: string }) => l.data !== undefined || l.error !== '';
+  const app = apps.find(a => a.id === activeApp);
 
   return (
-    <div style={{ padding: '0 0 32px' }}>
-      <h2 style={{ margin: '0 0 24px', color: '#e6edf3', fontSize: 22, fontWeight: 600 }}>Providers</h2>
-      {sorted.map(p => (
-        <ProviderSection
-          key={p.name}
-          provider={p}
-          models={byProvider[p.name] ?? []}
-          configured={credByProvider.has(p.name) || p.name === 'mock'}
-          displayHint={credByProvider.get(p.name)?.display_hint ?? undefined}
-          enabled={enabled}
-          onToggleModel={toggleModel}
-          onOpenModel={setDetail}
-          onSaveKey={saveKey(p.name)}
-          onDeleteKey={deleteKey(p.name)}
-          defaultOpen={credByProvider.has(p.name)}
-        />
+    <div>
+      <h2 className="page-title">Providers</h2>
+      <p className="mg-hint" data-testid="providers-whose">
+        The keys here are your organization&apos;s own: it pays their vendors itself. A provider without one runs on the gateway&apos;s key, where the gateway has one
+        {can('system:config') && <> (<Link className="text-link" to="/gateway?tab=providers">Gateway → Providers</Link>)</>}.
+      </p>
+      <ErrorBanner error={providers.error} testid="providers-error" onRetry={providers.reload} />
+      <ErrorBanner error={models.error} testid="provider-models-error" onRetry={models.reload} />
+      <ErrorBanner error={keys.error} testid="provider-keys-error" onRetry={keys.reload} />
+      <ErrorBanner error={operators.error} testid="pool-operators-error" onRetry={operators.reload} />
+
+      <section className="mg-card" data-testid="pool">
+        <div className="mg-card-head"><h3>Models this organization may use</h3></div>
+        <ErrorBanner error={pool.error} testid="pool-error" onRetry={pool.reload} />
+        {pool.loading && <div className="mg-muted">Loading…</div>}
+        {now && (
+          <>
+            <div role="radiogroup" aria-label="Models this organization may use" className="form-stack">
+              <label className="toggle-row">
+                <input type="radio" name="pool-mode" data-testid="pool-mode-all" checked={now.mode === 'all'} disabled={!mayChange} onChange={() => change(withMode(now, 'all', every))} />
+                Every model, those added later included
+              </label>
+              <label className="toggle-row">
+                <input type="radio" name="pool-mode" data-testid="pool-mode-select" checked={now.mode === 'select'} disabled={!mayChange || !models.data} onChange={() => change(withMode(now, 'select', every))} />
+                Only the models ticked below
+              </label>
+            </div>
+            {models.data && operators.data !== undefined && (
+              <p className="mg-hint" data-testid="pool-summary">
+                {now.mode === 'all' && !only ? `Every model may be used: ${every.length} today.` : `${allowed} of ${every.length} models may be used.`}
+                {now.mode === 'select' && ' One added later may not, until it is ticked.'}
+              </p>
+            )}
+            {only && (
+              <p className="note-warn" data-testid="pool-operators">This gateway lets your organization use {only.length > 0 && 'only '}{namedModels(only)}, whatever is ticked here.</p>
+            )}
+            {now.mode === 'select' && now.models.length === 0 && (
+              <p className="note-warn" data-testid="pool-none">No model is ticked: every generation of this organization is refused.</p>
+            )}
+            {now.mode === 'select' && mayChange && (
+              <div className="row-actions">
+                <button type="button" className="btn btn-secondary btn-small" data-testid="pool-tick-all" onClick={() => change(ticked(now, every, true))}>Tick every model</button>
+                <button type="button" className="btn btn-secondary btn-small" data-testid="pool-tick-none" onClick={() => change({ mode: 'select', models: [] })}>Untick every model</button>
+              </div>
+            )}
+          </>
+        )}
+      </section>
+
+      <input className="input provider-filter" type="search" placeholder="Filter providers and models" aria-label="Filter providers and models" data-testid="provider-filter" value={filter} onChange={e => setFilter(e.target.value)} />
+      {!(settled(providers) && settled(models) && settled(keys)) ? <div className="loading">Loading providers…</div> : sections.map(s => (
+        <ProviderSection key={s.p.name} org={org} provider={s.p} models={s.models} serves={s.serves} own={own.get(s.p.name)} pool={now} only={only} forceOpen={q !== ''} wanted={params.get('open') === s.p.name}
+          onTick={now && mayChange ? (ids, on) => change(ticked(now, ids, on)) : undefined}
+          onOpenModel={setDetail} onKeyChange={() => { keys.reload(); models.reload(); }} />
       ))}
-      <AppModelAccessCard activeApp={activeApp} orgPool={enabled} />
+      {providers.data?.length === 0 && <div className="mg-muted">No providers.</div>}
+
+      {app && pool.data && models.data && <AppModelAccessCard appId={app.id} name={app.name} orgModels={every.filter(id => allows(pool.data!, id))} />}
+
+      {now && changed && (
+        <div className="save-bar" data-testid="pool-unsaved">
+          <ErrorBanner error={saveError} testid="pool-save-error" />
+          <div className="row-actions">
+            <span>The allowed models are not saved yet.</span>
+            <button type="button" className="btn btn-primary" data-testid="pool-save" disabled={busy} onClick={save}>{busy ? 'Saving…' : 'Save models'}</button>
+            <button type="button" className="btn btn-secondary" data-testid="pool-discard" disabled={busy} onClick={discard}>Discard</button>
+          </div>
+        </div>
+      )}
       {detail && <ModelDetail model={detail} onClose={() => setDetail(null)} />}
     </div>
   );

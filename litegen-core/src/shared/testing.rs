@@ -46,14 +46,14 @@ pub fn addr_of(url: &str) -> SocketAddr {
         .expect("at least one address")
 }
 
-/// The settings of the clients these helpers build: `url` with the defaults,
-/// except that no answer counts as slow (`slow_call` 0). On a busy test
-/// runner, five answers that happen to take 250 ms would otherwise open a
-/// client's breaker in a test about something else. The slow-call tests
-/// build their own clients.
-fn settings_for(url: &str) -> RedisSettings {
+/// The settings for `url`, for a test that is about something else than how
+/// long Redis takes: no answer counts as slow, and a call held up on a busy
+/// machine is waited for, where a request would give up and its replica go by
+/// its own counters.
+pub fn settings_for(url: &str) -> RedisSettings {
     let mut settings = RedisSettings::from_url(url);
     settings.slow_call = std::time::Duration::ZERO;
+    settings.call_timeout = 10 * super::CALL_TIMEOUT;
     settings
 }
 

@@ -26,11 +26,16 @@
 // script cannot verify, one per line: `<model id> | <fragment>  # why`. A
 // fragment found again, or a row gone, is reported as stale so the list
 // shrinks.
+//
+// Two lists come with the report and don't change the exit code: the priced
+// rows whose price nothing compares with the vendor's (no figure in a checked
+// quote, and no price source in providers/<provider>.mjs), and the quotes in
+// blocks that cite no page. test/definitions.test.mjs keeps the first empty.
 import { readdirSync, readFileSync, existsSync } from 'node:fs';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { httpFetch } from './lib.mjs';
+import { httpFetch, loadDefinitions, loadRegistry, selectProviders } from './lib.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const MIN_FRAGMENT = 8;
@@ -104,8 +109,10 @@ export function pageText(body, contentType = '') {
     }
   }
   if (/html/i.test(contentType) || /^<(!doctype|html)/i.test(trimmed)) {
-    // Keep the raw text too: some pages carry their content in script data.
-    return normalize(`${decodeEntities(untag(text))}\n${decodeEntities(text)}`);
+    // Some pages carry their content in script data, tags and all, as JSON: it
+    // is read once as it stands and once with its escapes undone and its tags gone.
+    const data = tagless(text.replace(/\\u([0-9a-f]{4})/gi, (_, code) => String.fromCharCode(parseInt(code, 16))));
+    return normalize([untag(text), text, data].map(decodeEntities).join('\n'));
   }
   // Markdown can embed HTML (MDX tables); source files (an SDK's doc
   // comments) start lines with comment markers, which are not prose.
@@ -113,14 +120,14 @@ export function pageText(body, contentType = '') {
   return normalize(/<\/?[a-z][^>]*>/i.test(plain) ? `${decodeEntities(untag(plain))}\n${plain}` : plain);
 }
 
-/** HTML as text: scripts and styles dropped, block tags as spaces, inline tags (code, strong, a, span) as nothing. */
-function untag(html) {
-  return html
-    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+/** HTML as text: scripts and styles dropped, and what `tagless` drops. */
+const untag = (html) => tagless(html.replace(/<script[\s\S]*?<\/script>/gi, ' ').replace(/<style[\s\S]*?<\/style>/gi, ' '));
+
+/** Text without its tags: block tags as spaces, inline ones (code, strong, a, span) as nothing. A bare `<` ("1536² < P") is no tag. */
+const tagless = (html) =>
+  html
     .replace(/<\/?(?:p|div|br|li|ul|ol|tr|td|th|table|thead|tbody|h[1-6]|section|article|pre|blockquote|dd|dt|dl|figure|figcaption)\b[^>]*>/gi, ' ')
-    .replace(/<[^>]+>/g, '');
-}
+    .replace(/<[/!]?[a-z-][^<>]*>/gi, '');
 
 // ─── Reading the catalog ─────────────────────────────────────────────────────
 
@@ -139,39 +146,76 @@ export const fragments = (quote) =>
     .map((f) => normalize(f).replace(/^[\s\])}>,;:.·-]+/, '').replace(/[\s[({<,;:·-]+$/, ''))
     .filter((f) => f.length >= MIN_FRAGMENT);
 
+const rowId = (line) => line?.match(/^\s*-\s+id:\s*(\S+)/)?.[1].replace(/^["']|["']$/g, '');
+const isComment = (line) => /^\s*#/.test(line ?? '');
+
 /**
- * Every quote in a catalog file's comment blocks: { file, line, model, urls,
- * quote, fragments }. `model` is the row the block belongs to: the row that
- * starts right after a block above a `- id:` line, else the row it sits in.
+ * The runs of full-line comments in a catalog file: { file, line, model, text,
+ * urls }. `model` is the row a block belongs to: the row that starts right
+ * after a block above a `- id:` line, else the row it sits in.
  */
-export function extractQuotes(text, file = '') {
+function* commentBlocks(text, file) {
   const lines = text.split('\n');
-  const out = [];
   // Above the first row, a block belongs to the file header.
   let model = `${file.replace(/^.*\//, '').replace(/\.ya?ml$/, '') || 'catalog'}/(header)`;
   for (let i = 0; i < lines.length; i++) {
-    const id = lines[i].match(/^\s*-\s+id:\s*(\S+)/);
-    if (id) {
-      model = id[1].replace(/^["']|["']$/g, '');
-      continue;
-    }
-    if (!/^\s*#/.test(lines[i])) continue;
+    model = rowId(lines[i]) ?? model;
+    if (!isComment(lines[i])) continue;
     const start = i;
-    const block = [];
-    while (i < lines.length && /^\s*#/.test(lines[i])) block.push(lines[i++].replace(/^\s*#\s?/, ''));
-    const next = lines[i]?.match(/^\s*-\s+id:\s*(\S+)/);
-    const owner = next ? next[1].replace(/^["']|["']$/g, '') : model;
-    i--; // the outer loop's i++ lands on the line after the block
-    const joined = block.join(' ');
-    const urls = [...new Set([...joined.matchAll(/@see\s+<?(https:\/\/[^\s>]+)/g)].map((m) => fetchUrl(m[1])))];
-    if (!urls.length) continue;
-    for (const m of joined.matchAll(/"([^"]{8,}?)"|“([^”]{8,}?)”/g)) {
-      const quote = m[1] ?? m[2];
-      const frags = fragments(quote);
-      if (frags.length) out.push({ file, line: start + 1, model: owner, urls, quote, fragments: frags });
-    }
+    while (isComment(lines[i + 1])) i++;
+    const body = lines.slice(start, i + 1).map((l) => l.replace(/^\s*#\s?/, '')).join(' ');
+    const urls = [...new Set([...body.matchAll(/@see\s+<?(https:\/\/[^\s>]+)/g)].map((m) => fetchUrl(m[1])))];
+    yield { file, line: start + 1, model: rowId(lines[i + 1]) ?? model, text: body, urls };
   }
-  return out;
+}
+
+/** The "…" and “…” spans of a text that hold something to check. Marks are paired first, so a short quote can't shift the ones after it. */
+const quotesIn = (text) =>
+  [...text.matchAll(/"([^"]*)"|“([^”]*)”/g)].map((m) => m[1] ?? m[2]).map((quote) => ({ quote, fragments: fragments(quote) })).filter((q) => q.fragments.length);
+
+/** Every quote in a catalog file's comment blocks that cite a page: { file, line, model, urls, quote, fragments }. */
+export const extractQuotes = (text, file = '') =>
+  [...commentBlocks(text, file)].filter((b) => b.urls.length).flatMap(({ text: body, ...block }) => quotesIn(body).map((q) => ({ ...block, ...q })));
+
+/** The quotes in the blocks that cite no page, which nothing checks: { file, line, model, quote }. */
+export const uncitedQuotes = (text, file = '') =>
+  [...commentBlocks(text, file)].filter((b) => !b.urls.length).flatMap(({ line, model, text: body }) => quotesIn(body).map(({ quote }) => ({ file, line, model, quote })));
+
+// ─── Prices nothing watches ──────────────────────────────────────────────────
+
+/** The rows of a catalog file that charge something. */
+export function pricedRows(text) {
+  const rows = new Set();
+  let model;
+  for (const line of text.split('\n')) {
+    model = rowId(line) ?? model;
+    if (!model || isComment(line)) continue;
+    if ([...line.matchAll(/\b(?:[a-z_]+_)?usd:\s*(\d[\d.]*)/g)].some((m) => Number(m[1]) > 0)) rows.add(model);
+  }
+  return [...rows];
+}
+
+/** A price in a vendor's words: an amount of money, a count of credits or points, or "5 per request". */
+const FIGURE = /[$€¥]\s?\d|\d[\d,.]*\s*(?:(?:usd|cny|rmb|cents?|credits?|points?)\b|元|积分)|\d\s+per\s/i;
+
+// What a credit costs ("1 credit = $0.01"). It is no row's price: the credits a row charges change without it.
+const MONEY = '(?:(?:usd|cny) ?|[$€¥] ?)\\d[\\d.,]*(?: (?:usd|cny))?';
+const CREDIT_COST = new RegExp(`(?:[\\d.,]+|one|a) (?:credit|point)s? (?:=|≈|costs?|equals?) ${MONEY}|${MONEY} per (?:credit|point)\\b`, 'g');
+
+/**
+ * The rows whose price nothing compares with the vendor's: no quote that is
+ * checked holds a figure, and no source of the provider's definition reads
+ * their price (`prices`: true for every row it maps, or the ids it prices).
+ * A row whose vendor publishes no price is noted in `unpublishedPrices`.
+ */
+export function unwatchedPrices({ rows, quotes, known = [], definitions = [] }) {
+  const unverifiable = new Set(known.map((k) => `${k.model} | ${k.fragment}`));
+  const watched = new Set(quotes.filter((q) => q.fragments.some((f) => FIGURE.test(f.replace(CREDIT_COST, '')) && !unverifiable.has(`${q.model} | ${f}`))).map((q) => q.model));
+  for (const d of definitions) {
+    for (const s of d.sources) for (const id of s.prices === true ? Object.keys(d.models) : (s.prices ?? [])) watched.add(id);
+    for (const id of Object.keys(d.unpublishedPrices ?? {})) watched.add(id);
+  }
+  return rows.filter((id) => !watched.has(id));
 }
 
 // ─── Checking ────────────────────────────────────────────────────────────────
@@ -274,22 +318,25 @@ export async function fetchPages(urls, { fetchImpl = httpFetch, hosts = 6, gapMs
   return pages;
 }
 
-/** Every quote in models/*.yaml (mock skipped), optionally only some providers' files. */
-export function catalogQuotes(modelsDir, only) {
-  return readdirSync(modelsDir)
+/** What `read(text, file)` finds in every models/*.yaml (mock skipped), optionally only in some providers' files. */
+export const inCatalog = (modelsDir, read, only) =>
+  readdirSync(modelsDir)
     .filter((f) => f.endsWith('.yaml') && f !== 'mock.yaml')
     .filter((f) => !only || only.includes(f.replace(/\.yaml$/, '')))
     .sort()
-    .flatMap((f) => extractQuotes(readFileSync(join(modelsDir, f), 'utf8'), `models/${f}`));
-}
+    .flatMap((f) => read(readFileSync(join(modelsDir, f), 'utf8'), `models/${f}`));
 
-export async function checkQuotes({ modelsDir, only, knownFile, fetchImpl }) {
-  const quotes = catalogQuotes(modelsDir, only);
-  const known = knownFile && existsSync(knownFile) ? parseKnown(readFileSync(knownFile, 'utf8')) : [];
+/** A filter that names no provider, or an unknown one, is refused (`usage`) before a page is fetched. */
+export async function checkQuotes({ modelsDir, definitions = [], only, knownFile, fetchImpl }) {
+  selectProviders(loadRegistry(modelsDir), definitions, only);
+  const quotes = inCatalog(modelsDir, extractQuotes, only);
+  const allKnown = knownFile && existsSync(knownFile) ? parseKnown(readFileSync(knownFile, 'utf8')) : [];
+  const known = allKnown.filter((k) => !only || only.includes(k.model.split('/')[0]));
   const pages = await fetchPages([...new Set(quotes.flatMap((q) => q.urls))], { fetchImpl });
-  const result = verify(quotes, pages, known.filter((k) => !only || only.includes(k.model.split('/')[0])));
+  const result = verify(quotes, pages, known);
   const exitCode = result.failedUrls.length ? 2 : result.missing.length ? 1 : 0;
-  return { exitCode, quotes: quotes.length, pages: pages.size, ...result };
+  const unwatched = unwatchedPrices({ rows: inCatalog(modelsDir, pricedRows, only), quotes, known, definitions });
+  return { exitCode, quotes: quotes.length, pages: pages.size, ...result, unwatched, uncited: inCatalog(modelsDir, uncitedQuotes, only) };
 }
 
 const short = (s, n = 140) => (s.length > n ? `${s.slice(0, n)}…` : s);
@@ -314,12 +361,22 @@ export function formatQuotes(r) {
     lines.push('', 'Stale lines in the known-quotes file (remove them):');
     for (const s of r.stale) lines.push(`  ${s.model} | ${short(s.fragment)}  (${s.why})`);
   }
+  if (r.unwatched.length) {
+    lines.push('', `Prices nothing watches (${r.unwatched.length}): a new price here would go unnoticed. Quote the vendor's price beside an \`@see\`, or read its price page in providers/<provider>.mjs (\`prices\` on the source):`, ...r.unwatched.map((id) => `  ${id}`));
+  }
+  if (r.uncited.length) {
+    const files = {};
+    for (const name of r.uncited.map((q) => q.file.replace(/^.*\/|\.yaml$/g, ''))) files[name] = (files[name] ?? 0) + 1;
+    const one = r.uncited.length === 1;
+    lines.push('', `${r.uncited.length} quote${one ? '' : 's'} in ${one ? 'a comment block that cites' : 'comment blocks that cite'} no page, so nothing checks ${one ? 'it' : 'them'} (\`uncited\` in quotes.json): ${Object.entries(files).map(([file, n]) => `${file} ${n}`).join(', ')}`);
+  }
   return lines.join('\n') + '\n';
 }
 
 // ─── CLI ─────────────────────────────────────────────────────────────────────
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const USAGE = 'usage: node scripts/model-drift/quotes.mjs [--provider a,b] [--json] [--known file]\n';
   let values;
   try {
     ({ values } = parseArgs({
@@ -329,15 +386,22 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       options: { provider: { type: 'string', multiple: true }, json: { type: 'boolean' }, known: { type: 'string' } },
     }));
   } catch (e) {
-    process.stderr.write(`quotes: ${e.message}\nusage: node scripts/model-drift/quotes.mjs [--provider a,b] [--json] [--known file]\n`);
+    process.stderr.write(`quotes: ${e.message}\n${USAGE}`);
     process.exit(2);
   }
   const only = values.provider?.flatMap((v) => v.split(',')).map((s) => s.trim()).filter(Boolean);
-  const r = await checkQuotes({
-    modelsDir: process.env.LITEGEN_MODELS_DIR ?? join(here, '..', '..', 'models'),
-    only,
-    knownFile: values.known ?? join(here, 'quotes-known.txt'),
-  });
-  process.stdout.write(values.json ? JSON.stringify(r, null, 2) + '\n' : formatQuotes(r));
-  process.exitCode = r.exitCode;
+  try {
+    const r = await checkQuotes({
+      modelsDir: process.env.LITEGEN_MODELS_DIR ?? join(here, '..', '..', 'models'),
+      definitions: await loadDefinitions(join(here, 'providers')),
+      only,
+      knownFile: values.known ?? join(here, 'quotes-known.txt'),
+    });
+    process.stdout.write(values.json ? JSON.stringify(r, null, 2) + '\n' : formatQuotes(r));
+    process.exitCode = r.exitCode;
+  } catch (e) {
+    if (!e.usage) throw e;
+    process.stderr.write(`quotes: ${e.message}\n${USAGE}`);
+    process.exitCode = 2;
+  }
 }

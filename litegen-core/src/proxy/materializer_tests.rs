@@ -7,7 +7,7 @@ mod tests {
     use crate::proxy::materializer::*;
     use crate::types::{ReferenceImage, RefImageKind};
     use base64::Engine;
-    use std::collections::HashMap;
+    use std::collections::{BTreeMap, HashMap};
     use std::sync::Arc;
 
     fn schema_with_format(form: RefProviderFormat) -> ModelSchema {
@@ -21,6 +21,7 @@ mod tests {
             display_name: "M".into(),
             description: "".into(),
             docs_url: None,
+            needs_setting: None,
             pricing: ModelPricing { base_cost_usd: 0.01, variable_pricing: Vec::new() },
             capabilities: ModelCapabilityFlags { text_to_image: true, ..Default::default() },
             prompt: PromptSpec { required: true, min_length: None, max_length: None, required_for_text_to_video: false },
@@ -31,7 +32,7 @@ mod tests {
                 provider_format: form,
                 data_uri: true,
                 view_order: Vec::new(),
-                roles: HashMap::from([
+                roles: BTreeMap::from([
                     ("init".into(), RefRoleSpec { required: false, min_count: 0, max_count: 1, convention: None, native_grow: false, timing: None, time_step_s: None, max_time_s: None, needs_first_frame: false, not_with: Vec::new() }),
                     ("mask".into(), RefRoleSpec { required: false, min_count: 0, max_count: 1, convention: None, native_grow: false, timing: None, time_step_s: None, max_time_s: None, needs_first_frame: false, not_with: Vec::new() }),
                 ]),
@@ -51,7 +52,7 @@ mod tests {
     #[tokio::test]
     async fn passthrough_url_to_url() {
         let schema = schema_with_format(RefProviderFormat::Url);
-        let mat = Materializer::new(Arc::new(InMemoryStorage::default()), reqwest_stub());
+        let mat = Materializer::new();
         let refs = vec![ref_(RefImageKind::Url, "https://x/a.png", "init")];
         let out = mat.materialize(&schema, refs, &Default::default()).await.unwrap();
         assert_eq!(out.refs.len(), 1);
@@ -73,25 +74,20 @@ mod tests {
 
     #[tokio::test]
     async fn base64_to_url_travels_inline_as_a_data_uri() {
-        // Parking it in temp storage minted `local://` URLs no vendor can
-        // fetch, and would race an async vendor even with a public bucket.
-        let storage = Arc::new(InMemoryStorage::default());
+        // Parked in a store instead, it could be gone before an async vendor
+        // fetches it.
         let schema = schema_with_format(RefProviderFormat::Url);
-        let mat = Materializer::new(storage.clone(), reqwest_stub());
+        let mat = Materializer::new();
         let b64 = base64::engine::general_purpose::STANDARD.encode(PNG_HEAD);
         let out = mat.materialize(&schema, vec![ref_(RefImageKind::Base64, &b64, "init")], &Default::default())
             .await.unwrap();
         assert_eq!(uri_of(&out), format!("data:image/png;base64,{b64}"));
-        assert_eq!(storage.uploaded_count(), 0, "nothing is parked in temp storage");
-        drop(out); // runs Cleanup, which must find nothing to delete
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        assert_eq!(storage.deleted_count(), 0);
     }
 
     #[tokio::test]
     async fn the_bytes_decide_the_type_over_a_declared_one() {
         let schema = schema_with_format(RefProviderFormat::Url);
-        let mat = Materializer::new(Arc::new(InMemoryStorage::default()), reqwest_stub());
+        let mat = Materializer::new();
         let b64 = base64::engine::general_purpose::STANDARD.encode(PNG_HEAD);
         let value = format!("data:image/jpeg;base64,{b64}");
         let out = mat.materialize(&schema, vec![ref_(RefImageKind::Base64, &value, "init")], &Default::default())
@@ -102,9 +98,17 @@ mod tests {
     #[tokio::test]
     async fn a_declared_image_type_is_kept_when_the_bytes_are_not_recognised() {
         let schema = schema_with_format(RefProviderFormat::Url);
-        let mat = Materializer::new(Arc::new(InMemoryStorage::default()), reqwest_stub());
+        let mat = Materializer::new();
         let b64 = base64::engine::general_purpose::STANDARD.encode(b"not an image header");
-        for (declared, expect) in [("image/webp", "image/webp"), ("text/html", "application/octet-stream")] {
+        // A vendor may take pictures that litegen doesn't know by their bytes.
+        for (declared, expect) in [
+            ("image/webp", "image/webp"),
+            ("image/avif", "image/avif"),
+            ("image/svg+xml", "image/svg+xml"),
+            ("text/html", "application/octet-stream"),
+            ("image/", "application/octet-stream"),
+            ("image/a b", "application/octet-stream"),
+        ] {
             let value = format!("data:{declared};base64,{b64}");
             let out = mat.materialize(&schema, vec![ref_(RefImageKind::Base64, &value, "init")], &Default::default())
                 .await.unwrap();
@@ -112,10 +116,47 @@ mod tests {
         }
     }
 
+    /// Any number of references may name one file, so room is
+    /// asked for each copy before it is made, and the room a copy takes is
+    /// what it holds: its text here, and twice more as its vendor's JSON. A
+    /// file handed on as it is takes none.
+    #[tokio::test]
+    async fn each_copy_of_a_file_asks_for_its_room_before_it_is_made() {
+        use crate::util::room::{NoRoom, Room};
+        let form = RefProviderFormat::Multipart(crate::capabilities::RefProviderFormatMultipart {
+            field_map: BTreeMap::from([("init".into(), "image".into()), ("mask".into(), "mask".into())]),
+        });
+        for (target, copy) in [(RefProviderFormat::Base64, 3 * 16), (RefProviderFormat::Url, 3 * ("data:image/png;base64,".len() as u64 + 16)), (form, 0)] {
+            let schema = schema_with_format(target);
+            let held = Arc::new(std::sync::Mutex::new(0));
+            let room_for = |all: u64| {
+                let held = held.clone();
+                Room::new(move |from, to| {
+                    let mut held = held.lock().unwrap();
+                    if *held + to - from > all {
+                        return Err(NoRoom::Now);
+                    }
+                    *held += to - from;
+                    Ok(())
+                })
+            };
+            let named_twice = || vec![ref_(RefImageKind::Blob, "f1", "init"), ref_(RefImageKind::Blob, "f1", "mask")];
+            let blob_parts = HashMap::from([("f1".to_string(), (bytes::Bytes::from_static(&PNG_HEAD), "image/png".to_string()))]);
+            let ctx = MaterializeContext { blob_parts, room: room_for(2 * copy), ..Default::default() };
+            Materializer::new().materialize(&schema, named_twice(), &ctx).await.expect("room for both");
+            assert_eq!(std::mem::take(&mut *held.lock().unwrap()), 2 * copy);
+            if copy > 0 {
+                let ctx = MaterializeContext { room: room_for(2 * copy - 1), ..ctx };
+                let refused = Materializer::new().materialize(&schema, named_twice(), &ctx).await.err();
+                assert!(matches!(refused, Some(MaterializeError::Source(crate::proxy::model3d_source::SourceError::Busy))), "{refused:?}");
+            }
+        }
+    }
+
     #[tokio::test]
     async fn invalid_base64_is_refused_rather_than_forwarded() {
         let schema = schema_with_format(RefProviderFormat::Url);
-        let mat = Materializer::new(Arc::new(InMemoryStorage::default()), reqwest_stub());
+        let mat = Materializer::new();
         let err = mat.materialize(&schema, vec![ref_(RefImageKind::Base64, "not base64!!", "init")], &Default::default())
             .await.err().expect("must be refused");
         assert!(matches!(err, MaterializeError::Decode(_)), "{err}");
@@ -124,14 +165,12 @@ mod tests {
     #[tokio::test]
     async fn a_blob_part_to_url_travels_inline_with_its_sniffed_type() {
         let schema = schema_with_format(RefProviderFormat::Url);
-        let storage = Arc::new(InMemoryStorage::default());
-        let mat = Materializer::new(storage.clone(), reqwest_stub());
+        let mat = Materializer::new();
         let mut ctx = MaterializeContext::default();
         ctx.blob_parts.insert("f1".into(), (bytes::Bytes::from_static(&JPEG_HEAD), "application/octet-stream".into()));
         let out = mat.materialize(&schema, vec![ref_(RefImageKind::Blob, "f1", "init")], &ctx).await.unwrap();
         let b64 = base64::engine::general_purpose::STANDARD.encode(JPEG_HEAD);
         assert_eq!(uri_of(&out), format!("data:image/jpeg;base64,{b64}"));
-        assert_eq!(storage.uploaded_count(), 0);
     }
 
     #[test]
@@ -145,10 +184,36 @@ mod tests {
         assert_eq!(sniff_image_mime(&[]), None);
     }
 
+    /// One place turns an image into what a vendor's field takes, whichever
+    /// form it came in, and its bytes name its type, not its label.
+    #[test]
+    fn an_image_goes_to_a_vendor_in_the_form_its_field_takes() {
+        let b64 = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
+        let link = MaterializedRefForm::Url("https://img.test/a.png".into());
+        assert_eq!((link.to_url().as_str(), link.to_base64().as_str()), ("https://img.test/a.png", "https://img.test/a.png"));
+        assert!(link.is_link());
+        assert_eq!((link.bytes(), link.image_type(), link.shown_size()), (None, None, None));
+        let part = MaterializedRefForm::MultipartField { field_name: "image".into(), bytes: bytes::Bytes::from_static(&PNG_HEAD), content_type: "image/jpeg".into() };
+        for (form, bytes, kind) in [
+            (MaterializedRefForm::Base64(b64(&JPEG_HEAD)), &JPEG_HEAD[..], Some("image/jpeg")),
+            (MaterializedRefForm::Url(format!("data:image/png;base64,{}", b64(&PNG_HEAD))), &PNG_HEAD[..], Some("image/png")),
+            (MaterializedRefForm::Base64(format!("data:image/png;base64,{}", b64(&JPEG_HEAD))), &JPEG_HEAD[..], Some("image/jpeg")),
+            (part, &PNG_HEAD[..], Some("image/png")),
+            (MaterializedRefForm::Base64(b64(b"some other format")), b"some other format", None),
+        ] {
+            assert_eq!(form.to_url(), format!("data:{};base64,{}", kind.unwrap_or("image/png"), b64(bytes)));
+            assert_eq!(form.to_base64(), b64(bytes));
+            assert_eq!(form.bytes().as_deref(), Some(bytes));
+            assert_eq!(form.image_type(), kind);
+            assert!(!form.is_link());
+        }
+        assert_eq!(MaterializedRefForm::Base64("not base64!!".into()).bytes(), None);
+    }
+
     #[tokio::test]
     async fn base64_to_base64_passthrough() {
         let schema = schema_with_format(RefProviderFormat::Base64);
-        let mat = Materializer::new(Arc::new(InMemoryStorage::default()), reqwest_stub());
+        let mat = Materializer::new();
         let refs = vec![ref_(RefImageKind::Base64, "ZGF0YQ==", "init")];
         let out = mat.materialize(&schema, refs, &Default::default()).await.unwrap();
         assert!(matches!(out.refs[0].form, MaterializedRefForm::Base64(_)));
@@ -156,13 +221,12 @@ mod tests {
 
     #[tokio::test]
     async fn base64_to_multipart_decodes() {
-        use std::collections::HashMap;
         let schema = schema_with_format(RefProviderFormat::Multipart(
             crate::capabilities::RefProviderFormatMultipart {
-                field_map: HashMap::from([("init".into(), "image".into())]),
+                field_map: BTreeMap::from([("init".into(), "image".into())]),
             },
         ));
-        let mat = Materializer::new(Arc::new(InMemoryStorage::default()), reqwest_stub());
+        let mat = Materializer::new();
         let b64 = base64::engine::general_purpose::STANDARD.encode(b"hello");
         let refs = vec![ref_(RefImageKind::Base64, &b64, "init")];
         let out = mat.materialize(&schema, refs, &Default::default()).await.unwrap();
@@ -175,21 +239,48 @@ mod tests {
         }
     }
 
+    /// An image goes into a multipart part as the type its bytes are, however
+    /// it came in and whatever it was called. By URL or as base64 it went as
+    /// `application/octet-stream`, which OpenAI's edits refuse ("Invalid file
+    /// 'image': unsupported mimetype ('application/octet-stream')").
+    #[tokio::test]
+    async fn a_multipart_image_is_typed_by_its_bytes() {
+        let schema = schema_with_format(RefProviderFormat::Multipart(crate::capabilities::RefProviderFormatMultipart {
+            field_map: BTreeMap::from([("init".into(), "image".into())]),
+        }));
+        let mat = Materializer::new();
+        let b64 = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
+        let mut ctx = MaterializeContext::default();
+        ctx.blob_parts.insert("jpeg".into(), (bytes::Bytes::from_static(&JPEG_HEAD), "application/octet-stream".into()));
+        ctx.blob_parts.insert("tiff".into(), (bytes::Bytes::from_static(b"II*\0"), "image/tiff".into()));
+        for (kind, value, want) in [
+            (RefImageKind::Base64, b64(&PNG_HEAD), "image/png"),
+            (RefImageKind::Base64, format!("data:image/png;base64,{}", b64(&JPEG_HEAD)), "image/jpeg"),
+            (RefImageKind::Blob, "jpeg".to_string(), "image/jpeg"),
+            // A type litegen can't tell from the bytes is the caller's to name.
+            (RefImageKind::Blob, "tiff".to_string(), "image/tiff"),
+            (RefImageKind::Base64, b64(b"II*\0"), "application/octet-stream"),
+        ] {
+            let out = mat.materialize(&schema, vec![ref_(kind, &value, "init")], &ctx).await.unwrap();
+            let MaterializedRefForm::MultipartField { content_type, .. } = &out.refs[0].form else { panic!("{:?}", out.refs[0].form) };
+            assert_eq!(content_type, want, "{kind:?} {value}");
+        }
+    }
+
     /// P15 (timing; run alone): decoding large base64 references for a
     /// multipart vendor holds no async worker. Today a task queued behind
     /// the decode waited as long as it took.
     #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
     async fn decoding_a_large_reference_leaves_the_runtime_free() {
-        use std::collections::HashMap;
         let schema = schema_with_format(RefProviderFormat::Multipart(crate::capabilities::RefProviderFormatMultipart {
-            field_map: HashMap::from([("init".into(), "image".into()), ("mask".into(), "mask".into())]),
+            field_map: BTreeMap::from([("init".into(), "image".into()), ("mask".into(), "mask".into())]),
         }));
         let raw = vec![7u8; 15 * 1024 * 1024];
         let b64 = base64::engine::general_purpose::STANDARD.encode(&raw);
         // The materializer converts what the validator let through; four
         // references make the decode heavy enough to measure in a debug build.
         let refs: Vec<_> = ["init", "mask", "init", "mask"].iter().map(|role| ref_(RefImageKind::Base64, &b64, role)).collect();
-        let mat = Arc::new(Materializer::new(Arc::new(InMemoryStorage::default()), reqwest_stub()));
+        let mat = Arc::new(Materializer::new());
         let started = std::time::Instant::now();
         mat.materialize(&schema, refs.clone(), &Default::default()).await.unwrap();
         let alone = started.elapsed();
@@ -206,30 +297,6 @@ mod tests {
         assert!(stall < alone / 4, "the runtime stalled {stall:?} while decoding (the decode alone takes {alone:?})");
     }
 
-    // Helper: an in-memory fake of the storage backend.
-    #[derive(Default)]
-    pub struct InMemoryStorage {
-        uploaded: std::sync::Mutex<Vec<String>>,
-        deleted: std::sync::Mutex<Vec<String>>,
-    }
-    impl InMemoryStorage {
-        pub fn uploaded_count(&self) -> usize { self.uploaded.lock().unwrap().len() }
-        pub fn deleted_count(&self) -> usize { self.deleted.lock().unwrap().len() }
-    }
-    #[async_trait::async_trait]
-    impl TempStorage for InMemoryStorage {
-        async fn put(&self, key: &str, _bytes: bytes::Bytes, _ct: &str) -> Result<String, MaterializeError> {
-            self.uploaded.lock().unwrap().push(key.to_string());
-            Ok(format!("https://fake/{}", key))
-        }
-        async fn delete(&self, key: &str) -> Result<(), MaterializeError> {
-            self.deleted.lock().unwrap().push(key.to_string());
-            Ok(())
-        }
-    }
-
-    fn reqwest_stub() -> reqwest::Client { reqwest::Client::new() }
-
     // ─── L4: a vendor that refuses data URIs gets a published URL ───────────
 
     fn url_only_schema() -> ModelSchema {
@@ -238,17 +305,27 @@ mod tests {
         s
     }
 
+    /// A queue of files to delete that keeps none: the directory is the test's.
+    struct ForgetsIt;
+
+    #[async_trait::async_trait]
+    impl crate::store::DeleteLater for ForgetsIt {
+        async fn delete_later(&self, _: &crate::store::KeptFile, _: std::time::Duration) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
     fn publisher(base: &str) -> (Arc<crate::proxy::ref_publish::RefPublisher>, std::path::PathBuf) {
         let dir = tempfile::tempdir().unwrap().keep();
         let store: Arc<dyn crate::store::ImageStorage> =
             Arc::new(crate::store::LocalModel3dStorage::new(dir.clone(), base.into()));
-        (Arc::new(crate::proxy::ref_publish::RefPublisher::new(store, base.into())), dir)
+        (Arc::new(crate::proxy::ref_publish::RefPublisher::new(store, base.into(), Arc::new(ForgetsIt))), dir)
     }
 
     #[tokio::test]
     async fn a_base64_ref_for_a_url_only_vendor_is_published_at_an_unguessable_url() {
         let (p, _dir) = publisher("https://litegen.example.com");
-        let mat = Materializer::new(Arc::new(InMemoryStorage::default()), reqwest_stub()).with_publisher(p.clone());
+        let mat = Materializer::new().with_publisher(p.clone());
         let png = [PNG_HEAD.as_slice(), b"rest-of-the-image"].concat();
         let b64 = base64::engine::general_purpose::STANDARD.encode(&png);
         let out = mat.materialize(&url_only_schema(), vec![ref_(RefImageKind::Base64, &b64, "init")], &Default::default()).await.unwrap();
@@ -256,16 +333,17 @@ mod tests {
         let token = url.strip_prefix("https://litegen.example.com/v1/refs/").unwrap_or_else(|| panic!("{url}"));
         assert!(token.len() >= 40, "unguessable: {token}");
         let token = token.to_string();
-        let (bytes, ct) = p.get(&token).await.unwrap().expect("served while the job runs");
-        assert_eq!((bytes.as_ref(), ct.as_str()), (png.as_slice(), "image/png"));
+        let file = p.open(&token, None).await.unwrap().expect("served while the job runs");
+        let bytes = futures::StreamExt::collect::<Vec<_>>(file.body).await.into_iter().map(Result::unwrap).collect::<Vec<_>>().concat();
+        assert_eq!((bytes.as_slice(), file.content_type.as_str()), (png.as_slice(), "image/png"));
         drop(out);
-        assert!(p.get(&token).await.unwrap().is_some(), "kept after the request returns: an async vendor fetches later");
+        assert!(p.open(&token, None).await.unwrap().is_some(), "kept after the request returns: an async vendor fetches later");
     }
 
     #[tokio::test]
     async fn a_vendor_that_takes_data_uris_still_gets_one() {
         let (p, _dir) = publisher("https://litegen.example.com");
-        let mat = Materializer::new(Arc::new(InMemoryStorage::default()), reqwest_stub()).with_publisher(p);
+        let mat = Materializer::new().with_publisher(p);
         let b64 = base64::engine::general_purpose::STANDARD.encode([PNG_HEAD.as_slice(), b"x"].concat());
         let out = mat
             .materialize(&schema_with_format(RefProviderFormat::Url), vec![ref_(RefImageKind::Base64, &b64, "init")], &Default::default())
@@ -279,7 +357,7 @@ mod tests {
     async fn without_a_public_address_a_url_only_vendor_is_refused_before_anything_runs() {
         for base in ["http://127.0.0.1:4000", "http://localhost:4000", "http://192.168.1.20:4000"] {
             let (p, _dir) = publisher(base);
-            let mat = Materializer::new(Arc::new(InMemoryStorage::default()), reqwest_stub()).with_publisher(p);
+            let mat = Materializer::new().with_publisher(p);
             let b64 = base64::engine::general_purpose::STANDARD.encode(PNG_HEAD);
             let Err(err) = mat.materialize(&url_only_schema(), vec![ref_(RefImageKind::Base64, &b64, "init")], &Default::default()).await else {
                 panic!("{base}: published to an address no vendor reaches");

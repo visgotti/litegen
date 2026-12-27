@@ -21,15 +21,25 @@ T = TypeVar("T", bound="PatchUserRequest")
 class PatchUserRequest:
     """
     Attributes:
-        is_active (Union[None, Unset, bool]):
-        role (Union[None, Role, Unset]):
+        email (Union[None, Unset, str]): The address they sign in with from now on: another one signs the account
+            out everywhere. Not your own, which takes your password.
+        is_active (Union[None, Unset, bool]): `false` deactivates the account: it is signed out everywhere, and can't
+            sign in until `true` activates it again.
+        role (Union[None, Role, Unset]): Their new role, which must be below your own.
     """
 
+    email: Union[None, Unset, str] = UNSET
     is_active: Union[None, Unset, bool] = UNSET
     role: Union[None, Role, Unset] = UNSET
     additional_properties: Dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
+        email: Union[None, Unset, str]
+        if isinstance(self.email, Unset):
+            email = UNSET
+        else:
+            email = self.email
+
         is_active: Union[None, Unset, bool]
         if isinstance(self.is_active, Unset):
             is_active = UNSET
@@ -47,6 +57,8 @@ class PatchUserRequest:
         field_dict: Dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update({})
+        if email is not UNSET:
+            field_dict["email"] = email
         if is_active is not UNSET:
             field_dict["is_active"] = is_active
         if role is not UNSET:
@@ -57,6 +69,15 @@ class PatchUserRequest:
     @classmethod
     def from_dict(cls: Type[T], src_dict: Dict[str, Any]) -> T:
         d = src_dict.copy()
+
+        def _parse_email(data: object) -> Union[None, Unset, str]:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            return cast(Union[None, Unset, str], data)
+
+        email = _parse_email(d.pop("email", UNSET))
 
         def _parse_is_active(data: object) -> Union[None, Unset, bool]:
             if data is None:
@@ -85,6 +106,7 @@ class PatchUserRequest:
         role = _parse_role(d.pop("role", UNSET))
 
         patch_user_request = cls(
+            email=email,
             is_active=is_active,
             role=role,
         )

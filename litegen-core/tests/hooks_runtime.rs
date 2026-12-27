@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use litegen::hooks::process::{write_runner, HookCallError, HookFn, HookOutcome, HookProcess, Refusal};
-use litegen::hooks::{HookConfig, HookSet, ResolvedHook, Runtime};
+use litegen::hooks::{HookConfig, HookLimits, HookSet, ResolvedHook, Runtime};
 use serde_json::{json, Value};
 
 struct Rt {
@@ -34,6 +34,7 @@ const RUNTIMES: &[Rt] = &[
 ];
 
 const T: Duration = Duration::from_secs(2);
+const LIMITS: HookLimits = HookLimits { requests: 4, bytes: 100 << 20, body_timeout: T };
 
 fn fixtures() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/hooks")
@@ -99,7 +100,7 @@ fn caller() -> Value {
 }
 
 async fn pre(p: &HookProcess, req: Value, timeout: Duration) -> Result<HookOutcome, HookCallError> {
-    p.call(HookFn::PreCall, vec![req], timeout).await
+    p.call(HookFn::PreCall, &[&req], timeout).await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -120,7 +121,8 @@ async fn a_file_access_only_hook_starts_in_every_runtime() {
         assert!(only.defines(HookFn::FileAccess), "{}", rt.label);
         assert!(!only.defines(HookFn::PreCall) && !only.defines(HookFn::PostCall), "{}", rt.label);
         let file = json!({ "generation_id": "g", "index": 0 });
-        let ask = |headers: Value| only.call(HookFn::FileAccess, vec![json!({ "headers": headers }), file.clone(), json!({})], T);
+        let (only, file) = (&only, &file);
+        let ask = |headers: Value| async move { only.call(HookFn::FileAccess, &[&json!({ "headers": headers }), file, &json!({})], T).await };
         // `false` refuses with 403; nothing serves.
         match ask(json!({ "x-test-file": "deny" })).await {
             Ok(HookOutcome::Refused(r)) => assert_eq!(r.status, 403, "{}: {r:?}", rt.label),
@@ -135,9 +137,10 @@ async fn file_access_answers_yes_no_or_a_refusal() {
     for rt in RUNTIMES.iter().filter(|rt| installed(rt)) {
         let p = behaviour(rt).await;
         let file = json!({ "generation_id": "g", "index": 0, "created_by": { "end_user": "alice" } });
-        let ask = |action: &str| {
+        let (p, file) = (&p, &file);
+        let ask = |action: &'static str| async move {
             let req = json!({ "headers": { "x-test-file": action, "x-litegen-end-user": "bob" } });
-            p.call(HookFn::FileAccess, vec![req, file.clone(), json!({})], T)
+            p.call(HookFn::FileAccess, &[&req, file, &json!({})], T).await
         };
         let refusal = |o: Result<HookOutcome, HookCallError>| match o {
             Ok(HookOutcome::Refused(r)) => (r.status, r.message),
@@ -191,7 +194,7 @@ async fn a_hook_that_cannot_start_is_named_by_its_entry() {
         let pre_only = format!("pre_only.{}", rt.load_ext);
         let refusal = |second: HookConfig| {
             let configs = vec![entry(rt, &pre_only, json!({})), second];
-            async move { HookSet::start(&configs, &fixtures(), 4, T).await.err().unwrap_or_default() }
+            async move { HookSet::start(&configs, &fixtures(), LIMITS).await.err().unwrap_or_default() }
         };
         let gone = format!("gone.{}", rt.load_ext);
         let not_found = format!("hooks[1] ({gone}): hook file not found: {}", fixtures().join(&gone).display());
@@ -210,7 +213,7 @@ async fn a_hook_that_cannot_start_is_named_by_its_entry() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn routes_on_a_file_access_only_hook_is_warned_about() {
     for rt in RUNTIMES.iter().filter(|rt| installed(rt)) {
-        let warnings = |configs: Vec<HookConfig>| async move { HookSet::start(&configs, &fixtures(), 4, T).await.unwrap().unwrap().warnings().to_vec() };
+        let warnings = |configs: Vec<HookConfig>| async move { HookSet::start(&configs, &fixtures(), LIMITS).await.unwrap().unwrap().warnings().to_vec() };
         let file_only = format!("file_only.{}", rt.load_ext);
         let routed = json!({ "routes": ["files"] });
         let said = format!("hooks[1] ({file_only}): routes has no effect: the file defines only file_access, and routes limits only pre_call and post_call");
@@ -228,7 +231,7 @@ async fn sync_and_async_hooks_both_answer() {
         let p = behaviour(rt).await;
         // pre_call is async and post_call sync in every behaviour fixture.
         assert_eq!(pre(&p, request("", "", &[]), T).await.unwrap(), HookOutcome::Unchanged, "{}", rt.label);
-        let post = p.call(HookFn::PostCall, vec![request("", "", &[]), response(), caller()], T).await.unwrap();
+        let post = p.call(HookFn::PostCall, &[&request("", "", &[]), &response(), &caller()], T).await.unwrap();
         assert_eq!(post, HookOutcome::Unchanged, "{}", rt.label);
     }
 }
@@ -256,7 +259,7 @@ async fn a_returned_string_is_a_400_refusal() {
 async fn any_other_exception_is_a_hook_error_with_its_message() {
     for rt in RUNTIMES.iter().filter(|rt| installed(rt)) {
         let p = behaviour(rt).await;
-        let got = p.call(HookFn::PostCall, vec![request("", "fail", &[]), response(), caller()], T).await;
+        let got = p.call(HookFn::PostCall, &[&request("", "fail", &[]), &response(), &caller()], T).await;
         match got {
             Err(HookCallError::Raised(m)) => assert!(m.contains("boom"), "{}: {m}", rt.label),
             other => panic!("{}: expected Raised, got {other:?}", rt.label),

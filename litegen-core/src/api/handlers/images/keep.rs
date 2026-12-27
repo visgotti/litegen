@@ -85,117 +85,120 @@ fn cache_scope(ctx: &KeyContext) -> String {
     }
 }
 
-/// Store an image response's images and record it as a `completed` generation
-/// (PixelGenie L3). Inline (`b64_json`) images are written to litegen's asset
-/// store, the app's own bucket when it has one; an image already returned by
-/// URL (an S3 image store) is recorded by that URL. Best-effort: the caller
-/// already has the images. Returns what it recorded, in order (each entry's
-/// `index` is its image's in the response); nothing when no row was written.
-/// With `keep` false the row is written with no assets and nothing is stored.
+/// Keep a fresh answer's `images` and record it as a `completed` generation
+/// (PixelGenie L3), and put in `response` what its caller sees of each
+/// ([`show`]). They go to the app's own bucket when it has one, else to
+/// litegen's store. Best-effort: an image that can't be kept, or whose
+/// generation can't be recorded, is given inline. Returns what it recorded, in
+/// order (each entry's `index` is its image's in the response); nothing when no
+/// row was written. With `keep` false the row is written with no assets and
+/// nothing is stored.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn keep_image_result(
     state: &Arc<AppState>,
     key_ctx: Option<&crate::api::middleware::KeyContext>,
-    response: &ImageGenerationResponse,
+    response: &mut ImageGenerationResponse,
+    images: Vec<bytes::Bytes>,
     validated: &ValidatedImage,
     cost: f64,
-    end_user: Option<&str>,
+    attributed: &crate::management::types::Attribution,
     keep: bool,
 ) -> Vec<crate::types::GenerationAsset> {
-    use base64::Engine;
     let app_id = key_ctx.and_then(|c| c.app_id.clone());
     let org_id = key_ctx.and_then(|c| c.org_id.clone());
-    let target = match app_id.as_deref().filter(|_| keep) {
+    let home = match app_id.as_deref() {
+        _ if !keep => None,
         Some(app) => match app_store_for_writing(&state.db, state.secrets_key, &state.router.config.aws, tenant_bucket_of(state), app).await {
-            Ok(found) => Some(found.unwrap_or_else(|| (state.router.model3d_store.clone(), None))),
+            Ok(own) => Some(own.unwrap_or_else(|| state.router.image_home())),
             // Its bucket is down and litegen's store may not stand in: the
-            // caller has the images, and the row records none.
+            // caller gets the images, and the row records none.
             Err(reason) => {
                 tracing::warn!(generation_id = %response.id, reason = %reason, "an image result was not kept: the app's bucket can't be reached");
                 None
             }
         },
-        None => Some((state.router.model3d_store.clone(), None)),
+        None => Some(state.router.image_home()),
     };
-    let write = keep && target.is_some();
-    let (store, prefix) = target.unwrap_or_else(|| (state.router.model3d_store.clone(), None));
-    let mut assets: Vec<crate::types::GenerationAsset> = Vec::new();
-    for (i, img) in response.data.iter().enumerate().filter(|_| write) {
-        let format = crate::proxy::storage::image_format(&img.content_type);
-        let asset = if let Some(b64) = img.b64_json.as_deref() {
-            let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64) else { continue };
-            let key = format!(
-                "{}/{}/image_{i}.{format}",
-                prefix.as_deref().unwrap_or(crate::proxy::storage::IMAGE_RESULT_PATH_PREFIX).trim_matches('/'),
-                response.id
-            );
-            match store.put(&key, &bytes::Bytes::from(bytes.clone()), &img.content_type).await {
-                Ok(url) => crate::types::GenerationAsset {
-                    expires_at: None,
-                    index: i as u32,
-                    kind: "image".into(),
-                    format: format.into(),
-                    url,
-                    size_bytes: Some(bytes.len() as u64),
-                    sha256: Some(crate::proxy::router::sha256_hex(&bytes)),
-                    width: None,
-                    height: None,
-                    duration_s: None,
-                    fps: None,
-                    has_audio: None,
-                    kept: true,
-                },
-                Err(e) => {
-                    tracing::warn!(generation_id = %response.id, error = %e, "could not keep an image result");
-                    continue;
-                }
-            }
-        } else if let Some(url) = img.url.as_deref() {
-            crate::types::GenerationAsset {
-                expires_at: None,
-                index: i as u32,
-                kind: "image".into(),
-                format: format.into(),
-                url: url.to_string(),
-                size_bytes: None,
-                sha256: None,
-                width: None,
-                height: None,
-                duration_s: None,
-                fps: None,
-                has_audio: None,
-                kept: true,
-            }
-        } else {
-            continue;
-        };
-        assets.push(asset);
-    }
-    let key_id = key_ctx.and_then(|c| c.key_id);
-    if let Err(e) = state.db.insert_generation(
-        &response.id, key_id.as_ref(), &response.model, &response.provider, "image", None, cost,
-        org_id.as_deref(), app_id.as_deref(),
-    ).await {
-        tracing::warn!(generation_id = %response.id, error = %e, "could not record the image result");
-        // An app (or org) deleted while the image was kept: Postgres refuses
-        // the row, and what was kept is recorded for deletion.
-        crate::proxy::tenant_files::record_files_of_a_vanished_generation(
-            &*state.db, &response.id, org_id.as_deref(), app_id.as_deref(), None, Some(&serde_json::json!({ "assets": assets })),
-        )
-        .await;
-        return Vec::new();
-    }
+    let mut assets = match &home {
+        Some((store, prefix)) => {
+            let names = state.router.file_names(&response.id, crate::store::IMAGE_PATH_PREFIX, prefix.as_deref());
+            keep_images(&**store, &names, response, &images).await
+        }
+        None => Vec::new(),
+    };
     let request = request_record(&validated.request.base, None, &validated.ctx);
-    let mut metadata = serde_json::json!({ "assets": assets, "request": request, "end_user": end_user });
+    let mut metadata = serde_json::json!({ "assets": assets, "request": request, "end_user": attributed.end_user });
     if !keep {
         metadata["keep_outputs"] = false.into();
     }
-    if let Err(e) = state.db.update_generation_if_active(
-        &response.id, "completed", 100, assets.first().map(|a| a.url.as_str()), None, Some(chrono::Utc::now()),
-        Some(&metadata),
-    ).await {
-        tracing::warn!(generation_id = %response.id, error = %e, "could not complete the image result's row");
+    if let Some((store, _)) = &home {
+        crate::store::record_places(&mut metadata, &**store);
     }
+    // `completed` from the start, in one statement: a row that said `pending`
+    // first, and lost its second write, would be reaped two hours on, and the
+    // image its caller has refunded.
+    let made = crate::db::NewJob {
+        id: &response.id,
+        attributed,
+        model: &response.model,
+        provider: &response.provider,
+        media_type: "image",
+        provider_job_id: None,
+        cost_usd: cost,
+        org_id: org_id.as_deref(),
+        app_id: app_id.as_deref(),
+        metadata: &crate::db::merge_metadata(None, &metadata),
+        start: crate::db::JobStart::Completed { result_url: assets.first().map(|a| a.url.as_str()) },
+    };
+    if let Err(e) = state.db.record_job(&made).await {
+        tracing::warn!(generation_id = %response.id, error = %e, "could not record the image result; what was kept of it goes");
+        // With no row, nothing names what was kept: an app (or org) deleted
+        // meanwhile, or a database that would not write it.
+        let kept: Vec<String> = assets.drain(..).map(|a| a.url).collect();
+        if let Some((store, _)) = &home {
+            crate::proxy::tenant_files::delete_unnamed(&*state.db, store.clone(), app_id.as_deref(), &response.id, &kept).await;
+        }
+    }
+    let by_url = home.is_some_and(|(store, _)| store.answers_by_url());
+    show(&mut response.data, &images, &assets, by_url, &validated.request.response_format);
     assets
+}
+
+/// `images`, those of `response`, in `store`: what was kept of them. The store
+/// may be anybody's bucket, and they are in memory while it takes them, so they
+/// have the time together that one file as large has to come.
+async fn keep_images(
+    store: &dyn crate::store::ImageStorage,
+    names: &crate::store::FileNames,
+    response: &ImageGenerationResponse,
+    images: &[bytes::Bytes],
+) -> Vec<crate::types::GenerationAsset> {
+    let by = tokio::time::Instant::now() + crate::util::ssrf::time_for(images.iter().map(|image| image.len() as u64).sum());
+    let mut kept = Vec::with_capacity(images.len());
+    for (i, (image, shown)) in images.iter().zip(&response.data).enumerate() {
+        let keeping = crate::store::keep_image(store, names, i, image, &shown.content_type);
+        match tokio::time::timeout_at(by, keeping).await {
+            Ok(Ok(asset)) => kept.push(asset),
+            Ok(Err(e)) => tracing::warn!(generation_id = %response.id, error = %e, "could not keep an image result"),
+            Err(_) => {
+                tracing::warn!(generation_id = %response.id, kept = kept.len(), of = images.len(), "an image result was not kept: its store took too long over it");
+                break;
+            }
+        }
+    }
+    kept
+}
+
+/// What the caller sees of each image: the URL of its file, from a store that
+/// answers by it or when they asked for one; and the image itself, inline, from
+/// any other store, when they asked for it, and when it was not kept.
+fn show(data: &mut [crate::types::ImageResult], images: &[bytes::Bytes], kept: &[crate::types::GenerationAsset], by_url: bool, asked: &str) {
+    for (i, (shown, image)) in data.iter_mut().zip(images).enumerate() {
+        let file = kept.iter().find(|a| a.index as usize == i);
+        shown.url = file.filter(|_| by_url || asked == "url").map(|a| a.url.clone());
+        let inline = file.is_none() || !by_url || asked == "b64_json";
+        shown.b64_json = inline.then(|| crate::util::content::encode_base64(image));
+    }
 }
 
 #[cfg(test)]
@@ -217,6 +220,7 @@ mod cache_scope_tests {
             org_id: org.map(String::from),
             app_id: app.map(String::from),
             oauth_grant_id: None,
+            owner_user_id: None,
         }
     }
 
@@ -234,7 +238,7 @@ mod cache_scope_tests {
             owner_scope,
             ttl: std::time::Duration::from_secs(3600),
             keep_outputs: true,
-            retention_days: 0,
+            retention_days: None,
             signed_links: SignedLinks::default(),
         };
         let kid = uuid::Uuid::new_v4();
@@ -312,27 +316,13 @@ mod cache_row_window_tests {
             registry,
             Arc::new(crate::proxy::cache::GenerationCache::new(&config.cache)),
             Arc::new(config),
-            Arc::new(crate::proxy::storage::LocalStore),
         ));
-        struct NoTemp;
-        #[async_trait::async_trait]
-        impl crate::proxy::materializer::TempStorage for NoTemp {
-            async fn put(&self, k: &str, _b: bytes::Bytes, _c: &str) -> Result<String, crate::proxy::materializer::MaterializeError> {
-                Ok(format!("local://{k}"))
-            }
-            async fn delete(&self, _k: &str) -> Result<(), crate::proxy::materializer::MaterializeError> {
-                Ok(())
-            }
-        }
-        let mut models = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        models.pop();
-        models.push("models");
         let state = Arc::new(AppState {
             router,
             db,
             master_key: None,
-            registry: Arc::new(crate::capabilities::CapabilityRegistry::from_dir(&models).unwrap()),
-            materializer: Arc::new(crate::proxy::materializer::Materializer::new(Arc::new(NoTemp), reqwest::Client::new())),
+            registry: Arc::new(crate::capabilities::CapabilityRegistry::shipped()),
+            materializer: Arc::new(crate::proxy::materializer::Materializer::new()),
             rate_limiter: Arc::new(crate::api::middleware::rate_limit::RateLimiter::new()),
             in_flight: Arc::new(crate::api::middleware::backpressure::InFlightLimit::new(8)),
             oauth: crate::auth::oauth::OAuthConfig::default(),
@@ -377,5 +367,70 @@ mod cache_row_window_tests {
         assert_eq!((cache.as_str(), second.as_str()), ("hit", first.as_str()), "the second request is served the first one's answer");
         let (cache, third) = ask(&app).await;
         assert_eq!((cache.as_str(), third.as_str()), ("hit", first.as_str()), "and the entry is still there");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An app's bucket may be anybody's, and as slow as they like: it had an hour
+    /// for each image, in which the request kept its place or its memory. The
+    /// images have the time together that a file as large has to come, and what
+    /// isn't there by then goes to the caller as it is.
+    #[tokio::test(start_paused = true)]
+    async fn a_bucket_that_takes_its_images_too_slowly_goes_without() {
+        /// Takes one file at once, and is never done with another.
+        #[derive(Default)]
+        struct TakesOne(std::sync::atomic::AtomicBool);
+        #[async_trait::async_trait]
+        impl crate::store::ImageStorage for TakesOne {
+            async fn put(&self, key: &str, _: &bytes::Bytes, _: &str) -> Result<String, crate::store::ImageStoreError> {
+                if self.0.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    std::future::pending::<()>().await;
+                }
+                Ok(format!("slow://{key}"))
+            }
+            async fn delete(&self, _: &str) -> Result<(), crate::store::ImageStoreError> {
+                Ok(())
+            }
+        }
+        let shown = |index: u32| serde_json::json!({ "content_type": "image/png", "index": index });
+        let response: ImageGenerationResponse =
+            serde_json::from_value(serde_json::json!({ "id": "gen", "created": 0, "model": "m", "provider": "p", "data": [shown(0), shown(1), shown(2)] })).unwrap();
+        let images = [bytes::Bytes::from(vec![7u8; 4 << 20]), bytes::Bytes::from(vec![8u8; 4 << 20]), bytes::Bytes::from(vec![9u8; 4 << 20])];
+        let began = tokio::time::Instant::now();
+        let store = TakesOne::default();
+        let names = crate::store::FileNames::tagged_t("litegen/images/gen");
+        let keeping = keep_images(&store, &names, &response, &images);
+        let kept = tokio::time::timeout(std::time::Duration::from_secs(4000), keeping).await.expect("it is given up");
+        assert_eq!(kept.iter().map(|asset| asset.index).collect::<Vec<_>>(), [0]);
+        assert_eq!(began.elapsed().as_secs(), 30 + 12, "for all of them, half a minute and a second a MiB");
+    }
+
+    /// Timing, run alone: the image a vendor made is encoded for its
+    /// answer off the async workers: a task queued behind it waited as long as
+    /// that took.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn answering_with_a_large_image_leaves_the_runtime_free() {
+        // As large as it takes for a stall to show on this machine.
+        let encoding = |mib: usize| {
+            let image = bytes::Bytes::from(vec![7u8; mib * 1024 * 1024]);
+            let started = std::time::Instant::now();
+            let encoded = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &image).len();
+            (started.elapsed(), encoded, image)
+        };
+        let (alone, encoded, image) =
+            [24, 48, 96, 192].into_iter().map(encoding).find(|(took, ..)| took.as_millis() >= 200).expect("one of them takes 200 ms to encode");
+
+        let shown: crate::types::ImageResult = serde_json::from_value(serde_json::json!({ "content_type": "image/png", "index": 0 })).unwrap();
+        let answering = async move {
+            let mut data = [shown];
+            show(&mut data, &[image], &[], false, "url");
+            data
+        };
+        let ([shown], stall) = crate::util::blocking::longest_stall_while(answering).await;
+        assert_eq!((shown.url, shown.b64_json.map(|b64| b64.len())), (None, Some(encoded)), "not kept anywhere, so inline");
+        assert!(stall < alone / 4, "the runtime stalled {stall:?} while encoding it (that alone takes {alone:?})");
     }
 }

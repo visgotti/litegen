@@ -1,16 +1,19 @@
-use crate::providers::auth::Authorize;
+use crate::providers::vendor_api::VendorApi;
+use crate::providers::vendor_call::{job_id, send, with_json, Answer, Call};
 use async_trait::async_trait;
-use reqwest::Client;
+use reqwest::{Client, Method};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
 use crate::capabilities::ModelSchema;
-use crate::proxy::materializer::{sniff_image_mime, MaterializedRequest, MaterializedRefForm};
+use crate::proxy::materializer::{base64_data_uri, MaterializedRequest};
 use crate::providers::{
-    ApiKeyPool, BaseGenerationRequest, GenerationOutput, ImageExtras, ImageJobPoll,
-    ImageProvider, ProviderError, ProviderInstanceConfig, SegmentationInput, VendorMask, build_cost_estimate,
+    BaseGenerationRequest, Failure, GenerationOutput, ImageExtras, ImageJobPoll,
+    ImageProvider, Made, ProviderError, ProviderInstanceConfig, SegmentationInput, VendorMask,
 };
-use crate::providers::model3d::fal::{needs_retry, queue_app, same_origin_url, transient, QueueReply, DEFAULT_QUEUE_BASE};
+use crate::providers::model3d::fal::{
+    fal_refusal, fal_result_refusal, fal_run_refusal, made_by_its_type, made_by_the_run, queue_app, same_origin_url, DEFAULT_QUEUE_BASE,
+};
 use crate::types::*;
 
 mod resold;
@@ -20,10 +23,6 @@ mod resold_tests;
 /// fal's synchronous host, where the quick models run: the rest are queued
 /// ([`FalProvider::queued`]).
 const DEFAULT_SYNC_BASE: &str = "https://fal.run";
-
-/// How long a queued request is waited for when litegen sets no deadline (the
-/// adapter called directly, as in tests).
-const QUEUE_WAIT: std::time::Duration = std::time::Duration::from_secs(240);
 
 /// What litegen itself sends in a generation body; `extra` cannot replace it.
 /// `num_images` and `sync_mode` are here although litegen sends neither: fal
@@ -162,11 +161,7 @@ const BRIA_CANVAS_PIXELS: u64 = 25_000_000;
 /// @see <https://fal.ai/explore> — the model index (fal.ai/models 308-redirects here;
 ///   2026-11-09): per-model API pages documenting each endpoint's input schema
 pub struct FalProvider {
-    config: Option<ProviderInstanceConfig>,
-    key_pool: Option<ApiKeyPool>,
-    client: Client,
-    /// How every request to the vendor's API is authenticated.
-    auth: crate::providers::auth::AuthSpec,
+    api: VendorApi,
     /// Result downloads: no redirects, so a URL that passed the public-address
     /// check cannot bounce into a private one.
     asset_client: Client,
@@ -184,35 +179,13 @@ struct QueueJob {
 }
 
 impl FalProvider {
-    /// The client for the vendor's API, carrying the operator's `extra_headers`
-    /// (result downloads use their own client and never carry them).
-    fn api_client(extra_headers: &std::collections::HashMap<String, String>) -> Client {
-        crate::providers::api_client(std::time::Duration::from_secs(300), extra_headers)
-    }
-
     pub fn new() -> Self {
         Self {
-            config: None,
-            key_pool: None,
-            client: Self::api_client(&Default::default()),
-            auth: crate::providers::model3d::fal::fal_auth(),
-            asset_client: crate::util::ssrf::public_only_download_client(
-                std::time::Duration::from_secs(120),
-                std::time::Duration::from_secs(30),
-            ),
+            api: VendorApi::new("fal", DEFAULT_QUEUE_BASE, crate::providers::model3d::fal::fal_auth(), super::LONGEST_CALL),
+            asset_client: super::download_client(),
             public_assets_only: true,
             queue_poll: std::time::Duration::from_secs(1),
         }
-    }
-
-    fn api_key(&self) -> Result<String, ProviderError> {
-        if let Some(pool) = &self.key_pool {
-            return Ok(pool.next().to_string());
-        }
-        self.config
-            .as_ref()
-            .map(|c| c.api_key.clone())
-            .ok_or_else(|| ProviderError::NotConfigured("fal".into()))
     }
 
     /// The host images RUN on. `providers.fal.api_base` is shared with the
@@ -223,15 +196,12 @@ impl FalProvider {
     /// @see <https://fal.ai/docs/documentation/model-apis/inference/queue> — Verbatim: "Submit
     ///   requests to queue.fal.run"
     pub(crate) fn sync_base(&self) -> String {
-        let config = self.config.as_ref();
-        if let Some(base) = config.and_then(|c| c.options.as_ref()).and_then(|o| o["sync_api_base"].as_str()) {
-            return base.trim_end_matches('/').to_string();
-        }
-        match config.and_then(|c| c.api_base.as_deref()).map(|b| b.trim_end_matches('/')) {
-            None => DEFAULT_SYNC_BASE.to_string(),
-            Some(b) if b == DEFAULT_QUEUE_BASE => DEFAULT_SYNC_BASE.to_string(),
-            Some(b) => b.to_string(),
-        }
+        let named = self.api.config().and_then(|c| c.options.as_ref()).and_then(|o| o["sync_api_base"].as_str());
+        let base = named.map(|b| b.trim_end_matches('/')).unwrap_or(match self.api.base() {
+            DEFAULT_QUEUE_BASE => DEFAULT_SYNC_BASE,
+            base => base,
+        });
+        base.to_string()
     }
 
     /// The host the resold models are queued on: `providers.fal.api_base`, as
@@ -240,10 +210,9 @@ impl FalProvider {
     /// @see <https://fal.ai/docs/documentation/model-apis/inference/queue> (2026-12-23) — Verbatim:
     ///   "Submit requests to queue.fal.run"
     pub(crate) fn queue_base(&self) -> String {
-        match self.config.as_ref().and_then(|c| c.api_base.as_deref()).map(|b| b.trim_end_matches('/')) {
-            None => DEFAULT_QUEUE_BASE.to_string(),
-            Some(b) if b == DEFAULT_SYNC_BASE => DEFAULT_QUEUE_BASE.to_string(),
-            Some(b) => b.to_string(),
+        match self.api.base() {
+            DEFAULT_SYNC_BASE => DEFAULT_QUEUE_BASE.to_string(),
+            base => base.to_string(),
         }
     }
 
@@ -507,109 +476,48 @@ impl FalProvider {
         resold::find(model_id).is_some() || matches!(model_id, "fal/flux-3-image" | "fal/flux-3.1-image" | "fal/flux-3.1-image-fast")
     }
 
-    /// Parse a size string "WxH" into {width, height}.
-    fn parse_size(size: &str) -> Option<(u64, u64)> {
-        let parts: Vec<&str> = size.split('x').collect();
-        if parts.len() == 2 {
-            let w = parts[0].parse::<u64>().ok()?;
-            let h = parts[1].parse::<u64>().ok()?;
-            Some((w, h))
-        } else {
-            None
-        }
-    }
-
     /// A result file's bytes: decoded from a `data:` URI (`sync_mode`), or
     /// fetched without the key.
-    async fn result_bytes(&self, at: &str) -> Result<Vec<u8>, ProviderError> {
-        use base64::Engine;
-        match at.strip_prefix("data:").and_then(|d| d.split_once(";base64,")) {
-            Some((_, b64)) => base64::engine::general_purpose::STANDARD.decode(b64).map_err(|e| ProviderError::RequestFailed {
-                message: format!("Fal result is not base64: {e}"),
-                status_code: None,
-                provider_error: None,
-                retryable: false,
-            }),
-            None => super::fetch_result(&self.asset_client, at, self.public_assets_only, "fal image").await,
+    async fn result_bytes(&self, at: &str) -> Result<Vec<u8>, super::NoImage> {
+        if at.starts_with("data:") {
+            return super::inline_image(at, "fal");
         }
+        super::fetch_result(&self.asset_client, at, self.public_assets_only, "fal").await
     }
 
-    /// Run `endpoint` in one call on fal's sync host.
-    async fn run(&self, endpoint: &str, body: &Value) -> Result<Value, ProviderError> {
-        self.post(&format!("{}/{endpoint}", self.sync_base()), body, &self.api_key()?).await
-    }
-
-    /// POST `body` to `url` and read the JSON answer. The reply
-    /// is read whole before its status is judged, so a gateway's HTML page is
-    /// a retryable 502, not a parse error; a vendor error names every message
-    /// in any of fal's error shapes; and fal's `X-Fal-Needs-Retry` decides
-    /// whether to ask again when it sent one. A connection that never opened
-    /// is the only send failure worth repeating: fal runs, and bills, a
-    /// request it received.
+    /// Run `endpoint` in one call on fal's sync host. Which of its errors may be
+    /// sent again, and which it may bill, is fal's to say ([`fal_run_refusal`]).
     ///
     /// @see <https://fal.ai/docs/api-reference/inference-api/sync/run.md> — Verbatim: "fal does not
     ///   retry synchronous requests. If a request fails because of a temporary error, the response
     ///   has `X-Fal-Needs-Retry: 1`."
-    /// @see <https://fal.ai/docs/documentation/model-apis/errors> — Verbatim: "Contains a `detail`
-    ///   field which is an array of `Error` objects."
-    async fn post(&self, url: &str, body: &Value, api_key: &str) -> Result<Value, ProviderError> {
-        let resp = crate::providers::inject_trace_headers(self.client.post(url).authorized(&self.auth, api_key)?.json(body))
-            .send()
-            .await
-            .map_err(|e| ProviderError::RequestFailed {
-                message: format!("Fal request failed: {e}"),
-                status_code: None,
-                provider_error: None,
-                retryable: e.is_connect(),
-            })?;
-        let retry = needs_retry(resp.headers());
-        let reply = QueueReply::read(resp).await.map_err(|e| ProviderError::RequestFailed {
-            message: format!("Fal response could not be read: {e}"),
-            status_code: None,
-            provider_error: None,
-            retryable: false,
-        })?;
-        if !reply.status.is_success() {
-            let message = format!("Fal API error: {}", reply.describe());
-            if let Some(e) = reply.rate_limited(&message) {
-                return Err(e);
-            }
-            return Err(ProviderError::RequestFailed {
-                message,
-                status_code: Some(reply.status.as_u16()),
-                retryable: retry.unwrap_or_else(|| transient(reply.status)),
-                provider_error: reply.json,
-            });
-        }
-        reply.json.ok_or_else(|| ProviderError::RequestFailed {
-            message: format!("Fal answered HTTP {} with a body that is not JSON", reply.status.as_u16()),
-            status_code: Some(reply.status.as_u16()),
-            provider_error: None,
-            retryable: false,
-        })
+    async fn run(&self, endpoint: &str, body: Value) -> Result<Value, ProviderError> {
+        self.post(&format!("{}/{endpoint}", self.sync_base()), body).await?.json_unless(fal_run_refusal)
     }
 
-    /// Queue `endpoint` and wait for its answer. fal has the request once it
-    /// names a `request_id`: that is recorded with its queue URLs, so the
-    /// router never sends it again, and `poll_job` can ask about it later.
+    /// POST `body` to `url`, which runs it now or puts it in the queue, and bills.
+    async fn post(&self, url: &str, body: Value) -> Result<Answer, ProviderError> {
+        send(with_json(self.api.request_to(Method::POST, url)?, body), "fal", Call::Billed).await
+    }
+
+    /// Queue `endpoint`. fal has the request once it names a `request_id`: that
+    /// is recorded with its queue URLs, so the router never sends it again, and
+    /// `poll_job` can ask about it later.
     ///
     /// @see <https://fal.ai/docs/documentation/model-apis/inference/queue> (2026-12-23) — Verbatim:
     ///   "The submit response includes the `request_id` and convenience URLs for tracking the request"
-    async fn run_queued(&self, endpoint: &str, body: &Value, vendor_job: &crate::providers::VendorJobSink) -> Result<Value, ProviderError> {
-        // One key for the submit and its polls: a pool's keys may be of different accounts.
-        let api_key = self.api_key()?;
-        let taken = self.post(&format!("{}/{endpoint}", self.queue_base()), body, &api_key).await?;
-        let Some(id) = taken["request_id"].as_str().filter(|id| !id.is_empty()) else {
-            return Err(ProviderError::RequestFailed {
-                message: "Fal's queue answered without a request_id".into(),
-                status_code: None,
-                provider_error: Some(taken),
-                retryable: false,
-            });
-        };
-        let job = self.queue_job(endpoint, id, &taken);
+    async fn queue(&self, endpoint: &str, body: Value, vendor_job: &crate::providers::VendorJobSink) -> Result<QueueJob, ProviderError> {
+        let taken = self.post(&format!("{}/{endpoint}", self.queue_base()), body).await?.json_unless(fal_refusal)?;
+        let id = job_id(&taken, "/request_id", "fal")?;
+        let job = self.queue_job(endpoint, &id, &taken);
         vendor_job.record_resumable(id, json!({ "status_url": job.status_url, "response_url": job.response_url }));
-        self.queue_answer(&job, &api_key).await
+        Ok(job)
+    }
+
+    /// Queue `endpoint` for `model`, and wait for the image it makes.
+    async fn run_queued(&self, model: &str, endpoint: &str, body: Value, extras: &ImageExtras) -> Result<GenerationOutput, ProviderError> {
+        let job = self.queue(endpoint, body, &extras.vendor_job).await?;
+        super::wait_for(self.queue_poll, || self.look(&job), |answer| self.answer_image(model, answer)).await
     }
 
     /// Request `id`'s queue URLs: the ones in `urls` while they are on the
@@ -625,59 +533,28 @@ impl FalProvider {
         }
     }
 
-    /// Ask about a queued request until it is done, within litegen's deadline,
-    /// and read what it made. A run that failed is COMPLETED with `error`; one
-    /// fal refused stores a non-2xx answer. Neither is worth a second, billed
-    /// run, and nor is running out of time, which leaves the job to `poll_job`.
+    /// Ask about a queued request: what it made, once it is done. A run that
+    /// failed is COMPLETED with `error`; one fal refused stores a non-2xx
+    /// answer. Neither is worth a second, billed run.
     ///
     /// @see <https://fal.ai/docs/documentation/model-apis/inference/queue> (2026-12-23) — Verbatim:
     ///   "The request moves through three states before completion"; `error`: "present only if the
     ///   request failed (only when `COMPLETED`)"
-    async fn queue_answer(&self, job: &QueueJob, api_key: &str) -> Result<Value, ProviderError> {
-        let started = std::time::Instant::now();
-        let mut budget = crate::providers::PollBudget::new(QUEUE_WAIT, self.queue_poll);
-        while budget.next().await {
-            let Some(status) = self.queue_get(&job.status_url, api_key, |reply| !transient(reply.status)).await? else { continue };
-            match status["status"].as_str() {
-                Some("IN_QUEUE" | "IN_PROGRESS") => continue,
-                Some("COMPLETED") => {}
-                other => return Err(super::unknown_state("fal", other)),
-            }
-            if let Some(why) = status["error"].as_str().filter(|e| !e.is_empty()) {
-                let kind = status["error_type"].as_str().map(|t| format!(" ({t})")).unwrap_or_default();
-                return Err(ProviderError::RequestFailed {
-                    message: format!("Fal failed the request: {why}{kind}"),
-                    status_code: None,
-                    provider_error: Some(status),
-                    retryable: false,
-                });
-            }
-            if let Some(answer) = self.queue_get(&job.response_url, api_key, QueueReply::is_verdict).await? {
-                return Ok(answer);
-            }
+    async fn look(&self, job: &QueueJob) -> Result<Option<Value>, ProviderError> {
+        let ask = |url: &str| Ok::<_, ProviderError>(super::ask(self.api.request_to(Method::GET, url)?, "fal"));
+        let status = ask(&job.status_url)?.await?.json_unless(fal_refusal)?;
+        match status["status"].as_str() {
+            Some("IN_QUEUE" | "IN_PROGRESS") => return Ok(None),
+            Some("COMPLETED") => {}
+            other => return Err(super::unknown_state("fal", other)),
         }
-        Err(ProviderError::Timeout { timeout_ms: budget.total_ms(started) })
-    }
-
-    /// GET one of a request's queue URLs. `None` when it failed in passing (no
-    /// connection, a gateway's page): fal has the job, so it is asked again. A
-    /// refusal `is_final` recognises ends the job in fal's words.
-    async fn queue_get(&self, url: &str, api_key: &str, is_final: impl Fn(&QueueReply) -> bool) -> Result<Option<Value>, ProviderError> {
-        let request = self.client.get(url).authorized(&self.auth, api_key)?;
-        let Ok(resp) = crate::providers::inject_trace_headers(request).send().await else { return Ok(None) };
-        let Ok(reply) = QueueReply::read(resp).await else { return Ok(None) };
-        if reply.status.is_success() {
-            return Ok(reply.json);
+        if let Some(why) = status["error"].as_str().filter(|e| !e.is_empty()) {
+            let kind = status["error_type"].as_str().map(|t| format!(" ({t})")).unwrap_or_default();
+            return Err(super::failed(Failure::new(format!("Fal failed the request: {why}{kind}"), made_by_its_type(&status)), &status));
         }
-        if !is_final(&reply) {
-            return Ok(None);
-        }
-        Err(ProviderError::RequestFailed {
-            message: format!("Fal failed the request: {}", reply.describe()),
-            status_code: Some(reply.status.as_u16()),
-            provider_error: reply.json,
-            retryable: false,
-        })
+        let answer = ask(&job.response_url)?.await?;
+        let made = made_by_the_run(&answer);
+        answer.json_unless(fal_result_refusal).map(Some).map_err(|e| if made == Made::Nothing { e.by_vendor() } else { e })
     }
 
     /// One image in, one `image` out: background removal (PixelGenie L8,
@@ -689,11 +566,7 @@ impl FalProvider {
     /// sent one.
     async fn image_op(&self, endpoint: &str, container: &str, model: &ModelSchema, extras: &ImageExtras, materialized: &MaterializedRequest) -> Result<GenerationOutput, ProviderError> {
         // The init image (the preflight refused a request without one).
-        let image_url = materialized.refs.iter().find(|r| r.role == "init").and_then(|r| match &r.form {
-            MaterializedRefForm::Url(u) => Some(u.clone()),
-            MaterializedRefForm::Base64(b64) => Some(format!("data:image/png;base64,{b64}")),
-            MaterializedRefForm::MultipartField { .. } => None,
-        });
+        let image_url = materialized.refs.iter().find(|r| r.role == "init").map(|r| r.form.to_url());
         let mut body = json!({ "image_url": image_url });
         if model.capabilities.background_removal {
             body["sync_mode"] = Value::Bool(true);
@@ -706,8 +579,8 @@ impl FalProvider {
         if let Some(f) = extras.output_format.as_deref() {
             body[container] = Value::String(f.to_string());
         }
-        let answer = self.run(endpoint, &body).await?;
-        self.answer_image(&model.id, answer).await
+        let answer = self.run(endpoint, body).await?;
+        Ok(self.answer_image(&model.id, answer).await?)
     }
 
     /// FLUX.2 [pro] outpaint's body: the init image, and the pixels to add to
@@ -719,11 +592,7 @@ impl FalProvider {
     fn outpaint_body(extras: &ImageExtras, materialized: &MaterializedRequest) -> Value {
         // The init image and the sides (the preflight refused a request
         // without either).
-        let image_url = materialized.refs.iter().find(|r| r.role == "init").and_then(|r| match &r.form {
-            MaterializedRefForm::Url(u) => Some(u.clone()),
-            MaterializedRefForm::Base64(b64) => Some(format!("data:image/png;base64,{b64}")),
-            MaterializedRefForm::MultipartField { .. } => None,
-        });
+        let image_url = materialized.refs.iter().find(|r| r.role == "init").map(|r| r.form.to_url());
         let e = extras.expand.unwrap_or_default();
         let mut body = json!({
             "image_url": image_url,
@@ -752,27 +621,18 @@ impl FalProvider {
     /// large the image is.
     /// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bria/fibo-edit-1.5/expand> (2026-12-23)
     fn bria_expand_body(model: &ModelSchema, base: &BaseGenerationRequest, extras: &ImageExtras, materialized: &MaterializedRequest) -> Result<Value, ProviderError> {
-        use base64::Engine;
         let refuse = |why: &str| ProviderError::InvalidRequest(format!("{}: {why}", model.id));
-        let b64 = materialized.refs.iter().find(|r| r.role == "init").and_then(|r| match &r.form {
-            MaterializedRefForm::Base64(b64) => Some(b64.as_str()),
-            _ => None,
-        });
-        let b64 = b64.ok_or_else(|| refuse("needs the init image's bytes"))?;
-        let bytes = base64::engine::general_purpose::STANDARD.decode(b64).map_err(|_| refuse("the init image is not base64"))?;
-        let (w, h) = image::ImageReader::new(std::io::Cursor::new(&bytes))
-            .with_guessed_format()
-            .ok()
-            .and_then(|r| r.into_dimensions().ok())
-            .ok_or_else(|| refuse("the init image's size could not be read"))?;
+        let init = materialized.refs.iter().find(|r| r.role == "init").map(|r| &r.form);
+        let init = init.ok_or_else(|| refuse("needs an init image"))?;
+        let bytes = init.bytes().ok_or_else(|| refuse("the init image's bytes could not be read"))?;
+        let (w, h) = crate::util::content::image_size(&bytes).ok_or_else(|| refuse("the init image's size could not be read"))?;
         let e = extras.expand.unwrap_or_default();
         let canvas = [u64::from(w) + u64::from(e.left) + u64::from(e.right), u64::from(h) + u64::from(e.top) + u64::from(e.bottom)];
         if canvas[0] * canvas[1] >= BRIA_CANVAS_PIXELS {
             return Err(refuse(&format!("the expanded canvas must be under 25 megapixels; this one is {} x {}", canvas[0], canvas[1])));
         }
-        let mime = sniff_image_mime(&bytes).unwrap_or("image/png");
         let mut body = json!({
-            "image_url": format!("data:{mime};base64,{b64}"),
+            "image_url": init.to_url(),
             "canvas_size": canvas,
             "original_image_size": [w, h],
             "original_image_location": [e.left, e.top],
@@ -805,26 +665,26 @@ impl FalProvider {
             )
     }
 
-    /// The endpoint a request goes to, by its images' roles, and whether it
-    /// takes them as a list (`image_urls`): the model's edit twin when it
-    /// carries images, Kontext's and Recraft V3's own path for one image or
-    /// `/multi` for more. One copy: the preflight the quote runs and the
-    /// submit both ask it.
-    fn image_endpoint(&self, model: &ModelSchema, roles: &[&str]) -> Option<(&str, bool)> {
-        let endpoint = self.resolve_endpoint(&model.id)?;
-        // fal names the model by its endpoint: a mapping replaces the path.
-        let endpoint = crate::providers::wire_model(self.config.as_ref(), &model.id, endpoint);
-        let image_list = Self::edit_twin(endpoint).is_some();
-        let endpoint = match Self::edit_twin(endpoint) {
-            Some(twin) if !roles.is_empty() => twin,
-            _ => endpoint,
-        };
+    /// The endpoint of the model's own a request goes to, by its images' roles,
+    /// and whether it takes them as a list (`image_urls`): the model's edit twin
+    /// when it carries images, Kontext's and Recraft V3's own path for one image
+    /// or `/multi` for more.
+    fn image_endpoint(&self, model: &ModelSchema, roles: &[&str]) -> Option<(&'static str, bool)> {
+        let own = self.resolve_endpoint(&model.id)?;
+        let twin = Self::edit_twin(own);
         let images = roles.iter().filter(|role| **role != "mask").count();
-        Some(match Self::image_paths(endpoint) {
+        Some(match Self::image_paths(own) {
             Some((one, _)) if images == 1 => (one, false),
             Some((_, Some(many))) if images > 1 => (many, true),
-            _ => (endpoint, image_list || Self::lists_images(endpoint)),
+            _ => (twin.filter(|_| !roles.is_empty()).unwrap_or(own), twin.is_some() || Self::lists_images(own)),
         })
+    }
+
+    /// `endpoint` of the row `model_id`, or the one its operator mapped the row
+    /// to: fal names a model by its endpoint, so a mapping replaces the path.
+    /// What a request carries, and under which names, stays the row's.
+    fn wire<'a>(&'a self, model_id: &str, endpoint: &'a str) -> &'a str {
+        self.api.wire_model(model_id, endpoint)
     }
 
     /// Nano Banana 3's segmentation: the one thing a text prompt names, cut out
@@ -835,29 +695,29 @@ impl FalProvider {
     ///
     /// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=google/nano-banana-3/segment> (2026-12-23)
     async fn segment_by_name(&self, model: &ModelSchema, endpoint: &str, input: &SegmentationInput) -> Result<Vec<VendorMask>, ProviderError> {
-        use base64::Engine;
         let [SegmentationPrompt::Text { text }] = input.prompts.as_slice() else {
             return Err(ProviderError::InvalidRequest(format!("{}: takes one text prompt, naming the thing to select", model.id)));
         };
         let body = json!({
-            "image_url": format!("data:{};base64,{}", input.content_type, base64::engine::general_purpose::STANDARD.encode(&input.image)),
+            "image_url": picture(input),
             "objects": [text],
             "placement": "original",
             // fal's default, said because it is what the row's price is for.
             "resolution": "2K",
         });
-        let endpoint = crate::providers::wire_model(self.config.as_ref(), &model.id, endpoint);
-        let answer = self.run_queued(endpoint, &body, &Default::default()).await?;
+        let job = self.queue(self.wire(&model.id, endpoint), body, &Default::default()).await?;
+        let answer = super::wait_until_done(self.queue_poll, || self.look(&job)).await?;
         let Some(at) = answer["images"][0]["url"].as_str() else { return Ok(Vec::new()) };
-        let failed = |why: String| ProviderError::RequestFailed { message: why, status_code: None, provider_error: None, retryable: false };
-        let cutout = image::load_from_memory(&self.result_bytes(at).await?).map_err(|e| failed(format!("Fal's cutout could not be read: {e}")))?.to_rgba8();
-        if cutout.pixels().all(|p| p[3] == 255) {
-            return Err(failed("Fal's cutout has no transparent background to tell the object from".into()));
+        let cutout = self.result_bytes(at).await?;
+        let memory = crate::util::content::picture_memory([&cutout[..]]);
+        let mask = crate::util::blocking::image_work(memory, move || cutout_mask(&cutout)).await.unwrap_or_else(|e| {
+            tracing::error!(error = %e, "reading a cutout of fal's failed");
+            Err("Fal's cutout could not be read".into())
+        });
+        match mask {
+            Ok(bytes) => Ok(vec![VendorMask { bytes, score: None }]),
+            Err(why) => Err(super::failed(why, &answer)),
         }
-        let mask = image::GrayImage::from_fn(cutout.width(), cutout.height(), |x, y| image::Luma([cutout.get_pixel(x, y)[3]]));
-        let mut bytes = Vec::new();
-        mask.write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png).map_err(|e| failed(format!("the mask could not be written: {e}")))?;
-        Ok(vec![VendorMask { bytes, score: None }])
     }
 
     /// The image of fal's answer, downloaded: the first of `images`
@@ -866,33 +726,40 @@ impl FalProvider {
     /// `images` can be empty beside it).
     /// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bria/fibo-2/generate> (2026-12-23) —
     ///   FiboGenerateOutput requires `image`; `images` has "default": []
-    async fn answer_image(&self, model: &str, resp_json: Value) -> Result<GenerationOutput, ProviderError> {
-        let listed = resp_json["images"].as_array().and_then(|images| images.first());
-        let made = listed.unwrap_or(&resp_json["image"]);
-        let image_url = made["url"].as_str().ok_or_else(|| ProviderError::RequestFailed {
-            message: "Fal response has no image".to_string(),
-            status_code: None,
-            provider_error: Some(resp_json.clone()),
-            retryable: false,
-        })?;
+    async fn answer_image(&self, model: &str, answer: Value) -> Result<GenerationOutput, super::NoImage> {
+        let listed = answer["images"].as_array().and_then(|images| images.first());
+        let made = listed.unwrap_or(&answer["image"]);
+        let image_url = made["url"].as_str().ok_or_else(|| super::failed(super::by_its_list(&answer["images"], "Fal response has no image"), &answer))?;
         let image_bytes = self.result_bytes(image_url).await?;
-        // Every answer names its type; without one its bytes do, or else fal's defaults: jpeg for
-        // a generated list, png for an operation.
-        let unnamed = || sniff_image_mime(&image_bytes).unwrap_or(if listed.is_some() { "image/jpeg" } else { "image/png" });
-        let content_type = made["content_type"].as_str().unwrap_or_else(unnamed).to_string();
-        let mut metadata = HashMap::new();
+        let mut metadata = HashMap::from([("model".to_string(), json!(model))]);
         // A `sync_mode` answer is the image itself, as a `data:` URI.
         if !image_url.starts_with("data:") {
-            metadata.insert("url".to_string(), Value::String(image_url.to_string()));
+            metadata.insert("url".to_string(), json!(image_url));
         }
-        metadata.insert("model".to_string(), Value::String(model.to_string()));
-        Ok(GenerationOutput {
-            data: image_bytes,
-            content_type,
-            metadata,
-            more: Vec::new(),
-        })
+        // fal's own label, or its defaults: jpeg for a generated list, png for
+        // an operation.
+        let otherwise = made["content_type"].as_str().unwrap_or(if listed.is_some() { "image/jpeg" } else { "image/png" });
+        Ok(super::output(image_bytes, otherwise, metadata))
     }
+}
+
+/// The picture a segmentation works on, as fal takes an upload.
+fn picture(input: &SegmentationInput) -> String {
+    use base64::Engine;
+    base64_data_uri(&base64::engine::general_purpose::STANDARD.encode(&input.image), Some(&input.content_type))
+}
+
+/// The mask of a cutout: its alpha, as a PNG.
+fn cutout_mask(cutout: &[u8]) -> Result<Vec<u8>, String> {
+    use crate::util::content::{decode_image, image_error};
+    let cutout = decode_image(cutout).map_err(|e| format!("Fal's cutout {}", image_error(&e)))?.to_rgba8();
+    if cutout.pixels().all(|p| p[3] == 255) {
+        return Err("Fal's cutout has no transparent background to tell the object from".into());
+    }
+    let mask = image::GrayImage::from_fn(cutout.width(), cutout.height(), |x, y| image::Luma([cutout.get_pixel(x, y)[3]]));
+    let mut png = Vec::new();
+    mask.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).map_err(|e| format!("the mask could not be written: {e}"))?;
+    Ok(png)
 }
 
 /// fal's segmentation endpoints (PixelGenie L7), by catalog id. SAM 3 and
@@ -922,17 +789,11 @@ impl ImageProvider for FalProvider {
     }
 
     fn configure(&mut self, config: ProviderInstanceConfig) {
-        if !config.api_keys.is_empty() {
-            self.key_pool = Some(ApiKeyPool::shared(config.api_keys.clone()));
-        }
-        self.client = Self::api_client(&config.extra_headers);
-        self.config = Some(config);
+        self.api.configure(config);
     }
 
     fn is_configured(&self) -> bool {
-        self.config
-            .as_ref()
-            .is_some_and(|c| !c.api_key.is_empty() || self.key_pool.is_some())
+        self.api.is_configured()
     }
 
     /// What fal's endpoints can't take, refused before anything is quoted,
@@ -1005,17 +866,12 @@ impl ImageProvider for FalProvider {
         Self::queued(&model.id)
     }
 
-    /// Ask about a queued request submitted earlier: one poll, then the download.
+    /// One look at a queued request, read as `generate` reads it.
     async fn poll_job(&self, model: &str, job: &str, resume: Option<&Value>) -> Result<ImageJobPoll, ProviderError> {
         // Without its recorded URLs, they are rebuilt from the row's endpoint.
-        let endpoint = crate::providers::wire_model(self.config.as_ref(), model, self.resolve_endpoint(model).unwrap_or_default());
+        let endpoint = self.wire(model, self.resolve_endpoint(model).unwrap_or_default());
         let job = self.queue_job(endpoint, job, resume.unwrap_or(&Value::Null));
-        let api_key = self.api_key()?;
-        match super::poll_once(self.queue_answer(&job, &api_key)).await {
-            Ok(Some(answer)) => self.answer_image(model, answer).await.map(ImageJobPoll::Done),
-            Ok(None) => Ok(ImageJobPoll::Running),
-            Err(e) => super::job_failed(e),
-        }
+        super::look_again(self.look(&job), |answer| self.answer_image(model, answer)).await
     }
 
     /// Run a model: on the queue ([`queued`](FalProvider::queued)), or
@@ -1035,22 +891,17 @@ impl ImageProvider for FalProvider {
         materialized: &MaterializedRequest,
     ) -> Result<GenerationOutput, ProviderError> {
         let own = self.resolve_endpoint(&model.id).ok_or_else(|| ProviderError::ModelNotSupported { model: model.id.clone(), provider: "fal".into() })?;
-        // fal names the model by its endpoint: a mapping replaces the path, and
-        // the fields stay the ones the model's own endpoint takes.
-        let endpoint = crate::providers::wire_model(self.config.as_ref(), &model.id, own);
         let names = field_names(own);
         // The quote asked the same before anything was reserved; here a mask
         // litegen drew from a region is among the images too.
-        let roles: Vec<&str> = materialized.refs.iter().map(|r| r.role.as_str()).collect();
+        let roles = materialized.roles();
         self.preflight(model, base, extras, &roles)?;
         if let Some(resold) = resold::find(&model.id) {
-            let endpoint = crate::providers::wire_model(self.config.as_ref(), &model.id, resold.endpoint(&roles));
             let body = resold.body(model, base, extras, &materialized.refs)?;
-            let answer = self.run_queued(endpoint, &body, &extras.vendor_job).await?;
-            return self.answer_image(&model.id, answer).await;
+            return self.run_queued(&model.id, self.wire(&model.id, resold.endpoint(&roles)), body, extras).await;
         }
         if Self::image_op_endpoint(model, own) {
-            return self.image_op(endpoint, names.output_format, model, extras, materialized).await;
+            return self.image_op(self.wire(&model.id, own), names.output_format, model, extras, materialized).await;
         }
         // An outpainter has a body of its own: FLUX.2 [pro] takes each side's
         // pixels, Bria the canvas they make.
@@ -1059,8 +910,8 @@ impl ImageProvider for FalProvider {
                 "bria/fibo-edit-1.5/expand" => Self::bria_expand_body(model, base, extras, materialized)?,
                 _ => Self::outpaint_body(extras, materialized),
             };
-            let answer = self.run(endpoint, &body).await?;
-            return self.answer_image(&model.id, answer).await;
+            let answer = self.run(self.wire(&model.id, own), body).await?;
+            return Ok(self.answer_image(&model.id, answer).await?);
         }
         // A request with images goes to the model's edit twin, as one
         // `image_urls` list, or (Kontext, Recraft V3) to its own path.
@@ -1084,13 +935,8 @@ impl ImageProvider for FalProvider {
         }
 
         // Fal models use image_size: {width, height}
-        if let Some(size_str) = extras.size.as_deref() {
-            if let Some((w, h)) = Self::parse_size(size_str) {
-                body["image_size"] = json!({
-                    "width": w,
-                    "height": h
-                });
-            }
+        if let Some((w, h)) = super::asked_size(extras) {
+            body["image_size"] = json!({ "width": w, "height": h });
         }
 
         // No `num_images`: every carried endpoint defaults to 1, and litegen
@@ -1158,11 +1004,7 @@ impl ImageProvider for FalProvider {
         let mut urls = Vec::new();
         let mut mask_url = None;
         for r in &materialized.refs {
-            let url = match &r.form {
-                MaterializedRefForm::Url(img_url) => img_url.clone(),
-                MaterializedRefForm::Base64(b64) => format!("data:image/png;base64,{b64}"),
-                _ => continue,
-            };
+            let url = r.form.to_url();
             if r.role == "mask" {
                 mask_url = Some(url);
             } else if let Some(fields) = person.as_ref().filter(|_| r.role == "init") {
@@ -1205,25 +1047,12 @@ impl ImageProvider for FalProvider {
             body[names.output_format] = Value::String(f.to_string());
         }
 
-        let answer = if Self::queued(&model.id) {
-            self.run_queued(endpoint, &body, &extras.vendor_job).await?
-        } else {
-            self.run(endpoint, &body).await?
-        };
-        self.answer_image(&model.id, answer).await
-    }
-
-    async fn estimate_cost(
-        &self,
-        model: &ModelSchema,
-        _request: &ImageGenerationRequest,
-    ) -> Result<CostEstimate, ProviderError> {
-        Ok(build_cost_estimate(
-            model.pricing.base_cost_usd,
-            0.0,
-            CostSource::Estimated,
-            Some(json!({ "model": model.id })),
-        ))
+        let endpoint = self.wire(&model.id, endpoint);
+        if Self::queued(&model.id) {
+            return self.run_queued(&model.id, endpoint, body, extras).await;
+        }
+        let answer = self.run(endpoint, body).await?;
+        Ok(self.answer_image(&model.id, answer).await?)
     }
 
     /// Promptable segmentation on SAM 3 and SAM 3.1 (PixelGenie L7), run
@@ -1238,7 +1067,6 @@ impl ImageProvider for FalProvider {
     ///   boxes for the same object"), `return_multiple_masks`, `max_masks` 1–32, `apply_mask`,
     ///   `include_scores`, `sync_mode`; output `masks`, `scores`, `metadata[{index, score}]`
     async fn segment(&self, model: &ModelSchema, input: &SegmentationInput) -> Result<Vec<VendorMask>, ProviderError> {
-        use base64::Engine;
         let endpoint = segment_endpoint(&model.id).ok_or_else(|| ProviderError::ModelNotSupported { model: model.id.clone(), provider: "fal".into() })?;
         if model.id == NANO_BANANA_SEGMENT {
             return self.segment_by_name(model, endpoint, input).await;
@@ -1254,7 +1082,7 @@ impl ImageProvider for FalProvider {
             }
         }
         let mut body = json!({
-            "image_url": format!("data:{};base64,{}", input.content_type, base64::engine::general_purpose::STANDARD.encode(&input.image)),
+            "image_url": picture(input),
             // The schema's default prompt is "wheel": a request without text sends none.
             "prompt": text.clone().unwrap_or_default(),
             "point_prompts": points,
@@ -1268,23 +1096,11 @@ impl ImageProvider for FalProvider {
         if text.is_some() {
             body["max_masks"] = json!(input.max_masks);
         }
-        let answer = self.run(endpoint, &body).await?;
-        let masks = answer["masks"].as_array().ok_or_else(|| ProviderError::RequestFailed {
-            message: "Fal response missing masks".into(),
-            status_code: None,
-            provider_error: Some(answer.clone()),
-            retryable: false,
-        })?;
+        let answer = self.run(self.wire(&model.id, endpoint), body).await?;
+        let masks = answer["masks"].as_array().ok_or_else(|| super::failed("Fal response missing masks", &answer))?;
         let mut out = Vec::with_capacity(masks.len());
         for (i, m) in masks.iter().enumerate() {
-            let Some(at) = m["url"].as_str() else {
-                return Err(ProviderError::RequestFailed {
-                    message: format!("Fal mask {i} has no url"),
-                    status_code: None,
-                    provider_error: None,
-                    retryable: false,
-                });
-            };
+            let at = m["url"].as_str().ok_or_else(|| super::failed(format!("Fal mask {i} has no url"), &answer))?;
             let bytes = self.result_bytes(at).await?;
             let score = answer["scores"][i].as_f64().or_else(|| {
                 answer["metadata"].as_array()?.iter().find(|d| d["index"].as_u64() == Some(i as u64))?["score"].as_f64()
@@ -1295,13 +1111,14 @@ impl ImageProvider for FalProvider {
     }
 
     async fn check_key(&self) -> crate::providers::KeyCheck {
-        crate::providers::model3d::fal::check_key(&self.client, self.config.as_ref(), self.api_key()).await
+        crate::providers::model3d::fal::check_key(&self.api).await
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::proxy::materializer::MaterializedRefForm;
     use wiremock::{MockServer, Mock, ResponseTemplate};
     use wiremock::matchers::{method, path};
 
@@ -1309,10 +1126,7 @@ mod tests {
     /// rather than billed as another model.
     #[test]
     fn every_catalog_row_resolves_and_an_unknown_id_does_not() {
-        let mut dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        dir.pop();
-        dir.push("models");
-        let catalog = crate::capabilities::CapabilityRegistry::from_dir(&dir).unwrap();
+        let catalog = crate::capabilities::CapabilityRegistry::shipped();
         let segments = |m: &crate::capabilities::ModelSchema| m.task == crate::capabilities::ModelTask::Segment;
         for m in catalog.for_provider("fal").filter(|m| m.media_type == crate::capabilities::MediaType::Image) {
             if segments(m) {
@@ -1344,7 +1158,30 @@ mod tests {
     fn init_ref(form: crate::proxy::materializer::MaterializedRefForm) -> crate::proxy::materializer::MaterializedRequest {
         crate::proxy::materializer::MaterializedRequest {
             refs: vec![crate::proxy::materializer::MaterializedRef { role: "init".into(), form, time_s: None }],
-            cleanup: crate::proxy::materializer::Cleanup::empty(),
+        }
+    }
+
+    /// An uploaded image goes to fal as the type its bytes are, which a `data:`
+    /// URI has to say, on every path a request takes: a list, one image to
+    /// work on, and a canvas to grow.
+    #[tokio::test]
+    async fn an_uploaded_image_is_labelled_by_its_own_bytes() {
+        use base64::Engine;
+        let server = MockServer::start().await;
+        let made = json!({ "url": data_uri(b"\x89PNG\r\n\x1a\n") });
+        Mock::given(method("POST")).respond_with(ResponseTemplate::new(200).set_body_json(json!({ "images": [made], "image": made }))).mount(&server).await;
+        let jpeg = base64::engine::general_purpose::STANDARD.encode(b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01");
+        let p = make_provider(&server.uri());
+        let grown = ImageExtras { expand: Some(crate::types::Expand { left: 64, ..Default::default() }), ..make_extras_no_size() };
+        for (id, extras, at) in [
+            ("fal/flux-2-pro", make_extras_no_size(), "/image_urls/0"),
+            ("fal/recraft-remove-background", matting_extras(), "/image_url"),
+            ("fal/flux-2-pro-outpaint", grown, "/image_url"),
+        ] {
+            p.generate(&ref_schema(id), &make_base("a fox", id), &extras, &init_ref(MaterializedRefForm::Base64(jpeg.clone()))).await.unwrap_or_else(|e| panic!("{id}: {e}"));
+            let sent = server.received_requests().await.unwrap().pop().unwrap();
+            let body: Value = serde_json::from_slice(&sent.body).unwrap();
+            assert_eq!(body.pointer(at), Some(&json!(format!("data:image/jpeg;base64,{jpeg}"))), "{id}: {body}");
         }
     }
 
@@ -1566,10 +1403,7 @@ mod tests {
 
     #[cfg(test)]
     fn ref_schema(id: &str) -> crate::capabilities::ModelSchema {
-        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        p.pop();
-        p.push("models");
-        let r = crate::capabilities::CapabilityRegistry::from_dir(&p).expect("load");
+        let r = crate::capabilities::CapabilityRegistry::shipped();
         r.get(id).expect("model").clone()
     }
 
@@ -1577,7 +1411,6 @@ mod tests {
     fn empty_materialized() -> crate::proxy::materializer::MaterializedRequest {
         crate::proxy::materializer::MaterializedRequest {
             refs: vec![],
-            cleanup: crate::proxy::materializer::Cleanup::empty(),
         }
     }
 
@@ -1652,6 +1485,48 @@ mod tests {
         }
     }
 
+    /// A mapping replaces the path fal is called at, and nothing
+    /// else: a request with several images still goes as the row's own edit
+    /// endpoint takes them, one `image_urls` list. The mapped path was looked
+    /// up instead, which no table knows, so the app got the last image alone,
+    /// as `image_url`.
+    #[tokio::test]
+    async fn a_mapped_row_still_sends_every_image() {
+        let server = fal_both_ways().await;
+        let at = |id: &str| ProviderInstanceConfig {
+            api_key: "test-key".into(),
+            api_base: Some(server.uri()),
+            model_mapping: [(id.to_string(), "acme/private-app".to_string())].into_iter().collect(),
+            ..Default::default()
+        };
+        let image = |role: &str, name: &str| crate::proxy::materializer::MaterializedRef {
+            role: role.into(),
+            form: MaterializedRefForm::Url(format!("https://cdn.example/{name}.png")),
+            time_s: None,
+        };
+        // An edit twin; Kontext's own path for one image; a V4 style's list.
+        for (id, roles, want) in [
+            ("fal/flux-2-pro", vec!["init", "init"], json!({ "image_urls": ["https://cdn.example/0.png", "https://cdn.example/1.png"] })),
+            ("fal/flux-2-pro", vec!["init"], json!({ "image_urls": ["https://cdn.example/0.png"] })),
+            ("fal/flux-kontext-pro", vec!["init"], json!({ "image_url": "https://cdn.example/0.png" })),
+            ("fal/flux-kontext-pro", vec!["init", "init"], json!({ "image_urls": ["https://cdn.example/0.png", "https://cdn.example/1.png"] })),
+            ("fal/recraft-v4-style", vec!["style"], json!({ "image_urls": ["https://cdn.example/0.png"] })),
+        ] {
+            let mut p = make_provider(&server.uri());
+            p.configure(at(id));
+            let refs = roles.iter().enumerate().map(|(i, role)| image(role, &i.to_string())).collect();
+            let materialized = crate::proxy::materializer::MaterializedRequest { refs };
+            let extras = ImageExtras { size: None, steps: None, guidance_scale: None, ..make_extras() };
+            p.generate(&ref_schema(id), &make_base("a lighthouse", id), &extras, &materialized).await.expect(id);
+            let sent = server.received_requests().await.unwrap();
+            let last = sent.iter().rfind(|r| r.method == wiremock::http::Method::POST).unwrap();
+            assert_eq!(last.url.path(), "/acme/private-app", "{id}");
+            let body: Value = serde_json::from_slice(&last.body).unwrap();
+            let images: serde_json::Map<String, Value> = body.as_object().unwrap().iter().filter(|(k, _)| k.starts_with("image_url")).map(|(k, v)| (k.clone(), v.clone())).collect();
+            assert_eq!(Value::Object(images), want, "{id} with {} images: {body}", roles.len());
+        }
+    }
+
     /// FLUX 3 on fal: text-to-image at `blackforestlabs/flux-3/text-to-image`
     /// (`resolution` "1k", `aspect_ratio`); with images, its edit twin
     /// `…/edit-image` and an `image_urls` list ("maxItems 10"). Klein takes
@@ -1667,9 +1542,8 @@ mod tests {
                 crate::proxy::materializer::MaterializedRef { role: "init".into(), form: MaterializedRefForm::Url("https://cdn.example/a.png".into()), time_s: None },
                 crate::proxy::materializer::MaterializedRef { role: "init".into(), form: MaterializedRefForm::Url("https://cdn.example/b.png".into()), time_s: None },
             ],
-            cleanup: crate::proxy::materializer::Cleanup::empty(),
         };
-        let none = || MaterializedRequest { refs: vec![], cleanup: crate::proxy::materializer::Cleanup::empty() };
+        let none = || MaterializedRequest { refs: vec![] };
         let body_at = |received: &[wiremock::Request], at: &str| -> Value {
             serde_json::from_slice(&received.iter().find(|r| r.url.path() == at).unwrap_or_else(|| panic!("no call to {at}")).body).unwrap()
         };
@@ -1711,7 +1585,7 @@ mod tests {
         let server = fal_both_ways().await;
         let p = make_provider(&server.uri());
         let image = |url: &str| crate::proxy::materializer::MaterializedRef { role: "init".into(), form: MaterializedRefForm::Url(url.into()), time_s: None };
-        let with = |refs: Vec<crate::proxy::materializer::MaterializedRef>| MaterializedRequest { refs, cleanup: crate::proxy::materializer::Cleanup::empty() };
+        let with = |refs: Vec<crate::proxy::materializer::MaterializedRef>| MaterializedRequest { refs };
         let rows = [("fal/flux-3.1-image", "blackforestlabs/flux-3.1"), ("fal/flux-3.1-image-fast", "blackforestlabs/flux-3.1/fast")];
         for (id, base) in rows {
             for (tier, theirs) in [("1K", "1k"), ("2K", "2k"), ("4K", "4k")] {
@@ -1792,7 +1666,7 @@ mod tests {
     }
 
     fn with_refs(refs: Vec<crate::proxy::materializer::MaterializedRef>) -> MaterializedRequest {
-        MaterializedRequest { refs, cleanup: crate::proxy::materializer::Cleanup::empty() }
+        MaterializedRequest { refs }
     }
 
     /// A mock fal that answers every POST as Bria's endpoints do: the image as
@@ -2073,11 +1947,10 @@ mod tests {
         let mut e = make_extras();
         e.size = Some("2048x2048".into());
         e.extra = Some(json!({ "enable_prompt_expansion": false }));
-        let none = MaterializedRequest { refs: vec![], cleanup: crate::proxy::materializer::Cleanup::empty() };
+        let none = MaterializedRequest { refs: vec![] };
         p.generate(&ref_schema(id), &make_base("a canyon", id), &e, &none).await.expect("generated");
         let one = MaterializedRequest {
             refs: vec![crate::proxy::materializer::MaterializedRef { role: "init".into(), form: MaterializedRefForm::Url("https://cdn.example/a.png".into()), time_s: None }],
-            cleanup: crate::proxy::materializer::Cleanup::empty(),
         };
         p.generate(&ref_schema(id), &make_base("recolour it", id), &make_extras_no_size(), &one).await.expect("generated");
         let received = server.received_requests().await.unwrap();
@@ -2129,9 +2002,8 @@ mod tests {
                 crate::proxy::materializer::MaterializedRef { role: "init".into(), form: MaterializedRefForm::Url("https://cdn.example/a.png".into()), time_s: None },
                 crate::proxy::materializer::MaterializedRef { role: "init".into(), form: MaterializedRefForm::Url("https://cdn.example/b.png".into()), time_s: None },
             ],
-            cleanup: crate::proxy::materializer::Cleanup::empty(),
         };
-        let none = || MaterializedRequest { refs: vec![], cleanup: crate::proxy::materializer::Cleanup::empty() };
+        let none = || MaterializedRequest { refs: vec![] };
         for (id, _) in rows {
             let mut e = make_extras();
             e.size = Some("1536x1024".into());
@@ -2186,7 +2058,6 @@ mod tests {
         let id = "fal/flux-2-pro-outpaint";
         let init = || MaterializedRequest {
             refs: vec![crate::proxy::materializer::MaterializedRef { role: "init".into(), form: MaterializedRefForm::Url("https://cdn.example/a.png".into()), time_s: None }],
-            cleanup: crate::proxy::materializer::Cleanup::empty(),
         };
         let mut e = make_extras_no_size();
         e.expand = Some(crate::types::Expand { left: 256, top: 0, right: 256, bottom: 128 });
@@ -2229,7 +2100,7 @@ mod tests {
         Mock::given(method("GET")).and(path("/out.png")).respond_with(ResponseTemplate::new(200).set_body_bytes(b"\x89PNG\r\n\x1a\nX".to_vec())).mount(&server).await;
         let p = make_provider(&server.uri());
         let image = |role: &str, url: &str| crate::proxy::materializer::MaterializedRef { role: role.into(), form: MaterializedRefForm::Url(url.into()), time_s: None };
-        let with = |refs: Vec<crate::proxy::materializer::MaterializedRef>| MaterializedRequest { refs, cleanup: crate::proxy::materializer::Cleanup::empty() };
+        let with = |refs: Vec<crate::proxy::materializer::MaterializedRef>| MaterializedRequest { refs };
         let mut ratio = make_extras_no_size();
         ratio.aspect_ratio = Some("21:9".into());
         for (id, base) in [("fal/flux-kontext-pro", "fal-ai/flux-pro/kontext"), ("fal/flux-kontext-max", "fal-ai/flux-pro/kontext/max")] {
@@ -2310,7 +2181,7 @@ mod tests {
             let mut e = make_extras_no_size();
             e.size = Some(if id.contains("pro") { "2048x2048" } else { "1536x768" }.into());
             e.palette = Some(vec!["#ff6432".into(), "#081820".into()]);
-            let out = p.generate(&ref_schema(id), &make_base("a fox logo", id), &e, &MaterializedRequest { refs: vec![], cleanup: crate::proxy::materializer::Cleanup::empty() })
+            let out = p.generate(&ref_schema(id), &make_base("a fox logo", id), &e, &MaterializedRequest { refs: vec![] })
                 .await
                 .unwrap_or_else(|err| panic!("{id}: {err:?}"));
             assert_eq!(out.content_type, "image/svg+xml", "{id}: fal's own content_type");
@@ -2347,12 +2218,12 @@ mod tests {
         Mock::given(method("POST"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "images": [{ "url": format!("{uri}/out.png"), "content_type": "image/png" }] })))
             .mount(&server).await;
-        for at in ["/out.png", "/one.svg"] {
-            Mock::given(method("GET")).and(path(at)).respond_with(ResponseTemplate::new(200).set_body_bytes(b"\x89PNG\r\n\x1a\nX".to_vec())).mount(&server).await;
+        for (at, bytes) in [("/out.png", &b"\x89PNG\r\n\x1a\nX"[..]), ("/one.svg", &b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>"[..])] {
+            Mock::given(method("GET")).and(path(at)).respond_with(ResponseTemplate::new(200).set_body_bytes(bytes)).mount(&server).await;
         }
         let p = make_provider(&server.uri());
         let image = |role: &str, url: &str| crate::proxy::materializer::MaterializedRef { role: role.into(), form: MaterializedRefForm::Url(url.into()), time_s: None };
-        let with = |refs: Vec<crate::proxy::materializer::MaterializedRef>| MaterializedRequest { refs, cleanup: crate::proxy::materializer::Cleanup::empty() };
+        let with = |refs: Vec<crate::proxy::materializer::MaterializedRef>| MaterializedRequest { refs };
         let mut e = make_extras_no_size();
         e.strength = Some(0.3);
         e.palette = Some(vec!["#ff6432".into()]);
@@ -2624,7 +2495,7 @@ mod tests {
                 .generate(&ref_schema("fal/flux-dev"), &make_base("x", "fal/flux-dev"), &make_extras(), &empty_materialized())
                 .await
                 .unwrap_err();
-            assert!(matches!(err, ProviderError::RequestFailed { retryable: false, .. }), "{url}: {err:?}");
+            assert!(matches!(err, ProviderError::Lost { .. }), "{url}: {err:?}");
         }
     }
 
@@ -2655,6 +2526,47 @@ mod tests {
         }
     }
 
+    /// A call on fal.run runs the model itself, so its refusal may come after a
+    /// runner was at work, and be billed: it is neither sent again nor counted as
+    /// nothing. What is refused before that, and an error of fal's own, costs
+    /// nothing. A gateway that gave up waiting says nothing of the run.
+    /// @see <https://fal.ai/docs/documentation/model-apis/faq.md> (2026-12-26)
+    /// @see <https://fal.ai/docs/api-reference/inference-api/sync/run.md> (2026-12-26)
+    #[tokio::test]
+    async fn a_refusal_of_a_run_may_have_been_billed() {
+        use crate::providers::Made;
+        use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+        let refused = |kind: &str| ResponseTemplate::new(422).set_body_json(json!({ "detail": [{ "loc": ["body", "prompt"], "msg": "no", "type": kind }] }));
+        let says = |status: u16| ResponseTemplate::new(status).set_body_json(json!({ "detail": "no" }));
+        let page = |status: u16| ResponseTemplate::new(status).set_body_string("<html>no</html>");
+        for (what, answer, made, again) in [
+            ("its image was withheld", refused("content_policy_violation"), Made::Maybe, false),
+            ("withheld, and to be sent again", refused("content_policy_violation").insert_header("X-Fal-Needs-Retry", "1"), Made::Maybe, false),
+            ("the run's own words", says(422), Made::Maybe, false),
+            ("withheld, and not billed", refused("content_policy_violation").insert_header("X-Fal-Billable-Units", "0"), Made::Nothing, false),
+            ("a field was missing", refused("missing"), Made::Nothing, false),
+            ("a field was too large", refused("less_than_equal"), Made::Nothing, false),
+            ("its key", says(401), Made::Nothing, false),
+            ("its balance", says(403), Made::Nothing, false),
+            ("no such model", says(404), Made::Nothing, false),
+            ("a header was wrong", says(400), Made::Nothing, false),
+            // "Bad user input, validation failure | 422 or 400" is what fal tells whoever writes a model, and a runner's answer names it.
+            ("the model turned it down", says(400).insert_header("X-Fal-Served-From", "runner-1"), Made::Maybe, false),
+            ("too many at once", says(429), Made::Nothing, true),
+            ("the model broke", ResponseTemplate::new(500).insert_header("X-Fal-Error-Type", "internal_server_error").set_body_json(json!({ "detail": "no" })), Made::Nothing, true),
+            ("the model ran out of time", ResponseTemplate::new(504).insert_header("X-Fal-Error-Type", "generation_timeout").set_body_json(json!({ "detail": "no" })), Made::Nothing, true),
+            ("a gateway was broken", page(502), Made::Nothing, true),
+            ("a gateway gave up waiting", page(504), Made::Maybe, false),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST")).and(path("/fal-ai/flux/dev")).respond_with(answer).mount(&server).await;
+            let (provider, taken) = (make_provider(&server.uri()), std::sync::Arc::new(AtomicBool::new(false)));
+            let (model, base, extras, no_images) = (ref_schema("fal/flux-dev"), make_base("x", "fal/flux-dev"), make_extras(), empty_materialized());
+            let e = crate::providers::noting_taken_work(taken.clone(), provider.generate(&model, &base, &extras, &no_images)).await.expect_err(what);
+            assert_eq!((e.made(taken.load(SeqCst)), e.is_retryable()), (made, again), "{what}: {e:?}");
+        }
+    }
+
     /// F11: a result URL is fetched only from a public address, and never
     /// past the size limit.
     #[tokio::test]
@@ -2671,6 +2583,6 @@ mod tests {
             .generate(&ref_schema("fal/flux-dev"), &make_base("x", "fal/flux-dev"), &make_extras(), &empty_materialized())
             .await
             .unwrap_err();
-        assert!(matches!(&err, ProviderError::RequestFailed { message, retryable: false, .. } if message.contains("refused")), "{err:?}");
+        assert!(matches!(&err, ProviderError::Lost { message, .. } if message.contains("refused")), "{err:?}");
     }
 }

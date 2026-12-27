@@ -24,7 +24,7 @@ use serde_json::{json, Map, Value};
 
 use crate::capabilities::ModelSchema;
 use crate::providers::{BaseGenerationRequest, ImageExtras, ProviderError};
-use crate::proxy::materializer::{sniff_image_mime, MaterializedRef, MaterializedRefForm};
+use crate::proxy::materializer::MaterializedRef;
 
 /// One resold model.
 pub(super) struct Model {
@@ -384,7 +384,7 @@ impl Model {
             }
             // "very_low renders at most 2K, so it rejects an explicit image_size larger than
             // 2048x2048 in area."
-            "ideogram-4.6" if very_low && super::FalProvider::parse_size(extras.size.as_deref().unwrap_or_default()).is_some_and(|(w, h)| w * h > 2048 * 2048) => {
+            "ideogram-4.6" if very_low && crate::providers::image::asked_size(extras).is_some_and(|size| crate::providers::image::pixels(size) > 2048 * 2048) => {
                 Some("quality very_low makes at most 2048x2048 pixels".into())
             }
             "kling-image-v4" if roles.len() >= KLING_MANY_IMAGES && base.prompt.chars().count() > KLING_MANY_IMAGES_PROMPT => {
@@ -444,7 +444,7 @@ impl Model {
             }
         }
         let size = |(w, h): (u32, u32)| json!({ "width": w, "height": h });
-        set("image_size", extras.size.as_deref().and_then(super::FalProvider::parse_size).map(|(w, h)| json!({ "width": w, "height": h })));
+        set("image_size", crate::providers::image::asked_size(extras).map(|(w, h)| json!({ "width": w, "height": h })));
         let roles: Vec<&str> = refs.iter().map(|r| r.role.as_str()).collect();
         let editing = self.edits(&roles);
         if !editing && extras.size.is_none() {
@@ -453,27 +453,27 @@ impl Model {
 
         let source = refs.iter().find(|r| r.role == "init");
         let mask = refs.iter().find(|r| r.role == "mask");
-        set(self.mask, mask.and_then(url_of).map(|u| json!(u)));
-        let others = |skip: &str| refs.iter().filter(|r| r.role != "mask" && r.role != skip).filter_map(url_of).collect::<Vec<String>>();
+        set(self.mask, mask.map(|r| json!(r.form.to_url())));
+        let others = |skip: &str| refs.iter().filter(|r| r.role != "mask" && r.role != skip).map(|r| r.form.to_url()).collect::<Vec<String>>();
         let some = |urls: Vec<String>| Some(urls).filter(|urls| !urls.is_empty());
         match (&self.images, self.text_references) {
             (_, Some(field)) if !editing => set(field, some(others("")).map(|urls| json!(urls))),
             (Images::List(field), _) => set(field, some(others("")).map(|urls| json!(urls))),
             (Images::Source(field), _) => {
-                set("image_url", source.and_then(url_of).map(|u| json!(u)));
+                set("image_url", source.map(|r| json!(r.form.to_url())));
                 if let Some(field) = field {
                     set(field, some(others("init")).map(|urls| json!(urls)));
                 }
             }
             (Images::Page, _) => {
                 set("skill", Some(json!(if source.is_some() { "ecommerce" } else { "webpage" })));
-                let of = |role: &str| refs.iter().filter(|r| r.role == role).filter_map(url_of).collect::<Vec<String>>();
+                let of = |role: &str| refs.iter().filter(|r| r.role == role).map(|r| r.form.to_url()).collect::<Vec<String>>();
                 set("image_urls", some(of("init")).map(|urls| json!(urls)));
                 set("style_image_url", of("style").pop().map(|u| json!(u)));
                 set("subject_image_url", of("subject").pop().map(|u| json!(u)));
             }
             (Images::Pair(person, product), _) => {
-                set(person, source.and_then(url_of).map(|u| json!(u)));
+                set(person, source.map(|r| json!(r.form.to_url())));
                 set(product, others("init").pop().map(|u| json!(u)));
             }
             (Images::Styles(field), _) => {
@@ -485,7 +485,7 @@ impl Model {
         // its shape, for an edit that names no size.
         let shown = || {
             let image = source.or_else(|| refs.iter().find(|r| r.role != "mask"));
-            image.and_then(shown_size).ok_or_else(|| refuse("the image's size could not be read: send it as png, jpeg, webp or gif, or name a size".into()))
+            image.and_then(|r| r.form.shown_size()).ok_or_else(|| refuse("the image's size could not be read: send it as png, jpeg, webp or gif, or name a size".into()))
         };
         let area = |(w, h): (u32, u32)| u64::from(w) * u64::from(h);
         if let Some(most) = self.most_pixels {
@@ -531,30 +531,6 @@ impl Model {
     }
 }
 
-/// An image as fal fetches it: its URL, or its bytes as a `data:` URI ("Models
-/// also accept base64-encoded data URIs").
-/// @see <https://fal.ai/docs/documentation/model-apis/fal-cdn> (2026-12-23)
-fn url_of(image: &MaterializedRef) -> Option<String> {
-    use base64::Engine;
-    match &image.form {
-        MaterializedRefForm::Url(url) => Some(url.clone()),
-        MaterializedRefForm::Base64(b64) => {
-            // Its first bytes name its type.
-            let head = b64.get(..24).and_then(|h| base64::engine::general_purpose::STANDARD.decode(h).ok());
-            let mime = head.as_deref().and_then(sniff_image_mime).unwrap_or("image/png");
-            Some(format!("data:{mime};base64,{b64}"))
-        }
-        MaterializedRefForm::MultipartField { .. } => None,
-    }
-}
-
-/// The size an inline image is shown at.
-fn shown_size(image: &MaterializedRef) -> Option<(u32, u32)> {
-    use base64::Engine;
-    let MaterializedRefForm::Base64(b64) = &image.form else { return None };
-    crate::util::content::shown_size(&base64::engine::general_purpose::STANDARD.decode(b64).ok()?)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -580,25 +556,5 @@ mod tests {
             }
         }
         assert_eq!(IDEOGRAM_2K.of((3000, 3000)), (2048, 2048));
-    }
-
-    /// A phone's portrait is stored on its side with a note to turn it: its
-    /// shape is the one people see. An image's type is read from its bytes.
-    #[test]
-    fn an_image_is_measured_as_it_is_shown() {
-        use base64::Engine;
-        let mut jpeg = Vec::new();
-        image::GrayImage::new(40, 30).write_to(&mut std::io::Cursor::new(&mut jpeg), image::ImageFormat::Jpeg).unwrap();
-        // An Exif segment with one tag, Orientation (0x0112) = 6: turn it a quarter clockwise.
-        let exif = b"Exif\0\0MM\0\x2a\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0";
-        let mut turned = jpeg[..2].to_vec();
-        turned.extend([0xFF, 0xE1]);
-        turned.extend((exif.len() as u16 + 2).to_be_bytes());
-        turned.extend(exif);
-        turned.extend(&jpeg[2..]);
-        let of = |bytes: &[u8]| MaterializedRef { role: "init".into(), form: MaterializedRefForm::Base64(base64::engine::general_purpose::STANDARD.encode(bytes)), time_s: None };
-        assert_eq!((shown_size(&of(&jpeg)), shown_size(&of(&turned))), (Some((40, 30)), Some((30, 40))));
-        assert!(url_of(&of(&jpeg)).unwrap().starts_with("data:image/jpeg;base64,/9j/"));
-        assert_eq!(shown_size(&of(b"not an image")), None);
     }
 }

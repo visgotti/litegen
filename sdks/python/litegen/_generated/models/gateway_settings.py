@@ -16,8 +16,11 @@ class GatewaySettings:
     """Gateway-wide settings editable at runtime.
 
     Attributes:
-        alert_webhook_url (Union[None, Unset, str]): URL that receives budget alerts (soft budget crossed, hard budget
-            hit).
+        alert_webhook_url (Union[None, Unset, str]): URL that is told of what needs the gateway's operator: a budget
+            that is
+            reached, a vendor that refuses the gateway's key or keeps failing, a
+            webhook that no receiver takes, a store that takes no files. A Slack or a
+            Discord webhook's URL works as it is.
         cache_charge_hits (Union[None, Unset, bool]): Whether a cache hit is charged the cached answer's price (default
             true). False makes hits free, as LiteLLM does; either way the hit's log
             row says `cache_hit`. Overrides `cache.charge_hits`.
@@ -30,20 +33,39 @@ class GatewaySettings:
             `cache.default_ttl_seconds`.
         circuit_breaker_open_for_seconds (Union[None, Unset, int]): Seconds an open breaker stays open, 1 to 3600.
             Overrides `circuit_breaker.open_for_seconds`.
-        circuit_breaker_threshold (Union[None, Unset, int]): Consecutive failures that open a provider's breaker, 1 to
+        circuit_breaker_threshold (Union[None, Unset, int]): Failures in a row of one model that open its breaker, 1 to
             1000. Overrides `circuit_breaker.threshold`.
         cost_markup_percent (Union[None, Unset, float]): Percent added on top of provider cost when billing. Overrides
             the config value.
-        default_end_user_budget_duration (Union[None, Unset, str]): Window for that default end-user budget.
+        default_end_user_budget_duration (Union[None, Unset, str]): Window for that default end-user budget, such as
+            `30d`. `null`: it never
+            resets. A PUT that leaves it out keeps it. It goes with an amount: a new
+            one is refused while none is sent or stored.
         default_end_user_max_budget_usd (Union[None, Unset, float]): Default hard budget (USD) for an end user with no
-            limits of its own.
+            limits of its own. A
+            change holds at once for every end user that follows it. Unlike most
+            fields, a PUT that leaves it out keeps it. `null` takes it off, and the
+            one in `litegen.yaml` holds, if that has one.
+        default_org_budget_duration (Union[None, Unset, str]): Window for that default organization budget, such as
+            `30d`. `null`: it
+            never resets. A PUT that leaves it out keeps it. It goes with an amount: a
+            new one is refused while none is sent or stored.
+        default_org_max_budget_usd (Union[None, Unset, float]): Default hard budget (USD) for what an organization may
+            use on the
+            gateway's own vendor keys, while the operator set no limits for it
+            (`/v1/admin/orgs/{id}/limits`). 0 leaves an organization only the models
+            it has vendor keys of its own for. Not for the organization a
+            single-tenant deployment runs on. A change holds at once for every
+            organization that follows it. Unlike most fields, a PUT that leaves it
+            out keeps it. `null` takes it off, and the one in `litegen.yaml` holds,
+            if that has one.
         encrypt_provider_credentials (Union[None, Unset, bool]): Encrypt the credentials inside runtime provider configs
             at rest (the
             keys are always encrypted): each `extra_headers` value, and the user
             info of `api_base` and of the URLs in `options`, are stored with the
             config's encrypted keys, and the row keeps `[redacted]` in their place.
             Needs `LITEGEN__SECRETS_KEY`. Off (the default), they are stored in
-            plain text, as versions before 2026-11-15 read them. Unlike the other
+            plain text, as versions before 2026-11-15 read them. Unlike most
             fields, a PUT that leaves it out keeps its stored value; `null` or
             `false` turns it off. Each save of these settings stores every runtime
             provider config again as this says. Turn it on once every replica runs
@@ -56,12 +78,16 @@ class GatewaySettings:
             Overrides `retries.max_retries`.
         storage_access_keep_outputs (Union[None, Unset, bool]): Whether litegen keeps a copy of each output. Overrides
             `storage_access.keep_outputs`.
-        storage_access_mode (Union[AccessMode, None, Unset]):
-        storage_access_owner_scope (Union[None, OwnerScope, Unset]):
+        storage_access_mode (Union[AccessMode, None, Unset]): How stored outputs are handed out, unless an app says
+            otherwise.
+            Overrides `storage_access.mode` in the config.
+        storage_access_owner_scope (Union[None, OwnerScope, Unset]): Which keys may open a stored output. Overrides
+            `storage_access.owner_scope`.
         storage_access_retention_days (Union[None, Unset, int]): Days after which kept files are deleted, 0 to 36500 (0:
             until deleted).
             Overrides `storage_access.retention_days`.
-        storage_access_signed_links (Union[None, SignedLinks, Unset]):
+        storage_access_signed_links (Union[None, SignedLinks, Unset]): Who signs a signed link: `store` or `litegen`.
+            Overrides `storage_access.signed_links`.
         storage_access_signed_url_ttl_seconds (Union[None, Unset, int]): How long a signed link works, 60 to 604800
             seconds. Overrides
             `storage_access.signed_url_ttl_seconds`.
@@ -80,6 +106,8 @@ class GatewaySettings:
     cost_markup_percent: Union[None, Unset, float] = UNSET
     default_end_user_budget_duration: Union[None, Unset, str] = UNSET
     default_end_user_max_budget_usd: Union[None, Unset, float] = UNSET
+    default_org_budget_duration: Union[None, Unset, str] = UNSET
+    default_org_max_budget_usd: Union[None, Unset, float] = UNSET
     encrypt_provider_credentials: Union[None, Unset, bool] = UNSET
     retry_backoff_ms: Union[None, Unset, int] = UNSET
     retry_max_backoff_ms: Union[None, Unset, int] = UNSET
@@ -159,6 +187,18 @@ class GatewaySettings:
             default_end_user_max_budget_usd = UNSET
         else:
             default_end_user_max_budget_usd = self.default_end_user_max_budget_usd
+
+        default_org_budget_duration: Union[None, Unset, str]
+        if isinstance(self.default_org_budget_duration, Unset):
+            default_org_budget_duration = UNSET
+        else:
+            default_org_budget_duration = self.default_org_budget_duration
+
+        default_org_max_budget_usd: Union[None, Unset, float]
+        if isinstance(self.default_org_max_budget_usd, Unset):
+            default_org_max_budget_usd = UNSET
+        else:
+            default_org_max_budget_usd = self.default_org_max_budget_usd
 
         encrypt_provider_credentials: Union[None, Unset, bool]
         if isinstance(self.encrypt_provider_credentials, Unset):
@@ -265,6 +305,10 @@ class GatewaySettings:
             field_dict["default_end_user_max_budget_usd"] = (
                 default_end_user_max_budget_usd
             )
+        if default_org_budget_duration is not UNSET:
+            field_dict["default_org_budget_duration"] = default_org_budget_duration
+        if default_org_max_budget_usd is not UNSET:
+            field_dict["default_org_max_budget_usd"] = default_org_max_budget_usd
         if encrypt_provider_credentials is not UNSET:
             field_dict["encrypt_provider_credentials"] = encrypt_provider_credentials
         if retry_backoff_ms is not UNSET:
@@ -409,6 +453,30 @@ class GatewaySettings:
 
         default_end_user_max_budget_usd = _parse_default_end_user_max_budget_usd(
             d.pop("default_end_user_max_budget_usd", UNSET)
+        )
+
+        def _parse_default_org_budget_duration(data: object) -> Union[None, Unset, str]:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            return cast(Union[None, Unset, str], data)
+
+        default_org_budget_duration = _parse_default_org_budget_duration(
+            d.pop("default_org_budget_duration", UNSET)
+        )
+
+        def _parse_default_org_max_budget_usd(
+            data: object,
+        ) -> Union[None, Unset, float]:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            return cast(Union[None, Unset, float], data)
+
+        default_org_max_budget_usd = _parse_default_org_max_budget_usd(
+            d.pop("default_org_max_budget_usd", UNSET)
         )
 
         def _parse_encrypt_provider_credentials(
@@ -578,6 +646,8 @@ class GatewaySettings:
             cost_markup_percent=cost_markup_percent,
             default_end_user_budget_duration=default_end_user_budget_duration,
             default_end_user_max_budget_usd=default_end_user_max_budget_usd,
+            default_org_budget_duration=default_org_budget_duration,
+            default_org_max_budget_usd=default_org_max_budget_usd,
             encrypt_provider_credentials=encrypt_provider_credentials,
             retry_backoff_ms=retry_backoff_ms,
             retry_max_backoff_ms=retry_max_backoff_ms,

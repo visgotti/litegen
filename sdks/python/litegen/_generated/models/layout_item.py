@@ -15,13 +15,13 @@ T = TypeVar("T", bound="LayoutItem")
 
 @_attrs_define
 class LayoutItem:
-    """One box of a text-to-image layout (3D doc §4). Boxes guide the layout;
+    """One box of a text-to-image layout. Boxes guide the layout;
     no vendor clips to them.
 
         Attributes:
             box (LayoutBox): Where a layout box sits, as fractions of the canvas (0 to 1, top-left
                 origin): the output's size may not be known yet.
-            kind (LayoutKind): What a layout box holds (3D doc §4).
+            kind (LayoutKind): What a layout box holds.
             prompt (Union[None, Unset, str]): What goes there: required for an `object` box.
             text (Union[None, Unset, str]): The words to render: required for a `text` box.
     """

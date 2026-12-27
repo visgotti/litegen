@@ -33,6 +33,7 @@ import {
   inputsMask,
   outputsMask,
   type FlowNode,
+  panelPlace,
 } from './infra-flow/nodes';
 import { PROVIDER_MODELS } from './infra-flow/provider-models.generated';
 import type { FlowHandle, FlowRenderer, PointerState } from './infra-flow/renderer';
@@ -41,6 +42,9 @@ import styles from './InfraFlow.module.css';
 // Mirror next.config's basePath so logo URLs resolve under a subpath deploy
 // (GitHub Pages) as well as at the domain root (Cloudflare).
 const BASE = process.env.NEXT_PUBLIC_BASE_PATH?.trim().replace(/\/$/, '') || '';
+
+/** A model's name in its vendor's own list, where "(Fal)" at the end of each says nothing. */
+const inList = (model: string, vendor?: string) => model.replace(` (${vendor})`, '');
 
 /** Build the CSS custom properties that position a node in both layouts. */
 function posVars(node: FlowNode): React.CSSProperties {
@@ -220,11 +224,19 @@ export function InfraFlow() {
   const toggleSelect = (id: string) =>
     setSelectedId((cur) => (cur === id ? null : id));
 
-  // Mirror selection into a ref + keep the pinned node's route lit in the GPU layer.
+  // Mirror selection into a ref + keep the pinned node's route lit in the GPU
+  // layer, for as long as it is pinned: no pointer has to leave it then.
   useEffect(() => {
     selectedIdRef.current = selectedId;
-    if (selectedId) focusRef.current.set(selectedId, 1);
+    if (!selectedId) return;
+    const focus = focusRef.current;
+    focus.set(selectedId, 1);
     rendererRef.current?.requestRedraw();
+    return () => {
+      focus.set(selectedId, 0);
+      setFocusedId((cur) => (cur === selectedId ? null : cur));
+      rendererRef.current?.requestRedraw();
+    };
   }, [selectedId]);
 
   // Element collectors (callback refs).
@@ -242,6 +254,10 @@ export function InfraFlow() {
     [APP_NODE, GATEWAY_NODE],
     ...PROVIDER_NODES.map((p) => [GATEWAY_NODE, p]),
   ] as const;
+
+  // The way in is on every route; a focused gateway lights them all.
+  const isLit = (from: FlowNode, to: FlowNode) =>
+    focusedId !== null && (from.id === APP_NODE.id || focusedId === GATEWAY_NODE.id || focusedId === to.id);
 
   return (
     <section id="how-it-works" className={styles.section}>
@@ -271,7 +287,9 @@ export function InfraFlow() {
               aria-hidden="true"
             >
               <defs>
-                <linearGradient id="infraflow-wire" x1="0" y1="0" x2="1" y2="0">
+                {/* In the drawing's own units: measured by the line itself, a level or an
+                    upright one has no box, and isn't drawn at all. */}
+                <linearGradient id="infraflow-wire" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="100" y2="0">
                   <stop offset="0%" stopColor="var(--accent)" />
                   <stop offset="100%" stopColor="var(--accent-2)" />
                 </linearGradient>
@@ -281,7 +299,7 @@ export function InfraFlow() {
                   <line
                     key={`d-${a.id}-${b.id}`}
                     className={styles.wire}
-                    data-link={a.id === 'app' ? 'app' : b.id}
+                    data-lit={isLit(a, b)}
                     x1={a.pos.x}
                     y1={a.pos.y}
                     x2={b.pos.x}
@@ -295,7 +313,7 @@ export function InfraFlow() {
                   <line
                     key={`m-${a.id}-${b.id}`}
                     className={styles.wire}
-                    data-link={a.id === 'app' ? 'app' : b.id}
+                    data-lit={isLit(a, b)}
                     x1={a.posMobile.x}
                     y1={a.posMobile.y}
                     x2={b.posMobile.x}
@@ -350,6 +368,8 @@ export function InfraFlow() {
                 {PROVIDER_NODES.map((provider) => {
                   const isSel = selectedId === provider.id;
                   const models = PROVIDER_MODELS[provider.id];
+                  const wide = panelPlace(provider.pos, 'wide');
+                  const stacked = panelPlace(provider.posMobile, 'stacked');
                   return (
                   <li
                     key={provider.id}
@@ -357,65 +377,63 @@ export function InfraFlow() {
                     className={`${styles.node} ${styles.provider}`}
                     data-node={provider.id}
                     data-selected={isSel ? 'true' : undefined}
-                    data-side={provider.pos.y > 56 ? 'up' : 'down'}
+                    data-side={wide.side}
+                    data-align={wide.align}
+                    data-stacked-side={stacked.side}
+                    data-stacked-align={stacked.align}
                     style={{ ...posVars(provider), ...spreadVars(provider, selectedNode) }}
-                    role="button"
-                    tabIndex={0}
-                    aria-expanded={isSel}
-                    aria-label={provider.name}
                     onPointerEnter={() => setFocus(provider.id, 1)}
                     onPointerLeave={() => setFocus(provider.id, 0)}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      toggleSelect(provider.id);
-                    }}
+                    onClick={(e) => e.stopPropagation()}
                     onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        toggleSelect(provider.id);
-                      } else if (e.key === 'Escape') {
-                        setSelectedId(null);
-                      }
+                      if (e.key !== 'Escape' || !isSel) return;
+                      setSelectedId(null);
+                      // The list goes, and the focus may be in it.
+                      e.currentTarget.querySelector('button')?.focus();
                     }}
                   >
-                    <span
-                      ref={collectAnchor(provider.id)}
-                      className={`${styles.pmark}${provider.logo ? ` ${styles.pmarkLogo}` : ''}`}
-                      aria-hidden="true"
-                    >
-                      {provider.logo ? (
-                        // eslint-disable-next-line @next/next/no-img-element
-                        <img src={`${BASE}/logos/${provider.logo}`} alt="" decoding="async" />
-                      ) : (
-                        provider.initial
-                      )}
-                    </span>
-                    <span className={styles.pname}>{provider.name}</span>
-                    {(provider.outputs?.image || provider.outputs?.video || provider.outputs?.model3d) && (
-                      <span className={styles.pkinds}>
-                        {provider.outputs?.image && (
-                          <span className={styles.pkind} data-kind="image">
-                            {t('kinds.image')}
-                          </span>
-                        )}
-                        {provider.outputs?.video && (
-                          <span className={styles.pkind} data-kind="video">
-                            {t('kinds.video')}
-                          </span>
-                        )}
-                        {provider.outputs?.model3d && (
-                          <span className={styles.pkind} data-kind="model3d">
-                            {t('kinds.model3d')}
-                          </span>
+                    {/* The list stands beside it, not in it: what is in a button
+                        is no list to a screen reader, and its keys are the button's. */}
+                    <button type="button" className={styles.pbutton} aria-expanded={isSel} onClick={() => toggleSelect(provider.id)}>
+                      <span
+                        ref={collectAnchor(provider.id)}
+                        className={`${styles.pmark}${provider.logo ? ` ${styles.pmarkLogo}` : ''}`}
+                        aria-hidden="true"
+                      >
+                        {provider.logo ? (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img src={`${BASE}/logos/${provider.logo}`} alt="" decoding="async" />
+                        ) : (
+                          provider.initial
                         )}
                       </span>
-                    )}
+                      <span className={styles.pname}>{provider.name}</span>
+                      {(provider.outputs?.image || provider.outputs?.video || provider.outputs?.model3d) && (
+                        <span className={styles.pkinds}>
+                          {provider.outputs?.image && (
+                            <span className={styles.pkind} data-kind="image">
+                              {t('kinds.image')}
+                            </span>
+                          )}
+                          {provider.outputs?.video && (
+                            <span className={styles.pkind} data-kind="video">
+                              {t('kinds.video')}
+                            </span>
+                          )}
+                          {provider.outputs?.model3d && (
+                            <span className={styles.pkind} data-kind="model3d">
+                              {t('kinds.model3d')}
+                            </span>
+                          )}
+                        </span>
+                      )}
+                    </button>
                     {isSel && models && (
                       <div
                         className={styles.panel}
                         role="group"
+                        tabIndex={0}
                         aria-label={provider.name}
-                        onClick={(e) => e.stopPropagation()}
                       >
                         {models.image.length > 0 && (
                           <div className={styles.panelGroup}>
@@ -424,7 +442,7 @@ export function InfraFlow() {
                             </span>
                             <ul className={styles.panelList}>
                               {models.image.map((m) => (
-                                <li key={m}>{m}</li>
+                                <li key={m}>{inList(m, provider.name)}</li>
                               ))}
                             </ul>
                           </div>
@@ -436,7 +454,7 @@ export function InfraFlow() {
                             </span>
                             <ul className={styles.panelList}>
                               {models.video.map((m) => (
-                                <li key={m}>{m}</li>
+                                <li key={m}>{inList(m, provider.name)}</li>
                               ))}
                             </ul>
                           </div>
@@ -448,7 +466,7 @@ export function InfraFlow() {
                             </span>
                             <ul className={styles.panelList}>
                               {models.model3d.map((m) => (
-                                <li key={m}>{m}</li>
+                                <li key={m}>{inList(m, provider.name)}</li>
                               ))}
                             </ul>
                           </div>

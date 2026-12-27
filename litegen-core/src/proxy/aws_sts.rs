@@ -6,15 +6,18 @@
 //! so no tenant can name another's role and have litegen assume it (the
 //! "confused deputy"). litegen calls STS `AssumeRole` with its own identity,
 //! signs with Signature Version 4, and caches the session it gets until five
-//! minutes before it ends.
+//! minutes before it ends. Of a role that it doesn't get it remembers why for a
+//! minute, for whoever only wants to sign links ([`assumed_credentials_for_links`]).
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256};
 
 use crate::config::AwsConfig;
+use crate::util::locked;
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -182,10 +185,8 @@ async fn call_sts(cfg: &AwsConfig, params: &[(&str, &str)]) -> Result<String, St
     let path = if url.path().is_empty() { "/" } else { url.path() };
     let canonical = canonical_request("POST", path, "", &headers, &sha256_hex(body.as_bytes()));
     let auth = authorization(&key, &secret, &amz_date, &region, "sts", &headers, &canonical);
-    static CLIENT: once_cell::sync::Lazy<reqwest::Client> = once_cell::sync::Lazy::new(|| {
-        reqwest::Client::builder().timeout(std::time::Duration::from_secs(15)).build().expect("an STS client")
-    });
-    let mut req = CLIENT.post(url).header("authorization", auth).body(body);
+    let client = crate::providers::api_client(Duration::from_secs(15), &HashMap::new());
+    let mut req = client.post(url).header("authorization", auth).body(body);
     for (k, v) in headers.iter().filter(|(k, _)| k != "host") {
         req = req.header(k.as_str(), v.as_str());
     }
@@ -200,23 +201,79 @@ async fn call_sts(cfg: &AwsConfig, params: &[(&str, &str)]) -> Result<String, St
     Ok(text)
 }
 
-/// Sessions by (STS endpoint, role ARN, external id).
-type SessionCache = Mutex<HashMap<(String, String, String), TempCredentials>>;
+/// What is known of a role: the session litegen has of it, and why it got none
+/// when it last asked.
+#[derive(Default)]
+struct Role {
+    session: Option<TempCredentials>,
+    failed: Option<(Instant, StsError)>,
+}
 
-fn session_cache() -> &'static SessionCache {
-    static CACHE: std::sync::OnceLock<SessionCache> = std::sync::OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+impl Role {
+    /// The session, while it has more than [`REFRESH_MARGIN`] left.
+    fn current(&self) -> Option<&TempCredentials> {
+        self.session.as_ref().filter(|c| c.expiration - chrono::Utc::now() > REFRESH_MARGIN)
+    }
+
+    /// Why there is none, when that was found out less than `ago` ago.
+    fn failed_since(&self, ago: Duration) -> Option<&StsError> {
+        self.failed.as_ref().filter(|(at, _)| at.elapsed() < ago).map(|(_, why)| why)
+    }
+}
+
+/// Roles by (STS endpoint, role ARN, external id). Whoever asks AWS about one
+/// holds its lock meanwhile, so everybody else who wants it waits for that
+/// answer.
+type Roles = Mutex<HashMap<(String, String, String), Arc<tokio::sync::Mutex<Role>>>>;
+
+fn role(cfg: &AwsConfig, role_arn: &str, external_id: &str) -> Arc<tokio::sync::Mutex<Role>> {
+    static ROLES: std::sync::OnceLock<Roles> = std::sync::OnceLock::new();
+    let key = (cfg.sts_endpoint.clone().unwrap_or_default(), role_arn.to_string(), external_id.to_string());
+    let mut roles = locked(ROLES.get_or_init(Roles::default));
+    if !roles.contains_key(&key) {
+        // A tenant may name any role, and another every time.
+        roles.retain(|_, role| {
+            Arc::strong_count(role) > 1 || role.try_lock().map_or(true, |role| role.current().is_some() || role.failed_since(FAILED_LOOKUP_TTL).is_some())
+        });
+    }
+    roles.entry(key).or_default().clone()
 }
 
 /// A session of `role_arn` under `external_id`: the cached one while it has
 /// more than five minutes left, else a new `AssumeRole`.
 pub async fn assumed_credentials(cfg: &AwsConfig, role_arn: &str, external_id: &str, session: &str) -> Result<TempCredentials, StsError> {
-    let cache_key = (cfg.sts_endpoint.clone().unwrap_or_default(), role_arn.to_string(), external_id.to_string());
-    if let Some(c) = session_cache().lock().unwrap().get(&cache_key) {
-        if c.expiration - chrono::Utc::now() > REFRESH_MARGIN {
-            return Ok(c.clone());
-        }
+    session_of(cfg, role_arn, external_id, session, Duration::ZERO).await
+}
+
+/// [`assumed_credentials`] for signing links, which litegen can sign itself: a
+/// role that AWS refused in the last minute, or couldn't be asked about, isn't
+/// asked for again. Whoever has a file to read or to keep asks at once.
+pub async fn assumed_credentials_for_links(cfg: &AwsConfig, role_arn: &str, external_id: &str, session: &str) -> Result<TempCredentials, StsError> {
+    session_of(cfg, role_arn, external_id, session, FAILED_LOOKUP_TTL).await
+}
+
+/// `remembered` is how old a failure may be to stand for a new answer.
+async fn session_of(cfg: &AwsConfig, role_arn: &str, external_id: &str, session: &str, remembered: Duration) -> Result<TempCredentials, StsError> {
+    let began = Instant::now();
+    let known = role(cfg, role_arn, external_id);
+    let mut role = known.lock().await;
+    if let Some(session) = role.current() {
+        return Ok(session.clone());
     }
+    // What came while this waited for the lock is its answer too.
+    if let Some(why) = role.failed_since(remembered + began.elapsed()) {
+        return Err(why.clone());
+    }
+    let assumed = assume(cfg, role_arn, external_id, session).await;
+    *role = match &assumed {
+        Ok(session) => Role { session: Some(session.clone()), failed: None },
+        Err(why) => Role { session: None, failed: Some((Instant::now(), why.clone())) },
+    };
+    assumed
+}
+
+/// Ask STS for a new session of `role_arn`.
+async fn assume(cfg: &AwsConfig, role_arn: &str, external_id: &str, session: &str) -> Result<TempCredentials, StsError> {
     let duration = SESSION_SECONDS.to_string();
     let body = call_sts(cfg, &[
         ("Action", "AssumeRole"),
@@ -228,34 +285,32 @@ pub async fn assumed_credentials(cfg: &AwsConfig, role_arn: &str, external_id: &
     ])
     .await?;
     let field = |tag: &str| xml_text(&body, tag).ok_or_else(|| StsError::Refused(format!("STS's answer has no {tag}")));
-    let creds = TempCredentials {
+    Ok(TempCredentials {
         access_key_id: field("AccessKeyId")?,
         secret_access_key: field("SecretAccessKey")?,
         session_token: field("SessionToken")?,
         expiration: chrono::DateTime::parse_from_rfc3339(&field("Expiration")?)
             .map_err(|e| StsError::Refused(format!("STS's Expiration does not parse: {e}")))?
             .with_timezone(&chrono::Utc),
-    };
-    session_cache().lock().unwrap().insert(cache_key, creds.clone());
-    Ok(creds)
+    })
 }
 
-/// How long a failed identity lookup is remembered: with STS unreachable,
-/// each storage read would otherwise wait out its timeout again.
-const FAILED_LOOKUP_TTL: std::time::Duration = std::time::Duration::from_secs(60);
+/// How long a failure is remembered: with STS unreachable, each storage read
+/// would otherwise wait out its timeout again, and each page of rows.
+const FAILED_LOOKUP_TTL: Duration = Duration::from_secs(60);
 
 /// litegen's own principal, which a role's trust policy names: STS
 /// `GetCallerIdentity`, cached once found, and a failure for a minute.
 pub async fn caller_arn(cfg: &AwsConfig) -> Result<String, StsError> {
     static FOUND: std::sync::OnceLock<Mutex<HashMap<String, String>>> = std::sync::OnceLock::new();
-    static FAILED: std::sync::OnceLock<Mutex<HashMap<String, (std::time::Instant, StsError)>>> = std::sync::OnceLock::new();
+    static FAILED: std::sync::OnceLock<Mutex<HashMap<String, (Instant, StsError)>>> = std::sync::OnceLock::new();
     let found = FOUND.get_or_init(|| Mutex::new(HashMap::new()));
     let failed = FAILED.get_or_init(|| Mutex::new(HashMap::new()));
     let key = format!("{}|{}", cfg.sts_endpoint.clone().unwrap_or_default(), cfg.access_key_id.clone().unwrap_or_default());
-    if let Some(arn) = found.lock().unwrap().get(&key) {
+    if let Some(arn) = locked(found).get(&key) {
         return Ok(arn.clone());
     }
-    if let Some((at, e)) = failed.lock().unwrap().get(&key) {
+    if let Some((at, e)) = locked(failed).get(&key) {
         if at.elapsed() < FAILED_LOOKUP_TTL {
             return Err(e.clone());
         }
@@ -266,12 +321,12 @@ pub async fn caller_arn(cfg: &AwsConfig) -> Result<String, StsError> {
     };
     match lookup.await {
         Ok(arn) => {
-            failed.lock().unwrap().remove(&key);
-            found.lock().unwrap().insert(key, arn.clone());
+            locked(failed).remove(&key);
+            locked(found).insert(key, arn.clone());
             Ok(arn)
         }
         Err(e) => {
-            failed.lock().unwrap().insert(key, (std::time::Instant::now(), e.clone()));
+            locked(failed).insert(key, (Instant::now(), e.clone()));
             Err(e)
         }
     }
@@ -354,5 +409,31 @@ mod tests {
         let again = caller_arn(&cfg).await.unwrap_err();
         assert_eq!(first, again);
         assert_eq!(sts.received_requests().await.unwrap().len(), 1, "the second read answered from the failure it remembered");
+    }
+
+    /// Whoever wants a role that AWS is being asked for has that answer, a refusal
+    /// too: a hundred files kept at once ask once. One who comes later, and has a
+    /// file to keep, asks again; one who only signs links doesn't, for a minute.
+    #[tokio::test]
+    async fn those_who_want_a_role_at_the_same_time_share_one_answer() {
+        use wiremock::{matchers::method, Mock, MockServer, ResponseTemplate};
+        for (status, name) in [(200, "shared"), (403, "refused")] {
+            let sts = MockServer::start().await;
+            let session = format!(
+                "<R><AccessKeyId>ASIA1</AccessKeyId><SecretAccessKey>s</SecretAccessKey><SessionToken>t</SessionToken><Expiration>{}</Expiration></R>",
+                (chrono::Utc::now() + chrono::Duration::hours(12)).to_rfc3339()
+            );
+            Mock::given(method("POST")).respond_with(ResponseTemplate::new(status).set_body_string(session).set_delay(Duration::from_millis(300))).mount(&sts).await;
+            let cfg = AwsConfig { access_key_id: Some("AKIA".into()), secret_access_key: Some("secret".into()), sts_endpoint: Some(sts.uri()), ..Default::default() };
+            let role = format!("arn:aws:iam::123456789012:role/{name}");
+            let answers = futures::future::join_all((0..5).map(|_| assumed_credentials(&cfg, &role, "litegen-x", "litegen-test"))).await;
+            assert!(answers.iter().all(|answer| answer.is_ok() == (status == 200)), "{answers:?}");
+            let asked = async || sts.received_requests().await.unwrap().len();
+            assert_eq!(asked().await, 1, "{name}");
+            assert_eq!(assumed_credentials_for_links(&cfg, &role, "litegen-x", "litegen-test").await.is_ok(), status == 200);
+            assert_eq!(asked().await, 1, "{name}: remembered");
+            assert_eq!(assumed_credentials(&cfg, &role, "litegen-x", "litegen-test").await.is_ok(), status == 200);
+            assert_eq!(asked().await, if status == 200 { 1 } else { 2 }, "{name}: a session is kept, a refusal asked about again");
+        }
     }
 }

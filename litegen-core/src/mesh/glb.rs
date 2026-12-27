@@ -16,7 +16,7 @@
 //! The other half of the paranoia is the hostile case. A `count`, a
 //! `byteLength` or a chunk length in this file is a 32-bit number chosen by
 //! someone else, so every index and every length is checked before it is used,
-//! and every decoded value is charged to a [`Budget`] so that a small file whose
+//! and every decoded value is charged to the read's [`Budget`] so that a small file whose
 //! accessors all alias one buffer view cannot decode into gigabytes. A truncated
 //! or malicious file must come back as `Err`, never as a panic or an abort.
 //!
@@ -45,7 +45,10 @@
 //! planes with it.
 //!
 //! Dropped with a warning that names them: the extensions the scene does not
-//! carry, such as `KHR_materials_variants`; a light or camera that does not
+//! carry, such as `KHR_materials_variants`; the meshes that no node of the
+//! selected scene draws, in one warning that counts them; what a morph target
+//! moves besides positions and normals (tangents, texture coordinates,
+//! colours), once for each mesh; a light or camera that does not
 //! read or breaks a bound (`Light::check`, `Camera::check`), that a node
 //! places past the file's array, or that no node of the scene places (a
 //! reader never refuses a file over a light or camera, and the node stays:
@@ -125,8 +128,11 @@
 //!
 //! @see <https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html>
 
+use super::ancestry::Ancestry;
+use super::budget::{Budget, Cost};
 use super::ir::Mesh;
 use super::math;
+use super::names::{clip, FreeNames};
 use super::package::{self, NoSidecars, Package, PackageFile, Sidecars};
 use super::scene::{
     AlphaMode, AnimPath, Animation, Channel, Filter, Image, ImageFormat, Interpolation, Material,
@@ -140,8 +146,9 @@ use super::meshopt;
 use super::{DracoOptions, MeshError, MeshFormat};
 use serde_json::Value;
 use std::borrow::Cow;
-use std::cell::{Cell, OnceCell, RefCell};
-use std::collections::HashMap;
+use std::cell::{OnceCell, RefCell};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::rc::Rc;
 
 // ─── container constants ────────────────────────────────────────────────────
 
@@ -177,24 +184,6 @@ const TARGET_ELEMENT_ARRAY_BUFFER: u32 = 34963;
 /// small accessor past it, and `pose::world_primitives` enforces it there.
 pub const MAX_MERGED_VERTICES: usize = super::scene::MAX_SCENE_VERTICES;
 pub const MAX_MERGED_INDICES: usize = super::scene::MAX_SCENE_INDICES;
-
-/// Ceiling on decoded attribute values (floats, or integer components) across
-/// the whole document.
-///
-/// The bounds checks prove every accessor's bytes exist, but they cannot stop
-/// a thousand accessors from aliasing the same view — each one is honest, and
-/// together they decode to a thousand times the file. 48M values is ~192 MB of
-/// `f32`: more than a 128 MB file of float attributes can hold, so nothing
-/// legitimate reaches it. A compressed view is charged here beside the
-/// accessors over it (its decoded bytes, then their `f32` copies), so a
-/// compressed file's vertex ceiling is about half an uncompressed one's:
-/// around 3M vertices at 32 bytes each, far above what any 3D vendor ships
-/// (final review, Minor 3; a view budget of its own if one ever reaches it).
-const MAX_DECODED_VALUES: usize = 48_000_000;
-
-/// Ceiling on image bytes copied out of the document, for the same aliasing
-/// reason: many `images` may name one `bufferView`.
-const MAX_IMAGE_BYTES: usize = super::MAX_INPUT_BYTES;
 
 /// UV sets read per primitive. glTF puts no bound on `TEXCOORD_n`; nothing
 /// real uses more than two, and every other container keeps at most a few.
@@ -577,7 +566,91 @@ fn split_chunks(bytes: &[u8]) -> Result<(&[u8], Option<&[u8]>), MeshError> {
     Ok((json, bin))
 }
 
-fn parse_json(chunk: &[u8]) -> Result<Value, MeshError> {
+/// A [`Value`], inline in an array or beside its key in a leaf.
+const JSON_VALUE: usize = std::mem::size_of::<Value>();
+/// A leaf of `serde_json`'s map holds eleven keys, each a `String`, beside
+/// their values.
+const KEYS_A_LEAF: usize = 11;
+/// What the smallest object takes: a leaf of its map, whole.
+const JSON_LEAF: usize = KEYS_A_LEAF * (std::mem::size_of::<String>() + JSON_VALUE) + 16;
+
+/// Heap bytes of the tree `serde_json` builds of `text`, counted in one pass
+/// before it is built. A small object is a whole B-tree leaf, so seven bytes
+/// of text (`{"":0},`) make 664 of tree, where a file's bulk (the numbers of a
+/// buffer as base64, names) makes only its own length.
+fn tree_bytes(text: &[u8]) -> usize {
+    /// What `serde_json` nests to before it refuses.
+    const DEPTH: usize = 128;
+    let object = |keys: usize| match keys {
+        0 => 0,
+        1..=KEYS_A_LEAF => JSON_LEAF,
+        // Leaves split half full, under one inner node for each eleven.
+        more => JSON_LEAF + 12 * std::mem::size_of::<usize>() + more * JSON_LEAF.div_ceil(KEYS_A_LEAF / 2),
+    };
+    // A `Vec` grown by pushing: four, then doubled.
+    let array = |values: usize| if values == 0 { 0 } else { JSON_VALUE * values.next_power_of_two().max(4) };
+    // Every string and number is at most as long as it is written.
+    let mut bytes = text.len();
+    // The containers open here: whether each is an object, and what it holds
+    // so far (an object's keys, an array's values).
+    let mut open: Vec<(bool, usize)> = Vec::new();
+    // Whether the array just opened has shown a value yet.
+    let mut empty = false;
+    let mut at = 0;
+    while let Some(&b) = text.get(at) {
+        at += 1;
+        if b.is_ascii_whitespace() {
+            continue;
+        }
+        if empty && b != b']' {
+            if let Some((_, values)) = open.last_mut() {
+                *values += 1;
+            }
+        }
+        empty = false;
+        match b {
+            b'"' => {
+                while let Some(&c) = text.get(at) {
+                    at += 1;
+                    match c {
+                        b'"' => break,
+                        b'\\' => at += 1,
+                        _ => {}
+                    }
+                }
+            }
+            b'{' | b'[' => {
+                if open.len() == DEPTH {
+                    break;
+                }
+                open.push((b == b'{', 0));
+                empty = b == b'[';
+            }
+            b':' => {
+                if let Some((true, keys)) = open.last_mut() {
+                    *keys += 1;
+                }
+            }
+            b',' => {
+                if let Some((false, values)) = open.last_mut() {
+                    *values += 1;
+                }
+            }
+            b'}' | b']' => {
+                if let Some((is_object, n)) = open.pop() {
+                    bytes = bytes.saturating_add(if is_object { object(n) } else { array(n) });
+                }
+            }
+            _ => {}
+        }
+    }
+    for (is_object, n) in open {
+        bytes = bytes.saturating_add(if is_object { object(n) } else { array(n) });
+    }
+    bytes
+}
+
+fn parse_json(chunk: &[u8], budget: &Budget) -> Result<Value, MeshError> {
     // The spec pads the JSON chunk with spaces; writers in the wild pad with
     // NULs instead, and serde_json rejects a trailing NUL as trailing garbage.
     // Trimming both is the difference between loading those files and refusing
@@ -589,7 +662,9 @@ fn parse_json(chunk: &[u8]) -> Result<Value, MeshError> {
     // A UTF-8 byte-order mark is legal at the start of a .gltf file and fatal to
     // serde_json; skip it rather than refuse the file over it.
     let start = if chunk.starts_with(&[0xEF, 0xBB, 0xBF]) { 3 } else { 0 };
-    let doc: Value = serde_json::from_slice(chunk.get(start..end).unwrap_or(&[]))
+    let text = chunk.get(start..end).unwrap_or(&[]);
+    budget.charge(Cost::Memory, tree_bytes(text), "the file's JSON")?;
+    let doc: Value = serde_json::from_slice(text)
         .map_err(|e| malformed(format!("JSON chunk does not parse: {e}")))?;
     if !doc.is_object() {
         return Err(malformed("JSON chunk is not a glTF object"));
@@ -626,57 +701,6 @@ fn uses_extension(doc: &Value, name: &str) -> bool {
     ["extensionsUsed", "extensionsRequired"].iter().any(|k| {
         doc.get(*k).and_then(|v| v.as_array()).is_some_and(|a| a.iter().any(|e| e.as_str() == Some(name)))
     })
-}
-
-// ─── budget ─────────────────────────────────────────────────────────────────
-
-/// Running total of what the document has decoded, charged before each
-/// allocation so a refusal costs nothing.
-struct Budget {
-    values: Cell<usize>,
-    image_bytes: Cell<usize>,
-    /// Triangle indices across every primitive read so far.
-    indices: Cell<usize>,
-}
-
-impl Budget {
-    fn new() -> Budget {
-        Budget { values: Cell::new(0), image_bytes: Cell::new(0), indices: Cell::new(0) }
-    }
-
-    fn charge(&self, values: usize, what: &str) -> Result<(), MeshError> {
-        let total = self.values.get().saturating_add(values);
-        if total > MAX_DECODED_VALUES {
-            return Err(unsupported(format!(
-                "decoding {what} would take the document past {MAX_DECODED_VALUES} attribute values; \
-                 its accessors describe more data than this converter will hold"
-            )));
-        }
-        self.values.set(total);
-        Ok(())
-    }
-
-    /// The merged mesh's index ceiling, counted across primitives: checked
-    /// per primitive, twelve 12M-index strips each passed it.
-    fn charge_indices(&self, indices: usize, at: &str) -> Result<(), MeshError> {
-        let total = self.indices.get().saturating_add(indices);
-        if total > MAX_MERGED_INDICES {
-            return Err(unsupported(format!("the merged mesh passes {MAX_MERGED_INDICES} indices at {at}")));
-        }
-        self.indices.set(total);
-        Ok(())
-    }
-
-    fn charge_image(&self, bytes: usize) -> Result<(), MeshError> {
-        let total = self.image_bytes.get().saturating_add(bytes);
-        if total > MAX_IMAGE_BYTES {
-            return Err(unsupported(format!(
-                "the document's images exceed {MAX_IMAGE_BYTES} bytes in total"
-            )));
-        }
-        self.image_bytes.set(total);
-        Ok(())
-    }
 }
 
 // ─── accessors ──────────────────────────────────────────────────────────────
@@ -819,7 +843,7 @@ impl Accessor<'_> {
             .count
             .checked_mul(self.ncomp)
             .ok_or_else(|| malformed(format!("accessor {} size overflows", self.index)))?;
-        budget.charge(total, &format!("{what} accessor {}", self.index))?;
+        budget.charge(Cost::Values, total, format_args!("{what} accessor {}", self.index))?;
         let mut out = vec![0.0f32; total];
         if self.has_view {
             for i in 0..self.count {
@@ -883,7 +907,7 @@ impl Accessor<'_> {
             .count
             .checked_mul(want_ncomp)
             .ok_or_else(|| malformed(format!("accessor {} size overflows", self.index)))?;
-        budget.charge(total, &format!("{what} accessor {}", self.index))?;
+        budget.charge(Cost::Values, total, format_args!("{what} accessor {}", self.index))?;
         let get = |e: &[u8], c: usize| -> u32 {
             let b = &e[c * self.comp_size..];
             match self.comp {
@@ -1047,16 +1071,29 @@ struct Gltf<'a> {
     /// What decoding those views found to warn about; the read reports it.
     notes: RefCell<Vec<String>>,
     quantized: bool,
-    budget: Budget,
+    /// The read's budget. Every value decoded is charged to it, since many
+    /// accessors may read one view, each honestly, and together decode to
+    /// many times the file. A compressed view is charged beside the accessors
+    /// over it (its decoded bytes, then their `f32` copies), so a compressed
+    /// file's vertex ceiling is about half an uncompressed one's: around 3M
+    /// vertices at 32 bytes each, far above what any 3D vendor ships.
+    budget: &'a Budget,
     /// How a Draco primitive is read: whether at all, and the absolute
     /// limits on one decode. A stream's size bounds nothing (a constant
     /// attribute codes to a few bytes whatever its count), so these hold
     /// whatever the file is.
     draco: DracoOptions,
+    /// The Draco streams more than one primitive names, by bufferView: each
+    /// is decoded once for each set of attributes asked of it. A stream of
+    /// one primitive, as exporters write them, is not kept once read.
+    shared_draco: HashMap<usize, RefCell<DracoDecodes>>,
 }
 
+/// One Draco stream's decodes, by the attributes asked of it.
+type DracoDecodes = HashMap<Vec<(String, u32)>, Rc<draco::DecodedPrimitive>>;
+
 impl<'a> Gltf<'a> {
-    fn new(doc: Value, bin: Option<&'a [u8]>, sidecars: &dyn Sidecars) -> Self {
+    fn new(doc: Value, bin: Option<&'a [u8]>, sidecars: &dyn Sidecars, budget: &'a Budget) -> Self {
         let declared = doc.get("buffers").and_then(|v| v.as_array()).cloned().unwrap_or_default();
         let buffers = declared
             .iter()
@@ -1075,12 +1112,10 @@ impl<'a> Gltf<'a> {
                 Some(uri) if package::is_data_uri(uri) => {
                     decode_data_uri(uri, &format!("buffer {i}")).map(|(_, b)| Cow::Owned(b))
                 }
-                Some(uri) => match package::normalize_relative(uri).and_then(|p| sidecars.get(&p)) {
-                    Some(bytes) => Ok(Cow::Owned(bytes)),
+                Some(uri) => match package::resolve_relative(sidecars.model(), uri).and_then(|p| sidecars.get(&p)) {
+                    Some(bytes) => budget.keep(bytes.len(), format_args!("buffer {i}")).map(|()| Cow::Owned(bytes)),
                     None => Err(unsupported(format!(
-                        "buffer {i} points at the external file {:?}, which was not supplied; \
-                         conversion runs without a filesystem, so only embedded buffers and \
-                         files handed over with the model work",
+                        "buffer {i} is the file {:?}, which was not supplied: hand over the model with the files it names, in one zip",
                         truncate(uri, 120)
                     ))),
                 },
@@ -1096,7 +1131,14 @@ impl<'a> Gltf<'a> {
             .filter(|(_, view)| meshopt_extensions(view).next().is_some())
             .map(|(i, _)| (i, OnceCell::new()))
             .collect();
-        Gltf { doc, buffers, decoded, notes: RefCell::new(Vec::new()), quantized, budget: Budget::new(), draco: DracoOptions::default() }
+        // How many primitives name each Draco stream.
+        let mut named: HashMap<usize, usize> = HashMap::new();
+        let primitives = doc.get("meshes").and_then(Value::as_array).into_iter().flatten().filter_map(|m| m.get("primitives")?.as_array()).flatten();
+        for view in primitives.filter_map(|p| p.pointer("/extensions/KHR_draco_mesh_compression/bufferView").and_then(as_usize)) {
+            *named.entry(view).or_default() += 1;
+        }
+        let shared_draco = named.into_iter().filter(|(_, primitives)| *primitives > 1).map(|(view, _)| (view, Default::default())).collect();
+        Gltf { doc, buffers, decoded, notes: RefCell::new(Vec::new()), quantized, budget, draco: DracoOptions::default(), shared_draco }
     }
 
     fn array(&self, key: &str) -> &[Value] {
@@ -1228,7 +1270,7 @@ impl<'a> Gltf<'a> {
         })?;
         // Before the decoder sizes its output from `count`: a stream of a few
         // bytes can declare any count.
-        self.budget.charge(decoded_len.div_ceil(4), &format!("{ext} {at} ({count} × {stride} bytes)"))?;
+        self.budget.charge(Cost::Values, decoded_len.div_ceil(4), format_args!("{ext} {at} ({count} × {stride} bytes)"))?;
         let decoded = meshopt::decode_view(stream, count, stride, mode, filter).map_err(|err| match err {
             MeshError::Malformed(d) => malformed(format!("{at} ({ext}): {d}")),
             other => other,
@@ -1295,7 +1337,7 @@ impl<'a> Gltf<'a> {
                      (inverse bind matrices) appears in a scene this converter models"
                 )))
             }
-            other => return Err(malformed(format!("accessor {index} has type {other:?}"))),
+            other => return Err(malformed(format!("accessor {index} has type {:?}", truncate(other, 60)))),
         };
         let normalized = match a.get("normalized") {
             None => false,
@@ -1434,7 +1476,7 @@ impl<'a> Gltf<'a> {
     /// normalized, so there is nothing to read it by. One this reader
     /// wouldn't read is skipped with a warning, as three.js ignores such a
     /// mapping (Ruling B49).
-    fn decode_draco(&self, ext: &Value, attrs: &serde_json::Map<String, Value>, at: &str) -> Result<draco::DecodedPrimitive, MeshError> {
+    fn decode_draco(&self, ext: &Value, attrs: &serde_json::Map<String, Value>, at: &str) -> Result<Rc<draco::DecodedPrimitive>, MeshError> {
         if !self.draco.enabled {
             let by = if self.draco.disabled_by.is_empty() { String::new() } else { format!(" by {}", self.draco.disabled_by) };
             return Err(unsupported(format!("{at} is Draco-compressed ({DRACO_EXTENSION}), and Draco decoding is turned off{by}")));
@@ -1489,12 +1531,33 @@ impl<'a> Gltf<'a> {
                 names.push((name.clone(), id));
             }
         }
+        let shared = self.shared_draco.get(&view);
+        if let Some(done) = shared.and_then(|s| s.borrow().get(&names).cloned()) {
+            return Ok(done);
+        }
         let (stream, _) = self.view_bytes(view)?;
-        draco::decode_primitive(stream, &names, self.draco.decode_limits()).map_err(|e| match e {
+        // Held to what a decode in the memory left may decode to, where that is
+        // less than the reader's own limit. Past it, it takes more than there is
+        // here, nobody knows how much: with more memory it may decode. But not one
+        // that its first bytes take past the reader's own.
+        let (own, free) = (self.draco.decode_limits(), self.budget.free());
+        let limits = free.map_or(own, |free| own.fitting(stream, free));
+        let decoded = draco::admit(stream, own).and_then(|_| draco::decode_primitive(stream, &names, limits)).map_err(|e| match e {
+            e if limits.max_bytes < own.max_bytes && draco::is_for_bytes(&e) => {
+                self.budget.room(free.unwrap_or(0).saturating_add(1), format_args!("{at} ({DRACO_EXTENSION})")).err().unwrap_or(e)
+            }
             MeshError::Malformed(d) => malformed(format!("{at} ({DRACO_EXTENSION}): {d}")),
             MeshError::Unsupported(d) => unsupported(format!("{at} ({DRACO_EXTENSION}): {d}")),
             other => other,
-        })
+        })?;
+        // One decode is held to its own limits (`draco`); many small streams,
+        // each unpacking to those limits, are held here.
+        self.budget.charge(Cost::Expanded, decoded.built, format_args!("{at} ({DRACO_EXTENSION})"))?;
+        let decoded = Rc::new(decoded);
+        if let Some(shared) = shared {
+            shared.borrow_mut().insert(names, decoded.clone());
+        }
+        Ok(decoded)
     }
 
     /// Accessor `index`, the primitive's `semantic`, handed to `read`. Where
@@ -1581,7 +1644,7 @@ impl<'a> Gltf<'a> {
                 )))
             }
         };
-        self.budget.charge(n, &format!("accessor {index} sparse indices"))?;
+        self.budget.charge(Cost::Values, n, format_args!("accessor {index} sparse indices"))?;
         let (idx_data, _) = self.view_bytes(idx_view)?;
         let idx_bytes = n
             .checked_mul(idx_size)
@@ -1793,8 +1856,10 @@ struct Reader<'g, 'a> {
     warnings: Vec<String>,
     mesh_map: HashMap<usize, usize>,
     material_map: HashMap<usize, usize>,
-    texture_map: HashMap<usize, Option<usize>>,
-    image_map: HashMap<usize, Option<usize>>,
+    /// What each texture and image of the document became, a refusal included:
+    /// any number of materials may name one that can't be read.
+    texture_map: HashMap<usize, Result<Option<usize>, MeshError>>,
+    image_map: HashMap<usize, Result<Option<usize>, MeshError>>,
     skin_map: HashMap<usize, usize>,
     node_map: HashMap<usize, usize>,
     /// The file's cameras and `KHR_lights_punctual` lights by index: the
@@ -1803,10 +1868,12 @@ struct Reader<'g, 'a> {
     camera_map: HashMap<usize, Option<usize>>,
     light_map: HashMap<usize, Option<usize>>,
     sidecars: &'g dyn Sidecars,
-    total_vertices: usize,
     /// A layer was dropped for a texture the document cannot give, and what
     /// its other maps read may be referenced by nothing.
     unreferenced: bool,
+    /// The attributes that the morph targets of the mesh being read move and
+    /// [`MorphTarget`] has no place for: the first few by name.
+    unread_offsets: BTreeSet<String>,
 }
 
 impl<'g, 'a> Reader<'g, 'a> {
@@ -1814,21 +1881,22 @@ impl<'g, 'a> Reader<'g, 'a> {
         if let Some(&i) = self.mesh_map.get(&gi) {
             return Ok(i);
         }
-        let m = self
-            .g
-            .array("meshes")
-            .get(gi)
-            .ok_or_else(|| malformed(format!("mesh index {gi} out of range")))?
-            .clone();
+        let g = self.g;
+        let m = g.array("meshes").get(gi).ok_or_else(|| malformed(format!("mesh index {gi} out of range")))?;
         let mut out = SceneMesh {
             name: m.get("name").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(str::to_string),
             ..Default::default()
         };
-        let prims = m.get("primitives").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+        let prims = m.get("primitives").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
         for (pi, prim) in prims.iter().enumerate() {
             if let Some(p) = self.primitive(gi, pi, prim)? {
                 out.primitives.push(p);
             }
+        }
+        let unread = std::mem::take(&mut self.unread_offsets);
+        if !unread.is_empty() {
+            let names: Vec<String> = unread.into_iter().collect();
+            self.warnings.push(format!("mesh {gi}'s morph targets also move {}; only positions and normals are morphed, so the rest was dropped", names.join(", ")));
         }
         let targets = out.primitives.first().map_or(0, |p| p.targets.len());
         if let Some(w) = m.get("weights") {
@@ -1936,27 +2004,20 @@ impl<'g, 'a> Reader<'g, 'a> {
             }
         }
         let g = self.g;
-        let total_vertices = self.total_vertices;
         let quantized = g.quantized;
         // KHR_mesh_quantization allows integer positions, normalised or not;
         // core glTF allows only FLOAT.
-        let positions = chunk3(g.read_attribute(pos_index, "POSITION", draco.as_ref(), &where_, |pos_acc| {
-            // Checked before the read, not after: a Vec sized past the
-            // ceiling is one the allocator may never hand back. A Draco
-            // primitive's count is what its stream decoded.
-            if total_vertices.saturating_add(pos_acc.count) > MAX_MERGED_VERTICES {
-                return Err(unsupported(format!(
-                    "the merged mesh passes {MAX_MERGED_VERTICES} vertices at {where_}; \
-                     the document describes more geometry than this converter will hold"
-                )));
-            }
+        let positions = chunk3(g.read_attribute(pos_index, "POSITION", draco.as_deref(), &where_, |pos_acc| {
+            // Before the read, not after: a Vec sized past the ceiling is one
+            // the allocator may never hand back. A Draco primitive's count is
+            // what its stream decoded.
+            g.budget.charge(Cost::Vertices, pos_acc.count, &where_)?;
             pos_acc.read_f32(&[3], "POSITION", |c, _| {
                 c == COMP_FLOAT
                     || (quantized && matches!(c, COMP_BYTE | COMP_UNSIGNED_BYTE | COMP_SHORT | COMP_UNSIGNED_SHORT))
-            }, &g.budget)
+            }, g.budget)
         })?);
         let vcount = positions.len();
-        self.total_vertices += vcount;
 
         let count_ok = |len: usize, what: &str| -> Result<(), MeshError> {
             if len != vcount {
@@ -1969,8 +2030,8 @@ impl<'g, 'a> Reader<'g, 'a> {
         let normals = match index_field(attrs.get("NORMAL"), &format!("{where_} NORMAL"))? {
             None => None,
             Some(i) => {
-                let v = chunk3(g.read_attribute(i, "NORMAL", draco.as_ref(), &where_, |acc| {
-                    acc.read_f32(&[3], "NORMAL", |c, n| c == COMP_FLOAT || (quantized && n && matches!(c, COMP_BYTE | COMP_SHORT)), &g.budget)
+                let v = chunk3(g.read_attribute(i, "NORMAL", draco.as_deref(), &where_, |acc| {
+                    acc.read_f32(&[3], "NORMAL", |c, n| c == COMP_FLOAT || (quantized && n && matches!(c, COMP_BYTE | COMP_SHORT)), g.budget)
                 })?);
                 count_ok(v.len(), "normals")?;
                 Some(v)
@@ -1979,8 +2040,8 @@ impl<'g, 'a> Reader<'g, 'a> {
         let tangents = match index_field(attrs.get("TANGENT"), &format!("{where_} TANGENT"))? {
             None => None,
             Some(i) => {
-                let v = chunk4(g.read_attribute(i, "TANGENT", draco.as_ref(), &where_, |acc| {
-                    acc.read_f32(&[4], "TANGENT", |c, n| c == COMP_FLOAT || (quantized && n && matches!(c, COMP_BYTE | COMP_SHORT)), &g.budget)
+                let v = chunk4(g.read_attribute(i, "TANGENT", draco.as_deref(), &where_, |acc| {
+                    acc.read_f32(&[4], "TANGENT", |c, n| c == COMP_FLOAT || (quantized && n && matches!(c, COMP_BYTE | COMP_SHORT)), g.budget)
                 })?);
                 count_ok(v.len(), "tangents")?;
                 Some(v)
@@ -1990,11 +2051,11 @@ impl<'g, 'a> Reader<'g, 'a> {
         for set in 0..MAX_UV_SETS {
             let key = format!("TEXCOORD_{set}");
             let Some(i) = index_field(attrs.get(&key), &format!("{where_} {key}"))? else { break };
-            let v = chunk2(g.read_attribute(i, &key, draco.as_ref(), &where_, |acc| {
+            let v = chunk2(g.read_attribute(i, &key, draco.as_deref(), &where_, |acc| {
                 acc.read_f32(&[2], &key, |c, n| {
                     float_or_unorm(c, n)
                         || (quantized && matches!(c, COMP_BYTE | COMP_UNSIGNED_BYTE | COMP_SHORT | COMP_UNSIGNED_SHORT))
-                }, &g.budget)
+                }, g.budget)
             })?);
             count_ok(v.len(), "uvs")?;
             uvs.push(v);
@@ -2002,8 +2063,8 @@ impl<'g, 'a> Reader<'g, 'a> {
         let colors = match index_field(attrs.get("COLOR_0"), &format!("{where_} COLOR_0"))? {
             None => None,
             Some(i) => {
-                let (n, raw) = g.read_attribute(i, "COLOR_0", draco.as_ref(), &where_, |acc| {
-                    Ok((acc.ncomp, acc.read_f32(&[3, 4], "COLOR_0", float_or_unorm, &g.budget)?))
+                let (n, raw) = g.read_attribute(i, "COLOR_0", draco.as_deref(), &where_, |acc| {
+                    Ok((acc.ncomp, acc.read_f32(&[3, 4], "COLOR_0", float_or_unorm, g.budget)?))
                 })?;
                 let v: Vec<[f32; 4]> = if n == 3 {
                     raw.chunks_exact(3).map(|c| [c[0], c[1], c[2], 1.0]).collect()
@@ -2024,10 +2085,10 @@ impl<'g, 'a> Reader<'g, 'a> {
             match (j, w) {
                 (None, None) => break,
                 (Some(j), Some(w)) => {
-                    let js = g.read_attribute(j, &jk, draco.as_ref(), &where_, |acc| {
-                        acc.read_u32(4, &jk, &[COMP_UNSIGNED_BYTE, COMP_UNSIGNED_SHORT], &g.budget)
+                    let js = g.read_attribute(j, &jk, draco.as_deref(), &where_, |acc| {
+                        acc.read_u32(4, &jk, &[COMP_UNSIGNED_BYTE, COMP_UNSIGNED_SHORT], g.budget)
                     })?;
-                    let ws = g.read_attribute(w, &wk, draco.as_ref(), &where_, |acc| acc.read_f32(&[4], &wk, float_or_unorm, &g.budget))?;
+                    let ws = g.read_attribute(w, &wk, draco.as_deref(), &where_, |acc| acc.read_f32(&[4], &wk, float_or_unorm, g.budget))?;
                     count_ok(js.len() / 4, "joint influences")?;
                     count_ok(ws.len() / 4, "weights")?;
                     joint_sets.push(js);
@@ -2068,10 +2129,14 @@ impl<'g, 'a> Reader<'g, 'a> {
         // triangles is decided just below.
         let sequence = match (draco.as_mut(), index_field(prim.get("indices"), &format!("{where_} indices"))?) {
             (Some(d), _) => {
-                g.budget.charge(d.indices.len(), &format!("{where_} {DRACO_EXTENSION} indices"))?;
-                std::mem::take(&mut d.indices)
+                g.budget.charge(Cost::Values, d.indices.len(), format_args!("{where_} {DRACO_EXTENSION} indices"))?;
+                // Taken, unless other primitives name the stream too.
+                match Rc::get_mut(d) {
+                    Some(own) => std::mem::take(&mut own.indices),
+                    None => d.indices.clone(),
+                }
             }
-            (None, Some(i)) => g.accessor(i)?.read_indices(&g.budget)?,
+            (None, Some(i)) => g.accessor(i)?.read_indices(g.budget)?,
             // A primitive with no `indices` walks its vertices in order — for a
             // triangle list that is 0,1,2 then 3,4,5.
             (None, None) => {
@@ -2080,7 +2145,7 @@ impl<'g, 'a> Reader<'g, 'a> {
                         "{where_} is non-indexed with {vcount} vertices, not a multiple of 3"
                     )));
                 }
-                g.budget.charge(vcount, "synthesised indices")?;
+                g.budget.charge(Cost::Values, vcount, "synthesised indices")?;
                 (0..vcount as u32).collect()
             }
         };
@@ -2102,11 +2167,11 @@ impl<'g, 'a> Reader<'g, 'a> {
             MODE_LINE_LOOP => sequence.len().saturating_mul(2),
             _ => sequence.len().saturating_sub(2).saturating_mul(3),
         };
-        g.budget.charge_indices(expanded, &where_)?;
+        g.budget.charge(Cost::Indices, expanded, &where_)?;
         if !matches!(mode, MODE_TRIANGLES | MODE_POINTS | MODE_LINES) {
             // The expansion is a new Vec, two or three times the sequence's length.
             let list = if topology == super::scene::Topology::Triangles { "triangle" } else { "line" };
-            g.budget.charge(expanded, &format!("{where_} as a {list} list"))?;
+            g.budget.charge(Cost::Values, expanded, format_args!("{where_} as a {list} list"))?;
         }
         let indices = match mode {
             MODE_TRIANGLE_STRIP => strip_to_triangles(&sequence, &where_)?,
@@ -2135,17 +2200,24 @@ impl<'g, 'a> Reader<'g, 'a> {
                 return Err(unsupported(format!("{where_} has {} morph targets", ts.len())));
             }
             for (ti, t) in ts.iter().enumerate() {
+                let others = t.as_object().into_iter().flatten().map(|(name, _)| name).filter(|name| !matches!(name.as_str(), "POSITION" | "NORMAL"));
+                for name in others {
+                    // Names are the file's own: a few, and cut short, say enough.
+                    if self.unread_offsets.len() < 8 {
+                        self.unread_offsets.insert(clip(name, 40).into_owned());
+                    }
+                }
                 let tp = match index_field(t.get("POSITION"), &format!("{where_} target {ti} POSITION"))? {
                     Some(i) => {
                         let v = chunk3(self.g.accessor(i)?.read_f32(&[3], "morph POSITION", |c, _| {
                             c == COMP_FLOAT || (quantized && matches!(c, COMP_BYTE | COMP_SHORT))
-                        }, &self.g.budget)?);
+                        }, self.g.budget)?);
                         count_ok(v.len(), "morph position offsets")?;
                         v
                     }
                     // A target that moves only normals: zero position offsets.
                     None => {
-                        self.g.budget.charge(vcount * 3, "morph target")?;
+                        self.g.budget.charge(Cost::Values, vcount * 3, "morph target")?;
                         vec![[0.0; 3]; vcount]
                     }
                 };
@@ -2153,7 +2225,7 @@ impl<'g, 'a> Reader<'g, 'a> {
                     Some(i) => {
                         let v = chunk3(self.g.accessor(i)?.read_f32(&[3], "morph NORMAL", |c, n| {
                             c == COMP_FLOAT || (quantized && n && matches!(c, COMP_BYTE | COMP_SHORT))
-                        }, &self.g.budget)?);
+                        }, self.g.budget)?);
                         count_ok(v.len(), "morph normal offsets")?;
                         Some(v)
                     }
@@ -2225,7 +2297,7 @@ impl<'g, 'a> Reader<'g, 'a> {
             Some(s) if s.eq_ignore_ascii_case("MASK") => AlphaMode::Mask,
             Some(s) if s.eq_ignore_ascii_case("BLEND") => AlphaMode::Blend,
             Some(other) => {
-                self.warnings.push(format!("{at} alphaMode {other:?} is not a glTF mode; read as OPAQUE"));
+                self.warnings.push(format!("{at} alphaMode {:?} is not a glTF mode; read as OPAQUE", truncate(other, 60)));
                 AlphaMode::Opaque
             }
         };
@@ -2465,9 +2537,15 @@ impl<'g, 'a> Reader<'g, 'a> {
     }
 
     fn texture(&mut self, gi: usize) -> Result<Option<usize>, MeshError> {
-        if let Some(&i) = self.texture_map.get(&gi) {
-            return Ok(i);
+        if let Some(read) = self.texture_map.get(&gi) {
+            return read.clone();
         }
+        let read = self.read_texture(gi);
+        self.texture_map.insert(gi, read.clone());
+        read
+    }
+
+    fn read_texture(&mut self, gi: usize) -> Result<Option<usize>, MeshError> {
         let t = self
             .g
             .array("textures")
@@ -2481,13 +2559,9 @@ impl<'g, 'a> Reader<'g, 'a> {
             .or(index_field(t.pointer("/extensions/KHR_texture_basisu/source"), &format!("texture {gi} basisu source"))?);
         let Some(source) = source else {
             self.warnings.push(format!("texture {gi} has no image source; it was dropped"));
-            self.texture_map.insert(gi, None);
             return Ok(None);
         };
-        let Some(image) = self.image(source)? else {
-            self.texture_map.insert(gi, None);
-            return Ok(None);
-        };
+        let Some(image) = self.image(source)? else { return Ok(None) };
         let sampler = match index_field(t.get("sampler"), &format!("texture {gi} sampler"))? {
             None => Sampler::default(),
             Some(si) => self.sampler(si)?,
@@ -2497,9 +2571,7 @@ impl<'g, 'a> Reader<'g, 'a> {
             image,
             sampler,
         });
-        let i = self.scene.textures.len() - 1;
-        self.texture_map.insert(gi, Some(i));
-        Ok(Some(i))
+        Ok(Some(self.scene.textures.len() - 1))
     }
 
     fn sampler(&mut self, si: usize) -> Result<Sampler, MeshError> {
@@ -2558,9 +2630,15 @@ impl<'g, 'a> Reader<'g, 'a> {
     }
 
     fn image(&mut self, gi: usize) -> Result<Option<usize>, MeshError> {
-        if let Some(&i) = self.image_map.get(&gi) {
-            return Ok(i);
+        if let Some(read) = self.image_map.get(&gi) {
+            return read.clone();
         }
+        let read = self.read_image(gi);
+        self.image_map.insert(gi, read.clone());
+        read
+    }
+
+    fn read_image(&mut self, gi: usize) -> Result<Option<usize>, MeshError> {
         let im = self
             .g
             .array("images")
@@ -2569,17 +2647,18 @@ impl<'g, 'a> Reader<'g, 'a> {
             .clone();
         let bytes: Option<Vec<u8>> = if let Some(v) = index_field(im.get("bufferView"), &format!("image {gi} bufferView"))? {
             let (data, _) = self.g.view_bytes(v)?;
-            self.g.budget.charge_image(data.len())?;
+            self.g.budget.charge(Cost::Images, data.len(), format_args!("image {gi}"))?;
             Some(data.to_vec())
         } else if let Some(uri) = im.get("uri").and_then(|u| u.as_str()) {
             if package::is_data_uri(uri) {
+                self.g.budget.charge(Cost::Visits, uri.len(), format_args!("image {gi}"))?;
                 let (_, b) = decode_data_uri(uri, &format!("image {gi}"))?;
-                self.g.budget.charge_image(b.len())?;
+                self.g.budget.charge(Cost::Images, b.len(), format_args!("image {gi}"))?;
                 Some(b)
             } else {
-                match package::normalize_relative(uri).and_then(|p| self.sidecars.get(&p)) {
+                match package::resolve_relative(self.sidecars.model(), uri).and_then(|p| self.sidecars.get(&p)) {
                     Some(b) => {
-                        self.g.budget.charge_image(b.len())?;
+                        self.g.budget.charge(Cost::Images, b.len(), format_args!("image {gi}"))?;
                         Some(b)
                     }
                     None => {
@@ -2594,7 +2673,7 @@ impl<'g, 'a> Reader<'g, 'a> {
         } else {
             return Err(malformed(format!("image {gi} has neither a bufferView nor a uri")));
         };
-        let out = match bytes {
+        Ok(match bytes {
             None => None,
             Some(data) => match ImageFormat::sniff(&data) {
                 Some(format) => {
@@ -2614,21 +2693,15 @@ impl<'g, 'a> Reader<'g, 'a> {
                     None
                 }
             },
-        };
-        self.image_map.insert(gi, out);
-        Ok(out)
+        })
     }
 
     fn skin(&mut self, gi: usize) -> Result<usize, MeshError> {
         if let Some(&i) = self.skin_map.get(&gi) {
             return Ok(i);
         }
-        let s = self
-            .g
-            .array("skins")
-            .get(gi)
-            .ok_or_else(|| malformed(format!("skin index {gi} out of range")))?
-            .clone();
+        let g = self.g;
+        let s = g.array("skins").get(gi).ok_or_else(|| malformed(format!("skin index {gi} out of range")))?;
         let joints_raw = s
             .get("joints")
             .and_then(|v| v.as_array())
@@ -2636,6 +2709,7 @@ impl<'g, 'a> Reader<'g, 'a> {
         if joints_raw.is_empty() || joints_raw.len() > super::scene::MAX_JOINTS {
             return Err(malformed(format!("skin {gi} has {} joints", joints_raw.len())));
         }
+        g.budget.charge(Cost::SkinEntries, joints_raw.len(), format_args!("skin {gi}"))?;
         let mut joints = Vec::with_capacity(joints_raw.len());
         for (k, j) in joints_raw.iter().enumerate() {
             let gj = as_usize(j).ok_or_else(|| malformed(format!("skin {gi} joint {k} is not an index")))?;
@@ -2651,7 +2725,7 @@ impl<'g, 'a> Reader<'g, 'a> {
                 if acc.ncomp != 16 {
                     return Err(malformed(format!("skin {gi} inverseBindMatrices accessor is not MAT4")));
                 }
-                let raw = acc.read_f32(&[16], "inverseBindMatrices", float_only, &self.g.budget)?;
+                let raw = acc.read_f32(&[16], "inverseBindMatrices", float_only, self.g.budget)?;
                 if raw.len() / 16 < joints.len() {
                     return Err(malformed(format!(
                         "skin {gi} has {} inverse bind matrices for {} joints",
@@ -2687,10 +2761,10 @@ impl<'g, 'a> Reader<'g, 'a> {
     }
 
     fn animations(&mut self) -> Result<(), MeshError> {
-        let anims = self.g.array("animations").to_vec();
-        for (ai, a) in anims.iter().enumerate() {
-            let samplers = a.get("samplers").and_then(|v| v.as_array()).cloned().unwrap_or_default();
-            let channels = a.get("channels").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+        let g = self.g;
+        for (ai, a) in g.array("animations").iter().enumerate() {
+            let list = |key: &str| a.get(key).and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
+            let (samplers, channels) = (list("samplers"), list("channels"));
             let mut out = Animation {
                 name: a.get("name").and_then(|v| v.as_str()).map(str::to_string),
                 channels: Vec::new(),
@@ -2705,7 +2779,7 @@ impl<'g, 'a> Reader<'g, 'a> {
                     Some("weights") => AnimPath::Weights,
                     Some(other) => {
                         // `pointer` (KHR_animation_pointer) and anything newer.
-                        self.warnings.push(format!("{at} animates {other:?}, which is not modelled; skipped"));
+                        self.warnings.push(format!("{at} animates {:?}, which is not modelled; skipped", truncate(other, 60)));
                         continue;
                     }
                     None => return Err(malformed(format!("{at} has no target path"))),
@@ -2729,7 +2803,7 @@ impl<'g, 'a> Reader<'g, 'a> {
                     Some(i) if i.eq_ignore_ascii_case("STEP") => Interpolation::Step,
                     Some(i) if i.eq_ignore_ascii_case("CUBICSPLINE") => Interpolation::CubicSpline,
                     Some(other) => {
-                        self.warnings.push(format!("{at} interpolation {other:?} is not a glTF mode; read as LINEAR"));
+                        self.warnings.push(format!("{at} interpolation {:?} is not a glTF mode; read as LINEAR", truncate(other, 60)));
                         Interpolation::Linear
                     }
                 };
@@ -2740,14 +2814,14 @@ impl<'g, 'a> Reader<'g, 'a> {
                     .ok_or_else(|| malformed(format!("{at} sampler has no input")))?;
                 let output = index_field(s.get("output"), &format!("{at} output"))?
                     .ok_or_else(|| malformed(format!("{at} sampler has no output")))?;
-                let times = self.g.accessor(input)?.read_f32(&[1], "animation input", float_only, &self.g.budget)?;
+                let times = self.g.accessor(input)?.read_f32(&[1], "animation input", float_only, self.g.budget)?;
                 let targets = self.scene.nodes[node].mesh.map_or(0, |m| self.scene.meshes[m].target_count());
                 let out_acc = self.g.accessor(output)?;
                 let values = match path {
-                    AnimPath::Translation | AnimPath::Scale => out_acc.read_f32(&[3], "animation output", float_only, &self.g.budget)?,
+                    AnimPath::Translation | AnimPath::Scale => out_acc.read_f32(&[3], "animation output", float_only, self.g.budget)?,
                     AnimPath::Rotation => out_acc.read_f32(&[4], "animation output", |c, n| {
                         c == COMP_FLOAT || (n && matches!(c, COMP_BYTE | COMP_UNSIGNED_BYTE | COMP_SHORT | COMP_UNSIGNED_SHORT))
-                    }, &self.g.budget)?,
+                    }, self.g.budget)?,
                     AnimPath::Weights => {
                         if targets == 0 {
                             self.warnings.push(format!("{at} animates weights of a node with no morph targets; skipped"));
@@ -2755,7 +2829,7 @@ impl<'g, 'a> Reader<'g, 'a> {
                         }
                         out_acc.read_f32(&[1], "animation output", |c, n| {
                             c == COMP_FLOAT || (n && matches!(c, COMP_BYTE | COMP_UNSIGNED_BYTE | COMP_SHORT | COMP_UNSIGNED_SHORT))
-                        }, &self.g.budget)?
+                        }, self.g.budget)?
                     }
                 };
                 let mut ch = Channel { node, path, interpolation, times, values };
@@ -2784,6 +2858,7 @@ impl<'g, 'a> Reader<'g, 'a> {
                     self.warnings.push(format!("{at} repeats key times; the repeats were dropped"));
                     (ch.times, ch.values) = (times, values);
                 }
+                g.budget.hold(1, Channel::RECORD, &at)?;
                 out.channels.push(ch);
             }
             if !out.channels.is_empty() {
@@ -2795,25 +2870,42 @@ impl<'g, 'a> Reader<'g, 'a> {
 
     /// Walk the selected scene, building IR nodes in traversal order.
     fn nodes(&mut self) -> Result<(), MeshError> {
-        let scenes = self.g.array("scenes").to_vec();
-        let gnodes = self.g.array("nodes").to_vec();
-        if scenes.is_empty() {
+        let g = self.g;
+        let (scenes, gnodes) = (g.array("scenes"), g.array("nodes"));
+        if scenes.is_empty() && gnodes.is_empty() {
             // A glTF with meshes but no scene is legal (the spec calls it a
             // library) and a few pipelines emit one. Dropping every mesh would
             // report "empty" for a file that plainly has geometry, so take them
             // all at identity — there is no hierarchy to honour.
-            for gm in 0..self.g.array("meshes").len() {
+            self.warnings.push("the document has no scene and no nodes; every mesh was placed at the origin".into());
+            for gm in 0..g.array("meshes").len() {
                 let mesh = self.mesh(gm)?;
                 self.scene.add_root(Node { mesh: Some(mesh), ..Default::default() });
             }
             return Ok(());
         }
-        let scene_index = index_field(self.g.doc.get("scene"), "scene")?.unwrap_or(0);
-        let gscene = scenes
-            .get(scene_index)
-            .ok_or_else(|| malformed(format!("scene index {scene_index} out of range")))?;
-        self.scene.name = gscene.get("name").and_then(|v| v.as_str()).map(str::to_string);
-        let roots: Vec<Value> = gscene.get("nodes").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+        let as_node = |v: &Value, what: &str| as_usize(v).ok_or_else(|| malformed(format!("{what} is not an index")));
+        let roots: Vec<usize> = if scenes.is_empty() {
+            // `scenes` is optional too, and nodes without one still say where
+            // everything stands: the scene is every node that is no other's
+            // child, as Blender's importer takes it.
+            self.warnings.push("the document has no scene; every node that is no other node's child was read as its root".into());
+            let mut is_child = vec![false; gnodes.len()];
+            for c in gnodes.iter().filter_map(|n| n.get("children")?.as_array()).flatten() {
+                if let Some(c) = as_usize(c).and_then(|c| is_child.get_mut(c)) {
+                    *c = true;
+                }
+            }
+            (0..gnodes.len()).filter(|&n| !is_child[n]).collect()
+        } else {
+            let scene_index = index_field(g.doc.get("scene"), "scene")?.unwrap_or(0);
+            let gscene = scenes
+                .get(scene_index)
+                .ok_or_else(|| malformed(format!("scene index {scene_index} out of range")))?;
+            self.scene.name = gscene.get("name").and_then(|v| v.as_str()).map(str::to_string);
+            let listed = gscene.get("nodes").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
+            listed.iter().map(|r| as_node(r, "scene node reference")).collect::<Result<_, _>>()?
+        };
 
         // Pass 1: discover the reachable forest and allocate IR indices, so
         // skins (which name joints anywhere in it) can be resolved in pass 2.
@@ -2822,13 +2914,7 @@ impl<'g, 'a> Reader<'g, 'a> {
         // Explicit stack, not recursion: node depth is attacker-controlled and
         // a 100k-deep chain would blow the process stack rather than return Err.
         let mut stack: Vec<(usize, Option<usize>)> = Vec::new();
-        for r in roots.iter().rev() {
-            let i = r
-                .as_u64()
-                .and_then(|v| usize::try_from(v).ok())
-                .ok_or_else(|| malformed("scene node reference is not an index"))?;
-            stack.push((i, None));
-        }
+        stack.extend(roots.into_iter().rev().map(|i| (i, None)));
         while let Some((gi, parent)) = stack.pop() {
             let node = gnodes.get(gi).ok_or_else(|| malformed(format!("node index {gi} out of range")))?;
             // glTF node graphs are strict forests. A node reached twice is
@@ -2843,16 +2929,13 @@ impl<'g, 'a> Reader<'g, 'a> {
             if order.len() >= super::scene::MAX_NODES {
                 return Err(unsupported(format!("the scene has more than {} nodes", super::scene::MAX_NODES)));
             }
+            self.g.budget.keep(super::budget::NODE, "the nodes of the scene")?;
             let ir = order.len();
             order.push((gi, parent));
             self.node_map.insert(gi, ir);
             if let Some(children) = node.get("children").and_then(|v| v.as_array()) {
                 for c in children.iter().rev() {
-                    let ci = c
-                        .as_u64()
-                        .and_then(|v| usize::try_from(v).ok())
-                        .ok_or_else(|| malformed(format!("node {gi} child is not an index")))?;
-                    stack.push((ci, Some(ir)));
+                    stack.push((as_node(c, &format!("node {gi} child"))?, Some(ir)));
                 }
             }
         }
@@ -2882,6 +2965,8 @@ impl<'g, 'a> Reader<'g, 'a> {
                 let targets = n.mesh.map_or(0, |m| self.scene.meshes[m].target_count());
                 if ws.len() == targets && targets > 0 {
                     n.weights = Some(ws);
+                } else if ws.len() != targets {
+                    self.warnings.push(format!("node {gi} lists {} weights for {targets} morph targets; they were ignored", ws.len()));
                 }
             }
             n.camera = self.placed_camera(node, *gi);
@@ -2893,14 +2978,12 @@ impl<'g, 'a> Reader<'g, 'a> {
             }
         }
         // Skins last: their joints must already have IR indices.
+        let has_weights: Vec<bool> = self.scene.meshes.iter().map(|m| m.primitives.iter().any(|p| p.skin.is_some())).collect();
         for (ir, (gi, _)) in order.iter().enumerate() {
             if let Some(gs) = index_field(gnodes[*gi].get("skin"), &format!("node {gi} skin"))? {
                 // A skin is only meaningful on a mesh that carries joint data;
                 // on anything else glTF says it is ignored, and so it is here.
-                let skinned = self.scene.nodes[ir]
-                    .mesh
-                    .is_some_and(|m| self.scene.meshes[m].primitives.iter().any(|p| p.skin.is_some()));
-                if skinned {
+                if self.scene.nodes[ir].mesh.is_some_and(|m| has_weights[m]) {
                     let s = self.skin(gs)?;
                     self.scene.nodes[ir].skin = Some(s);
                 }
@@ -3183,13 +3266,13 @@ pub struct ReadOutcome {
 /// [`read_document_with`] under the default [`DracoOptions`].
 #[cfg(test)]
 fn read_document(doc: Value, bin: Option<&[u8]>, sidecars: &dyn Sidecars) -> Result<ReadOutcome, MeshError> {
-    read_document_with(doc, bin, sidecars, DracoOptions::default())
+    read_document_with(doc, bin, sidecars, DracoOptions::default(), &Budget::default())
 }
 
-fn read_document_with(doc: Value, bin: Option<&[u8]>, sidecars: &dyn Sidecars, draco: DracoOptions) -> Result<ReadOutcome, MeshError> {
+fn read_document_with(doc: Value, bin: Option<&[u8]>, sidecars: &dyn Sidecars, draco: DracoOptions, budget: &Budget) -> Result<ReadOutcome, MeshError> {
     check_required_extensions(&doc)?;
     let uncarried = uncarried_extensions(&doc);
-    let g = Gltf { draco, ..Gltf::new(doc, bin, sidecars) };
+    let g = Gltf { draco, ..Gltf::new(doc, bin, sidecars, budget) };
     let mut r = Reader {
         g: &g,
         scene: Scene::default(),
@@ -3203,23 +3286,31 @@ fn read_document_with(doc: Value, bin: Option<&[u8]>, sidecars: &dyn Sidecars, d
         camera_map: HashMap::new(),
         light_map: HashMap::new(),
         sidecars,
-        total_vertices: 0,
         unreferenced: false,
+        unread_offsets: BTreeSet::new(),
     };
     r.nodes()?;
     r.cameras_in_file_order();
     unplaced("light", document_lights(&g), &r.light_map, &mut r.warnings);
     unplaced("camera", g.array("cameras"), &r.camera_map, &mut r.warnings);
+    // A mesh that only another scene draws, or a node that is in none.
+    let meshes = g.array("meshes");
+    let mut undrawn = (0..meshes.len()).filter(|i| !r.mesh_map.contains_key(i));
+    if let Some(first) = undrawn.next() {
+        let n = 1 + undrawn.count();
+        r.warnings.push(format!("{n} mesh(es) are drawn by no node of the scene, so they are dropped (the first is {})", named("mesh", first, &meshes[first])));
+    }
     r.animations()?;
     // Skinned primitives whose node never got a skin (the file named none, or
     // named one we could not attach) render as rigid geometry; the influences
     // would otherwise reference a skeleton that is not there.
-    let skinned_meshes: Vec<usize> = r.scene.nodes.iter().filter(|n| n.skin.is_some()).filter_map(|n| n.mesh).collect();
-    for (mi, mesh) in r.scene.meshes.iter_mut().enumerate() {
-        if !skinned_meshes.contains(&mi) {
-            for p in mesh.primitives.iter_mut() {
-                p.skin = None;
-            }
+    let mut has_skin = vec![false; r.scene.meshes.len()];
+    for m in r.scene.nodes.iter().filter(|n| n.skin.is_some()).filter_map(|n| n.mesh) {
+        has_skin[m] = true;
+    }
+    for (mesh, _) in r.scene.meshes.iter_mut().zip(has_skin).filter(|(_, skinned)| !skinned) {
+        for p in mesh.primitives.iter_mut() {
+            p.skin = None;
         }
     }
     let Reader { mut scene, mut warnings, unreferenced, .. } = r;
@@ -3239,9 +3330,14 @@ pub fn read_scene(bytes: &[u8], sidecars: &dyn Sidecars) -> Result<ReadOutcome, 
 
 /// [`read_scene`], reading a Draco primitive as `draco` says.
 pub fn read_scene_with(bytes: &[u8], sidecars: &dyn Sidecars, draco: DracoOptions) -> Result<ReadOutcome, MeshError> {
+    read_scene_within(bytes, sidecars, draco, &Budget::for_input(bytes.len()))
+}
+
+/// [`read_scene_with`], charged to `budget`.
+pub(super) fn read_scene_within(bytes: &[u8], sidecars: &dyn Sidecars, draco: DracoOptions, budget: &Budget) -> Result<ReadOutcome, MeshError> {
     let (json, bin) = split_chunks(bytes)?;
-    let doc = parse_json(json)?;
-    read_document_with(doc, bin, sidecars, draco)
+    let doc = parse_json(json, budget)?;
+    read_document_with(doc, bin, sidecars, draco, budget)
 }
 
 /// Read a glTF JSON document (`.gltf`) into a scene.
@@ -3251,6 +3347,11 @@ pub fn read_gltf_scene(bytes: &[u8], sidecars: &dyn Sidecars) -> Result<ReadOutc
 
 /// [`read_gltf_scene`], reading a Draco primitive as `draco` says.
 pub fn read_gltf_scene_with(bytes: &[u8], sidecars: &dyn Sidecars, draco: DracoOptions) -> Result<ReadOutcome, MeshError> {
+    read_gltf_scene_within(bytes, sidecars, draco, &Budget::for_input(bytes.len()))
+}
+
+/// [`read_gltf_scene_with`], charged to `budget`.
+pub(super) fn read_gltf_scene_within(bytes: &[u8], sidecars: &dyn Sidecars, draco: DracoOptions, budget: &Budget) -> Result<ReadOutcome, MeshError> {
     if bytes.starts_with(MAGIC) {
         return Err(MeshError::NotThisFormat {
             expected: MeshFormat::Gltf,
@@ -3264,7 +3365,7 @@ pub fn read_gltf_scene_with(bytes: &[u8], sidecars: &dyn Sidecars, draco: DracoO
             detail: "a .gltf file is a JSON object and these bytes do not start with '{'".into(),
         });
     }
-    let doc = parse_json(bytes).map_err(|e| match e {
+    let doc = parse_json(bytes, budget).map_err(|e| match e {
         MeshError::Malformed(d) => MeshError::NotThisFormat { expected: MeshFormat::Gltf, detail: d },
         other => other,
     })?;
@@ -3274,7 +3375,7 @@ pub fn read_gltf_scene_with(bytes: &[u8], sidecars: &dyn Sidecars, draco: DracoO
             detail: "JSON without an asset.version is not a glTF document".into(),
         });
     }
-    read_document_with(doc, None, sidecars, draco)
+    read_document_with(doc, None, sidecars, draco, budget)
 }
 
 /// Read a glTF 2.0 binary into the flat mesh: every primitive in world space,
@@ -3296,15 +3397,43 @@ fn pad_to_4(buf: &mut Vec<u8>, filler: u8) {
     }
 }
 
-/// Accumulates the binary buffer, its views and accessors.
-struct Builder {
+/// How many objects `v` is made of, itself among them.
+fn objects_in(v: &Value) -> usize {
+    match v {
+        Value::Object(o) => 1 + o.values().map(objects_in).sum::<usize>(),
+        Value::Array(a) => a.iter().map(objects_in).sum(),
+        _ => 0,
+    }
+}
+
+/// What one object of the written document takes: the leaf, the text of its
+/// few keys, and its place in an array that grows by doubling. Measured, an
+/// accessor takes 720 bytes and its place, and a channel 1,360 for its two
+/// objects.
+const JSON_OBJECT: usize = JSON_LEAF + 128;
+/// What the document is called where it is refused.
+const DOCUMENT: &str = "the JSON of the glTF";
+
+/// Accumulates the binary buffer, its views and accessors, and pays for what
+/// the document is made of.
+struct Builder<'b> {
     bin: Vec<u8>,
     views: Vec<Value>,
     accessors: Vec<Value>,
+    budget: &'b Budget,
 }
 
-impl Builder {
-    fn view(&mut self, bytes: &[u8], target: Option<u32>) -> usize {
+impl Builder<'_> {
+    /// Pay for `n` objects of the document, before they are made. It is a tree
+    /// in memory until it is written out, and there a channel is five objects
+    /// and a blend shape three, whether it has one key and three vertices or
+    /// thousands.
+    fn objects(&self, n: usize) -> Result<(), MeshError> {
+        self.budget.hold(n, JSON_OBJECT, DOCUMENT)
+    }
+
+    fn view(&mut self, bytes: &[u8], target: Option<u32>) -> Result<usize, MeshError> {
+        self.objects(1)?;
         pad_to_4(&mut self.bin, 0);
         let start = self.bin.len();
         self.bin.extend_from_slice(bytes);
@@ -3313,12 +3442,13 @@ impl Builder {
             v["target"] = Value::from(t);
         }
         self.views.push(v);
-        self.views.len() - 1
+        Ok(self.views.len() - 1)
     }
 
-    fn floats(&mut self, data: &[f32], ncomp: usize, target: Option<u32>, min_max: bool) -> usize {
+    fn floats(&mut self, data: &[f32], ncomp: usize, target: Option<u32>, min_max: bool) -> Result<usize, MeshError> {
+        self.objects(1)?;
         let bytes: Vec<u8> = data.iter().flat_map(|f| f.to_le_bytes()).collect();
-        let view = self.view(&bytes, target);
+        let view = self.view(&bytes, target)?;
         let mut a = serde_json::json!({
             "bufferView": view, "componentType": COMP_FLOAT,
             "count": data.len() / ncomp, "type": type_label(ncomp)
@@ -3336,17 +3466,18 @@ impl Builder {
             a["max"] = serde_json::json!(hi);
         }
         self.accessors.push(a);
-        self.accessors.len() - 1
+        Ok(self.accessors.len() - 1)
     }
 
-    fn u16s(&mut self, data: &[u16], ncomp: usize, target: Option<u32>) -> usize {
+    fn u16s(&mut self, data: &[u16], ncomp: usize, target: Option<u32>) -> Result<usize, MeshError> {
+        self.objects(1)?;
         let bytes: Vec<u8> = data.iter().flat_map(|f| f.to_le_bytes()).collect();
-        let view = self.view(&bytes, target);
+        let view = self.view(&bytes, target)?;
         self.accessors.push(serde_json::json!({
             "bufferView": view, "componentType": COMP_UNSIGNED_SHORT,
             "count": data.len() / ncomp, "type": type_label(ncomp)
         }));
-        self.accessors.len() - 1
+        Ok(self.accessors.len() - 1)
     }
 
     /// Indices are always UNSIGNED_INT. Narrowing to UNSIGNED_SHORT when the
@@ -3354,14 +3485,15 @@ impl Builder {
     /// few percent of a file whose vertex attributes are 20+ bytes each — in
     /// exchange for a second code path and a size-dependent branch that only the
     /// small meshes in the test suite would ever take.
-    fn indices(&mut self, data: &[u32]) -> usize {
+    fn indices(&mut self, data: &[u32]) -> Result<usize, MeshError> {
+        self.objects(1)?;
         let bytes: Vec<u8> = data.iter().flat_map(|f| f.to_le_bytes()).collect();
-        let view = self.view(&bytes, Some(TARGET_ELEMENT_ARRAY_BUFFER));
+        let view = self.view(&bytes, Some(TARGET_ELEMENT_ARRAY_BUFFER))?;
         self.accessors.push(serde_json::json!({
             "bufferView": view, "componentType": COMP_UNSIGNED_INT,
             "count": data.len(), "type": "SCALAR"
         }));
-        self.accessors.len() - 1
+        Ok(self.accessors.len() - 1)
     }
 }
 
@@ -3600,7 +3732,19 @@ fn camera_json(c: &Camera) -> Value {
 /// with identity transform changes nothing under the spec and makes every
 /// reader agree. The original node keeps its name, transform and children,
 /// and the light or camera it places.
+///
+/// Its transform does say one thing of a skinned mesh: which side of a
+/// triangle shows (§3.7.4, "the determinant of the node's global transform
+/// defines the winding order"). A mesh moved off a node that mirrors has its
+/// triangles turned round, or it would show its inside.
 pub fn hoist_skinned_meshes(scene: &Scene) -> Scene {
+    hoist_skinned_meshes_but(scene, |_| true)
+}
+
+/// [`hoist_skinned_meshes`], leaving a mesh whose node is an untransformed root
+/// already where it is only when the node `may_stay`: a container may have its
+/// own reasons to have the mesh on a node that nothing hangs from.
+pub(super) fn hoist_skinned_meshes_but(scene: &Scene, may_stay: impl Fn(usize) -> bool) -> Scene {
     let mut out = scene.clone();
     let world = scene.world_matrices();
     let parents = scene.parents();
@@ -3610,6 +3754,9 @@ pub fn hoist_skinned_meshes(scene: &Scene) -> Scene {
     // primitive without weights by its node even under a skin; glTF has no
     // such primitive, as every primitive under `node.skin` is skinned).
     let mut parts: HashMap<usize, (Option<usize>, Option<usize>)> = HashMap::new();
+    // The nodes whose mesh moves, in order: where to, and whether a rigid part
+    // stays behind.
+    let mut moved: Vec<(usize, usize, bool)> = Vec::new();
     for i in 0..scene.nodes.len() {
         let n = &scene.nodes[i];
         let (Some(mesh), Some(skin)) = (n.mesh, n.skin) else { continue };
@@ -3636,7 +3783,7 @@ pub fn hoist_skinned_meshes(scene: &Scene) -> Scene {
         };
         let at_identity_root = parents[i].is_none()
             && world[i].iter().zip(math::IDENTITY.iter()).all(|(a, b)| (a - b).abs() < 1e-12);
-        if at_identity_root && rigid.is_none() {
+        if at_identity_root && rigid.is_none() && may_stay(i) {
             continue;
         }
         out.nodes[i].mesh = rigid;
@@ -3644,21 +3791,53 @@ pub fn hoist_skinned_meshes(scene: &Scene) -> Scene {
         let weights = if rigid.is_some() { out.nodes[i].weights.clone() } else { out.nodes[i].weights.take() };
         let name = n.name.clone().map(|s| format!("{s}_skinned"));
         let new = out.add_root(Node { name, mesh: Some(skinned), skin: Some(skin), weights, ..Default::default() });
-        // Morph-weight animation targets the node that holds the mesh: both
-        // halves, when it was split.
-        for a in out.animations.iter_mut() {
-            let mut copies = Vec::new();
-            for c in a.channels.iter_mut().filter(|c| c.node == i && c.path == AnimPath::Weights) {
-                if rigid.is_some() {
-                    copies.push(Channel { node: new, ..c.clone() });
-                } else {
-                    c.node = new;
-                }
+        moved.push((i, new, rigid.is_some()));
+    }
+    if moved.is_empty() {
+        return out;
+    }
+    turn_round(&mut out, moved.iter().filter(|(i, _, _)| math::is_mirroring(&world[*i])).map(|(_, new, _)| *new).collect());
+    // Morph-weight animation targets the node that holds the mesh: both
+    // halves, when it was split.
+    let place: HashMap<usize, usize> = moved.iter().enumerate().map(|(k, (i, _, _))| (*i, k)).collect();
+    for a in out.animations.iter_mut() {
+        let weights = a.channels.iter().enumerate().filter(|(_, c)| c.path == AnimPath::Weights);
+        let mut found: Vec<(usize, usize)> = weights.filter_map(|(at, c)| Some((*place.get(&c.node)?, at))).collect();
+        found.sort_unstable();
+        for (k, at) in found {
+            let (_, new, split) = moved[k];
+            if split {
+                a.channels.push(Channel { node: new, ..a.channels[at].clone() });
+            } else {
+                a.channels[at].node = new;
             }
-            a.channels.extend(copies);
         }
     }
     out
+}
+
+/// Turn round the triangles of the meshes that `nodes` draw: in place where no
+/// other node draws the mesh, else in a copy of it.
+pub(super) fn turn_round(s: &mut Scene, nodes: Vec<usize>) {
+    let turned: HashSet<usize> = nodes.iter().copied().collect();
+    let drawn_straight: HashSet<usize> = s.nodes.iter().enumerate().filter(|(n, _)| !turned.contains(n)).filter_map(|(_, node)| node.mesh).collect();
+    let mut into: HashMap<usize, usize> = HashMap::new();
+    for n in nodes {
+        let Some(mesh) = s.nodes[n].mesh else { continue };
+        let to = *into.entry(mesh).or_insert_with(|| {
+            let to = if drawn_straight.contains(&mesh) {
+                s.meshes.push(s.meshes[mesh].clone());
+                s.meshes.len() - 1
+            } else {
+                mesh
+            };
+            for p in s.meshes[to].primitives.iter_mut().filter(|p| p.topology == super::scene::Topology::Triangles) {
+                p.indices.chunks_exact_mut(3).for_each(|t| t.swap(1, 2));
+            }
+            to
+        });
+        s.nodes[n].mesh = Some(to);
+    }
 }
 
 /// Primitives that draw nothing, meshes left with none, and meshes no node
@@ -3726,109 +3905,9 @@ pub fn losses(scene: &Scene, target: &str) -> Vec<super::scene::Loss> {
     out
 }
 
-/// Each node's depth and its 2^k-th ancestors (binary lifting) in the written
-/// graph, for the `skeleton` of each skin. glTF 2.0 §5.28.2: "The node MUST be
-/// the closest common root of the joints hierarchy or a direct or indirect
-/// parent node of the closest common root." A skin's closest common root is
-/// the pairwise fold of its joints at O(log depth) each, so a document of
-/// many skins on a deep chain stays near linear. It is built once per
-/// document that has a skin, from [`Scene::parents`] of the scene being
-/// written: `build_document`'s `owned`, the scene it validated
-/// ([`Scene::validate`]) with nodes only appended, by the hoist
-/// ([`hoist_skinned_meshes`]) and `pose::bake_shear`. That is still a forest
-/// with every index in range and no cycle, of at most 3 × `MAX_NODES`
-/// (100,000) nodes, and no deeper than `MAX_NODES`. Entries are u32, since
-/// every index still fits one, and the table is half a usize one: 17 levels
-/// at the extreme, about 20 MB.
-struct Ancestry {
-    depth: Vec<u32>,
-    // `up[k][n]`: n's ancestor 2^k levels up, or its root when that is nearer.
-    up: Vec<Vec<u32>>,
-}
-
-impl Ancestry {
-    fn new(parents: &[Option<usize>]) -> Ancestry {
-        // Depths from the parent table itself: climb from each node to one
-        // whose depth is known, or to a root, then set them on the way down.
-        let mut depth = vec![u32::MAX; parents.len()];
-        let mut climb = Vec::new();
-        for start in 0..parents.len() {
-            let mut n = start;
-            while depth[n] == u32::MAX {
-                climb.push(n);
-                match parents[n] {
-                    Some(p) => n = p,
-                    None => break,
-                }
-            }
-            while let Some(n) = climb.pop() {
-                depth[n] = parents[n].map_or(0, |p| depth[p] + 1);
-            }
-        }
-        // ⌈log2(max depth + 1)⌉ levels reach any ancestor, and `common` needs
-        // level 0 even when every node is a root. A root is its own parent.
-        let max = depth.iter().copied().max().unwrap_or(0);
-        let levels = (u32::BITS - max.leading_zeros()).max(1) as usize;
-        let mut up: Vec<Vec<u32>> = vec![parents.iter().enumerate().map(|(n, p)| p.unwrap_or(n) as u32).collect()];
-        for k in 1..levels {
-            let below = &up[k - 1];
-            let next = below.iter().map(|&a| below[a as usize]).collect();
-            up.push(next);
-        }
-        Ancestry { depth, up }
-    }
-
-    // n's ancestor `by` levels up; `by` is at most n's depth.
-    fn lift(&self, mut n: usize, mut by: u32) -> usize {
-        let mut k = 0;
-        while by > 0 {
-            if by & 1 == 1 {
-                n = self.up[k][n] as usize;
-            }
-            by >>= 1;
-            k += 1;
-        }
-        n
-    }
-
-    // The deepest node that is a or above it and b or above it; `None` when
-    // they sit in different trees.
-    fn common(&self, a: usize, b: usize) -> Option<usize> {
-        let (da, db) = (self.depth[a], self.depth[b]);
-        let (mut a, mut b) = if da > db { (self.lift(a, da - db), b) } else { (a, self.lift(b, db - da)) };
-        if a == b {
-            return Some(a);
-        }
-        // Climb both while they stay apart: they end just below their common
-        // root, or at the roots of two trees.
-        for level in self.up.iter().rev() {
-            let (x, y) = (level[a] as usize, level[b] as usize);
-            if x != y {
-                (a, b) = (x, y);
-            }
-        }
-        let (x, y) = (self.up[0][a], self.up[0][b]);
-        (x == y).then_some(x as usize)
-    }
-
-    // A skin's closest common root: `None` for no joints, and as soon as two
-    // joints sit in different trees.
-    fn closest_common_root(&self, joints: &[usize]) -> Option<usize> {
-        let (&first, rest) = joints.split_first()?;
-        rest.iter().try_fold(first, |root, &j| self.common(root, j))
-    }
-
-    // The `skeleton` a skin is written with: the one its scene holds when that
-    // is the closest common root or above it (so above every joint), and the
-    // closest common root otherwise.
-    fn skeleton(&self, held: Option<usize>, joints: &[usize]) -> Option<usize> {
-        let root = self.closest_common_root(joints)?;
-        let above = |k: usize| self.depth[k] <= self.depth[root] && self.lift(root, self.depth[root] - self.depth[k]) == k;
-        Some(held.filter(|&k| above(k)).unwrap_or(root))
-    }
-}
-
-fn build_document(scene: &Scene, placement: ImagePlacement) -> Result<Written, MeshError> {
+/// The document of `scene` and its buffer, the document charged to `budget` as
+/// it is made.
+fn build_document(scene: &Scene, placement: ImagePlacement, budget: &Budget) -> Result<Written, MeshError> {
     scene.validate()?;
     let mut owned = hoist_skinned_meshes(scene);
     // Only valid documents: every local matrix decomposes (§5.25), no key
@@ -3839,7 +3918,7 @@ fn build_document(scene: &Scene, placement: ImagePlacement) -> Result<Written, M
         super::pose::start_at_zero(&mut a.channels);
     }
     let scene = &owned;
-    let mut b = Builder { bin: Vec::new(), views: Vec::new(), accessors: Vec::new() };
+    let mut b = Builder { bin: Vec::new(), views: Vec::new(), accessors: Vec::new(), budget };
     let mut extensions_used: Vec<&'static str> = Vec::new();
     let mut extensions_required: Vec<&'static str> = Vec::new();
     let mut image_files: Vec<PackageFile> = Vec::new();
@@ -3848,11 +3927,15 @@ fn build_document(scene: &Scene, placement: ImagePlacement) -> Result<Written, M
     // writer's long-standing layout, which its tests pin.
     let mut meshes_json = Vec::with_capacity(scene.meshes.len());
     for mesh in &scene.meshes {
+        // Itself, and the names of its blend shapes.
+        b.objects(if mesh.target_names.is_empty() { 1 } else { 2 })?;
         let mut prims_json = Vec::new();
         for p in &mesh.primitives {
+            // Itself and its attributes.
+            b.objects(2)?;
             let mut attrs = serde_json::Map::new();
             let flat: Vec<f32> = p.positions.iter().flatten().copied().collect();
-            attrs.insert("POSITION".into(), Value::from(b.floats(&flat, 3, Some(TARGET_ARRAY_BUFFER), true)));
+            attrs.insert("POSITION".into(), Value::from(b.floats(&flat, 3, Some(TARGET_ARRAY_BUFFER), true)?));
             if let Some(ns) = &p.normals {
                 // glTF requires unit normals; a zero one has no direction to
                 // keep, so it takes the geometry's.
@@ -3866,7 +3949,7 @@ fn build_document(scene: &Scene, placement: ImagePlacement) -> Result<Written, M
                     .zip(&derived)
                     .flat_map(|(n, d)| unit(*n).unwrap_or(*d))
                     .collect();
-                attrs.insert("NORMAL".into(), Value::from(b.floats(&flat, 3, Some(TARGET_ARRAY_BUFFER), false)));
+                attrs.insert("NORMAL".into(), Value::from(b.floats(&flat, 3, Some(TARGET_ARRAY_BUFFER), false)?));
             }
             if let Some(ts) = &p.tangents {
                 let flat: Vec<f32> = ts
@@ -3876,15 +3959,15 @@ fn build_document(scene: &Scene, placement: ImagePlacement) -> Result<Written, M
                         [xyz[0], xyz[1], xyz[2], if t[3] < 0.0 { -1.0 } else { 1.0 }]
                     })
                     .collect();
-                attrs.insert("TANGENT".into(), Value::from(b.floats(&flat, 4, Some(TARGET_ARRAY_BUFFER), false)));
+                attrs.insert("TANGENT".into(), Value::from(b.floats(&flat, 4, Some(TARGET_ARRAY_BUFFER), false)?));
             }
             for (si, set) in p.uvs.iter().enumerate() {
                 let flat: Vec<f32> = set.iter().flatten().copied().collect();
-                attrs.insert(format!("TEXCOORD_{si}"), Value::from(b.floats(&flat, 2, Some(TARGET_ARRAY_BUFFER), false)));
+                attrs.insert(format!("TEXCOORD_{si}"), Value::from(b.floats(&flat, 2, Some(TARGET_ARRAY_BUFFER), false)?));
             }
             if let Some(cs) = &p.colors {
                 let flat: Vec<f32> = cs.iter().flatten().map(|c| c.clamp(0.0, 1.0)).collect();
-                attrs.insert("COLOR_0".into(), Value::from(b.floats(&flat, 4, Some(TARGET_ARRAY_BUFFER), false)));
+                attrs.insert("COLOR_0".into(), Value::from(b.floats(&flat, 4, Some(TARGET_ARRAY_BUFFER), false)?));
             }
             if let Some(sw) = &p.skin {
                 let sets = sw.influences / 4;
@@ -3893,12 +3976,23 @@ fn build_document(scene: &Scene, placement: ImagePlacement) -> Result<Written, M
                     let (_, ws) = sw.vertex(v);
                     normalized.extend(normalized_weights(ws));
                 }
+                // Where each set takes its influences from: a vertex's
+                // strongest first, since a viewer may read the first four and
+                // no others (glTF 2.0 §3.7.3.3). One set is written as it is.
+                let mut from: Vec<u32> = Vec::new();
+                if sets > 1 {
+                    from = (0..normalized.len() as u32).collect();
+                    for of_vertex in from.chunks_exact_mut(sw.influences) {
+                        of_vertex.sort_by(|a, b| normalized[*b as usize].total_cmp(&normalized[*a as usize]));
+                    }
+                }
                 for s in 0..sets {
                     let mut js = Vec::with_capacity(p.positions.len() * 4);
                     let mut ws = Vec::with_capacity(p.positions.len() * 4);
                     for v in 0..p.positions.len() {
                         for k in 0..4 {
                             let at = v * sw.influences + s * 4 + k;
+                            let at = from.get(at).map_or(at, |&i| i as usize);
                             let w = normalized[at];
                             // An unused slot names joint 0 with weight 0, which
                             // is what the validator expects of padding.
@@ -3906,13 +4000,13 @@ fn build_document(scene: &Scene, placement: ImagePlacement) -> Result<Written, M
                             ws.push(w);
                         }
                     }
-                    attrs.insert(format!("JOINTS_{s}"), Value::from(b.u16s(&js, 4, Some(TARGET_ARRAY_BUFFER))));
-                    attrs.insert(format!("WEIGHTS_{s}"), Value::from(b.floats(&ws, 4, Some(TARGET_ARRAY_BUFFER), false)));
+                    attrs.insert(format!("JOINTS_{s}"), Value::from(b.u16s(&js, 4, Some(TARGET_ARRAY_BUFFER))?));
+                    attrs.insert(format!("WEIGHTS_{s}"), Value::from(b.floats(&ws, 4, Some(TARGET_ARRAY_BUFFER), false)?));
                 }
             }
             let mut prim = serde_json::Map::new();
             prim.insert("attributes".into(), Value::Object(attrs));
-            prim.insert("indices".into(), Value::from(b.indices(&p.indices)));
+            prim.insert("indices".into(), Value::from(b.indices(&p.indices)?));
             // Triangles are the default mode (4) and are left unwritten.
             match p.topology {
                 super::scene::Topology::Triangles => {}
@@ -3929,12 +4023,13 @@ fn build_document(scene: &Scene, placement: ImagePlacement) -> Result<Written, M
             if !p.targets.is_empty() {
                 let mut targets = Vec::new();
                 for t in &p.targets {
+                    b.objects(1)?;
                     let mut tj = serde_json::Map::new();
                     let flat: Vec<f32> = t.positions.iter().flatten().copied().collect();
-                    tj.insert("POSITION".into(), Value::from(b.floats(&flat, 3, Some(TARGET_ARRAY_BUFFER), true)));
+                    tj.insert("POSITION".into(), Value::from(b.floats(&flat, 3, Some(TARGET_ARRAY_BUFFER), true)?));
                     if let Some(ns) = &t.normals {
                         let flat: Vec<f32> = ns.iter().flatten().copied().collect();
-                        tj.insert("NORMAL".into(), Value::from(b.floats(&flat, 3, Some(TARGET_ARRAY_BUFFER), false)));
+                        tj.insert("NORMAL".into(), Value::from(b.floats(&flat, 3, Some(TARGET_ARRAY_BUFFER), false)?));
                     }
                     targets.push(Value::Object(tj));
                 }
@@ -3960,25 +4055,21 @@ fn build_document(scene: &Scene, placement: ImagePlacement) -> Result<Written, M
     // under its extension, with that extension required: there is no fallback
     // to point `source` at.
     let mut images_json = Vec::new();
-    let mut used_names: Vec<String> = Vec::new();
+    // The buffer's file is beside them.
+    let mut paths = FreeNames::files();
+    paths.reserve("model.bin");
     for (ii, im) in scene.images.iter().enumerate() {
+        b.objects(1)?;
         let mut ij = serde_json::Map::new();
         match placement {
             ImagePlacement::BufferView => {
-                let view = b.view(&im.data, None);
+                let view = b.view(&im.data, None)?;
                 ij.insert("bufferView".into(), Value::from(view));
                 ij.insert("mimeType".into(), Value::from(im.format.mime()));
             }
             ImagePlacement::Files => {
                 let stem = package::safe_file_stem(im.name.as_deref().unwrap_or(""), &format!("image_{ii}"));
-                let mut name = format!("{stem}.{}", im.format.extension());
-                let mut n = 1;
-                // Folded: paths that differ only in case are one file on macOS and Windows.
-                while used_names.contains(&name.to_ascii_lowercase()) || name.eq_ignore_ascii_case("model.bin") {
-                    name = format!("{stem}_{n}.{}", im.format.extension());
-                    n += 1;
-                }
-                used_names.push(name.to_ascii_lowercase());
+                let name = paths.file(&stem, im.format.extension());
                 ij.insert("uri".into(), Value::from(name.clone()));
                 image_files.push(PackageFile { path: name, bytes: im.data.clone() });
             }
@@ -4028,6 +4119,8 @@ fn build_document(scene: &Scene, placement: ImagePlacement) -> Result<Written, M
             }
         };
         let fmt = scene.images[t.image].format;
+        // Itself, and the extension that names an image glTF has no field for.
+        b.objects(if fmt.is_universal() { 1 } else { 3 })?;
         let mut tj = serde_json::json!({ "sampler": sampler });
         match fmt {
             ImageFormat::Png | ImageFormat::Jpeg => tj["source"] = Value::from(t.image),
@@ -4136,7 +4229,10 @@ fn build_document(scene: &Scene, placement: ImagePlacement) -> Result<Written, M
         if !exts.is_empty() {
             mj.insert("extensions".into(), Value::Object(exts));
         }
-        materials_json.push(Value::Object(mj));
+        // Counted once it is made: its maps and layers say how many it is.
+        let mj = Value::Object(mj);
+        b.objects(objects_in(&mj))?;
+        materials_json.push(mj);
     }
 
     // Skins. One whose scene names no skeleton (every FBX source, and
@@ -4147,8 +4243,9 @@ fn build_document(scene: &Scene, placement: ImagePlacement) -> Result<Written, M
     let mut ancestry: Option<Ancestry> = None;
     let mut skins_json = Vec::new();
     for s in &scene.skins {
+        b.objects(1)?;
         let flat: Vec<f32> = s.inverse_bind_matrices.iter().flatten().map(|v| *v as f32).collect();
-        let acc = b.floats(&flat, 16, None, false);
+        let acc = b.floats(&flat, 16, None, false)?;
         let mut sj = serde_json::json!({ "joints": s.joints, "inverseBindMatrices": acc });
         let roots = ancestry.get_or_insert_with(|| Ancestry::new(&scene.parents()));
         if let Some(k) = roots.skeleton(s.skeleton, &s.joints) {
@@ -4163,6 +4260,8 @@ fn build_document(scene: &Scene, placement: ImagePlacement) -> Result<Written, M
     // Nodes.
     let mut nodes_json = Vec::new();
     for n in &scene.nodes {
+        // Itself, and a light's extension around the light's index.
+        b.objects(if n.light.is_some() { 3 } else { 1 })?;
         let mut nj = serde_json::Map::new();
         if let Some(name) = &n.name {
             nj.insert("name".into(), Value::from(name.clone()));
@@ -4193,6 +4292,7 @@ fn build_document(scene: &Scene, placement: ImagePlacement) -> Result<Written, M
             nj.insert("skin".into(), Value::from(s));
         }
         if let Some(w) = &n.weights {
+            budget.hold(w.len(), JSON_VALUE, DOCUMENT)?;
             nj.insert("weights".into(), serde_json::json!(w));
         }
         if let Some(c) = n.camera {
@@ -4207,6 +4307,7 @@ fn build_document(scene: &Scene, placement: ImagePlacement) -> Result<Written, M
     // that holds it.
     let lights_json: Vec<Value> = scene.lights.iter().map(light_json).collect();
     let cameras_json: Vec<Value> = scene.cameras.iter().map(camera_json).collect();
+    b.objects(lights_json.iter().chain(&cameras_json).map(objects_in).sum())?;
 
     // Animations: one sampler per channel, input accessors shared when the key
     // times are identical (the common "every channel keyed on every frame").
@@ -4215,22 +4316,25 @@ fn build_document(scene: &Scene, placement: ImagePlacement) -> Result<Written, M
     // was quadratic in the channels whose times differ.
     let mut time_accessors: HashMap<Vec<u32>, usize> = HashMap::new();
     for a in &scene.animations {
+        b.objects(1)?;
         let mut samplers = Vec::new();
         let mut channels = Vec::new();
         for ch in &a.channels {
+            // Itself, its target and its sampler.
+            b.objects(3)?;
             let key: Vec<u32> = ch.times.iter().map(|t| t.to_bits()).collect();
             let input = match time_accessors.get(&key) {
                 Some(acc) => *acc,
                 None => {
-                    let acc = b.floats(&ch.times, 1, None, true);
+                    let acc = b.floats(&ch.times, 1, None, true)?;
                     time_accessors.insert(key, acc);
                     acc
                 }
             };
             let output = match ch.path {
-                AnimPath::Translation | AnimPath::Scale => b.floats(&ch.values, 3, None, false),
-                AnimPath::Rotation => b.floats(&ch.values, 4, None, false),
-                AnimPath::Weights => b.floats(&ch.values, 1, None, false),
+                AnimPath::Translation | AnimPath::Scale => b.floats(&ch.values, 3, None, false)?,
+                AnimPath::Rotation => b.floats(&ch.values, 4, None, false)?,
+                AnimPath::Weights => b.floats(&ch.values, 1, None, false)?,
             };
             let interp = match ch.interpolation {
                 Interpolation::Linear => "LINEAR",
@@ -4301,7 +4405,7 @@ pub fn write_scene(scene: &Scene) -> Result<Vec<u8>, MeshError> {
     if scene.drawable_count() == 0 {
         return Err(MeshError::Empty);
     }
-    let w = build_document(scene, ImagePlacement::BufferView)?;
+    let w = build_document(scene, ImagePlacement::BufferView, &Budget::default())?;
     let mut json = serde_json::to_vec(&w.doc)
         .map_err(|e| malformed(format!("could not serialise the glTF JSON: {e}")))?;
     // BIN pads with zeros, JSON with spaces — both are spec requirements and
@@ -4342,7 +4446,7 @@ pub fn write_gltf_scene(scene: &Scene, self_contained: bool) -> Result<Package, 
         return Err(MeshError::Empty);
     }
     let placement = if self_contained { ImagePlacement::BufferView } else { ImagePlacement::Files };
-    let mut w = build_document(scene, placement)?;
+    let mut w = build_document(scene, placement, &Budget::default())?;
     let mut files = Vec::new();
     if !w.bin.is_empty() {
         let uri = if self_contained {
@@ -4742,81 +4846,226 @@ mod tests {
         assert_eq!(written_skeleton(&s), Some(0), "the hip, not a node in another tree");
     }
 
-    /// The binary-lifting table on a plain parent table, against answers
-    /// worked by hand:
-    ///
-    /// ```text
-    /// 0 (no joint)    5
-    /// ├─ 1            └─ 6
-    /// │  └─ 3
-    /// │     └─ 4
-    /// └─ 2
-    /// ```
+    /// `scenes` is optional, and nodes without one still say where
+    /// everything stands. Every mesh was placed once at the origin instead,
+    /// its nodes, instances and children forgotten, without a word.
     #[test]
-    fn closest_common_roots_on_a_small_parent_table() {
-        let parents: Vec<Option<usize>> = vec![None, Some(0), Some(0), Some(1), Some(3), None, Some(5)];
-        let t = Ancestry::new(&parents);
-        let ccr = |joints: &[usize]| t.closest_common_root(joints);
-        // Listed deepest first.
-        assert_eq!(ccr(&[4, 3, 1]), Some(1));
-        assert_eq!(ccr(&[4, 2]), Some(0));
-        // Duplicates.
-        assert_eq!(ccr(&[3, 3]), Some(3));
-        assert_eq!(ccr(&[4, 2, 4, 2]), Some(0));
-        // No joints, and one.
-        assert_eq!(ccr(&[]), None);
-        assert_eq!(ccr(&[4]), Some(4));
-        assert_eq!(ccr(&[6]), Some(6));
-        // Two separate trees, wherever the list crosses.
-        assert_eq!(ccr(&[4, 6]), None);
-        assert_eq!(ccr(&[6, 1, 2]), None);
-        assert_eq!(ccr(&[1, 2, 6]), None);
-        // A common root no list names: node 0, which is no joint.
-        assert_eq!(ccr(&[3, 2]), Some(0));
-        // A held skeleton stays at or above the closest common root, and is
-        // replaced anywhere else.
-        assert_eq!(t.skeleton(Some(3), &[4, 3]), Some(3), "the root itself");
-        assert_eq!(t.skeleton(Some(1), &[4, 3]), Some(1), "its parent");
-        assert_eq!(t.skeleton(Some(0), &[4, 3]), Some(0), "its grandparent");
-        assert_eq!(t.skeleton(Some(4), &[4, 3]), Some(3), "a child");
-        assert_eq!(t.skeleton(Some(2), &[4, 3]), Some(3), "a sibling branch");
-        assert_eq!(t.skeleton(Some(6), &[4, 3]), Some(3), "another tree");
-        assert_eq!(t.skeleton(None, &[4, 3]), Some(3), "none held");
-        assert_eq!(t.skeleton(Some(0), &[4, 6]), None, "joints in two trees");
+    fn nodes_without_a_scene_keep_their_places() {
+        let (mut doc, bin) = triangle_doc();
+        for key in ["scene", "scenes"] {
+            doc.as_object_mut().unwrap().remove(key);
+        }
+        doc["nodes"] = serde_json::json!([
+            {"name": "leg", "mesh": 0, "translation": [0, 1, 0]},
+            {"name": "alone", "mesh": 0, "translation": [5, 0, 0]},
+            {"name": "chair", "children": [0], "translation": [0, 0, 3]}
+        ]);
+        let r = read_scene(&pack(doc, Some(&bin)), &NoSidecars).unwrap();
+        let names = |nodes: &[usize]| nodes.iter().map(|&n| r.scene.nodes[n].name.clone().unwrap()).collect::<Vec<_>>();
+        assert_eq!(names(&r.scene.roots), ["alone", "chair"], "a root is a node that is no other's child");
+        let drawn = super::super::pose::world_primitives(&r.scene, &super::super::pose::default_pose(&r.scene)).unwrap();
+        let mut corners: Vec<[f32; 3]> = drawn.iter().map(|w| w.positions[0]).collect();
+        corners.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        assert_eq!(corners, [[0.0, 1.0, 3.0], [5.0, 0.0, 0.0]], "one mesh, two nodes, each where it stands");
+        assert!(r.warnings.iter().any(|w| w.contains("no scene")), "{:?}", r.warnings);
     }
 
-    /// The same at the node cap: a chain of `MAX_NODES` nodes, where a set's
-    /// closest common root is its shallowest node, and the same nodes as two
-    /// chains forking at node 0, where a pair across the fork meets at 0.
-    /// Answers only, no timing.
+    /// A node's morph weights that do not match its mesh's targets are left
+    /// out, as they were; now the read says so.
     #[test]
-    fn closest_common_roots_on_a_chain_at_the_node_cap() {
-        let n = super::super::scene::MAX_NODES;
-        let half = n / 2;
-        let chain: Vec<Option<usize>> = (0..n).map(|i| i.checked_sub(1)).collect();
-        let fork: Vec<Option<usize>> = (0..n).map(|i| if i == half { Some(0) } else { i.checked_sub(1) }).collect();
-        let (c, f) = (Ancestry::new(&chain), Ancestry::new(&fork));
-        // Which chain of the fork a node is on: 0 for the fork itself.
-        let side = |i: usize| if i == 0 { 0 } else if i < half { 1 } else { 2 };
-        let across = |i: usize, j: usize| if side(i) == side(j) && side(i) != 0 { i.min(j) } else { 0 };
-        for i in (0..n).step_by(97) {
-            assert_eq!(c.closest_common_root(&[i]), Some(i));
-            assert_eq!(f.closest_common_root(&[i]), Some(i));
-            for j in [0, 1, half - 1, half, half + 1, n - 1, (i * 31 + 7) % n] {
-                assert_eq!(c.closest_common_root(&[i, j]), Some(i.min(j)), "chain {i} {j}");
-                assert_eq!(c.closest_common_root(&[j, i]), Some(i.min(j)), "chain {j} {i}");
-                assert_eq!(f.closest_common_root(&[i, j]), Some(across(i, j)), "fork {i} {j}");
-                assert_eq!(f.closest_common_root(&[j, i]), Some(across(i, j)), "fork {j} {i}");
+    fn node_weights_that_match_no_targets_are_named() {
+        let s = super::super::fixtures::morph();
+        let of = |weights: Value| read_scene(&patched(&s, |d| d["nodes"][0]["weights"] = weights), &NoSidecars).unwrap();
+        let r = of(serde_json::json!([0.5, 0.25, 0.125]));
+        assert_eq!(r.scene.nodes[0].weights, None);
+        assert!(r.warnings.iter().any(|w| w.contains("3 weights for 2 morph targets")), "{:?}", r.warnings);
+        let r = of(serde_json::json!([0.5, 0.25]));
+        assert_eq!((r.scene.nodes[0].weights.as_deref(), r.warnings.len()), (Some(&[0.5f32, 0.25][..]), 0), "{:?}", r.warnings);
+    }
+
+    /// A skin's joints are charged whether or not it states their
+    /// matrices. One without had 128 bytes a joint for the two of `0,`.
+    #[test]
+    fn a_skin_pays_for_its_joints() {
+        let s = super::super::fixtures::skinned();
+        let joints = s.skins[0].joints.len();
+        let bare = patched(&s, |d| {
+            d["skins"][0].as_object_mut().unwrap().remove("inverseBindMatrices");
+        });
+        for glb in [write_scene(&s).unwrap(), bare] {
+            let read = |cap: usize| read_scene_within(&glb, &NoSidecars, DracoOptions::default(), &Budget::default().capped(Cost::SkinEntries, cap));
+            assert_eq!(read(joints).unwrap().scene.skins[0].joints.len(), joints);
+            let d = unwrap_unsupported(read(joints - 1).err().expect("refused"));
+            assert!(d.contains("skin joints"), "{d}");
+        }
+    }
+
+    /// What the JSON becomes, counted from its text. serde_json's
+    /// small object is a whole leaf of eleven keys and values, 632 bytes
+    /// beside its keys' own (664 allocated, measured), for the seven of
+    /// `{"":0},`; a file's bulk, base64 and names, is a string, and costs its
+    /// length.
+    #[test]
+    fn a_documents_tree_is_counted_from_its_text() {
+        const LEAF: usize = 632;
+        let tree = |text: &str| tree_bytes(text.as_bytes()) - text.len();
+        assert_eq!(tree("7"), 0);
+        assert_eq!((tree("{}"), tree("[]"), tree("[ ]")), (0, 0, 0));
+        assert_eq!((tree(r#"{"a":1}"#), tree(r#"{"a":1,"b":2}"#)), (LEAF, LEAF), "eleven keys to a leaf");
+        assert_eq!((tree("[1]"), tree("[1,2,3,4]"), tree("[1,2,3,4,5]")), (4 * 32, 4 * 32, 8 * 32), "an array grows by doubling");
+        assert_eq!(tree(r#"[{"a":1},{"b":[]}]"#), 4 * 32 + 2 * LEAF);
+        assert_eq!(tree(r#"{"a":"{[,:]}\"{","b\\":"[["}"#), LEAF, "brackets and commas inside a string are text");
+        assert!(tree(&format!("{{{}}}", (0..40).map(|i| format!("\"k{i}\":0")).collect::<Vec<_>>().join(","))) >= 40 * (24 + 32), "every key and value");
+        // Past serde_json's own depth it refuses, so the count stops too.
+        assert_eq!(tree(&"[".repeat(100_000)), 128 * 4 * 32);
+    }
+
+    /// The tree is paid for before it is built. A file of a few
+    /// kilobytes whose `extras` are 500 small objects reads, and is refused
+    /// where the cap is under what they come to.
+    #[test]
+    fn json_is_charged_before_it_is_parsed() {
+        let (mut doc, bin) = triangle_doc();
+        doc["extras"] = Value::from(vec![serde_json::json!({"": 0}); 500]);
+        let glb = pack(doc, Some(&bin));
+        let read = |cap: usize| read_scene_within(&glb, &NoSidecars, DracoOptions::default(), &Budget::default().capped(Cost::Memory, cap));
+        assert_eq!(read(400_000).unwrap().scene.triangle_count(), 1);
+        let d = unwrap_unsupported(read(300_000).err().expect("refused"));
+        assert!(d.contains("the file's JSON") && d.contains("bytes of memory"), "{d}");
+    }
+
+    /// Whatever a scene has, however small, is objects of the
+    /// document, each some seven hundred bytes until it is written out. Every
+    /// one is charged, and none that is not there: of every fixture the charge
+    /// is the objects of its document, less those that a document has one of
+    /// and its samplers, of which there are only so many. The same of a scene
+    /// whose nodes weigh their blend shapes themselves, and of one with a
+    /// texture that needs an extension.
+    #[test]
+    fn every_object_of_the_document_is_charged() {
+        let mut weighed = super::super::fixtures::morph();
+        let targets: Vec<usize> = weighed.nodes.iter().map(|n| n.mesh.map_or(0, |m| weighed.meshes[m].target_count())).collect();
+        weighed.nodes.iter_mut().zip(targets).filter(|(_, targets)| *targets > 0).for_each(|(n, targets)| n.weights = Some(vec![0.25; targets]));
+        let mut webp = super::super::fixtures::textured();
+        webp.images[0].format = ImageFormat::Webp;
+        let scenes = super::super::fixtures::all().into_iter().chain([("weighed", weighed), ("webp", webp)]);
+        for (name, s) in scenes {
+            for placement in [ImagePlacement::BufferView, ImagePlacement::Files] {
+                let budget = Budget::default();
+                let doc = build_document(&s, placement, &budget).unwrap().doc;
+                let around: usize = ["asset", "scenes", "buffers", "samplers"].iter().filter_map(|key| doc.get(key)).map(objects_in).sum();
+                let around = 1 + around + if doc.get("extensions").is_some() { 2 } else { 0 };
+                let weights: usize = s.nodes.iter().filter_map(|n| n.weights.as_ref()).map(Vec::len).sum();
+                let made = (objects_in(&doc) - around) * JSON_OBJECT + weights * JSON_VALUE;
+                assert_eq!(budget.spent(Cost::Memory), made, "{name}: {} objects", objects_in(&doc));
+                assert_eq!((name == "weighed", name == "webp"), (weights > 0, doc["textures"][0]["extensions"].is_object()), "{name}");
             }
         }
-        // Every node at once, listed root first and deepest first.
-        let all: Vec<usize> = (0..n).collect();
-        let deepest_first: Vec<usize> = (0..n).rev().collect();
-        assert_eq!(c.closest_common_root(&all), Some(0));
-        assert_eq!(c.closest_common_root(&deepest_first), Some(0));
-        let second: Vec<usize> = (half..n).rev().collect();
-        assert_eq!(f.closest_common_root(&second), Some(half));
-        assert_eq!(f.closest_common_root(&deepest_first), Some(0));
+    }
+
+    /// One node moved by `channels` channels of one key, and the document of it.
+    fn nodding(channels: usize) -> (Value, Vec<u8>) {
+        let mut s = super::super::pose::from_flat(&sample_mesh());
+        let nod = Channel { node: 0, path: AnimPath::Translation, interpolation: Interpolation::Linear, times: vec![0.0], values: vec![0.0; 3] };
+        s.animations = vec![Animation { name: None, channels: vec![nod; channels] }];
+        let w = build_document(&s, ImagePlacement::BufferView, &Budget::default()).unwrap();
+        (w.doc, w.bin)
+    }
+
+    /// A channel read is a record of the scene's beside its keys, and is held
+    /// as one: a hundred bytes, for one that a line of the file may ask for.
+    #[test]
+    fn a_channel_is_charged_its_record_as_it_is_read() {
+        let held = |channels: usize| {
+            let (doc, bin) = nodding(channels);
+            let budget = Budget::default();
+            read_document_with(doc, Some(&bin), &package::NoSidecars, DracoOptions::default(), &budget).unwrap();
+            budget.spent(Cost::Memory)
+        };
+        assert!(held(20) - held(10) >= 10 * Channel::RECORD, "{}", held(20) - held(10));
+    }
+
+    /// A sampler is written once for any number of channels, and what it says
+    /// may be as long as the file: each channel's warning quotes its start.
+    #[test]
+    fn a_mode_that_many_channels_share_is_quoted_short() {
+        let (mut doc, bin) = nodding(20);
+        doc["animations"][0]["samplers"][0]["interpolation"] = "x".repeat(10_000).into();
+        for c in doc["animations"][0]["channels"].as_array_mut().unwrap() {
+            c["sampler"] = 0.into();
+        }
+        let r = read_document(doc, Some(&bin), &package::NoSidecars).unwrap();
+        let about: Vec<&String> = r.warnings.iter().filter(|w| w.contains("is not a glTF mode")).collect();
+        assert_eq!((about.len(), about.iter().filter(|w| w.len() > 200).count()), (20, 0), "{} letters", about[0].len());
+    }
+
+    /// An image that can't be read is not read again for each layer that names
+    /// it: the first refusal is every one's.
+    #[test]
+    fn an_image_that_cannot_be_read_is_read_once() {
+        let w = build_document(&super::super::pose::from_flat(&sample_mesh()), ImagePlacement::BufferView, &Budget::default()).unwrap();
+        let broken = format!("data:image/png;base64,{}%", "A".repeat(4_000));
+        let read = |materials: usize| {
+            let mut doc = w.doc.clone();
+            let coat = serde_json::json!({ "extensions": { "KHR_materials_clearcoat": { "clearcoatFactor": 1.0, "clearcoatTexture": { "index": 0 } } } });
+            doc["materials"] = Value::from(vec![coat; materials]);
+            doc["textures"] = serde_json::json!([{ "source": 0 }]);
+            doc["images"] = serde_json::json!([{ "uri": broken }]);
+            let primitive = doc["meshes"][0]["primitives"][0].clone();
+            let primitives = (0..materials).map(|m| {
+                let mut p = primitive.clone();
+                p["material"] = m.into();
+                p
+            });
+            doc["meshes"][0]["primitives"] = primitives.collect();
+            let budget = Budget::default();
+            let r = read_document_with(doc, Some(&w.bin), &package::NoSidecars, DracoOptions::default(), &budget).unwrap();
+            (r.warnings.iter().filter(|w| w.contains("the layer was dropped")).count(), budget.spent(Cost::Visits))
+        };
+        assert_eq!(read(5), (5, broken.len()), "each layer is said to be dropped, for one look at the image");
+    }
+
+    /// A clip of one key for each path of each node, and a mesh of
+    /// many blend shapes, are refused while the document is made, at the first
+    /// record past the cap.
+    #[test]
+    fn a_document_past_the_cap_is_refused_as_it_is_made() {
+        let one = super::super::pose::from_flat(&sample_mesh());
+        let mut keyed = one.clone();
+        let nod = Channel { node: 0, path: AnimPath::Translation, interpolation: Interpolation::Linear, times: vec![0.0], values: vec![0.0; 3] };
+        keyed.animations = vec![Animation { name: None, channels: vec![nod; 200] }];
+        let mut shaped = one;
+        let vertices = shaped.meshes[0].primitives[0].positions.len();
+        shaped.meshes[0].primitives[0].targets = vec![MorphTarget { positions: vec![[0.5; 3]; vertices], normals: None }; 200];
+        for (what, s, each) in [("a channel", keyed, 5), ("a blend shape", shaped, 3)] {
+            let made = |cap: usize| build_document(&s, ImagePlacement::BufferView, &Budget::default().capped(Cost::Memory, cap)).map(|w| w.doc);
+            assert!(made(250 * each * JSON_OBJECT).is_ok(), "{what} takes {each} records");
+            let e = made(199 * each * JSON_OBJECT).map(|_| ()).unwrap_err();
+            assert!(matches!(&e, MeshError::Unsupported(m) if m.contains("the JSON of the glTF") && m.contains("bytes of memory")), "{what}: {e:?}");
+        }
+    }
+
+    /// A Draco stream is decoded once for all the primitives that
+    /// name it, and what the decode built is charged once; a file of one
+    /// primitive a stream, as exporters write, keeps nothing.
+    #[test]
+    fn primitives_that_share_a_draco_stream_share_its_decode() {
+        let files = [PackageFile { path: "Box.bin".into(), bytes: draco_sample("Box").draco[1].to_vec() }];
+        let side = package::MemorySidecars { files: &files };
+        let read = |primitives: usize| {
+            let mut doc = box_draco_doc();
+            let one = doc["meshes"][0]["primitives"][0].clone();
+            doc["meshes"][0]["primitives"] = Value::from(vec![one; primitives]);
+            let budget = Budget::default();
+            let r = read_document_with(doc, None, &side, DracoOptions::default(), &budget).unwrap();
+            (r.scene, budget.spent(Cost::Expanded))
+        };
+        let (one, built) = read(1);
+        let (three, shared) = read(3);
+        assert_eq!(built, shared, "decoded once");
+        assert_eq!(built, 12 * 12 + 24 * (12 + 12), "12 faces, and 24 points of a position and a normal");
+        assert_eq!(three.meshes[0].primitives.len(), 3);
+        assert!(three.meshes[0].primitives.iter().all(|p| *p == one.meshes[0].primitives[0]), "and each reads as it did alone");
     }
 
     // ── header and chunk errors ─────────────────────────────────────────────
@@ -7306,16 +7555,16 @@ mod tests {
     }
 
     /// Ruling B1: a meshopt view's declared size, `count × byteStride`
-    /// bytes, is charged to MAX_DECODED_VALUES as values of four bytes before
-    /// its stream is decoded, and the charge joins the document's running
-    /// total. The stream is a header and two bytes, too short for any count,
+    /// bytes, is charged to the budget as values of four bytes before its
+    /// stream is decoded, and the charge joins the document's running total. The stream is a header and two bytes, too short for any count,
     /// so a decoder that ran first would answer Malformed ("ends early"):
     /// only the budget answers Unsupported, naming the view and the ceiling.
     #[test]
     fn declared_sizes_are_budgeted_before_allocating() {
         let stream = [0xa0, 0, 0];
+        let most = Budget::default().left(Cost::Values);
         let refused_by_the_budget = |e: &Option<MeshError>| {
-            matches!(e, Some(MeshError::Unsupported(d)) if d.contains("bufferView 0") && d.contains(&MAX_DECODED_VALUES.to_string()))
+            matches!(e, Some(MeshError::Unsupported(d)) if d.contains("bufferView 0") && d.contains(&most.to_string()))
         };
         // 1,000,000 elements of 256 bytes: 64M values, past the 48M ceiling.
         let huge = serde_json::json!({"buffer": 0, "byteLength": 3, "byteStride": 256, "count": 1_000_000, "mode": "ATTRIBUTES"});
@@ -7325,12 +7574,14 @@ mod tests {
         // 1,000 values: within the ceiling alone, past it on top of what the
         // document has already decoded, and let through at exactly the ceiling.
         let small = serde_json::json!({"buffer": 0, "byteLength": 3, "byteStride": 4, "count": 1000, "mode": "ATTRIBUTES"});
-        let g = Gltf::new(meshopt_doc(small.clone(), &stream, 3, 4000), None, &NoSidecars);
-        g.budget.charge(MAX_DECODED_VALUES - 999, "what the document read before").unwrap();
+        let budget = Budget::default();
+        budget.charge(Cost::Values, most - 999, "what the document read before").unwrap();
+        let g = Gltf::new(meshopt_doc(small.clone(), &stream, 3, 4000), None, &NoSidecars, &budget);
         let e = g.view_bytes(0).err();
         assert!(refused_by_the_budget(&e), "{e:?}");
-        let g = Gltf::new(meshopt_doc(small, &stream, 3, 4000), None, &NoSidecars);
-        g.budget.charge(MAX_DECODED_VALUES - 1000, "what the document read before").unwrap();
+        let budget = Budget::default();
+        budget.charge(Cost::Values, most - 1000, "what the document read before").unwrap();
+        let g = Gltf::new(meshopt_doc(small, &stream, 3, 4000), None, &NoSidecars, &budget);
         let e = g.view_bytes(0).err();
         assert!(matches!(&e, Some(MeshError::Malformed(d)) if d.contains("ends early")), "the budget lets it through to the decoder: {e:?}");
     }
@@ -7532,7 +7783,8 @@ mod tests {
     #[test]
     fn one_view_two_accessors_decode_once() {
         let files = cube_files(false);
-        let g = Gltf::new(cube_doc(CUBE), None, &package::MemorySidecars { files: &files });
+        let budget = Budget::default();
+        let g = Gltf::new(cube_doc(CUBE), None, &package::MemorySidecars { files: &files }, &budget);
         let plain = cube_doc(CUBE_PLAIN);
         for (view, accessors) in [(23, [25, 26, 27]), (42, [46, 47, 48]), (61, [67, 68, 69]), (80, [88, 89, 90])] {
             let read: Vec<Accessor> = accessors.iter().map(|&a| g.accessor(a).unwrap_or_else(|e| panic!("accessor {a}: {e}"))).collect();
@@ -7546,7 +7798,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(g.budget.values.get(), 4 * 120, "each view charged once");
+        assert_eq!(budget.spent(Cost::Values), 4 * 120, "each view charged once");
     }
 
     /// Review Focus 2, the case the old guard was written for: a GLB whose
@@ -7687,7 +7939,8 @@ mod tests {
     fn meshopt_cube_test_decodes_as_the_reference_decoder_does() {
         let files = cube_files(false);
         let doc = cube_doc(CUBE);
-        let g = Gltf::new(doc.clone(), None, &package::MemorySidecars { files: &files });
+        let budget = Budget::default();
+        let g = Gltf::new(doc.clone(), None, &package::MemorySidecars { files: &files }, &budget);
         let (mut views, mut bytes, mut off) = (Vec::new(), 0, 0);
         let mut rest = CUBE_REFERENCE;
         while !rest.is_empty() {
@@ -7725,7 +7978,8 @@ mod tests {
     fn meshopt_cube_test_views_decode_to_their_fallback_data() {
         let files = cube_files(false);
         let doc = cube_doc(CUBE);
-        let g = Gltf::new(doc.clone(), None, &package::MemorySidecars { files: &files });
+        let budget = Budget::default();
+        let g = Gltf::new(doc.clone(), None, &package::MemorySidecars { files: &files }, &budget);
         let (mut equal, mut off, mut triangle_views, mut turned) = (0, 0, 0, 0);
         for (view, v) in doc["bufferViews"].as_array().unwrap().iter().enumerate() {
             let Some(e) = v.pointer("/extensions/KHR_meshopt_compression") else { continue };
@@ -8253,12 +8507,9 @@ mod tests {
     /// only a whole decode reads them, and they come from a decoder that
     /// isn't the one under test: three r183's bundled
     /// `examples/jsm/libs/draco/draco_decoder.js` (sha256 `30e4d486…da04`),
-    /// with `SkipAttributeTransform` so each transform stays readable. Item
-    /// 2's ledger (`.superpowers/sdd/2026-11-04-mesh-compressed-gltf-input/`)
-    /// holds the script and its output: `task4/scripts/draco-params.cjs` over
-    /// each sample's streams as `task4/scripts/extract_drc.py` cuts them out,
-    /// `node task4/scripts/draco-params.cjs <draco_decoder.js as .cjs>
-    /// task4/drc/*.drc`, printing `task4/draco-params.jsonl`. Tangents,
+    /// with `SkipAttributeTransform` so each transform stays readable. To read
+    /// another sample's, cut its streams out of its buffer views, decode each
+    /// with that decoder, and print every attribute's transform. Tangents,
     /// joints and weights are stored unquantized in every sample.
     #[derive(Clone, Copy, Debug)]
     struct Quantization {
@@ -8425,6 +8676,48 @@ mod tests {
             match read_sample_with("Box", true, opts) {
                 Err(MeshError::Unsupported(m)) => assert!(m.starts_with("mesh 0 primitive 0 (KHR_draco_mesh_compression): ") && m.contains(says), "{opts:?}: {m}"),
                 other => panic!("{opts:?}: {other:?}"),
+            }
+        }
+    }
+
+    /// A Draco stream of some KB may take gigabytes to decode. Where the caller
+    /// says how much there is, one that takes more is refused by that, and not
+    /// as one this reader never decodes: with more memory it does.
+    #[test]
+    fn a_draco_primitive_is_decoded_in_the_memory_there_is() {
+        let s = draco_sample("WaterBottle");
+        let files = [PackageFile { path: s.draco_bin.into(), bytes: s.draco[1].to_vec() }];
+        let read = |memory: usize| {
+            let opts = super::super::ReadOptions { memory: Some(memory), ..Default::default() };
+            super::super::read_scene_with(s.draco[0], MeshFormat::Gltf, &package::MemorySidecars { files: &files }, opts)
+        };
+        match read(4_000_000) {
+            // How much more isn't known. So it asks for no number of its own, which
+            // may be more than there is, where all there is would do.
+            Err(MeshError::Memory { what, needs, most: 4_000_000 }) => assert!(what.contains(DRACO_EXTENSION) && needs > 4_000_000 && needs < 4_001_000, "{what}: {needs}"),
+            other => panic!("{:?}", other.map(|_| "it was read")),
+        }
+        assert_eq!(read(64_000_000).unwrap().scene, read_sample_with("WaterBottle", true, Default::default()).unwrap().scene);
+    }
+
+    /// One that is refused for something else is refused for that, however
+    /// little memory there is. It asked for more again and again, and waited for
+    /// it each time, to be told in the end what its first bytes say.
+    #[test]
+    fn a_draco_primitive_that_never_decodes_says_why_in_any_memory() {
+        let s = draco_sample("Box");
+        let files = [PackageFile { path: s.draco_bin.into(), bytes: s.draco[1].to_vec() }];
+        for (draco, limit) in [
+            (super::super::DracoOptions { max_faces: 11, ..Default::default() }, "limit of 11"),
+            (super::super::DracoOptions { max_points: 7, ..Default::default() }, "limit of 7"),
+            (super::super::DracoOptions { max_faces_per_point: 1, ..Default::default() }, "limit of 1 face a point"),
+            // Decoded, it has 24 points: the seams make three of each vertex.
+            (super::super::DracoOptions { max_points: 23, ..Default::default() }, "limit of 23"),
+        ] {
+            let opts = super::super::ReadOptions { memory: Some(2_000_000), draco, ..Default::default() };
+            match super::super::read_scene_with(s.draco[0], MeshFormat::Gltf, &package::MemorySidecars { files: &files }, opts) {
+                Err(MeshError::Unsupported(why)) => assert!(why.contains(limit), "{limit}: {why}"),
+                other => panic!("{limit}: {:?}", other.map(|_| "it was read")),
             }
         }
     }
@@ -8796,7 +9089,7 @@ mod tests {
         doc["accessors"].as_array_mut().unwrap().push(serde_json::json!({"bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC3"}));
         doc["meshes"][0]["primitives"].as_array_mut().unwrap().insert(0, serde_json::json!({"attributes": {"POSITION": 2}}));
         let d = unwrap_unsupported(read_document(doc, None, &NoSidecars).err().expect("refused"));
-        assert!(d.contains("passes 4000000 vertices at mesh 0 primitive 2"), "{d}");
+        assert!(d.contains("mesh 0 primitive 2") && d.contains("limit of 4000000 vertices"), "{d}");
     }
 
     /// draco-core 2.3.3's own encoder's sequential mesh of 500,001 points
@@ -9482,15 +9775,15 @@ mod tests {
             let ceiling = mesh::scene::MAX_SCENE_INDICES;
             assert_eq!(ceiling, 12_000_000, "the counts below are written for this ceiling");
             let d = indices_or_refusal(3, 1_000_000_000).unwrap_err();
-            assert!(d.contains("attribute values"), "a billion vertices are refused by what they would decode to: {d}");
+            assert!(d.contains("decoded values"), "a billion vertices are refused by what they would decode to: {d}");
             let d = indices_or_refusal(3, 7_000_000).unwrap_err();
-            assert!(d.contains("the merged mesh passes 12000000 indices") && d.contains("primitive 0"), "a strip of 7M: {d}");
+            assert!(d.contains("limit of 12000000 indices") && d.contains("primitive 0"), "a strip of 7M: {d}");
             let d = indices_or_refusal(2, 6_000_001).unwrap_err();
-            assert!(d.contains("the merged mesh passes 12000000 indices"), "a loop of 6,000,001: {d}");
+            assert!(d.contains("limit of 12000000 indices"), "a loop of 6,000,001: {d}");
             assert_eq!(indices_or_refusal(3, 6_000_001), Ok(ceiling), "the strip that is exactly the ceiling");
             assert_eq!(indices_or_refusal(2, 6_000_000), Ok(ceiling), "the loop that is exactly the ceiling");
             let d = indices_or_refusal(3, 6_000_002).unwrap_err();
-            assert!(d.contains("the merged mesh passes 12000000 indices"), "one vertex past it: {d}");
+            assert!(d.contains("limit of 12000000 indices"), "one vertex past it: {d}");
         }
 
         /// The overview's hostile-input bar on the points-and-lines path: a
@@ -9574,5 +9867,61 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// `s` as a `.gltf` of one file, with `change` made to its document.
+    fn redocumented(s: &Scene, change: impl FnOnce(&mut Value)) -> Vec<u8> {
+        let mut doc: Value = serde_json::from_slice(&write_gltf_scene(s, true).unwrap().files[0].bytes).unwrap();
+        change(&mut doc);
+        serde_json::to_vec(&doc).unwrap()
+    }
+
+    /// A file may hold several scenes, and one is read. What only the
+    /// others draw is named, by the meshes left behind.
+    #[test]
+    fn meshes_that_the_scene_read_does_not_draw_are_named() {
+        let mut s = super::super::fixtures::cube();
+        let mut wrapped = s.meshes[0].clone();
+        wrapped.name = Some("box of cardboard".into());
+        s.meshes.push(wrapped);
+        s.add_root(Node { name: Some("packaging".into()), mesh: Some(1), ..Default::default() });
+        let (first, last) = (0, s.nodes.len() - 1);
+        let said = |scenes: Value| -> Vec<String> {
+            let gltf = redocumented(&s, |doc| {
+                doc["scenes"] = scenes;
+                doc["scene"] = Value::from(0);
+            });
+            let r = read_gltf_scene(&gltf, &NoSidecars).unwrap();
+            r.warnings.into_iter().filter(|w| w.contains("mesh")).collect()
+        };
+        let both = serde_json::json!([{ "nodes": [first, last] }]);
+        assert_eq!(said(both), [""; 0]);
+        for (what, scenes) in [("a second scene", serde_json::json!([{ "nodes": [first] }, { "nodes": [last] }])), ("no scene", serde_json::json!([{ "nodes": [first] }]))] {
+            let said = said(scenes);
+            assert!(said.len() == 1 && said[0].contains("1 mesh") && said[0].contains("box of cardboard"), "{what}: {said:?}");
+        }
+        // A mesh that both scenes draw is not lost with the second.
+        let shared = serde_json::json!([{ "nodes": [first, last] }, { "nodes": [last] }]);
+        assert_eq!(said(shared), [""; 0]);
+    }
+
+    /// A morph target may move tangents, texture coordinates and
+    /// colours too (glTF 2.0 §3.7.2.2). The scene has places for positions and
+    /// normals; the rest is named.
+    #[test]
+    fn target_attributes_that_are_not_read_are_named() {
+        let s = super::super::fixtures::morph();
+        let read = |change: &dyn Fn(&mut Value)| {
+            let gltf = redocumented(&s, |doc| change(&mut doc["meshes"][0]["primitives"][0]["targets"]));
+            read_gltf_scene(&gltf, &NoSidecars).unwrap().warnings
+        };
+        assert_eq!(read(&|_| {}), [""; 0]);
+        let said = read(&|targets| {
+            for (t, name) in [(0, "TANGENT"), (0, "COLOR_0"), (1, "TEXCOORD_0"), (1, "TANGENT")] {
+                targets[t][name] = targets[t]["POSITION"].clone();
+            }
+        });
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains("mesh 0") && ["COLOR_0", "TANGENT", "TEXCOORD_0"].iter().all(|n| said[0].contains(n)), "{said:?}");
     }
 }

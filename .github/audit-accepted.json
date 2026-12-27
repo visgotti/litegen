@@ -1,0 +1,17 @@
+{
+  "_comment": "Known vulnerabilities accepted for now, each in one lock file and with its reason. .github/scripts/audit-dependencies.mjs fails on any other, and on an entry nothing reports any more. docs/ci.md, \"What a red run usually means\".",
+  "accepted": [
+    {
+      "lock": "litegen-core/Cargo.lock",
+      "id": "RUSTSEC-2023-0071",
+      "package": "rsa",
+      "reason": "Never compiled. Only sqlx's MySQL driver uses it, and litegen builds sqlx for SQLite and Postgres; Cargo.lock lists what every feature would need."
+    },
+    {
+      "lock": "litegen-core/Cargo.lock",
+      "id": "RUSTSEC-2026-0459",
+      "package": "libsqlite3-sys",
+      "reason": "It takes a database file and a -wal beside it written by someone hostile, and litegen opens only the database its operator names. The fixed version needs sqlx 0.9."
+    }
+  ]
+}

@@ -62,8 +62,13 @@ test('a reset link sets a new password once, and the person signs in with it', a
   const { token } = (await issued.json()) as { token: string };
   expect(token, 'the answer carries the token').toBeTruthy();
 
+  // The password's rules are the server's. Served lower than the server holds
+  // to, a short one is sent, and refused in its words.
+  await page.route(/\/v1\/auth\/config$/, async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...((await response.json()) as object), password_min_length: 4 } });
+  });
   await page.goto(`/reset-password/${token}`);
-  // The password's rules are the server's: a short one is sent, and refused in its words.
   await page.getByTestId('reset-password').fill('too-short');
   await page.getByTestId('reset-confirm-password').fill('too-short');
   let answered = confirmAnswer(page);

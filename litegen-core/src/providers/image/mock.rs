@@ -5,7 +5,7 @@ use crate::capabilities::ModelSchema;
 use crate::proxy::materializer::MaterializedRequest;
 use crate::providers::{
     BaseGenerationRequest, GenerationOutput, ImageExtras, ImageProvider,
-    KeyCheck, ProviderError, ProviderInstanceConfig, SegmentationInput, VendorMask, build_cost_estimate,
+    KeyCheck, ProviderError, ProviderInstanceConfig, SegmentationInput, VendorMask,
 };
 use crate::types::*;
 use super::visual_mock::generate_visual_image_png;
@@ -129,7 +129,7 @@ const SVG_IMAGE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="64"
 /// `background` the 4 px frame around it is fully transparent.
 fn formatted_image(prompt: &str, format: Option<&str>, background: Option<&str>) -> Result<Vec<u8>, ProviderError> {
     let fail = |e: image::ImageError| ProviderError::InvalidRequest(format!("the mock could not encode its result: {e}"));
-    let mut img = image::load_from_memory(&generate_visual_image_png(prompt)).map_err(fail)?.to_rgba8();
+    let mut img = crate::util::content::decode_image(&generate_visual_image_png(prompt)).map_err(fail)?.to_rgba8();
     if background == Some("transparent") {
         let (w, h) = img.dimensions();
         for (x, y, p) in img.enumerate_pixels_mut() {
@@ -156,23 +156,36 @@ const SLOPPY_MODEL: &str = "mock/sloppy-edit-image";
 /// sky blue, everything else stays.
 const BACKGROUND_SWAP_MODEL: &str = "mock/background-swap-image";
 
+/// The image of `role` a mock works on, decoded as any caller's image is.
+/// `None` when the request has none, or only a link to it.
+fn image_of(role: &str, materialized: &MaterializedRequest) -> Result<Option<image::DynamicImage>, ProviderError> {
+    let Some(bytes) = materialized.refs.iter().find(|r| r.role == role).and_then(|r| r.form.bytes()) else { return Ok(None) };
+    let unreadable = |e: image::ImageError| ProviderError::InvalidRequest(format!("the {role} image {}", crate::util::content::image_error(&e)));
+    crate::util::content::decode_image(&bytes).map(Some).map_err(unreadable)
+}
+
+/// The image `model` works on; refused when there is none.
+fn init_of(model: &str, materialized: &MaterializedRequest) -> Result<image::RgbaImage, ProviderError> {
+    let init = image_of("init", materialized)?.ok_or_else(|| ProviderError::InvalidRequest(format!("{model} needs an init image")))?;
+    Ok(init.to_rgba8())
+}
+
+/// An image a mock drew, as its PNG.
+fn png(image: impl Into<image::DynamicImage>) -> Result<Vec<u8>, ProviderError> {
+    let mut out = Vec::new();
+    image
+        .into()
+        .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+        .map_err(|e| ProviderError::InvalidRequest(format!("the mock could not write its image: {e}")))?;
+    Ok(out)
+}
+
 fn swap_background(materialized: &MaterializedRequest) -> Result<Vec<u8>, ProviderError> {
-    use crate::proxy::materializer::MaterializedRefForm;
-    use base64::Engine;
-    let init = materialized.refs.iter().find(|r| r.role == "init").and_then(|r| match &r.form {
-        MaterializedRefForm::Base64(b) => base64::engine::general_purpose::STANDARD.decode(b).ok(),
-        MaterializedRefForm::MultipartField { bytes, .. } => Some(bytes.to_vec()),
-        MaterializedRefForm::Url(_) => None,
-    });
-    let init = init.ok_or_else(|| ProviderError::InvalidRequest(format!("{BACKGROUND_SWAP_MODEL} needs an init image")))?;
-    let unreadable = |e: image::ImageError| ProviderError::InvalidRequest(format!("{BACKGROUND_SWAP_MODEL}: {e}"));
-    let mut img = image::load_from_memory(&init).map_err(unreadable)?.to_rgba8();
+    let mut img = init_of(BACKGROUND_SWAP_MODEL, materialized)?;
     for p in img.pixels_mut().filter(|p| p.0 == [0xff, 0x00, 0xff, 0xff]) {
         p.0 = [0x87, 0xce, 0xeb, 0xff];
     }
-    let mut out = Vec::new();
-    img.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png).map_err(unreadable)?;
-    Ok(out)
+    png(img)
 }
 
 /// The native pixel-art mock (PixelGenie L16).
@@ -191,24 +204,13 @@ pub(crate) fn facings(n: u32) -> &'static [&'static str] {
 /// the palette's colours (a default four without one), shifted per facing;
 /// one image per facing with `directions`, labelled.
 fn pixel_art(extras: &ImageExtras) -> Result<GenerationOutput, ProviderError> {
-    let (w, h) = extras
-        .size
-        .as_deref()
-        .and_then(|s| s.split_once('x'))
-        .and_then(|(w, h)| Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?)))
-        .unwrap_or((32, 32));
+    let (w, h) = super::asked_size(extras).unwrap_or((32, 32));
     let parse = |c: &str| u32::from_str_radix(c.trim_start_matches('#'), 16).ok().map(|v| [(v >> 16) as u8, (v >> 8) as u8, v as u8, 0xff]);
     let palette: Vec<[u8; 4]> = match extras.palette.as_ref() {
         Some(p) => p.iter().filter_map(|c| parse(c)).collect(),
         None => vec![[0x1a, 0x1c, 0x2c, 0xff], [0x5d, 0x27, 0x5d, 0xff], [0xb1, 0x3e, 0x53, 0xff], [0xef, 0x7d, 0x57, 0xff]],
     };
-    let draw = |shift: u32| -> Result<Vec<u8>, ProviderError> {
-        let img = image::RgbaImage::from_fn(w, h, |x, y| image::Rgba(palette[((x / 4 + y / 4 + shift) as usize) % palette.len()]));
-        let mut out = Vec::new();
-        img.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
-            .map_err(|e| ProviderError::InvalidRequest(format!("{PIXEL_ART_MODEL}: {e}")))?;
-        Ok(out)
-    };
+    let draw = |shift: u32| png(image::RgbaImage::from_fn(w, h, |x, y| image::Rgba(palette[((x / 4 + y / 4 + shift) as usize) % palette.len()])));
     let labels: &[&str] = match extras.directions {
         Some(n) => facings(n),
         None => &[],
@@ -252,11 +254,7 @@ fn layout_canvas(extras: &ImageExtras) -> Result<Vec<u8>, ProviderError> {
             }
         }
     }
-    let mut out = Vec::new();
-    canvas
-        .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
-        .map_err(|e| ProviderError::InvalidRequest(format!("mock/layout-image: {e}")))?;
-    Ok(out)
+    png(canvas)
 }
 
 /// The text-mask mock (3D doc §4): whatever `mask_prompt` names, it "finds"
@@ -264,25 +262,14 @@ fn layout_canvas(extras: &ImageExtras) -> Result<Vec<u8>, ProviderError> {
 const MASK_PROMPT_MODEL: &str = "mock/mask-prompt-image";
 
 fn fill_named_area(materialized: &MaterializedRequest) -> Result<Vec<u8>, ProviderError> {
-    use crate::proxy::materializer::MaterializedRefForm;
-    use base64::Engine;
-    let init = materialized.refs.iter().find(|r| r.role == "init").and_then(|r| match &r.form {
-        MaterializedRefForm::Base64(b) => base64::engine::general_purpose::STANDARD.decode(b).ok(),
-        MaterializedRefForm::MultipartField { bytes, .. } => Some(bytes.to_vec()),
-        MaterializedRefForm::Url(_) => None,
-    });
-    let init = init.ok_or_else(|| ProviderError::InvalidRequest("mock/mask-prompt-image needs an init image".into()))?;
-    let unreadable = |e: image::ImageError| ProviderError::InvalidRequest(format!("mock/mask-prompt-image: {e}"));
-    let mut img = image::load_from_memory(&init).map_err(unreadable)?.to_rgba8();
+    let mut img = init_of(MASK_PROMPT_MODEL, materialized)?;
     let (w, h) = img.dimensions();
     for y in h / 4..3 * h / 4 {
         for x in w / 4..3 * w / 4 {
             img.put_pixel(x, y, image::Rgba(EDIT_FILL));
         }
     }
-    let mut out = Vec::new();
-    img.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png).map_err(unreadable)?;
-    Ok(out)
+    png(img)
 }
 
 /// The expand mock (3D doc §4).
@@ -291,22 +278,11 @@ const EXPAND_MODEL: &str = "mock/expand-image";
 /// `mock/expand-image`'s answer: the canvas grown by `expand`, the init
 /// image exactly at (left, top) and every new pixel `EDIT_FILL`.
 fn expand_canvas(extras: &ImageExtras, materialized: &MaterializedRequest) -> Result<Vec<u8>, ProviderError> {
-    use crate::proxy::materializer::MaterializedRefForm;
-    use base64::Engine;
-    let e = extras.expand.ok_or_else(|| ProviderError::InvalidRequest("mock/expand-image needs expand".into()))?;
-    let init = materialized.refs.iter().find(|r| r.role == "init").and_then(|r| match &r.form {
-        MaterializedRefForm::Base64(b) => base64::engine::general_purpose::STANDARD.decode(b).ok(),
-        MaterializedRefForm::MultipartField { bytes, .. } => Some(bytes.to_vec()),
-        MaterializedRefForm::Url(_) => None,
-    });
-    let init = init.ok_or_else(|| ProviderError::InvalidRequest("mock/expand-image needs an init image".into()))?;
-    let unreadable = |err: image::ImageError| ProviderError::InvalidRequest(format!("mock/expand-image: {err}"));
-    let src = image::load_from_memory(&init).map_err(unreadable)?.to_rgba8();
+    let e = extras.expand.ok_or_else(|| ProviderError::InvalidRequest(format!("{EXPAND_MODEL} needs expand")))?;
+    let src = init_of(EXPAND_MODEL, materialized)?;
     let mut canvas = image::RgbaImage::from_pixel(src.width() + e.left + e.right, src.height() + e.top + e.bottom, image::Rgba(EDIT_FILL));
     image::imageops::replace(&mut canvas, &src, i64::from(e.left), i64::from(e.top));
-    let mut out = Vec::new();
-    canvas.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png).map_err(unreadable)?;
-    Ok(out)
+    png(canvas)
 }
 
 /// The background-removal mock (PixelGenie L8).
@@ -316,24 +292,11 @@ const REMOVE_BACKGROUND_MODEL: &str = "mock/remove-background";
 /// every exactly-#ff00ff pixel made fully transparent, PixelGenie's flat
 /// key colour, and every other pixel exactly as it came.
 fn remove_background(materialized: &MaterializedRequest) -> Result<Vec<u8>, ProviderError> {
-    use crate::proxy::materializer::MaterializedRefForm;
-    use base64::Engine;
-    let init = materialized.refs.iter().find(|r| r.role == "init").and_then(|r| match &r.form {
-        MaterializedRefForm::Base64(b) => base64::engine::general_purpose::STANDARD.decode(b).ok(),
-        MaterializedRefForm::MultipartField { bytes, .. } => Some(bytes.to_vec()),
-        MaterializedRefForm::Url(_) => None,
-    });
-    let init = init.ok_or_else(|| ProviderError::InvalidRequest("mock/remove-background needs an init image".into()))?;
-    let unreadable = |e: image::ImageError| ProviderError::InvalidRequest(format!("mock/remove-background could not read its image: {e}"));
-    let mut img = image::load_from_memory(&init).map_err(unreadable)?.to_rgba8();
-    for p in img.pixels_mut() {
-        if p.0 == [0xff, 0x00, 0xff, 0xff] {
-            p.0 = [0, 0, 0, 0];
-        }
+    let mut img = init_of(REMOVE_BACKGROUND_MODEL, materialized)?;
+    for p in img.pixels_mut().filter(|p| p.0 == [0xff, 0x00, 0xff, 0xff]) {
+        p.0 = [0, 0, 0, 0];
     }
-    let mut out = Vec::new();
-    img.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png).map_err(unreadable)?;
-    Ok(out)
+    png(img)
 }
 
 /// The segmentation mock (PixelGenie L7).
@@ -348,13 +311,7 @@ fn segment_masks(input: &SegmentationInput) -> Result<Vec<VendorMask>, ProviderE
     let (w, h) = (input.width, input.height);
     let rect = |x0: u32, y0: u32, rw: u32, rh: u32| move |x: u32, y: u32| x >= x0 && x < x0 + rw && y >= y0 && y < y0 + rh;
     let square = |px: u32, py: u32| move |x: u32, y: u32| x + 16 >= px && x < px + 16 && y + 16 >= py && y < py + 16;
-    let encode = |inside: &dyn Fn(u32, u32) -> bool| -> Result<Vec<u8>, ProviderError> {
-        let img = image::GrayImage::from_fn(w, h, |x, y| image::Luma([if inside(x, y) { 255 } else { 0 }]));
-        let mut out = Vec::new();
-        img.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
-            .map_err(|e| ProviderError::InvalidRequest(format!("the mock could not encode its mask: {e}")))?;
-        Ok(out)
-    };
+    let encode = |inside: &dyn Fn(u32, u32) -> bool| png(image::GrayImage::from_fn(w, h, |x, y| image::Luma([if inside(x, y) { 255 } else { 0 }])));
     if input.prompts.iter().any(|p| matches!(p, SegmentationPrompt::Text { .. })) {
         return Ok(vec![
             VendorMask { bytes: encode(&rect(5 * w / 8, h / 4, w / 4, h / 2))?, score: Some(0.8) },
@@ -393,31 +350,13 @@ pub fn last_region_window() -> Option<Region> {
 /// `EDIT_FILL`, every other pixel as it came. `None` when there is no init
 /// image to edit (the request is text-to-image).
 fn fill_edit_area(model_id: &str, extras: &ImageExtras, materialized: &MaterializedRequest) -> Result<Option<Vec<u8>>, ProviderError> {
-    use crate::proxy::materializer::MaterializedRefForm;
-    use base64::Engine;
-    let bytes_of = |role: &str| -> Option<Vec<u8>> {
-        materialized.refs.iter().find(|r| r.role == role).and_then(|r| match &r.form {
-            MaterializedRefForm::MultipartField { bytes, .. } => Some(bytes.to_vec()),
-            MaterializedRefForm::Base64(b) => base64::engine::general_purpose::STANDARD.decode(b).ok(),
-            MaterializedRefForm::Url(_) => None,
-        })
-    };
-    let Some(init) = bytes_of("init") else { return Ok(None) };
-    let mut img = image::load_from_memory(&init)
-        .map_err(|e| ProviderError::InvalidRequest(format!("the mock cannot read the init image: {e}")))?
-        .to_rgba8();
+    let Some(init) = image_of("init", materialized)? else { return Ok(None) };
+    let mut img = init.to_rgba8();
     let window = extras.edit.as_ref().and_then(|e| e.window);
     if model_id == REGION_MODEL {
         *LAST_REGION_WINDOW.lock().unwrap_or_else(|p| p.into_inner()) = window;
     }
-    let mask = match bytes_of("mask") {
-        Some(m) => Some(
-            image::load_from_memory(&m)
-                .map_err(|e| ProviderError::InvalidRequest(format!("the mock cannot read the mask: {e}")))?
-                .to_luma8(),
-        ),
-        None => None,
-    };
+    let mask = image_of("mask", materialized)?.map(|mask| mask.to_luma8());
     let edits = |x: u32, y: u32| -> bool {
         match (&mask, window) {
             // The model's own convention: white edits here, black there.
@@ -435,10 +374,7 @@ fn fill_edit_area(model_id: &str, extras: &ImageExtras, materialized: &Materiali
             }
         }
     }
-    let mut out = Vec::new();
-    img.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
-        .map_err(|e| ProviderError::InvalidRequest(format!("the mock could not encode its result: {e}")))?;
-    Ok(Some(out))
+    png(img).map(Some)
 }
 
 fn should_render_visual_image(model_id: &str) -> bool {
@@ -482,8 +418,8 @@ impl MockProvider {
             0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, // 1x1
             0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89, // RGBA
             0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, // IDAT chunk
-            0x78, 0x9C, 0x62, 0x00, 0x00, 0x00, 0x02, 0x00, 0x01, 0xE5,
-            0x27, 0xDE, 0xFC, // compressed data
+            0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, // compressed data
+            0x0D, 0x0A, 0x2D, 0xB4,
             0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, // IEND chunk
             0xAE, 0x42, 0x60, 0x82,
         ]
@@ -537,9 +473,7 @@ impl ImageProvider for MockProvider {
             while budget.next().await {
                 match self.poll_job(&model.id, &id, None).await? {
                     crate::providers::ImageJobPoll::Done(output) => return Ok(output),
-                    crate::providers::ImageJobPoll::Failed(why) => {
-                        return Err(ProviderError::RequestFailed { message: why, status_code: None, provider_error: None, retryable: false })
-                    }
+                    crate::providers::ImageJobPoll::Failed(why) => return Err(super::failed(why, &serde_json::Value::Null)),
                     crate::providers::ImageJobPoll::Running => continue,
                 }
             }
@@ -594,7 +528,7 @@ impl ImageProvider for MockProvider {
             let edited = fill_edit_area(INPAINTING_MODEL, _extras, _materialized)?
                 .ok_or_else(|| ProviderError::InvalidRequest(format!("{SLOPPY_MODEL} edits an init image")))?;
             let unreadable = |e: image::ImageError| ProviderError::InvalidRequest(format!("{SLOPPY_MODEL}: {e}"));
-            let mut img = image::load_from_memory(&edited).map_err(unreadable)?.to_rgba8();
+            let mut img = crate::util::content::decode_image(&edited).map_err(unreadable)?.to_rgba8();
             for p in img.pixels_mut().filter(|p| p.0 != EDIT_FILL) {
                 p.0[0] = p.0[0].wrapping_add(1);
             }
@@ -664,11 +598,11 @@ impl ImageProvider for MockProvider {
     async fn poll_job(&self, _model: &str, job: &str, _resume: Option<&serde_json::Value>) -> Result<crate::providers::ImageJobPoll, ProviderError> {
         let jobs = image_jobs().lock().unwrap_or_else(|p| p.into_inner());
         let Some(j) = jobs.get(job) else {
-            return Ok(crate::providers::ImageJobPoll::Failed(format!("mock has no job {job}")));
+            return Ok(crate::providers::ImageJobPoll::Failed(format!("mock has no job {job}").into()));
         };
         Ok(match (std::time::Instant::now() >= j.ready_at, j.fails) {
             (false, _) => crate::providers::ImageJobPoll::Running,
-            (true, true) => crate::providers::ImageJobPoll::Failed("mock job failed".to_string()),
+            (true, true) => crate::providers::ImageJobPoll::Failed(crate::providers::Failure::by_vendor("mock job failed")),
             (true, false) => crate::providers::ImageJobPoll::Done(GenerationOutput {
                 data: j.output.data.clone(),
                 content_type: j.output.content_type.clone(),
@@ -676,19 +610,6 @@ impl ImageProvider for MockProvider {
                 more: Vec::new(),
             }),
         })
-    }
-
-    async fn estimate_cost(
-        &self,
-        model: &ModelSchema,
-        _request: &ImageGenerationRequest,
-    ) -> Result<CostEstimate, ProviderError> {
-        Ok(build_cost_estimate(
-            model.pricing.base_cost_usd,
-            0.0,
-            CostSource::Estimated,
-            None,
-        ))
     }
 
     async fn segment(&self, model: &ModelSchema, input: &SegmentationInput) -> Result<Vec<VendorMask>, ProviderError> {
@@ -710,10 +631,7 @@ mod tests {
 
     #[cfg(test)]
     fn ref_schema(id: &str) -> crate::capabilities::ModelSchema {
-        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        p.pop();
-        p.push("models");
-        let r = crate::capabilities::CapabilityRegistry::from_dir(&p).expect("load");
+        let r = crate::capabilities::CapabilityRegistry::shipped();
         r.get(id).expect("model").clone()
     }
 
@@ -721,7 +639,6 @@ mod tests {
     fn empty_materialized() -> crate::proxy::materializer::MaterializedRequest {
         crate::proxy::materializer::MaterializedRequest {
             refs: vec![],
-            cleanup: crate::proxy::materializer::Cleanup::empty(),
         }
     }
 
@@ -773,6 +690,13 @@ mod tests {
         )
         .await;
         assert!(out.is_err(), "still answering after an hour");
+    }
+
+    /// It is what somebody sees who tries litegen without a vendor.
+    #[test]
+    fn the_placeholder_can_be_shown() {
+        let picture = image::load_from_memory(&MockProvider::placeholder_png()).unwrap().to_rgba8();
+        assert_eq!((picture.dimensions(), picture.get_pixel(0, 0)[3]), ((1, 1), 0));
     }
 
     #[tokio::test]
@@ -845,29 +769,4 @@ mod tests {
         assert_eq!(output.content_type, "image/png");
     }
 
-    #[tokio::test]
-    async fn estimate_cost_uses_model_base_cost() {
-        let schema = ref_schema("mock/image-gen");
-        let provider = MockProvider::new();
-        let req = ImageGenerationRequest {
-            base: make_base("hi", "mock/image-gen"),
-            size: None,
-            resolution: None, aspect_ratio: None,
-            quality: None,
-            style: None,
-            steps: None,
-            guidance_scale: None,
-            strength: None,
-            response_format: "url".to_string(),
-            region: None, mask_grow_px: None, views: None,
-            output_format: None, background: None,
-            expand: None,
-            layout: None, mask_prompt: None,
-            preserve_unmasked: None, feather_px: None,
-            palette: None, directions: None,
-        };
-        let cost = provider.estimate_cost(&schema, &req).await.unwrap();
-        // mock/test-model has base_cost_usd: 0.0
-        assert_eq!(cost.base_cost_usd, 0.0);
-    }
 }

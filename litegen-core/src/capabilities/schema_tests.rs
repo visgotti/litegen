@@ -144,10 +144,7 @@ models:
     #[test]
     fn keeping_nothing_promises_only_what_one_vendor_job_returns() {
         use crate::types::Model3dFormatSource;
-        let mut dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        dir.pop();
-        dir.push("models");
-        let catalog = CapabilityRegistry::from_dir(&dir).unwrap();
+        let catalog = CapabilityRegistry::shipped();
         let glb_source = Some(Model3dFormatSource::Glb);
         let cases: &[(&str, &[&str], Option<Model3dFormatSource>, bool)] = &[
             // Tripo makes one container per job: its fbx when one is promised, else glb.

@@ -4,8 +4,8 @@ type ErrorDetail = components["schemas"]["ErrorDetail"];
 type VendorError = components["schemas"]["VendorError"];
 
 export class LiteGenError extends Error {
-  constructor(message: string) {
-    super(message);
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options);
     this.name = "LiteGenError";
   }
 }
@@ -47,6 +47,18 @@ export class LiteGenAPIError extends LiteGenError {
   readonly headers?: Headers;
   /** The error response's body as JSON, when it was JSON: what the server answered with the status. */
   readonly body?: unknown;
+  /**
+   * This request's id, from the answer's `X-Request-Id`: every line the
+   * server logged about it has the same one, so name it when you ask whoever
+   * runs the gateway. Your own, when you sent one (`headers` of a call).
+   */
+  readonly requestId?: string;
+  /**
+   * The generation this request made, when it came as far as a vendor: its
+   * row is `logs.get(generationId)`. On an image's 504 `vendor_timeout` whose
+   * job runs on, the picture to come: `images.waitForCompletion(generationId)`.
+   */
+  readonly generationId?: string;
 
   constructor(status: number, detail: ErrorDetail, retryAfterMs?: number, headers?: Headers, body?: unknown) {
     super(detail.message);
@@ -65,9 +77,26 @@ export class LiteGenAPIError extends LiteGenError {
     this.retryAfterMs = retryAfterMs;
     this.headers = headers;
     this.body = body;
+    this.requestId = headers?.get("x-request-id") ?? undefined;
+    this.generationId = typeof detail.generation_id === "string" ? detail.generation_id : undefined;
   }
 }
 
+/**
+ * A request got no answer, or only the beginning of one: nobody listens at
+ * `baseUrl`, or the connection was cut. `cause` is what `fetch` threw. A
+ * request cut off after it was sent may have run all the same.
+ */
+export class LiteGenConnectionError extends LiteGenError {
+  declare readonly cause?: unknown;
+
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options);
+    this.name = "LiteGenConnectionError";
+  }
+}
+
+/** A request took longer than its `timeoutMs`. A billed one may still finish on the server. */
 export class LiteGenTimeoutError extends LiteGenError {
   constructor(message = "LiteGen request timed out") {
     super(message);

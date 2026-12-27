@@ -15,23 +15,7 @@
 }
 
 .brand {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  font-weight: 700;
-  font-size: 1.05rem;
-}
-
-.mark {
-  display: block;
-  width: 34px;
-  height: auto;
-  /* Lift the mark off the dark header with a soft brand glow. */
-  filter: drop-shadow(0 2px 8px color-mix(in srgb, var(--accent) 45%, transparent));
-}
-
-.wordmark {
-  letter-spacing: -0.02em;
+  display: flex;
 }
 
 .links {
@@ -40,6 +24,10 @@
   margin-inline: auto;
   font-size: 0.95rem;
   color: var(--muted);
+}
+
+.links a {
+  white-space: nowrap;
 }
 
 .links a:hover {
@@ -55,6 +43,55 @@
 .dashboard,
 .github {
   padding: 8px 14px;
+}
+
+/* The links behind a button, on a narrow screen. */
+.menu {
+  display: none;
+}
+
+.menuButton {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  color: var(--text);
+  cursor: pointer;
+  list-style: none;
+}
+
+.menuButton::-webkit-details-marker {
+  display: none;
+}
+
+.menu[open] .menuButton {
+  border-color: var(--accent);
+}
+
+.sheet {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 8px 24px 16px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+  box-shadow: 0 24px 40px -20px rgba(0, 0, 0, 0.8);
+}
+
+.sheet a {
+  padding: 13px 0;
+  border-bottom: 1px solid var(--border);
+  font-weight: 600;
+}
+
+.sheet a:last-child {
+  border-bottom: 0;
 }
 
 /* Medium screens: the full nav (brand + 5 links + lang + 2 CTAs) runs out of
@@ -76,18 +113,31 @@
   }
 }
 
+/* No room for five links on one line, in Spanish first: they go behind a button. */
 @media (max-width: 860px) {
-  .links {
-    gap: 14px;
-    font-size: 0.875rem;
-  }
-}
-
-@media (max-width: 760px) {
   .links {
     display: none;
   }
-  .wordmark {
+  .actions {
+    margin-left: auto;
+  }
+  .menu {
+    display: block;
+  }
+}
+
+/* On a phone the logo stands for the name. */
+@media (max-width: 430px) {
+  .brand span span {
+    display: none;
+  }
+  .actions {
+    gap: 8px;
+  }
+}
+
+@media (max-width: 350px) {
+  .dashboard svg {
     display: none;
   }
 }

@@ -18,7 +18,7 @@ pub struct ValidationError {
 }
 
 impl ValidationError {
-    fn new(code: &str, msg: impl Into<String>, param: Option<&str>) -> Self {
+    pub(super) fn new(code: &str, msg: impl Into<String>, param: Option<&str>) -> Self {
         Self { code: code.into(), message: msg.into(), param: param.map(str::to_string) }
     }
 }
@@ -99,6 +99,9 @@ pub fn validate_segmentation(schema: &ModelSchema, req: &ImageSegmentationReques
             SegmentationPrompt::Text { text } if text.trim().is_empty() => {
                 return bad("param_required", "a text prompt names nothing".into());
             }
+            SegmentationPrompt::Text { text } if char_len(text) > MAX_SEGMENTATION_TEXT_CHARS => {
+                return bad("param_too_long", format!("a text prompt names a thing in at most {MAX_SEGMENTATION_TEXT_CHARS} characters, not {}", char_len(text)));
+            }
             _ => {}
         }
     }
@@ -122,7 +125,11 @@ pub fn check_segmentation_bounds(prompts: &[SegmentationPrompt], width: u32, hei
         if !inside {
             return Err(ValidationError::new(
                 "prompt_out_of_bounds",
-                format!("{p:?} is not inside the {width}×{height} image"),
+                match *p {
+                    SegmentationPrompt::Point { x, y, .. } => format!("a point at {x},{y} is not inside the {width}x{height} image"),
+                    SegmentationPrompt::Box { x, y, w, h } => format!("a box of {w}x{h} at {x},{y} is not inside the {width}x{height} image"),
+                    SegmentationPrompt::Text { .. } => String::new(),
+                },
                 Some("prompts"),
             ));
         }
@@ -138,9 +145,26 @@ pub fn validate_image(
     let mut dropped = Vec::new();
     let strict = req.base.strict;
 
+    leave_out_auto(
+        schema,
+        [
+            ("size", &mut req.size),
+            ("aspect_ratio", &mut req.aspect_ratio),
+            ("resolution", &mut req.resolution),
+            ("quality", &mut req.quality),
+            ("style", &mut req.style),
+            ("background", &mut req.background),
+            ("output_format", &mut req.output_format),
+        ],
+    );
+    inline_references(&mut req.base.reference_images)?;
     check_prompt(schema, &mut req.base.prompt, strict, &mut dropped)?;
     check_metadata(&req.base.metadata)?;
     check_n(&req.base, "image")?;
+    if !["url", "b64_json"].contains(&req.response_format.as_str()) {
+        let message = format!("response_format '{}' is neither 'url' nor 'b64_json'", req.response_format);
+        return Err(ValidationError::new("param_enum_mismatch", message, Some("response_format")));
+    }
     check_image_edit(schema, &mut req, strict, &mut dropped)?;
     check_views(schema, &mut req, strict, &mut dropped)?;
     check_expand(schema, &mut req, strict, &mut dropped)?;
@@ -150,95 +174,60 @@ pub fn validate_image(
     check_pixel_art(schema, &mut req, strict, &mut dropped)?;
 
     macro_rules! check_param {
-        ($field:expr, $key:literal, $variant:pat => $body:block) => {
-            if $field.is_some() {
+        ($field:expr, $key:literal, $variant:pat, $value:ident => $body:block) => {
+            if let Some($value) = $field.as_ref() {
                 match schema.params.get($key) {
                     Some($variant) => $body,
-                    Some(_) => {
-                        return Err(ValidationError::new(
-                            "param_unsupported",
-                            format!("Parameter '{}' has an incompatible kind for model '{}'.", $key, schema.id),
-                            Some($key),
-                        ));
-                    }
+                    Some(_) => return Err(refusals::not_taken(schema, $key)),
+                    None if strict => return Err(refusals::not_taken(schema, $key)),
                     None => {
-                        if strict {
-                            return Err(ValidationError::new(
-                                "param_unsupported",
-                                format!("Parameter '{}' is not supported by model '{}'.", $key, schema.id),
-                                Some($key),
-                            ));
-                        } else {
-                            dropped.push($key.to_string());
-                            $field = None;
-                        }
+                        dropped.push($key.to_string());
+                        $field = None;
                     }
                 }
             }
         };
     }
 
-    check_param!(req.base.seed, "seed", ParamSpec::Seed(s) => {
-        let v = req.base.seed.unwrap();
-        if v < s.min || v > s.max {
-            return Err(ValidationError::new(
-                "param_out_of_range",
-                format!("seed {} outside [{}, {}]", v, s.min, s.max),
-                Some("seed"),
-            ));
-        }
+    check_param!(req.base.seed, "seed", ParamSpec::Seed(s), v => {
+        check_seed(schema, *v, s)?;
     });
 
-    check_param!(req.base.negative_prompt, "negative_prompt", ParamSpec::String(s) => {
-        if let Some(m) = s.max_length {
-            let len = char_len(req.base.negative_prompt.as_deref().unwrap());
-            if len > m {
-                return Err(ValidationError::new(
-                    "param_too_long",
-                    format!("negative_prompt length {len} exceeds {m}"),
-                    Some("negative_prompt"),
-                ));
-            }
-        }
-        check_pattern(req.base.negative_prompt.as_deref().unwrap(), s, "negative_prompt")?;
+    check_param!(req.base.negative_prompt, "negative_prompt", ParamSpec::String(s), v => {
+        check_negative_prompt(schema, v, s)?;
     });
 
-    check_param!(req.steps, "steps", ParamSpec::Int(s) => {
-        check_int(req.steps.unwrap() as i64, s, "steps", &schema.id)?;
+    check_param!(req.steps, "steps", ParamSpec::Int(s), v => {
+        check_int(schema, i64::from(*v), s, "steps")?;
     });
 
-    check_param!(req.guidance_scale, "guidance_scale", ParamSpec::Float(s) => {
-        check_float(req.guidance_scale.unwrap(), s, "guidance_scale", &schema.id)?;
+    check_param!(req.guidance_scale, "guidance_scale", ParamSpec::Float(s), v => {
+        check_float(schema, *v, s, "guidance_scale")?;
     });
 
-    check_param!(req.strength, "strength", ParamSpec::Float(s) => {
-        check_float(req.strength.unwrap(), s, "strength", &schema.id)?;
+    check_param!(req.strength, "strength", ParamSpec::Float(s), v => {
+        check_float(schema, *v, s, "strength")?;
     });
 
-    check_param!(req.quality, "quality", ParamSpec::String(s) => {
-        let v = req.quality.as_deref().unwrap();
-        check_string(v, s, "quality")?;
+    check_param!(req.quality, "quality", ParamSpec::String(s), v => {
+        check_string(schema, v, s, "quality")?;
     });
 
     // The output tier, on one scale for every vendor (2026-11-03).
-    check_param!(req.resolution, "resolution", ParamSpec::String(s) => {
-        let v = req.resolution.as_deref().unwrap();
-        check_string(v, s, "resolution")?;
+    check_param!(req.resolution, "resolution", ParamSpec::String(s), v => {
+        check_string(schema, v, s, "resolution")?;
     });
 
-    check_param!(req.style, "style", ParamSpec::String(s) => {
-        let v = req.style.as_deref().unwrap();
-        check_string(v, s, "style")?;
+    check_param!(req.style, "style", ParamSpec::String(s), v => {
+        check_string(schema, v, s, "style")?;
     });
 
     // PixelGenie L9: the container and background a caller asks for.
-    check_param!(req.output_format, "output_format", ParamSpec::String(s) => {
-        let v = req.output_format.as_deref().unwrap();
-        check_string(v, s, "output_format")?;
+    check_param!(req.output_format, "output_format", ParamSpec::String(s), v => {
+        check_string(schema, v, s, "output_format")?;
     });
-    check_param!(req.background, "background", ParamSpec::String(s) => {
-        let v = req.background.as_deref().unwrap();
-        check_string(v, s, "background")?;
+    check_param!(req.background, "background", ParamSpec::String(s), v => {
+        check_string(schema, v, s, "background")?;
     });
     if req.background.as_deref() == Some("transparent") {
         let format = req.output_format.clone().or_else(|| match schema.params.get("output_format") {
@@ -254,20 +243,15 @@ pub fn validate_image(
         }
     }
 
-    check_param!(req.aspect_ratio, "aspect_ratio", ParamSpec::AspectRatio(s) => {
-        let v = req.aspect_ratio.as_deref().unwrap();
-        if !s.allowed.iter().any(|a| a == v) {
-            return Err(ValidationError::new(
-                "param_enum_mismatch",
-                format!("aspect_ratio '{}' not in {:?}", v, s.allowed),
-                Some("aspect_ratio"),
-            ));
-        }
+    check_param!(req.aspect_ratio, "aspect_ratio", ParamSpec::AspectRatio(s), v => {
+        check_ratio(schema, v, s)?;
     });
 
-    check_param!(req.size, "size", ParamSpec::Size(spec) => {
-        let v = req.size.as_deref().unwrap();
-        check_size(v, spec, "size")?;
+    check_param!(req.size, "size", ParamSpec::Size(spec), v => {
+        // On in one spelling, whatever the caller's: a price rule compares
+        // the text, and an adapter may take only a lowercase `x`.
+        let (w, h) = check_size(schema, v, spec, "size")?;
+        req.size = Some(format!("{w}x{h}"));
     });
 
     check_refs(schema, &mut req.base.reference_images, strict, &mut dropped)?;
@@ -285,30 +269,22 @@ pub fn validate_video(
     let mut dropped = Vec::new();
     let strict = req.base.strict;
 
+    leave_out_auto(schema, [("aspect_ratio", &mut req.aspect_ratio), ("resolution", &mut req.resolution), ("camera", &mut req.camera)]);
+    inline_references(&mut req.base.reference_images)?;
+    inline_source(req.source_video.as_mut(), "source_video.value")?;
     check_prompt(schema, &mut req.base.prompt, strict, &mut dropped)?;
     check_metadata(&req.base.metadata)?;
     check_n(&req.base, "video")?;
 
     // seed, negative_prompt — same as image
-    if req.base.seed.is_some() {
+    if let Some(v) = req.base.seed {
         match schema.params.get("seed") {
             Some(ParamSpec::Seed(s)) => {
-                let v = req.base.seed.unwrap();
-                if v < s.min || v > s.max {
-                    return Err(ValidationError::new(
-                        "param_out_of_range",
-                        format!("seed {} outside [{}, {}]", v, s.min, s.max),
-                        Some("seed"),
-                    ));
-                }
+                check_seed(schema, v, s)?;
             }
             Some(_) | None => {
                 if strict {
-                    return Err(ValidationError::new(
-                        "param_unsupported",
-                        format!("seed not supported by '{}'", schema.id),
-                        Some("seed"),
-                    ));
+                    return Err(refusals::not_taken(schema, "seed"));
                 }
                 dropped.push("seed".into());
                 req.base.seed = None;
@@ -316,28 +292,12 @@ pub fn validate_video(
         }
     }
 
-    if req.base.negative_prompt.is_some() {
+    if let Some(v) = req.base.negative_prompt.as_deref() {
         match schema.params.get("negative_prompt") {
-            Some(ParamSpec::String(s)) => {
-                if let Some(m) = s.max_length {
-                    let len = char_len(req.base.negative_prompt.as_deref().unwrap());
-                    if len > m {
-                        return Err(ValidationError::new(
-                            "param_too_long",
-                            format!("negative_prompt length {len} > {m}"),
-                            Some("negative_prompt"),
-                        ));
-                    }
-                }
-                check_pattern(req.base.negative_prompt.as_deref().unwrap(), s, "negative_prompt")?;
-            }
+            Some(ParamSpec::String(s)) => check_negative_prompt(schema, v, s)?,
             Some(_) | None => {
                 if strict {
-                    return Err(ValidationError::new(
-                        "param_unsupported",
-                        format!("negative_prompt not supported by '{}'", schema.id),
-                        Some("negative_prompt"),
-                    ));
+                    return Err(refusals::not_taken(schema, "negative_prompt"));
                 }
                 dropped.push("negative_prompt".into());
                 req.base.negative_prompt = None;
@@ -354,40 +314,13 @@ pub fn validate_video(
             Some(ParamSpec::Float(s)) => {
                 let v = requested;
                 check_clip_length(requested, v)?;
-                if s.min.map(|m| v < m).unwrap_or(false) || s.max.map(|m| v > m).unwrap_or(false) {
-                    return Err(ValidationError::new(
-                        "param_out_of_range",
-                        format!("duration_seconds {} out of range", v),
-                        Some("duration_seconds"),
-                    ));
-                }
-                // A vendor that takes a list, not a range (PixelGenie L10).
-                if !s.values.is_empty() && !s.values.iter().any(|a| (a - v).abs() < 1e-9) {
-                    return Err(ValidationError::new(
-                        "param_enum_mismatch",
-                        format!("'{}' takes duration_seconds {:?}; got {v}", schema.id, s.values),
-                        Some("duration_seconds"),
-                    ));
-                }
+                check_float(schema, v, s, "duration_seconds")?;
             }
             Some(ParamSpec::Int(s)) => {
                 // The whole seconds the vendor makes are the length checked.
                 check_clip_length(requested, requested.round())?;
                 let v = requested.round() as i64;
-                if s.min.map(|m| v < m).unwrap_or(false) || s.max.map(|m| v > m).unwrap_or(false) {
-                    return Err(ValidationError::new(
-                        "param_out_of_range",
-                        format!("duration_seconds {} out of range", v),
-                        Some("duration_seconds"),
-                    ));
-                }
-                if !s.values.is_empty() && !s.values.contains(&v) {
-                    return Err(ValidationError::new(
-                        "param_enum_mismatch",
-                        format!("'{}' takes duration_seconds {:?}; got {v}", schema.id, s.values),
-                        Some("duration_seconds"),
-                    ));
-                }
+                check_int(schema, v, s, "duration_seconds")?;
                 // The vendor makes whole seconds: the price, and every
                 // adapter, see the length it makes (C5).
                 req.duration_seconds = Some(v as f64);
@@ -397,11 +330,9 @@ pub fn validate_video(
             // dropped and named otherwise, like every other param it lacks.
             Some(_) | None => {
                 if strict {
-                    return Err(ValidationError::new(
-                        "param_unsupported",
-                        format!("'{}' takes no duration_seconds: its clip length is the vendor's (or its keyframes')", schema.id),
-                        Some("duration_seconds"),
-                    ));
+                    let mut refused = refusals::not_taken(schema, "duration_seconds");
+                    refused.message += ". Its clips are as long as the vendor makes them, or as their keyframes say";
+                    return Err(refused);
                 }
                 dropped.push("duration_seconds".into());
                 req.duration_seconds = None;
@@ -409,25 +340,12 @@ pub fn validate_video(
         }
     }
 
-    if req.aspect_ratio.is_some() {
+    if let Some(v) = req.aspect_ratio.as_deref() {
         match schema.params.get("aspect_ratio") {
-            Some(ParamSpec::AspectRatio(s)) => {
-                let v = req.aspect_ratio.as_deref().unwrap();
-                if !s.allowed.iter().any(|a| a == v) {
-                    return Err(ValidationError::new(
-                        "param_enum_mismatch",
-                        format!("aspect_ratio '{}' not in {:?}", v, s.allowed),
-                        Some("aspect_ratio"),
-                    ));
-                }
-            }
+            Some(ParamSpec::AspectRatio(s)) => check_ratio(schema, v, s)?,
             Some(_) | None => {
                 if strict {
-                    return Err(ValidationError::new(
-                        "param_unsupported",
-                        format!("aspect_ratio not supported by '{}'", schema.id),
-                        Some("aspect_ratio"),
-                    ));
+                    return Err(refusals::not_taken(schema, "aspect_ratio"));
                 }
                 dropped.push("aspect_ratio".into());
                 req.aspect_ratio = None;
@@ -435,16 +353,12 @@ pub fn validate_video(
         }
     }
 
-    if req.fps.is_some() {
+    if let Some(fps) = req.fps {
         match schema.params.get("fps") {
-            Some(ParamSpec::Int(s)) => check_int(req.fps.unwrap() as i64, s, "fps", &schema.id)?,
+            Some(ParamSpec::Int(s)) => check_int(schema, i64::from(fps), s, "fps")?,
             Some(_) | None => {
                 if strict {
-                    return Err(ValidationError::new(
-                        "param_unsupported",
-                        format!("fps not supported by '{}'", schema.id),
-                        Some("fps"),
-                    ));
+                    return Err(refusals::not_taken(schema, "fps"));
                 }
                 dropped.push("fps".into());
                 req.fps = None;
@@ -452,19 +366,14 @@ pub fn validate_video(
         }
     }
 
-    if req.resolution.is_some() {
+    if let Some(v) = req.resolution.as_deref() {
         match schema.params.get("resolution") {
             Some(ParamSpec::String(s)) => {
-                let v = req.resolution.as_deref().unwrap();
-                check_string(v, s, "resolution")?;
+                check_string(schema, v, s, "resolution")?;
             }
             Some(_) | None => {
                 if strict {
-                    return Err(ValidationError::new(
-                        "param_unsupported",
-                        format!("resolution not supported by '{}'", schema.id),
-                        Some("resolution"),
-                    ));
+                    return Err(refusals::not_taken(schema, "resolution"));
                 }
                 dropped.push("resolution".into());
                 req.resolution = None;
@@ -565,30 +474,26 @@ pub fn validate_model3d(
     let mut dropped = Vec::new();
     let strict = req.base.strict;
 
+    leave_out_auto(schema, [("symmetry", &mut req.symmetry)]);
+    inline_references(&mut req.base.reference_images)?;
+    inline_source(req.source_model.as_mut(), "source_model.value")?;
     check_prompt(schema, &mut req.base.prompt, strict, &mut dropped)?;
     check_metadata(&req.base.metadata)?;
     check_n(&req.base, "mesh")?;
+    // An option litegen applies on delivery to any model's mesh.
+    if let Some(v) = req.ktx2_textures.as_deref().filter(|v| crate::types::Model3dKtx2Textures::parse(v).is_none()) {
+        return Err(ValidationError::new("param_invalid", format!("`ktx2_textures` is {v:?}; it takes png or keep"), Some("ktx2_textures")));
+    }
 
     // seed / negative_prompt — identical treatment to image and video.
-    if req.base.seed.is_some() {
+    if let Some(v) = req.base.seed {
         match schema.params.get("seed") {
             Some(ParamSpec::Seed(s)) => {
-                let v = req.base.seed.unwrap();
-                if v < s.min || v > s.max {
-                    return Err(ValidationError::new(
-                        "param_out_of_range",
-                        format!("seed {} outside [{}, {}]", v, s.min, s.max),
-                        Some("seed"),
-                    ));
-                }
+                check_seed(schema, v, s)?;
             }
             Some(_) | None => {
                 if strict {
-                    return Err(ValidationError::new(
-                        "param_unsupported",
-                        format!("seed not supported by '{}'", schema.id),
-                        Some("seed"),
-                    ));
+                    return Err(refusals::not_taken(schema, "seed"));
                 }
                 dropped.push("seed".into());
                 req.base.seed = None;
@@ -596,19 +501,14 @@ pub fn validate_model3d(
         }
     }
 
-    if req.base.negative_prompt.is_some() {
+    if let Some(v) = req.base.negative_prompt.as_deref() {
         match schema.params.get("negative_prompt") {
             Some(ParamSpec::String(s)) => {
-                let v = req.base.negative_prompt.as_deref().unwrap();
-                check_string(v, s, "negative_prompt")?;
+                check_string(schema, v, s, "negative_prompt")?;
             }
             Some(_) | None => {
                 if strict {
-                    return Err(ValidationError::new(
-                        "param_unsupported",
-                        format!("negative_prompt not supported by '{}'", schema.id),
-                        Some("negative_prompt"),
-                    ));
+                    return Err(refusals::not_taken(schema, "negative_prompt"));
                 }
                 dropped.push("negative_prompt".into());
                 req.base.negative_prompt = None;
@@ -625,19 +525,12 @@ pub fn validate_model3d(
 
     macro_rules! string_param {
         ($field:expr, $key:literal) => {
-            if $field.is_some() {
+            if let Some(v) = $field.as_deref() {
                 match schema.params.get($key) {
-                    Some(ParamSpec::String(s)) => {
-                        let v = $field.as_deref().unwrap();
-                        check_string(v, s, $key)?;
-                    }
+                    Some(ParamSpec::String(s)) => check_string(schema, v, s, $key)?,
                     Some(_) | None => {
                         if strict {
-                            return Err(ValidationError::new(
-                                "param_unsupported",
-                                format!("{} not supported by '{}'", $key, schema.id),
-                                Some($key),
-                            ));
+                            return Err(refusals::not_taken(schema, $key));
                         }
                         dropped.push($key.into());
                         $field = None;
@@ -651,11 +544,7 @@ pub fn validate_model3d(
         ($field:expr, $key:literal) => {
             if $field.is_some() && !matches!(schema.params.get($key), Some(ParamSpec::Bool(_))) {
                 if strict {
-                    return Err(ValidationError::new(
-                        "param_unsupported",
-                        format!("{} not supported by '{}'", $key, schema.id),
-                        Some($key),
-                    ));
+                    return Err(refusals::not_taken(schema, $key));
                 }
                 dropped.push($key.into());
                 $field = None;
@@ -725,14 +614,7 @@ pub fn validate_model3d(
                     crate::proxy::model3d_convert::deliverable_formats(&spec.enum_values);
                 for f in requested.iter() {
                     if !deliverable.iter().any(|v| v.eq_ignore_ascii_case(f)) {
-                        return Err(ValidationError::new(
-                            "param_enum_mismatch",
-                            format!(
-                                "output_format '{}' not supported by '{}'; supported: {:?}",
-                                f, schema.id, deliverable
-                            ),
-                            Some("output_formats"),
-                        ));
+                        return Err(refusals::not_listed(schema, "output_formats", "output format", format!("'{}'", shown(f)), &deliverable));
                     }
                 }
                 // `max_items` bounds what the VENDOR must produce, not what the
@@ -758,11 +640,7 @@ pub fn validate_model3d(
             }
             None => {
                 if strict {
-                    return Err(ValidationError::new(
-                        "param_unsupported",
-                        format!("output_formats not supported by '{}'", schema.id),
-                        Some("output_formats"),
-                    ));
+                    return Err(refusals::not_taken(schema, "output_formats"));
                 }
                 dropped.push("output_formats".into());
                 req.output_formats = None;
@@ -794,14 +672,12 @@ pub fn validate_model3d(
             // placement ceiling still applies (types `height_m`: "at most
             // 10,000 m, or within a model's own range").
             Some(ParamSpec::Float(s)) => {
-                if !v.is_finite() || v <= 0.0 || s.min.is_some_and(|m| v < m) || s.max.unwrap_or(MAX_PLACEMENT_HEIGHT_M) < v {
-                    return Err(ValidationError::new(
-                        "param_out_of_range",
-                        format!("height_m {} out of range", v),
-                        Some("height_m"),
-                    ));
+                let max = s.max.unwrap_or(MAX_PLACEMENT_HEIGHT_M);
+                if !v.is_finite() || v <= 0.0 || s.min.is_some_and(|m| v < m) || max < v {
+                    let takes = s.min.map_or_else(|| format!("more than 0, and at most {max}"), |min| range(Some(min), Some(max)));
+                    return Err(refusals::out_of_range(schema, "height_m", v, takes));
                 }
-                check_float(v, s, "height_m", &schema.id)?;
+                check_float(schema, v, s, "height_m")?;
             }
             // 3D doc §3D: placement — litegen scales any mesh it delivers.
             Some(_) | None => {
@@ -817,14 +693,10 @@ pub fn validate_model3d(
     }
     if let Some(v) = req.fps {
         match schema.params.get("fps") {
-            Some(ParamSpec::Int(s)) => check_int(v as i64, s, "fps", &schema.id)?,
+            Some(ParamSpec::Int(s)) => check_int(schema, v as i64, s, "fps")?,
             Some(_) | None => {
                 if strict {
-                    return Err(ValidationError::new(
-                        "param_unsupported",
-                        format!("fps not supported by '{}'", schema.id),
-                        Some("fps"),
-                    ));
+                    return Err(refusals::not_taken(schema, "fps"));
                 }
                 dropped.push("fps".into());
                 req.fps = None;
@@ -850,11 +722,7 @@ pub fn validate_model3d(
             }
             Some(_) | None => {
                 if strict {
-                    return Err(ValidationError::new(
-                        "param_unsupported",
-                        format!("animations not supported by '{}'", schema.id),
-                        Some("animations"),
-                    ));
+                    return Err(refusals::not_taken(schema, "animations"));
                 }
                 dropped.push("animations".into());
                 req.animations = None;
@@ -871,23 +739,13 @@ pub fn validate_model3d(
             Some(ParamSpec::Int(s)) => {
                 let v = i64::from(v);
                 if !s.values.is_empty() && !s.values.contains(&v) {
-                    return Err(ValidationError::new(
-                        "param_enum_mismatch",
-                        format!("texture_resolution {v}: '{}' paints at {:?}", schema.id, s.values),
-                        Some("texture_resolution"),
-                    ));
+                    return Err(refusals::not_listed(schema, "texture_resolution", "texture_resolution", v, &s.values));
                 }
-                if s.min.is_some_and(|m| v < m) || s.max.is_some_and(|m| v > m) {
-                    return Err(ValidationError::new("param_out_of_range", format!("texture_resolution {v} out of range"), Some("texture_resolution")));
-                }
+                check_int(schema, v, s, "texture_resolution")?;
             }
             Some(_) | None => {
                 if strict {
-                    return Err(ValidationError::new(
-                        "param_unsupported",
-                        format!("texture_resolution not supported by '{}'", schema.id),
-                        Some("texture_resolution"),
-                    ));
+                    return Err(refusals::not_taken(schema, "texture_resolution"));
                 }
                 dropped.push("texture_resolution".into());
                 req.texture_resolution = None;
@@ -895,16 +753,12 @@ pub fn validate_model3d(
         }
     }
 
-    if req.target_polycount.is_some() {
+    if let Some(polycount) = req.target_polycount {
         match schema.params.get("target_polycount") {
-            Some(ParamSpec::Int(s)) => check_int(req.target_polycount.unwrap() as i64, s, "target_polycount", &schema.id)?,
+            Some(ParamSpec::Int(s)) => check_int(schema, i64::from(polycount), s, "target_polycount")?,
             Some(_) | None => {
                 if strict {
-                    return Err(ValidationError::new(
-                        "param_unsupported",
-                        format!("target_polycount not supported by '{}'", schema.id),
-                        Some("target_polycount"),
-                    ));
+                    return Err(refusals::not_taken(schema, "target_polycount"));
                 }
                 dropped.push("target_polycount".into());
                 req.target_polycount = None;
@@ -929,9 +783,9 @@ pub fn validate_model3d(
                     return Err(ValidationError::new(
                         "source_format_unsupported",
                         format!(
-                            "source_model format '{}' is not a mesh container litegen reads; one of {:?}",
-                            f,
-                            Model3dFormat::ALL.iter().map(|f| f.as_str()).collect::<Vec<_>>()
+                            "source_model format '{}' is no mesh container that litegen reads: it reads {}",
+                            shown(f),
+                            crate::util::words::listed(Model3dFormat::ALL.iter().map(|f| f.as_str()), "and")
                         ),
                         Some("source_model"),
                     ));
@@ -941,14 +795,13 @@ pub fn validate_model3d(
             if src.value.trim().is_empty() {
                 return Err(ValidationError::new("source_model_required", "source_model.value is empty", Some("source_model")));
             }
+            if src.kind != SourceKind::Base64 {
+                check_file_name(&src.value, "source_model.value")?;
+            }
         }
         (Some(_), _) => {
             if strict {
-                return Err(ValidationError::new(
-                    "param_unsupported",
-                    format!("source_model not supported by '{}'", schema.id),
-                    Some("source_model"),
-                ));
+                return Err(refusals::not_taken(schema, "source_model"));
             }
             dropped.push("source_model".into());
             req.source_model = None;
@@ -1006,6 +859,22 @@ pub fn validate_model3d(
     Ok(Model3dValidationOutput { request: req, dropped })
 }
 
+/// Leaves out of a request each of `fields` that says `auto`, on a model with no
+/// such value: it asks for nothing. OpenAI's clients send it for whatever they
+/// leave to the model.
+fn leave_out_auto<const N: usize>(schema: &ModelSchema, fields: [(&str, &mut Option<String>); N]) {
+    for (name, value) in fields {
+        let its_own = match schema.params.get(name) {
+            Some(ParamSpec::String(s)) => s.enum_values.is_empty() || s.enum_values.iter().any(|v| Some(v) == value.as_ref()),
+            Some(ParamSpec::AspectRatio(s)) => s.allowed.iter().any(|v| Some(v) == value.as_ref()),
+            _ => false,
+        };
+        if !its_own && value.as_deref().is_some_and(|v| v.eq_ignore_ascii_case("auto")) {
+            *value = None;
+        }
+    }
+}
+
 /// Check the prompt against the model's `PromptSpec`.
 ///
 /// `max_length: 0` declares a model that takes NO prompt — an image-only
@@ -1041,34 +910,105 @@ fn check_prompt(
     }
     if empty {
         if spec.required {
-            return Err(ValidationError::new(
-                "prompt_required",
-                "prompt is required",
-                Some("prompt"),
-            ));
+            return Err(ValidationError::new("prompt_required", format!("'{}' needs a prompt: what to make, in words", schema.id), Some("prompt")));
         }
         return Ok(());
     }
     let len = prompt.chars().count();
     if let Some(min) = spec.min_length {
         if len < min {
-            return Err(ValidationError::new(
-                "prompt_too_short",
-                format!("prompt length {} < {}", len, min),
-                Some("prompt"),
-            ));
+            return Err(refusals::bad_length(schema, "prompt_too_short", "prompt", len, format!("at least {min}")));
         }
     }
-    if let Some(max) = spec.max_length {
-        if len > max {
-            return Err(ValidationError::new(
-                "prompt_too_long",
-                format!("prompt length {} > {}", len, max),
-                Some("prompt"),
-            ));
+    let max = spec.max_length.unwrap_or(MAX_PROMPT_CHARS);
+    if len > max {
+        return Err(refusals::bad_length(schema, "prompt_too_long", "prompt", len, range(None, Some(max))));
+    }
+    Ok(())
+}
+
+/// The longest `prompt`, `negative_prompt` and other text of a model that names
+/// no length for it: more than any model takes that does. A job keeps them, and
+/// whoever reads the job gets them back.
+const MAX_PROMPT_CHARS: usize = 200_000;
+
+/// The longest name of a file that a request doesn't bring itself: its URL, or
+/// the id of a generation or an upload. A job keeps it, and no server takes a
+/// longer URL.
+const MAX_FILE_NAME_CHARS: usize = 8192;
+
+/// Whether `value`, sent as a URL in the field `param`, is a `data:` URI: the
+/// file itself. Clients that speak OpenAI's format write a picture so. One that
+/// doesn't hold a file in base64 is refused. Its head is left in lower case, as
+/// everything here reads it, which any case may be sent in.
+fn is_inline(value: &mut str, param: &str) -> Result<bool, ValidationError> {
+    if !value.get(..5).is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:")) {
+        return Ok(false);
+    }
+    let holds_a_file = value.find(',').is_some_and(|comma| {
+        value[..comma].make_ascii_lowercase();
+        let data = value[comma + 1..].trim();
+        let text = data.trim_end_matches('=');
+        value[..comma].ends_with(";base64")
+            && crate::util::blocking::cpu_heavy(data.len(), || {
+                !text.is_empty() && data.len().is_multiple_of(4) && data.len() - text.len() < 3 && text.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/'))
+            })
+    });
+    if holds_a_file {
+        return Ok(true);
+    }
+    let message = format!(
+        "{param} is a data: URI, and holds no file in base64: send data:image/png;base64, and the file's base64 after it, with its own type in place of \
+         image/png. The base64 alone is fine too, with `type` base64"
+    );
+    Err(ValidationError::new("param_invalid", message, Some(param)))
+}
+
+/// Reads each picture that `refs` hold as a URL ([`is_inline`]) as what it is.
+fn inline_references(refs: &mut [ReferenceImage]) -> Result<(), ValidationError> {
+    for (i, r) in refs.iter_mut().enumerate().filter(|(_, r)| r.kind == RefImageKind::Url) {
+        if is_inline(&mut r.value, &format!("reference_images[{i}].value"))? {
+            r.kind = RefImageKind::Base64;
         }
     }
     Ok(())
+}
+
+/// [`inline_references`], for the clip or the mesh that an operation works on.
+fn inline_source(source: Option<&mut SourceRef>, param: &str) -> Result<(), ValidationError> {
+    let Some(source) = source.filter(|source| source.kind == SourceKind::Url) else { return Ok(()) };
+    if is_inline(&mut source.value, param)? {
+        source.kind = SourceKind::Base64;
+    }
+    Ok(())
+}
+
+/// The most that `extra` may hold, as JSON: a job keeps it too, and what models
+/// take there is some settings.
+const MAX_EXTRA_BYTES: usize = 64 * 1024;
+
+/// Refuses a file's name, in the field `param`, that is longer than one may be.
+fn check_file_name(name: &str, param: &str) -> Result<(), ValidationError> {
+    let len = char_len(name);
+    if len > MAX_FILE_NAME_CHARS {
+        return Err(refusals::too_long(param, format!("{len} characters"), MAX_FILE_NAME_CHARS));
+    }
+    Ok(())
+}
+
+/// The longest text prompt of a segmentation. It costs what its row says
+/// whatever it is asked for, and the row's price has room for this much text at
+/// a vendor that bills it by the token.
+const MAX_SEGMENTATION_TEXT_CHARS: usize = 4_000;
+
+/// Refuses a `negative_prompt` that is longer than its model takes, or not
+/// what it takes.
+fn check_negative_prompt(schema: &ModelSchema, text: &str, spec: &crate::capabilities::ParamSpecString) -> Result<(), ValidationError> {
+    let (len, max) = (char_len(text), spec.max_length.unwrap_or(MAX_PROMPT_CHARS));
+    if len > max {
+        return Err(refusals::bad_length(schema, "param_too_long", "negative_prompt", len, range(None, Some(max))));
+    }
+    check_pattern(text, spec, "negative_prompt")
 }
 
 /// The most a request's `metadata` may hold, as JSON (L17).
@@ -1096,20 +1036,21 @@ fn check_metadata(metadata: &Option<serde_json::Value>) -> Result<(), Validation
     }
     let bytes = value.to_string().len();
     if bytes > MAX_METADATA_BYTES {
-        return Err(ValidationError::new(
-            "param_too_long",
-            format!("metadata is {bytes} bytes as JSON > {MAX_METADATA_BYTES}"),
-            Some("metadata"),
-        ));
+        return Err(refusals::too_long("metadata", format!("{bytes} bytes as JSON"), MAX_METADATA_BYTES));
     }
     Ok(())
 }
 
-/// Whether `r` is the request's init image: its role, or for an image sent
-/// without one the row's `default_role`, is `init`, as the materializer
-/// resolves it and the generation's edit (`apply_image_edit`) reads it.
+/// The role `r` is sent in, or for an image without one the row's
+/// `default_role`, as the materializer resolves it and the generation's edit
+/// (`apply_image_edit`) reads it.
+pub(crate) fn role_of<'a>(schema: &'a ModelSchema, r: &'a ReferenceImage) -> Option<&'a str> {
+    r.role.as_deref().or_else(|| schema.ref_inputs.as_ref()?.default_role.as_deref())
+}
+
+/// Whether `r` is the request's init image.
 fn is_init(schema: &ModelSchema, r: &ReferenceImage) -> bool {
-    r.role.as_deref().or_else(|| schema.ref_inputs.as_ref().and_then(|i| i.default_role.as_deref())) == Some("init")
+    role_of(schema, r) == Some("init")
 }
 
 /// The size of the init image when the request carries it (base64, as a
@@ -1117,15 +1058,12 @@ fn is_init(schema: &ModelSchema, r: &ReferenceImage) -> bool {
 /// reads (a URL, a stored generation, an upload, a multipart blob), or can't
 /// read.
 fn inline_init_size(schema: &ModelSchema, refs: &[ReferenceImage]) -> Option<(u32, u32)> {
-    use base64::Engine;
     let init = refs.iter().find(|r| is_init(schema, r))?;
     if init.kind != RefImageKind::Base64 {
         return None;
     }
-    let raw = crate::proxy::materializer::strip_data_prefix(&init.value);
-    // Up to 25 MiB decoded: off the async workers (P15), as the materializer does.
-    let bytes = crate::util::blocking::cpu_heavy(raw.len(), || base64::engine::general_purpose::STANDARD.decode(raw)).ok()?;
-    image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?.into_dimensions().ok()
+    let bytes = crate::util::content::decode_base64(&init.value).ok()?;
+    crate::util::content::image_size(&bytes)
 }
 
 /// A partial edit's shape (3D doc §4): `region` where the model takes one,
@@ -1145,7 +1083,7 @@ fn check_image_edit(
             Some(ParamSpec::Region(_)) => {}
             _ => {
                 if strict {
-                    return Err(ValidationError::new("param_unsupported", format!("region not supported by '{}'", schema.id), Some("region")));
+                    return Err(refusals::not_taken(schema, "region"));
                 }
                 dropped.push("region".into());
                 req.region = None;
@@ -1155,7 +1093,7 @@ fn check_image_edit(
     if let Some(grow) = req.mask_grow_px {
         if !schema.edits_part_of_an_image() {
             if strict {
-                return Err(ValidationError::new("param_unsupported", format!("mask_grow_px not supported by '{}'", schema.id), Some("mask_grow_px")));
+                return Err(refusals::not_taken(schema, "mask_grow_px"));
             }
             dropped.push("mask_grow_px".into());
             req.mask_grow_px = None;
@@ -1221,7 +1159,7 @@ fn check_expand(
     };
     let Some(ParamSpec::Expand(spec)) = schema.params.get("expand") else {
         if strict {
-            return Err(ValidationError::new("param_unsupported", format!("expand not supported by '{}'", schema.id), Some("expand")));
+            return Err(refusals::not_taken(schema, "expand"));
         }
         dropped.push("expand".into());
         req.expand = None;
@@ -1263,7 +1201,7 @@ fn check_layout(
     let Some(items) = req.layout.as_ref() else { return Ok(()) };
     let Some(ParamSpec::Layout(spec)) = schema.params.get("layout") else {
         if strict {
-            return Err(ValidationError::new("param_unsupported", format!("layout not supported by '{}'", schema.id), Some("layout")));
+            return Err(refusals::not_taken(schema, "layout"));
         }
         dropped.push("layout".into());
         req.layout = None;
@@ -1287,6 +1225,9 @@ fn check_layout(
         if !spec.kinds.contains(&item.kind) {
             let takes: Vec<&str> = spec.kinds.iter().map(|k| k.as_str()).collect();
             return bad("capability_unsupported", format!("'{}' lays out {} boxes, not {}", schema.id, takes.join(" and "), item.kind.as_str()));
+        }
+        for (field, text) in [("prompt", &item.prompt), ("text", &item.text)] {
+            check_part(text.as_deref(), || format!("layout[{i}].{field}"))?;
         }
         let given = |v: &Option<String>| v.as_deref().is_some_and(|s| !s.trim().is_empty());
         match item.kind {
@@ -1312,7 +1253,7 @@ fn check_mask_prompt(
     let Some(text) = req.mask_prompt.as_deref() else { return Ok(()) };
     let Some(ParamSpec::String(spec)) = schema.params.get("mask_prompt") else {
         if strict {
-            return Err(ValidationError::new("param_unsupported", format!("mask_prompt not supported by '{}'", schema.id), Some("mask_prompt")));
+            return Err(refusals::not_taken(schema, "mask_prompt"));
         }
         dropped.push("mask_prompt".into());
         req.mask_prompt = None;
@@ -1321,7 +1262,7 @@ fn check_mask_prompt(
     if text.trim().is_empty() {
         return Err(ValidationError::new("param_required", "mask_prompt names nothing", Some("mask_prompt")));
     }
-    check_string(text, spec, "mask_prompt")?;
+    check_string(schema, text, spec, "mask_prompt")?;
     let refs = &req.base.reference_images;
     if !refs.iter().any(|r| is_init(schema, r)) {
         return Err(ValidationError::new("init_required", "mask_prompt names an area of an init image; send one with role init", Some("reference_images")));
@@ -1363,7 +1304,7 @@ fn check_pixel_art(
     strict: bool,
     dropped: &mut Vec<String>,
 ) -> Result<(), ValidationError> {
-    let undeclared = |name: &str| ValidationError::new("param_unsupported", format!("{name} not supported by '{}'", schema.id), Some(name));
+    let undeclared = |name: &str| refusals::not_taken(schema, name);
     if let Some(colours) = req.palette.as_ref() {
         match schema.params.get("palette") {
             Some(ParamSpec::Palette(spec)) => {
@@ -1389,7 +1330,7 @@ fn check_pixel_art(
         match schema.params.get("directions") {
             Some(ParamSpec::Int(spec)) if spec.values.is_empty() || spec.values.contains(&i64::from(n)) => {}
             Some(ParamSpec::Int(spec)) => {
-                return Err(ValidationError::new("param_enum_mismatch", format!("directions {n}: '{}' draws {:?}", schema.id, spec.values), Some("directions")));
+                return Err(refusals::not_listed(schema, "directions", "directions", n, &spec.values));
             }
             _ if strict => return Err(undeclared("directions")),
             _ => {
@@ -1414,7 +1355,7 @@ fn check_views(
     let Some(views) = req.views.as_ref() else { return Ok(()) };
     let Some(ParamSpec::StringArray(spec)) = schema.params.get("views") else {
         if strict {
-            return Err(ValidationError::new("param_unsupported", format!("views not supported by '{}'", schema.id), Some("views")));
+            return Err(refusals::not_taken(schema, "views"));
         }
         dropped.push("views".into());
         req.views = None;
@@ -1426,11 +1367,7 @@ fn check_views(
     let mut seen: Vec<&str> = Vec::new();
     for v in views {
         if !spec.enum_values.iter().any(|e| e == v) {
-            return Err(ValidationError::new(
-                "param_enum_mismatch",
-                format!("'{}' makes no view '{v}'; it makes {:?}", schema.id, spec.enum_values),
-                Some("views"),
-            ));
+            return Err(refusals::not_listed(schema, "views", "view", format!("'{}'", shown(v)), &spec.enum_values));
         }
         if seen.contains(&v.as_str()) {
             return Err(ValidationError::new("param_enum_mismatch", format!("view '{v}' is listed twice"), Some("views")));
@@ -1438,7 +1375,7 @@ fn check_views(
         seen.push(v);
     }
     if spec.max_items.is_some_and(|max| views.len() > max) {
-        return Err(ValidationError::new("param_too_many", format!("'{}' makes at most {:?} views", schema.id, spec.max_items), Some("views")));
+        return Err(ValidationError::new("param_too_many", format!("'{}' makes at most {} views", schema.id, spec.max_items.unwrap_or_default()), Some("views")));
     }
     Ok(())
 }
@@ -1552,6 +1489,7 @@ fn check_animations(
             return fail("animation_name_invalid", format!("clip {at}: name '{name}' is used twice; names must be unique"));
         }
         names.push(name);
+        check_part(c.prompt.as_deref(), || format!("animations[{i}].prompt"))?;
         match (c.preset.as_deref(), c.prompt.as_deref()) {
             (Some(p), None) => {
                 if c.duration_s.is_some() {
@@ -1564,7 +1502,7 @@ fn check_animations(
                         .iter()
                         .flat_map(|s| s.canonical.as_deref().into_iter().chain(std::iter::once(s.id.as_str())))
                         .collect();
-                    return fail("param_enum_mismatch", format!("clip {at} '{name}': '{model}' has no preset '{p}'; it plays {offered:?}"));
+                    return fail("param_enum_mismatch", format!("clip {at} '{name}': '{model}' has no preset '{p}': it plays {}", crate::util::words::listed(offered, "or")));
                 }
             }
             (None, Some(_)) => {
@@ -1593,23 +1531,27 @@ fn char_len(v: &str) -> usize {
     v.chars().count()
 }
 
-fn check_string(v: &str, spec: &crate::capabilities::ParamSpecString, param: &str) -> Result<(), ValidationError> {
-    if let Some(m) = spec.max_length {
-        let len = char_len(v);
-        if len > m {
-            return Err(ValidationError::new(
-                "param_too_long",
-                format!("{param} length {len} > {m}"),
-                Some(param),
-            ));
+/// The most characters of the words for one part of a request, of which it may
+/// have many: a layout's box, or a clip. A job keeps them all.
+const MAX_PART_CHARS: usize = 4_000;
+
+fn check_part(text: Option<&str>, at: impl FnOnce() -> String) -> Result<(), ValidationError> {
+    match text.map(char_len) {
+        Some(len) if len > MAX_PART_CHARS => {
+            let at = at();
+            Err(refusals::too_long(&at, format!("{len} characters"), MAX_PART_CHARS))
         }
+        _ => Ok(()),
+    }
+}
+
+fn check_string(schema: &ModelSchema, v: &str, spec: &crate::capabilities::ParamSpecString, param: &str) -> Result<(), ValidationError> {
+    let (len, max) = (char_len(v), spec.max_length.unwrap_or(MAX_PROMPT_CHARS));
+    if len > max {
+        return Err(refusals::bad_length(schema, "param_too_long", param, len, range(None, Some(max))));
     }
     if !spec.enum_values.is_empty() && !spec.enum_values.iter().any(|e| e == v) {
-        return Err(ValidationError::new(
-            "param_enum_mismatch",
-            format!("{} '{}' not in {:?}", param, v, spec.enum_values),
-            Some(param),
-        ));
+        return Err(refusals::not_listed(schema, param, param, format!("'{}'", shown(v)), &spec.enum_values));
     }
     check_pattern(v, spec, param)
 }
@@ -1627,65 +1569,12 @@ fn check_pattern(v: &str, spec: &crate::capabilities::ParamSpecString, param: &s
     }
 }
 
-fn check_size(v: &str, spec: &SizeSpec, param: &str) -> Result<(), ValidationError> {
-    let (w, h) = parse_size(v).ok_or_else(|| ValidationError::new(
-        "param_enum_mismatch",
-        format!("{} '{}' must be 'WxH'", param, v),
-        Some(param),
-    ))?;
-    match spec {
-        SizeSpec::Enum(e) => {
-            if !e.values.iter().any(|(ww, hh)| *ww == w && *hh == h) {
-                return Err(ValidationError::new(
-                    "param_enum_mismatch",
-                    format!("{} '{}' not in allowed sizes {:?}", param, v, e.values),
-                    Some(param),
-                ));
-            }
-        }
-        SizeSpec::Freeform(f) => {
-            if w < f.min_width || w > f.max_width || h < f.min_height || h > f.max_height {
-                return Err(ValidationError::new(
-                    "param_out_of_range",
-                    format!("{} '{}' outside bounds", param, v),
-                    Some(param),
-                ));
-            }
-            if let Some(m) = f.multiple_of {
-                if w % m != 0 || h % m != 0 {
-                    return Err(ValidationError::new(
-                        "param_out_of_range",
-                        format!("{} '{}' not divisible by {}", param, v, m),
-                        Some(param),
-                    ));
-                }
-            }
-            let pixels = u64::from(w) * u64::from(h);
-            if f.min_pixels.is_some_and(|min| pixels < min) || f.max_pixels.is_some_and(|max| pixels > max) {
-                return Err(ValidationError::new(
-                    "param_out_of_range",
-                    format!(
-                        "{param} '{v}' is {pixels} pixels; the model makes {}–{}",
-                        f.min_pixels.unwrap_or(0),
-                        f.max_pixels.map_or("any".to_string(), |m| m.to_string())
-                    ),
-                    Some(param),
-                ));
-            }
-            let aspect = f64::from(w.max(h)) / f64::from(w.min(h).max(1));
-            if let Some(max) = f.max_aspect.filter(|max| aspect > max + 1e-9) {
-                return Err(ValidationError::new(
-                    "param_out_of_range",
-                    format!("{param} '{v}' is wider than the model's {max}:1"),
-                    Some(param),
-                ));
-            }
-        }
-    }
-    Ok(())
+/// The size `v` names, when the model makes it.
+fn check_size(schema: &ModelSchema, v: &str, spec: &SizeSpec, param: &str) -> Result<(u32, u32), ValidationError> {
+    parse_size(v).filter(|(w, h)| spec.makes(*w, *h).is_ok()).ok_or_else(|| refusals::bad_size(schema, param, v, spec))
 }
 
-fn parse_size(s: &str) -> Option<(u32, u32)> {
+pub(super) fn parse_size(s: &str) -> Option<(u32, u32)> {
     let (w, h) = s.split_once('x').or_else(|| s.split_once('X'))?;
     Some((w.parse().ok()?, h.parse().ok()?))
 }
@@ -1741,18 +1630,22 @@ fn check_video_operation(
     strict: bool,
     dropped: &mut Vec<String>,
 ) -> Result<(), ValidationError> {
-    let undeclared = |name: &str| ValidationError::new("param_unsupported", format!("{name} not supported by '{}'", schema.id), Some(name));
+    let undeclared = |name: &str| refusals::not_taken(schema, name);
     match (&req.source_video, schema.params.get("source_video")) {
         (Some(src), Some(ParamSpec::SourceVideo(spec))) => {
             if src.kind != SourceKind::Generation {
                 let format = src.format.as_deref().map(str::to_ascii_lowercase);
                 if !format.as_ref().is_some_and(|f| spec.formats.iter().any(|v| v == f)) {
-                    return Err(ValidationError::new(
-                        "param_enum_mismatch",
-                        format!("source_video format {:?}: '{}' takes {:?}", src.format, schema.id, spec.formats),
-                        Some("source_video"),
-                    ));
+                    let takes = crate::util::words::listed(&spec.formats, "or");
+                    let message = match src.format.as_deref() {
+                        Some(sent) => format!("'{}' takes no source_video in '{}': it takes {takes}", schema.id, shown(sent)),
+                        None => format!("source_video needs its `format`: '{}' takes {takes}", schema.id),
+                    };
+                    return Err(ValidationError::new("param_enum_mismatch", message, Some("source_video")));
                 }
+            }
+            if src.kind != SourceKind::Base64 {
+                check_file_name(&src.value, "source_video.value")?;
             }
         }
         (Some(_), _) => {
@@ -1774,7 +1667,7 @@ fn check_video_operation(
     for (field, name) in [(&mut req.direction, "direction"), (&mut req.replace, "replace")] {
         let Some(v) = field.as_deref() else { continue };
         match schema.params.get(name) {
-            Some(ParamSpec::String(s)) => check_string(v, s, name)?,
+            Some(ParamSpec::String(s)) => check_string(schema, v, s, name)?,
             _ if strict => return Err(undeclared(name)),
             _ => {
                 dropped.push(name.into());
@@ -1790,6 +1683,9 @@ fn check_video_operation(
             }
             if let Some(min) = spec.min_window_s.filter(|min| r.end_s - r.start_s < *min - 1e-9) {
                 return bad(format!("'{}' retakes windows of at least {min} s", schema.id));
+            }
+            if let Some(max) = spec.max_window_s.filter(|max| r.end_s - r.start_s > *max + 1e-9) {
+                return bad(format!("'{}' retakes windows of at most {max} s", schema.id));
             }
             if spec.whole_seconds && (r.start_s.fract() != 0.0 || r.end_s.fract() != 0.0) {
                 return bad(format!("'{}' takes windows on whole seconds", schema.id));
@@ -1818,10 +1714,10 @@ fn check_video_controls(
     strict: bool,
     dropped: &mut Vec<String>,
 ) -> Result<(), ValidationError> {
-    let undeclared = |name: &str| ValidationError::new("param_unsupported", format!("'{}' does not take {name}", schema.id), Some(name));
+    let undeclared = |name: &str| refusals::not_taken(schema, name);
     if let Some(camera) = req.camera.as_deref() {
         match schema.params.get("camera") {
-            Some(ParamSpec::String(s)) => check_string(camera, s, "camera")?,
+            Some(ParamSpec::String(s)) => check_string(schema, camera, s, "camera")?,
             _ if strict => return Err(undeclared("camera")),
             _ => {
                 dropped.push("camera".into());
@@ -2046,23 +1942,19 @@ fn check_refs(
     let Some(ri) = schema.ref_inputs.as_ref() else {
         if !refs.is_empty() {
             if strict {
-                return Err(ValidationError::new(
-                    "ref_role_unknown",
-                    format!("model '{}' does not accept reference images", schema.id),
-                    Some("reference_images"),
-                ));
+                return Err(refusals::no_images(schema));
             }
             for _ in refs.drain(..) { dropped.push("reference_images".into()); }
         }
         return Ok(());
     };
 
+    for (i, r) in refs.iter().enumerate().filter(|(_, r)| r.kind != crate::types::RefImageKind::Base64) {
+        check_file_name(&r.value, &format!("reference_images[{i}].value"))?;
+    }
+
     if (refs.len() as u32) > ri.max_total {
-        return Err(ValidationError::new(
-            "ref_total_exceeded",
-            format!("{} reference images > max {}", refs.len(), ri.max_total),
-            Some("reference_images"),
-        ));
+        return Err(refusals::bad_count(schema, None, refs.len() as u32, range(None, Some(ri.max_total))));
     }
 
     // Resolve missing role → default_role; record dropped for unknown roles in lax.
@@ -2071,22 +1963,14 @@ fn check_refs(
         let role = r.role.clone().or_else(|| ri.default_role.clone());
         let Some(role_name) = role else {
             if strict {
-                return Err(ValidationError::new(
-                    "ref_role_unknown",
-                    "reference image missing role and model has no default_role",
-                    Some("reference_images"),
-                ));
+                return Err(refusals::no_role(schema, ri));
             }
             dropped.push("reference_images[no_role]".into());
             continue;
         };
         if !ri.roles.contains_key(&role_name) {
             if strict {
-                return Err(ValidationError::new(
-                    "ref_role_unknown",
-                    format!("role '{}' not declared for model '{}'", role_name, schema.id),
-                    Some("reference_images"),
-                ));
+                return Err(refusals::no_such_role(schema, ri, &role_name));
             }
             dropped.push(format!("reference_images[{}]", role_name));
             continue;
@@ -2097,7 +1981,7 @@ fn check_refs(
     // Per-role count + required.
     let mut counts: HashMap<String, u32> = HashMap::new();
     for r in &keep {
-        *counts.entry(r.role.clone().unwrap()).or_insert(0) += 1;
+        *counts.entry(r.role.clone().unwrap_or_default()).or_insert(0) += 1;
     }
     // vidu-mix: a role its vendor never takes beside another (its
     // `not_with`, such as Vidu's references beside a frame). Refused in
@@ -2120,25 +2004,13 @@ fn check_refs(
         // could, so a missing required image read as a count error, and a role
         // declared `required` with `min_count: 0` was never enforced at all.
         if spec.required && c == 0 {
-            return Err(ValidationError::new(
-                "ref_role_required",
-                format!("role '{}' is required", role),
-                Some("reference_images"),
-            ));
+            return Err(refusals::image_needed(schema, role));
         }
         if c > 0 && c < spec.min_count {
-            return Err(ValidationError::new(
-                "ref_role_count_out_of_range",
-                format!("role '{}' count {} < min {}", role, c, spec.min_count),
-                Some("reference_images"),
-            ));
+            return Err(refusals::bad_count(schema, Some(role), c, format!("at least {}", spec.min_count)));
         }
         if c > spec.max_count {
-            return Err(ValidationError::new(
-                "ref_role_count_out_of_range",
-                format!("role '{}' count {} > max {}", role, c, spec.max_count),
-                Some("reference_images"),
-            ));
+            return Err(refusals::bad_count(schema, Some(role), c, range(None, Some(spec.max_count))));
         }
     }
 
@@ -2148,26 +2020,40 @@ fn check_refs(
 
 /// An int param's range, then the values the row lists when the vendor takes
 /// a list rather than a range (PixelGenie L10): out of range is
-/// `param_out_of_range`, off the list `param_enum_mismatch` naming the values.
-fn check_int(v: i64, s: &crate::capabilities::ParamSpecInt, key: &str, model: &str) -> Result<(), ValidationError> {
+/// `param_out_of_range`, off the list `param_enum_mismatch`.
+fn check_int(schema: &ModelSchema, v: i64, s: &crate::capabilities::ParamSpecInt, key: &str) -> Result<(), ValidationError> {
     if s.min.is_some_and(|m| v < m) || s.max.is_some_and(|m| v > m) {
-        return Err(ValidationError::new("param_out_of_range", format!("{key} {v} out of range"), Some(key)));
+        return Err(refusals::out_of_range(schema, key, v, range(s.min, s.max)));
     }
     if !s.values.is_empty() && !s.values.contains(&v) {
-        return Err(ValidationError::new("param_enum_mismatch", format!("'{model}' takes {key} {:?}; got {v}", s.values), Some(key)));
+        return Err(refusals::not_listed(schema, key, key, v, &s.values));
     }
     Ok(())
 }
 
 /// [`check_int`] for a float param.
-fn check_float(v: f64, s: &crate::capabilities::ParamSpecFloat, key: &str, model: &str) -> Result<(), ValidationError> {
+fn check_float(schema: &ModelSchema, v: f64, s: &crate::capabilities::ParamSpecFloat, key: &str) -> Result<(), ValidationError> {
     if s.min.is_some_and(|m| v < m) || s.max.is_some_and(|m| v > m) {
-        return Err(ValidationError::new("param_out_of_range", format!("{key} {v} out of range"), Some(key)));
+        return Err(refusals::out_of_range(schema, key, v, range(s.min, s.max)));
     }
     if !s.values.is_empty() && !s.values.iter().any(|a| (a - v).abs() < 1e-9) {
-        return Err(ValidationError::new("param_enum_mismatch", format!("'{model}' takes {key} {:?}; got {v}", s.values), Some(key)));
+        return Err(refusals::not_listed(schema, key, key, v, &s.values));
     }
     Ok(())
+}
+
+fn check_seed(schema: &ModelSchema, seed: i64, s: &crate::capabilities::ParamSpecSeed) -> Result<(), ValidationError> {
+    if seed < s.min || seed > s.max {
+        return Err(refusals::out_of_range(schema, "seed", seed, range(Some(s.min), Some(s.max))));
+    }
+    Ok(())
+}
+
+fn check_ratio(schema: &ModelSchema, ratio: &str, s: &crate::capabilities::ParamSpecAspectRatio) -> Result<(), ValidationError> {
+    if s.allowed.iter().any(|a| a == ratio) {
+        return Ok(());
+    }
+    Err(refusals::not_listed(schema, "aspect_ratio", "aspect_ratio", format!("'{}'", shown(ratio)), &s.allowed))
 }
 
 /// `extra` keys that became a param under another name, so a caller from
@@ -2240,30 +2126,32 @@ pub fn check_unknown_fields(
     if names.is_empty() || !strict {
         return Ok(names);
     }
-    let listed: Vec<String> = names
-        .iter()
-        .take(MAX_NAMED_FIELDS)
-        .enumerate()
-        .map(|(i, name)| {
-            let hint = if i < at_top { field_hint(request, name) } else { None };
-            format!("`{}`{}", shown(name), hint.map(|h| format!(" ({h})")).unwrap_or_default())
-        })
-        .collect();
-    let more = names.len().saturating_sub(MAX_NAMED_FIELDS);
-    let (fields, it, more) = match (names.len(), more) {
-        (1, _) => ("field", "it", String::new()),
-        (_, 0) => ("fields", "them", String::new()),
-        (_, n) => ("fields", "them", format!(", and {n} more")),
+    // Where all of them go somewhere, that is what to do. Left out instead, a
+    // picture is made, and billed, without the image that was to be edited.
+    let mut all_at_home = names.len() <= MAX_NAMED_FIELDS;
+    // Fields that go to the same place are named together.
+    let mut told: Vec<(Vec<String>, Option<String>)> = Vec::new();
+    for (i, name) in names.iter().take(MAX_NAMED_FIELDS).enumerate() {
+        let home = if i < at_top { refusals::home_of(schema, request, name) } else { None };
+        all_at_home &= home.is_some();
+        let hint = home.or_else(|| if i < at_top { a_guess(request, name).or_else(|| of_another_family(request, name)) } else { None });
+        let name = format!("`{}`", shown(name));
+        match told.last_mut().filter(|(_, last)| *last == hint) {
+            Some((fields, _)) => fields.push(name),
+            None => told.push((vec![name], hint)),
+        }
+    }
+    let told: Vec<String> = told.into_iter().map(|(fields, hint)| fields.join(", ") + &hint.map(|h| format!(": {h}")).unwrap_or_default()).collect();
+    let told = format!("{}{}", told.join("; "), and_more(names.len()));
+    let (fields, it) = if names.len() == 1 { ("field", "it") } else { ("fields", "them") };
+    let otherwise = if all_at_home {
+        String::new()
+    } else {
+        let stop = if told.ends_with('?') { "" } else { "." };
+        format!("{stop} Leave {it} out, or send `strict: false` to have {it} dropped and named in X-Litegen-Dropped-Params")
     };
-    Err(ValidationError::new(
-        "param_unsupported",
-        format!(
-            "no such {fields} on {} request: {}{more}. Leave {it} out, or send `strict: false` to have {it} dropped and named in X-Litegen-Dropped-Params",
-            request_family(request),
-            listed.join(", "),
-        ),
-        Some(&shown(&names[0])),
-    ))
+    let message = format!("{} request has no {fields} {told}{otherwise}", request_family(request));
+    Err(ValidationError::new("param_unsupported", message, Some(&shown(&names[0]))))
 }
 
 /// How many unknown fields a refusal names; the rest are counted. A 25 MiB
@@ -2271,8 +2159,17 @@ pub fn check_unknown_fields(
 /// hooks receive too.
 pub const MAX_NAMED_FIELDS: usize = 20;
 
+/// The end of a refusal's list of `fields` unknown fields: how many of them it
+/// doesn't name, if there are more than it does.
+pub(crate) fn and_more(fields: usize) -> String {
+    match fields.saturating_sub(MAX_NAMED_FIELDS) {
+        0 => String::new(),
+        more => format!(", and {more} more"),
+    }
+}
+
 /// A caller's field name as a message shows it: at most 64 characters.
-fn shown(name: &str) -> String {
+pub(crate) fn shown(name: &str) -> String {
     match name.char_indices().nth(64) {
         Some((cut, _)) => format!("{}...", &name[..cut]),
         None => name.to_string(),
@@ -2290,21 +2187,18 @@ fn request_family(request: &str) -> &'static str {
     }
 }
 
-/// Where an unknown top-level field probably belongs: its snake_case form
-/// (`durationSeconds`), a field it begins or is begun by (`duration`,
-/// `prompt` for `prompts`), or another family's request.
-fn field_hint(request: &str, key: &str) -> Option<String> {
-    use crate::api::openapi::{request_fields, REQUEST_SCHEMAS};
-    let known = request_fields(request);
-    let snake = snake_case(key);
-    if snake != key && known.contains(&snake) {
-        return Some(format!("did you mean `{snake}`?"));
-    }
+/// What an unknown top-level field may be meant to be: a field it begins or is
+/// begun by (`resolu`, `prompts`).
+fn a_guess(request: &str, key: &str) -> Option<String> {
+    let known = crate::api::openapi::request_fields(request);
     let begun = known.iter().find(|f| key.len() >= 3 && f.starts_with(key));
     let begins = known.iter().filter(|f| f.len() >= 3 && key.starts_with(f.as_str())).max_by_key(|f| f.len());
-    if let Some(f) = begun.or(begins) {
-        return Some(format!("did you mean `{f}`?"));
-    }
+    begun.or(begins).map(|f| format!("did you mean `{f}`?"))
+}
+
+/// Whose field it is, for one that another family's request has.
+fn of_another_family(request: &str, key: &str) -> Option<String> {
+    use crate::api::openapi::{request_fields, REQUEST_SCHEMAS};
     let families: Vec<&str> = REQUEST_SCHEMAS
         .iter()
         .filter(|r| **r != request && request_fields(r).contains(key))
@@ -2317,7 +2211,7 @@ fn field_hint(request: &str, key: &str) -> Option<String> {
 
 /// `durationSeconds`, `duration-seconds` and `Duration_Seconds` as
 /// `duration_seconds`.
-fn snake_case(key: &str) -> String {
+pub(super) fn snake_case(key: &str) -> String {
     let mut out = String::with_capacity(key.len() + 4);
     let mut after_lower = false;
     for c in key.chars() {
@@ -2338,6 +2232,12 @@ fn snake_case(key: &str) -> String {
     out
 }
 
+/// Whether a field of OpenAI's only says what every answer here is anyway: whole,
+/// and not in parts as it is made.
+fn says_the_usual(field: &str, value: &Value) -> bool {
+    matches!((field, value), ("stream", Value::Bool(false))) || (field == "partial_images" && value.as_u64() == Some(0))
+}
+
 /// The unknown fields of a request body (E2): the top-level ones taken out of
 /// `json` with their values (serde ignores them anyway, and one the model
 /// passes through goes on to `extra`), and the nested ones by path.
@@ -2347,7 +2247,9 @@ fn take_unknown_fields(request: &str, json: &mut Value) -> (Vec<(String, Value)>
     for field in crate::api::openapi::unknown_fields(request, json) {
         if field.top_level {
             let value = json.as_object_mut().and_then(|o| o.remove(&field.path)).unwrap_or(Value::Null);
-            top.push((field.path, value));
+            if !says_the_usual(&field.path, &value) {
+                top.push((field.path, value));
+            }
         } else {
             nested.push(field.path);
         }
@@ -2385,16 +2287,11 @@ fn check_extra(
             } else {
                 RENAMED_EXTRAS.iter().find(|(old, new)| old == k && schema.params.contains_key(*new)).map(|(_, new)| *new)
             };
-            let hint = param
-                .map(|p| format!("; it is a param of this model: send it as `{p}`"))
+            let why = param
+                .map(|p| format!("it is a param of this model: send it as `{p}`"))
                 // E4a: a field no row may allowlist says why.
-                .or_else(|| crate::capabilities::gateway_owned_extra(k).map(|why| format!("; it is litegen's to set: {why}")))
-                .unwrap_or_default();
-            return Err(ValidationError::new(
-                "extra_key_unsupported",
-                format!("extra key '{}' not in allowlist for model '{}'{hint}", k, schema.id),
-                Some(&format!("extra.{}", k)),
-            ));
+                .or_else(|| crate::capabilities::gateway_owned_extra(k).map(|why| format!("it is litegen's to set: {why}")));
+            return Err(refusals::no_such_extra(schema, k, why));
         } else {
             dropped.push(format!("extra.{k}"));
         }
@@ -2412,7 +2309,12 @@ fn check_extra(
             spec.normalize_extra(val);
         }
     }
-    *extra = Some(Value::Object(filtered));
+    let kept = Value::Object(filtered);
+    let bytes = kept.to_string().len();
+    if bytes > MAX_EXTRA_BYTES {
+        return Err(refusals::too_long("extra", format!("{bytes} bytes as JSON"), MAX_EXTRA_BYTES));
+    }
+    *extra = Some(kept);
     Ok(())
 }
 
@@ -2438,7 +2340,11 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 
-use crate::api::middleware::body::{BodyError, Buffered, MAX_GENERATION_BODY};
+use crate::api::errors::error_body;
+use crate::api::middleware::backpressure::Place;
+use crate::api::middleware::body::{read_json, BodyCharged, BodyError, Buffered, Multipart, UnreadableBody, MAX_GENERATION_BODY};
+use crate::api::middleware::{openai_edit, refusals};
+use crate::util::words::range;
 use crate::api::middleware::AppState;
 // Named explicitly: the `crate::types` glob above exports a `MediaType` too.
 use crate::capabilities::MediaType;
@@ -2449,12 +2355,17 @@ pub struct ValidatedImage {
     pub request: ImageGenerationRequest,
     pub dropped: Vec<String>,
     pub ctx: MaterializeContext,
-    /// In-flight slot, taken once the body had arrived and held until the
-    /// handler returns. Never read; exists only so the permit lives that long.
-    pub _permit: tokio::sync::OwnedSemaphorePermit,
-    /// The body, holding its share of the body budget until the handler
-    /// returns (the request's parts, such as multipart files, live that long).
-    pub _body: Buffered,
+    /// Where the request may go, and what it costs there.
+    pub plan: crate::proxy::router::Plan<ImageGenerationRequest>,
+    /// Its place among the requests that run at once: taken once the body had
+    /// arrived, and held until the handler returns, but for the wait for the
+    /// files it names.
+    pub place: Place,
+    /// The body's share of the body budget, and that of the files the request
+    /// names (`ctx.room`), held until the handler returns. The text itself is
+    /// gone once it is read: `request` holds what it said, in the same room,
+    /// and `ctx` the parts of a form.
+    pub _charged: BodyCharged,
 }
 
 pub struct ValidatedVideo {
@@ -2462,12 +2373,22 @@ pub struct ValidatedVideo {
     pub request: VideoGenerationRequest,
     pub dropped: Vec<String>,
     pub ctx: MaterializeContext,
-    pub _permit: tokio::sync::OwnedSemaphorePermit,
-    pub _body: Buffered,
+    /// Where the request may go, and what it costs there.
+    pub plan: crate::proxy::router::Plan<VideoGenerationRequest>,
+    pub place: Place,
+    pub _charged: BodyCharged,
 }
 
 #[derive(Debug)]
 pub struct ValidationRejection(pub StatusCode, pub serde_json::Value);
+
+impl ValidationRejection {
+    /// What it says, for a request it doesn't end: a model route's deployment
+    /// that can't take it is passed over.
+    pub fn message(&self) -> &str {
+        self.1["error"]["message"].as_str().unwrap_or_default()
+    }
+}
 
 impl IntoResponse for ValidationRejection {
     fn into_response(self) -> Response {
@@ -2482,24 +2403,20 @@ impl IntoResponse for ValidationRejection {
 }
 
 /// 503 `server_at_capacity` (with `Retry-After: 1`).
-fn at_capacity() -> ValidationRejection {
-    ValidationRejection(
-        StatusCode::SERVICE_UNAVAILABLE,
-        err_body("server_at_capacity", "server at capacity, retry shortly", None, ""),
-    )
+pub(crate) fn at_capacity() -> ValidationRejection {
+    body_rejection(BodyError::Busy)
 }
 
-/// Acquire an in-flight slot. Returns a 503 rejection (with `Retry-After: 1`)
-/// when the server is at capacity.
-fn acquire_in_flight(
-    state: &Arc<AppState>,
-) -> Result<tokio::sync::OwnedSemaphorePermit, ValidationRejection> {
-    state.in_flight.try_acquire_owned().ok_or_else(at_capacity)
+/// A body that arrived but is no request, in the API's error shape.
+impl From<UnreadableBody> for ValidationRejection {
+    fn from(why: UnreadableBody) -> Self {
+        ValidationRejection(why.status(), why.body())
+    }
 }
 
 /// A body that was not read, in the API's error shape: 413, 408, 503 or 400.
 fn body_rejection(e: BodyError) -> ValidationRejection {
-    ValidationRejection(e.status(), err_body(e.code(), &e.message(), None, ""))
+    ValidationRejection(e.status(), error_body(e.status(), e.code(), &e.message()))
 }
 
 /// The body of a generation, quote or segmentation request, then its
@@ -2510,22 +2427,32 @@ fn body_rejection(e: BodyError) -> ValidationRejection {
 async fn body_then_slot(
     req: Request,
     state: &Arc<AppState>,
-) -> Result<(axum::http::request::Parts, Buffered, tokio::sync::OwnedSemaphorePermit), ValidationRejection> {
+) -> Result<(axum::http::request::Parts, Buffered, Place), ValidationRejection> {
     if state.in_flight.is_full() {
         return Err(at_capacity());
     }
     let (parts, body) = state.in_flight.body().read_request(req, MAX_GENERATION_BODY).await.map_err(body_rejection)?;
-    let permit = acquire_in_flight(state)?;
-    Ok((parts, body, permit))
+    let place = state.in_flight.place().ok_or_else(at_capacity)?;
+    Ok((parts, body, place))
 }
 
-/// The answer for a model id nothing serves: 410 `model_retired` for a row
-/// past its retirement, naming its replacement (`replaced_by`), else 404
-/// `model_not_found`.
-pub(crate) fn unserved_model(state: &AppState, id: &str) -> ValidationRejection {
-    match state.registry.retired(id) {
-        Some(m) => ValidationRejection(StatusCode::GONE, retired_body(&m)),
-        None => ValidationRejection(StatusCode::NOT_FOUND, err_body("model_not_found", &format!("model '{id}' not found"), None, id)),
+/// The answer to `ctx`'s caller for a model id nothing serves: 410
+/// `model_retired` for a row past its retirement, naming its replacement
+/// (`replaced_by`), else 404 `model_not_found`, naming those it may mean.
+pub(crate) async fn unserved_model(state: &AppState, ctx: Option<&crate::api::middleware::KeyContext>, id: &str) -> ValidationRejection {
+    if let Some(m) = state.registry.retired(id) {
+        return ValidationRejection(StatusCode::GONE, retired_body(&m));
+    }
+    let message = format!("model '{id}' not found{}", crate::api::near::usable(state, ctx, id).await);
+    ValidationRejection(StatusCode::NOT_FOUND, err_body("model_not_found", &message, Some("model"), id))
+}
+
+/// The model `id`, for a request with `extensions` (its caller among them), or
+/// what it is told when litegen serves none by that name ([`unserved_model`]).
+async fn served_model(state: &AppState, extensions: &axum::http::Extensions, id: &str) -> Result<Arc<ModelSchema>, ValidationRejection> {
+    match state.registry.resolve(id) {
+        Some(schema) => Ok(schema),
+        None => Err(unserved_model(state, extensions.get::<crate::api::middleware::KeyContext>(), id).await),
     }
 }
 
@@ -2540,16 +2467,31 @@ pub(crate) fn retired_body(m: &ModelSchema) -> serde_json::Value {
     body
 }
 
+/// Litegen's own failure on the way to an answer: the log says `what` failed
+/// and why, the caller that it was not theirs. A panic's text names code
+/// (SEC-DBERR).
+pub(crate) fn failed_inside(what: &str, cause: &dyn std::fmt::Display) -> ValidationRejection {
+    tracing::error!(error = %cause, "{what} failed");
+    let status = StatusCode::INTERNAL_SERVER_ERROR;
+    ValidationRejection(status, crate::api::errors::error_body(status, "internal_error", "internal server error"))
+}
+
+/// The body of a refusal of what a generation request asks for: `param` is the
+/// field at fault, and `model` the one it names (`""` where it names none).
 pub fn err_body(code: &str, msg: &str, param: Option<&str>, model: &str) -> serde_json::Value {
-    serde_json::json!({
+    use crate::api::errors::{repeated, said};
+    let mut body = serde_json::json!({
         "error": {
             "type": "validation_error",
             "code": code,
-            "message": msg,
-            "param": param,
-            "model": model,
+            "message": said(msg),
+            "param": param.map(|param| repeated(param, 256)),
         }
-    })
+    });
+    if !model.is_empty() {
+        body["error"]["model"] = repeated(model, 256).into();
+    }
+    body
 }
 
 /// Reject a model from another media family — e.g. a mesh model posted to
@@ -2565,7 +2507,7 @@ pub(crate) fn require_media_type(schema: &ModelSchema, served: MediaType) -> Res
     let (family, endpoint) = match schema.media_type {
         MediaType::Image => ("an image", "/v1/images/generations"),
         MediaType::Video => ("a video", "/v1/videos/generations"),
-        MediaType::Model3d => ("a model3d", "/v1/models3d/generations"),
+        MediaType::Model3d => ("a 3D", "/v1/models3d/generations"),
     };
     Err(ValidationRejection(
         StatusCode::BAD_REQUEST,
@@ -2578,51 +2520,36 @@ pub(crate) fn require_media_type(schema: &ModelSchema, served: MediaType) -> Res
     ))
 }
 
+/// The request that `body` is, and what came with it. `edit`: sent as OpenAI
+/// has an edit ([`openai_edit`]).
 async fn parse_request_and_context(
     headers: &HeaderMap,
-    body: axum::body::Bytes,
+    body: &Buffered,
+    edit: bool,
 ) -> Result<(serde_json::Value, MaterializeContext), ValidationRejection> {
+    let marks = if edit { MaskConvention::TransparentEdits } else { MaskConvention::WhiteEdits };
     let ct = headers.get(axum::http::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("application/json");
-    if ct.starts_with("multipart/form-data") {
-        let boundary = ct.split(';')
-            .find_map(|p| p.trim().strip_prefix("boundary="))
-            .ok_or_else(|| ValidationRejection(StatusCode::BAD_REQUEST, err_body("malformed_multipart", "missing boundary", None, "")))?
-            .to_string();
-        let mut multipart = multer::Multipart::new(
-            futures::stream::once(async move { Ok::<_, std::convert::Infallible>(body) }),
-            boundary,
-        );
-        let mut req_json: Option<serde_json::Value> = None;
-        let mut blob_parts: std::collections::HashMap<String, (bytes::Bytes, String)> = Default::default();
-        while let Some(part) = multipart.next_field().await.map_err(|e| {
-            ValidationRejection(StatusCode::BAD_REQUEST, err_body("malformed_multipart", &e.to_string(), None, ""))
-        })? {
-            let name = part.name().unwrap_or("").to_string();
-            let part_ct = part.content_type().map(|s| s.to_string()).unwrap_or_else(|| "application/octet-stream".into());
-            let bytes = part.bytes().await.map_err(|e| {
-                ValidationRejection(StatusCode::BAD_REQUEST, err_body("malformed_multipart", &e.to_string(), None, ""))
-            })?;
-            if name == "request" {
-                req_json = Some(serde_json::from_slice(&bytes).map_err(|e| {
-                    ValidationRejection(StatusCode::BAD_REQUEST, err_body("malformed_request", &e.to_string(), None, ""))
-                })?);
-            } else {
-                blob_parts.insert(name, (bytes, part_ct));
-            }
+    let room = body.room();
+    let read = |text: &[u8]| -> Result<serde_json::Value, ValidationRejection> { Ok(body.json(text).map_err(|_| at_capacity())??) };
+    if !Multipart::is(ct) {
+        let mut json = read(&body.bytes)?;
+        if edit {
+            openai_edit::of_json(&mut json);
         }
-        let json = req_json.ok_or_else(|| ValidationRejection(
-            StatusCode::BAD_REQUEST,
-            err_body("malformed_multipart", "missing 'request' part", None, ""),
-        ))?;
-        Ok((json, MaterializeContext { blob_parts }))
-    } else {
-        let json: serde_json::Value = serde_json::from_slice(&body).map_err(|e| {
-            ValidationRejection(StatusCode::BAD_REQUEST, err_body("malformed_request", &e.to_string(), None, ""))
-        })?;
-        Ok((json, MaterializeContext::default()))
+        return Ok((json, MaterializeContext { room, marks, ..Default::default() }));
     }
+    let multipart = Multipart::read(ct, body.bytes.clone()).await?;
+    let multipart = if edit { openai_edit::of_form(multipart)? } else { multipart };
+    let json = read(multipart.request_text()?)?;
+    let blob_parts = multipart
+        .parts
+        .into_iter()
+        .filter(|part| part.name != "request")
+        .map(|part| (part.name, (part.data, part.content_type.unwrap_or_else(|| "application/octet-stream".into()))))
+        .collect();
+    Ok((json, MaterializeContext { blob_parts, room, marks }))
 }
 
 /// The request body `json` (its unknown fields taken out) as its type `T`,
@@ -2667,8 +2594,8 @@ where
 
 /// A generation request's body as its extractor read it, once more: what
 /// [`read_request`] reads again to name a field.
-async fn read_again(headers: &HeaderMap, body: &axum::body::Bytes, request: &str) -> Option<Value> {
-    let (mut json, _) = parse_request_and_context(headers, body.clone()).await.ok()?;
+async fn read_again(headers: &HeaderMap, body: &Buffered, request: &str, edit: bool) -> Option<Value> {
+    let (mut json, _) = parse_request_and_context(headers, body, edit).await.ok()?;
     take_unknown_fields(request, &mut json);
     Some(json)
 }
@@ -2678,14 +2605,13 @@ impl FromRequest<Arc<AppState>> for ValidatedImage {
     async fn from_request(req: Request, state: &Arc<AppState>) -> Result<Self, Self::Rejection> {
         // The body first, within the body budget and its deadline; the
         // in-flight slot once it is all there (`body_then_slot`).
-        let (parts, body, permit) = body_then_slot(req, state).await?;
-        let headers = parts.headers;
-        let (mut json, ctx) = parse_request_and_context(&headers, body.bytes.clone()).await?;
+        let (parts, body, place) = body_then_slot(req, state).await?;
+        let edit = parts.uri.path() == openai_edit::ROUTE;
+        let headers = &parts.headers;
+        let (mut json, ctx) = parse_request_and_context(headers, &body, edit).await?;
         let (top, nested) = take_unknown_fields(IMAGE_REQUEST, &mut json);
-        let mut req: ImageGenerationRequest = read_request(json, true, || read_again(&headers, &body.bytes, IMAGE_REQUEST)).await?;
-        let schema = state.registry.resolve(&req.base.model)
-            .ok_or_else(|| unserved_model(state, &req.base.model))?;
-        let schema = Arc::new(schema);
+        let mut req: ImageGenerationRequest = read_request(json, true, || read_again(headers, &body, IMAGE_REQUEST, edit)).await?;
+        let schema = served_model(state, &parts.extensions, &req.base.model).await?;
         require_media_type(&schema, MediaType::Image)?;
         let refuse = |e: ValidationError| ValidationRejection(StatusCode::BAD_REQUEST, err_body(&e.code, &e.message, e.param.as_deref(), &schema.id));
         require_task(&schema, ModelTask::Generate).map_err(refuse)?;
@@ -2694,18 +2620,23 @@ impl FromRequest<Arc<AppState>> for ValidatedImage {
         // does not exist is named before anything about its value.
         let strict = req.base.strict;
         let mut dropped = check_unknown_fields(&schema, IMAGE_REQUEST, top, nested, &mut req.base.extra, strict).map_err(refuse)?;
+        if edit {
+            openai_edit::name_the_roles(&schema, &mut req.base.reference_images);
+            if req.base.reference_images.iter().all(|r| r.role.as_deref() == Some("mask")) {
+                return Err(refuse(ValidationError::new("init_required", "an edit needs the picture to edit: send it as `image`", Some("image"))));
+            }
+        }
         let out = validate_image(&schema, req).map_err(refuse)?;
         dropped.extend(out.dropped);
+        let plan = state.router.plan_image(&state.registry, &schema, &out.request).await;
         // round 3: what the model's adapter (or every deployment of its
         // route) refuses for a vendor rule the catalog can't say is refused
         // here, in its words and as its submit would be, before the quote or
         // the generation reserves anything (see ValidatedVideo).
-        let roles = image_roles(&schema, &out.request);
-        let extras = image_extras(&schema, &out.request);
-        if let Err(crate::providers::ProviderError::InvalidRequest(message)) = state.router.image_preflight(&schema, &out.request.base, &extras, &roles).await {
+        if let Err(crate::providers::ProviderError::InvalidRequest(message)) = state.router.image_preflight(&schema, &out.request, &plan).await {
             return Err(adapter_refusal(&message, &schema.id));
         }
-        Ok(ValidatedImage { schema, request: out.request, dropped, ctx, _permit: permit, _body: body })
+        Ok(ValidatedImage { schema, request: out.request, dropped, ctx, plan, place, _charged: body.charged() })
     }
 }
 
@@ -2719,14 +2650,12 @@ impl FromRequest<Arc<AppState>> for ValidatedVideo {
     type Rejection = ValidationRejection;
     async fn from_request(req: Request, state: &Arc<AppState>) -> Result<Self, Self::Rejection> {
         // The body, then the slot (see ValidatedImage).
-        let (parts, body, permit) = body_then_slot(req, state).await?;
-        let headers = parts.headers;
-        let (mut json, ctx) = parse_request_and_context(&headers, body.bytes.clone()).await?;
+        let (parts, body, place) = body_then_slot(req, state).await?;
+        let headers = &parts.headers;
+        let (mut json, ctx) = parse_request_and_context(headers, &body, false).await?;
         let (top, nested) = take_unknown_fields(VIDEO_REQUEST, &mut json);
-        let mut req: VideoGenerationRequest = read_request(json, true, || read_again(&headers, &body.bytes, VIDEO_REQUEST)).await?;
-        let schema = state.registry.resolve(&req.base.model)
-            .ok_or_else(|| unserved_model(state, &req.base.model))?;
-        let schema = Arc::new(schema);
+        let mut req: VideoGenerationRequest = read_request(json, true, || read_again(headers, &body, VIDEO_REQUEST, false)).await?;
+        let schema = served_model(state, &parts.extensions, &req.base.model).await?;
         require_media_type(&schema, MediaType::Video)?;
         let refuse = |e: ValidationError| ValidationRejection(StatusCode::BAD_REQUEST, err_body(&e.code, &e.message, e.param.as_deref(), &schema.id));
         // Unknown fields between the model checks and the params (see ValidatedImage).
@@ -2734,17 +2663,16 @@ impl FromRequest<Arc<AppState>> for ValidatedVideo {
         let mut dropped = check_unknown_fields(&schema, VIDEO_REQUEST, top, nested, &mut req.base.extra, strict).map_err(refuse)?;
         let out = validate_video(&schema, req).map_err(refuse)?;
         dropped.extend(out.dropped);
+        let plan = state.router.plan_video(&state.registry, &schema, &out.request).await;
         // round 3: what the model's adapter (or every deployment of its
         // route) refuses for a vendor rule the catalog can't say is refused
         // here, in its words and as its submit would be (400
         // `request_unsupported`), before the quote or the generation
         // reserves anything.
-        let roles: Vec<&str> = out.request.base.reference_images.iter().filter_map(|r| r.role.as_deref()).collect();
-        let extras = video_extras(&schema, &out.request, None);
-        if let Err(crate::providers::ProviderError::InvalidRequest(message)) = state.router.video_preflight(&schema, &out.request.base, &extras, &roles).await {
+        if let Err(crate::providers::ProviderError::InvalidRequest(message)) = state.router.video_preflight(&schema, &out.request, &plan).await {
             return Err(adapter_refusal(&message, &schema.id));
         }
-        Ok(ValidatedVideo { schema, request: out.request, dropped, ctx, _permit: permit, _body: body })
+        Ok(ValidatedVideo { schema, request: out.request, dropped, ctx, plan, place, _charged: body.charged() })
     }
 }
 
@@ -2836,27 +2764,67 @@ pub fn video_extras(schema: &ModelSchema, req: &VideoGenerationRequest, source: 
     }
 }
 
+/// The `Model3dExtras` a validated 3D request makes, as the generation hands
+/// them to its adapter, without its `source`, which is read later: the quote
+/// and the generation build them here alike.
+pub fn model3d_extras(schema: &ModelSchema, req: &Model3dGenerationRequest) -> crate::providers::Model3dExtras {
+    crate::providers::Model3dExtras {
+        output_formats: schema.resolve_output_formats(req.output_formats.as_deref()),
+        texture: req.texture,
+        pbr: req.pbr,
+        target_polycount: req.target_polycount,
+        symmetry: req.symmetry.clone(),
+        topology: req.topology.clone(),
+        rig: req.rig,
+        skeleton: req.skeleton.clone(),
+        joint_naming: req.joint_naming.clone(),
+        height_m: req.height_m,
+        texture_resolution: req.texture_resolution,
+        keep_uvs: req.keep_uvs,
+        ground: req.ground,
+        center: req.center,
+        animations: match (req.animations.as_deref(), schema.params.get("animations")) {
+            (Some(clips), Some(ParamSpec::AnimationList(spec))) => {
+                crate::providers::AnimationClip::resolve(clips, spec)
+            }
+            _ => Vec::new(),
+        },
+        fps: req.fps,
+        fbx_color_space: req.fbx_color_space,
+        fbx_light_units: req.fbx_light_units,
+        fbx_encoding: req.fbx_encoding,
+        usd_light_units: req.usd_light_units,
+        dae_morphs: req.dae_morphs,
+        usdz_root: req.usdz_root,
+        usd_clips: req.usd_clips,
+        format_source: req.format_source,
+        output_packages: req.output_packages,
+        ktx2_textures: req.ktx2_textures.as_deref().and_then(Model3dKtx2Textures::parse),
+        extra: req.base.extra.clone(),
+        source: None,
+        preflight: None,
+    }
+}
+
 pub struct ValidatedModel3d {
     pub schema: Arc<ModelSchema>,
     pub request: Model3dGenerationRequest,
     pub dropped: Vec<String>,
     pub ctx: MaterializeContext,
-    pub _permit: tokio::sync::OwnedSemaphorePermit,
-    pub _body: Buffered,
+    pub place: Place,
+    pub _charged: BodyCharged,
 }
 
 impl FromRequest<Arc<AppState>> for ValidatedModel3d {
     type Rejection = ValidationRejection;
     async fn from_request(req: Request, state: &Arc<AppState>) -> Result<Self, Self::Rejection> {
         // The body, then the slot (see ValidatedImage).
-        let (parts, body, permit) = body_then_slot(req, state).await?;
-        let headers = parts.headers;
-        let (mut json, ctx) = parse_request_and_context(&headers, body.bytes.clone()).await?;
+        let (parts, body, place) = body_then_slot(req, state).await?;
+        let headers = &parts.headers;
+        let (mut json, ctx) = parse_request_and_context(headers, &body, false).await?;
         let (top, nested) = take_unknown_fields(MODEL3D_REQUEST, &mut json);
-        let mut req: Model3dGenerationRequest = read_request(json, true, || read_again(&headers, &body.bytes, MODEL3D_REQUEST)).await?;
-        let schema = state.registry.resolve(&req.base.model)
-            .ok_or_else(|| unserved_model(state, &req.base.model))?;
-        let schema = Arc::new(schema);
+        let mut req: Model3dGenerationRequest = read_request(json, true, || read_again(headers, &body, MODEL3D_REQUEST, false)).await?;
+        let schema = served_model(state, &parts.extensions, &req.base.model).await?;
         require_media_type(&schema, MediaType::Model3d)?;
         let refuse = |e: ValidationError| ValidationRejection(StatusCode::BAD_REQUEST, err_body(&e.code, &e.message, e.param.as_deref(), &schema.id));
         // Unknown fields between the model checks and the params (see ValidatedImage).
@@ -2864,7 +2832,7 @@ impl FromRequest<Arc<AppState>> for ValidatedModel3d {
         let mut dropped = check_unknown_fields(&schema, MODEL3D_REQUEST, top, nested, &mut req.base.extra, strict).map_err(refuse)?;
         let out = validate_model3d(&schema, req).map_err(refuse)?;
         dropped.extend(out.dropped);
-        Ok(ValidatedModel3d { schema, request: out.request, dropped, ctx, _permit: permit, _body: body })
+        Ok(ValidatedModel3d { schema, request: out.request, dropped, ctx, place, _charged: body.charged() })
     }
 }
 
@@ -2878,27 +2846,24 @@ pub struct ValidatedSegmentation {
     /// Fields dropped because `strict` was false (E2), for
     /// `X-Litegen-Dropped-Params`.
     pub dropped: Vec<String>,
-    pub _permit: tokio::sync::OwnedSemaphorePermit,
-    pub _body: Buffered,
+    pub place: Place,
+    pub _charged: BodyCharged,
 }
 
 impl FromRequest<Arc<AppState>> for ValidatedSegmentation {
     type Rejection = ValidationRejection;
     async fn from_request(req: Request, state: &Arc<AppState>) -> Result<Self, Self::Rejection> {
         // The body, then the slot (see ValidatedImage).
-        let (_, body, permit) = body_then_slot(req, state).await?;
-        let malformed = |e: serde_json::Error| ValidationRejection(StatusCode::BAD_REQUEST, err_body("malformed_request", &e.to_string(), None, ""));
-        let mut json: Value = serde_json::from_slice(&body.bytes).map_err(malformed)?;
+        let (parts, body, place) = body_then_slot(req, state).await?;
+        let mut json = body.json(&body.bytes).map_err(|_| at_capacity())??;
         let (top, nested) = take_unknown_fields(SEGMENTATION_REQUEST, &mut json);
         let again = || async {
-            let mut json: Value = serde_json::from_slice(&body.bytes).ok()?;
+            let mut json = read_json(&body.bytes).ok()?;
             take_unknown_fields(SEGMENTATION_REQUEST, &mut json);
             Some(json)
         };
         let req: ImageSegmentationRequest = read_request(json, false, again).await?;
-        let schema = state.registry.resolve(&req.model)
-            .ok_or_else(|| unserved_model(state, &req.model))?;
-        let schema = Arc::new(schema);
+        let schema = served_model(state, &parts.extensions, &req.model).await?;
         require_media_type(&schema, MediaType::Image)?;
         let refuse = |e: ValidationError| ValidationRejection(StatusCode::BAD_REQUEST, err_body(&e.code, &e.message, e.param.as_deref(), &schema.id));
         require_task(&schema, ModelTask::Segment).map_err(refuse)?;
@@ -2906,15 +2871,15 @@ impl FromRequest<Arc<AppState>> for ValidatedSegmentation {
         // ValidatedImage). A segmentation request has no `extra` to forward to.
         let dropped = check_unknown_fields(&schema, SEGMENTATION_REQUEST, top, nested, &mut None, req.strict).map_err(refuse)?;
         validate_segmentation(&schema, &req).map_err(refuse)?;
-        let image = req.image;
-        let (image, content_type, width, height) = tokio::task::spawn_blocking(move || crate::proxy::segmentation::read_image(&image))
+        let unreadable = |why: String| refuse(ValidationError::new("image_unreadable", why, Some("image")));
+        let image = crate::util::content::decode_base64(&req.image).map(bytes::Bytes::from).map_err(|e| unreadable(format!("image is not base64: {e}")))?;
+        // Its vendor is sent it as text inside a JSON.
+        body.room().in_json(image.len()).map_err(|_| at_capacity())?;
+        let (memory, sent) = (crate::util::content::picture_memory([&image[..]]), image.clone());
+        let (content_type, width, height) = crate::util::blocking::image_work(memory, move || crate::proxy::segmentation::read_image(&sent))
             .await
-            .map_err(|e| {
-                // A panic's text names code: the log has it, not the caller (SEC-DBERR).
-                tracing::error!(error = %e, "reading a segmentation image failed");
-                ValidationRejection(StatusCode::INTERNAL_SERVER_ERROR, err_body("internal_error", "internal server error", None, &schema.id))
-            })?
-            .map_err(|msg| refuse(ValidationError::new("image_unreadable", msg, Some("image"))))?;
+            .map_err(|e| failed_inside("reading a segmentation image", &e))?
+            .map_err(unreadable)?;
         check_segmentation_bounds(&req.prompts, width, height).map_err(refuse)?;
         let max_masks = match schema.params.get("prompts") {
             Some(ParamSpec::SegmentationPrompts(p)) => p.max_masks,
@@ -2928,7 +2893,7 @@ impl FromRequest<Arc<AppState>> for ValidatedSegmentation {
             prompts: req.prompts,
             max_masks,
         };
-        Ok(ValidatedSegmentation { schema, input, metadata: req.metadata.filter(|m| !m.is_null()), dropped, _permit: permit, _body: body })
+        Ok(ValidatedSegmentation { schema, input, metadata: req.metadata.filter(|m| !m.is_null()), dropped, place, _charged: body.charged() })
     }
 }
 

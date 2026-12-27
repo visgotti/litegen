@@ -6,24 +6,29 @@
 //!   single-tenant mode also an owner/admin session or an `admin`-scope key.
 //! - **Org-scoped** (limits, end users, spend): the platform admin for any org;
 //!   a session user by membership role; an API key only inside its own org,
-//!   with the `admin` scope to write and `read` to read.
+//!   with the `admin` scope to write and `read` to read. What the gateway's
+//!   operator lets an org use (`org_caps`) is the gateway admin's to change.
 
 pub mod admin;
 pub mod end_users;
 pub mod limits;
+pub mod org_caps;
 pub mod spend;
+pub mod suspension;
 #[cfg(test)]
 mod tests;
 
 use std::sync::Arc;
 
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
-use axum::Json;
+use axum::response::Response;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use crate::api::middleware::{acts_in_default_org, is_platform_admin, AppState, KeyContext, Scope};
+pub(crate) use crate::api::audit::audit;
+use crate::api::errors::{missing_permission, missing_scope};
+pub(crate) use crate::api::errors::{error as err, forbidden, internal};
+use crate::api::middleware::{acts_in_default_org, is_platform_admin, no_active_org_response, AppState, KeyContext, Scope};
 use crate::auth::permissions::{role_has, Permission};
 use crate::management::store::ManagementStore;
 
@@ -33,33 +38,16 @@ pub struct DeletedResponse {
     pub deleted: bool,
 }
 
-pub(crate) fn err(status: StatusCode, kind: &str, message: &str) -> Response {
-    (
-        status,
-        Json(serde_json::json!({ "error": { "message": message, "type": kind, "code": kind } })),
-    )
-        .into_response()
+pub(crate) fn bad_request(code: &str, message: &str) -> Response {
+    err(StatusCode::BAD_REQUEST, code, message)
 }
 
-pub(crate) fn forbidden(message: &str) -> Response {
-    err(StatusCode::FORBIDDEN, "forbidden", message)
-}
-
-pub(crate) fn bad_request(kind: &str, message: &str) -> Response {
-    err(StatusCode::BAD_REQUEST, kind, message)
-}
-
-pub(crate) fn not_found(kind: &str, message: &str) -> Response {
-    err(StatusCode::NOT_FOUND, kind, message)
-}
-
-pub(crate) fn internal(detail: &str) -> Response {
-    tracing::error!(detail, "management handler internal error");
-    err(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", "internal server error")
+pub(crate) fn not_found(code: &str, message: &str) -> Response {
+    err(StatusCode::NOT_FOUND, code, message)
 }
 
 pub(crate) fn unauthenticated() -> Response {
-    err(StatusCode::UNAUTHORIZED, "unauthorized", "authentication required")
+    err(StatusCode::UNAUTHORIZED, "authentication_error", "authentication required")
 }
 
 /// The management store, or 501 when the database backend has none.
@@ -93,7 +81,11 @@ pub(crate) fn require_gateway_admin(state: &AppState, ctx: &KeyContext) -> Resul
     } else if state.mode == crate::config::Mode::SingleTenant && acts_in_default_org(ctx) && ctx.key_id.is_some() && has_scope(ctx, Scope::Admin) {
         return Ok(());
     }
-    Err(forbidden("gateway admin required"))
+    // On a hosted gateway nobody's role or key has it.
+    Err(match state.mode {
+        crate::config::Mode::Hosted => forbidden("gateway admin required"),
+        crate::config::Mode::SingleTenant => missing_permission(Permission::SystemConfig.as_str()),
+    })
 }
 
 /// Access level an org-scoped endpoint needs.
@@ -121,9 +113,9 @@ pub(crate) async fn require_org(
         }
         return match state.db.get_membership(org_id, &user.user_id).await {
             Ok(Some(role)) if role_has(role, perm) => Ok(()),
-            Ok(Some(_)) => Err(forbidden("insufficient role for this organization")),
+            Ok(Some(_)) => Err(missing_permission(perm.as_str())),
             Ok(None) => Err(forbidden("not a member of this organization")),
-            Err(e) => Err(internal(&e.to_string())),
+            Err(e) => Err(internal(e)),
         };
     }
     if ctx.key_id.is_some() {
@@ -132,7 +124,7 @@ pub(crate) async fn require_org(
         }
         let scope = if access == Access::Write { Scope::Admin } else { Scope::Read };
         if !has_scope(ctx, scope) && !has_scope(ctx, Scope::Admin) {
-            return Err(forbidden(if access == Access::Write { "admin scope required" } else { "read scope required" }));
+            return Err(missing_scope(if access == Access::Write { "admin" } else { "read" }));
         }
         return Ok(());
     }
@@ -148,69 +140,7 @@ pub(crate) fn active_org(ctx: &KeyContext, explicit: Option<&str>) -> Result<Str
         }
         return Err(forbidden("org_id may only name your own organization"));
     }
-    ctx.org_id.clone().ok_or_else(|| forbidden("no active organization"))
-}
-
-pub(crate) fn actor_label(ctx: &KeyContext) -> String {
-    ctx.user
-        .as_ref()
-        .map(|u| u.email.clone())
-        .or_else(|| ctx.key_id.map(|k| k.to_string()))
-        .unwrap_or_else(|| "master-key".to_string())
-}
-
-/// An audit entry as every writer builds one: a fresh id, the time now, and
-/// the actor, action, target, details and org given (review round 7,
-/// cleanup: one builder).
-pub(crate) fn audit_entry(
-    (actor_key_id, actor_label): (Option<String>, String),
-    org_id: Option<String>,
-    action: &str,
-    target_type: &str,
-    target_id: &str,
-    after: Option<serde_json::Value>,
-) -> crate::types::AuditLogEntry {
-    crate::types::AuditLogEntry {
-        id: format!("audit-{}", uuid::Uuid::new_v4()),
-        actor_key_id,
-        actor_label,
-        action: action.to_string(),
-        target_type: target_type.to_string(),
-        target_id: target_id.to_string(),
-        before_json: None,
-        after_json: after.map(|v| v.to_string()),
-        created_at: chrono::Utc::now(),
-        org_id,
-    }
-}
-
-/// The actor of `ctx` for [`audit_entry`]: its key's id, if any, and its
-/// [`actor_label`].
-pub(crate) fn actor(ctx: &KeyContext) -> (Option<String>, String) {
-    (ctx.key_id.map(|k| k.to_string()), actor_label(ctx))
-}
-
-/// Record a management mutation in the audit log (fire-and-forget), under
-/// `org_id` (the target's org), else the caller's; with neither, as
-/// `api::audit::audit_org` files it (a gateway change by the hosted master
-/// key: no org).
-pub(crate) fn audit(
-    state: &AppState,
-    ctx: &KeyContext,
-    org_id: Option<&str>,
-    action: &str,
-    target_type: &str,
-    target_id: &str,
-    after: Option<serde_json::Value>,
-) {
-    let db = state.db.clone();
-    let org = crate::api::audit::audit_org(state.mode, org_id.map(str::to_string).or_else(|| ctx.org_id.clone()));
-    let entry = audit_entry(actor(ctx), org, action, target_type, target_id, after);
-    tokio::spawn(async move {
-        if let Err(e) = db.insert_audit_log(&entry).await {
-            tracing::warn!(error = %e, "failed to audit management action");
-        }
-    });
+    ctx.org_id.clone().ok_or_else(no_active_org_response)
 }
 
 /// Every management route. Merged into the authenticated router, so the auth
@@ -219,8 +149,25 @@ pub fn routes(state: Arc<AppState>) -> axum::Router<Arc<AppState>> {
     use axum::routing::{get, post};
     use crate::api::middleware::csrf_middleware;
 
+    let documents = axum::Router::new()
+        .route("/v1/admin/models", get(admin::list_models).post(admin::create_model))
+        .route(
+            "/v1/admin/models/{*id}",
+            get(admin::get_model).put(admin::replace_model).patch(admin::patch_model).delete(admin::delete_model),
+        )
+        .route("/v1/admin/providers", get(admin::list_providers))
+        .route("/v1/admin/providers/import-keys", post(admin::import_provider_keys))
+        .route("/v1/admin/providers/{name}/check", post(admin::check_provider))
+        .route(
+            "/v1/admin/providers/{name}",
+            get(admin::get_provider).put(admin::put_provider).patch(admin::patch_provider).delete(admin::delete_provider),
+        )
+        .route("/v1/admin/routes", get(admin::get_routes).put(admin::put_routes).delete(admin::delete_routes))
+        .route("/v1/admin/settings", get(admin::get_settings).put(admin::put_settings))
+        .route_layer(axum::Extension(crate::api::extract::MostBytes::OF_A_DOCUMENT));
     axum::Router::new()
         // Limits / budgets
+        .route("/v1/admin/alerts/test", post(admin::test_alert))
         .route("/v1/limits", get(limits::list_limits))
         .route("/v1/limits/me", get(limits::my_limits))
         .route(
@@ -264,19 +211,16 @@ pub fn routes(state: Arc<AppState>) -> axum::Router<Arc<AppState>> {
         .route("/v1/spend/report", get(spend::spend_report))
         .route("/v1/spend/logs", get(spend::spend_logs))
         // Gateway admin
-        .route("/v1/admin/models", get(admin::list_models).post(admin::create_model))
+        .merge(documents)
+        .route("/v1/admin/orgs/limits", get(org_caps::list_org_caps))
         .route(
-            "/v1/admin/models/{*id}",
-            get(admin::get_model).put(admin::replace_model).patch(admin::patch_model).delete(admin::delete_model),
+            "/v1/admin/orgs/{id}/limits",
+            get(org_caps::get_org_cap).put(org_caps::put_org_cap).delete(org_caps::delete_org_cap),
         )
-        .route("/v1/admin/providers", get(admin::list_providers))
-        .route("/v1/admin/providers/import-keys", post(admin::import_provider_keys))
-        .route(
-            "/v1/admin/providers/{name}",
-            get(admin::get_provider).put(admin::put_provider).patch(admin::patch_provider).delete(admin::delete_provider),
-        )
-        .route("/v1/admin/routes", get(admin::get_routes).put(admin::put_routes).delete(admin::delete_routes))
-        .route("/v1/admin/settings", get(admin::get_settings).put(admin::put_settings))
+        .route("/v1/admin/orgs/{id}/limits/reset", post(org_caps::reset_org_cap))
+        .route("/v1/admin/orgs/{id}/suspend", post(suspension::suspend_org))
+        .route("/v1/admin/orgs/{id}/resume", post(suspension::resume_org))
         .route("/v1/admin/revoke-links", post(admin::revoke_links))
+        .layer(axum::Extension(crate::api::extract::KnownFieldsOnly))
         .layer(axum::middleware::from_fn_with_state(state, csrf_middleware))
 }

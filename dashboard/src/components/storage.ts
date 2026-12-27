@@ -1,6 +1,7 @@
 // An app's own bucket (docs/storage-access.md): the form behind the
 // Organization page's storage panel, kept free of React so it is unit-tested.
-import type { PutAppStorageRequest } from '@litegen/sdk';
+// What a value may be is the server's to say.
+import type { AppStorageInfo, PutAppStorageRequest } from '@litegen/sdk';
 
 /** The storage form as typed. */
 export interface StorageForm {
@@ -9,6 +10,7 @@ export interface StorageForm {
   endpoint: string;
   publicUrl: string;
   prefix: string;
+  /** Blank with `secret` blank too: the pair stored now stays. */
   accessKeyId: string;
   secret: string;
   /** How litegen reaches the bucket: a key pair, or a cross-account IAM role. */
@@ -18,32 +20,35 @@ export interface StorageForm {
   fallback: boolean;
 }
 
-/** The request body for the form, or why it can't be sent. */
-export function storageBody(form: StorageForm): { body?: PutAppStorageRequest; error?: string } {
-  const bucket = form.bucket.trim();
-  if (!bucket) return { error: 'A bucket name is required.' };
-  const optional = (v: string) => v.trim() || undefined;
-  const body: PutAppStorageRequest = {
-    bucket_name: bucket,
-    region: form.region.trim() || 'us-east-1',
-    endpoint_url: optional(form.endpoint),
-    custom_public_url: optional(form.publicUrl),
-    path_prefix: optional(form.prefix),
+/** The form for the bucket as it is stored; the credentials are never shown back. */
+export function storageFormOf(s: AppStorageInfo): StorageForm {
+  return {
+    bucket: s.bucket_name ?? '',
+    region: s.region ?? '',
+    endpoint: s.endpoint_url ?? '',
+    publicUrl: s.custom_public_url ?? '',
+    prefix: s.path_prefix ?? '',
+    accessKeyId: '',
+    secret: '',
+    credentialMode: s.credential_mode === 'assume_role' ? 'assume_role' : 'access_key',
+    roleArn: s.role_arn ?? '',
+    fallback: s.fallback_to_litegen_store ?? true,
+  };
+}
+
+/** The request body for the form. A field left blank is left out, half a key pair included: the server says it wants both. */
+export function storageBody(form: StorageForm): PutAppStorageRequest {
+  const typed = {
+    region: form.region,
+    endpoint_url: form.endpoint,
+    custom_public_url: form.publicUrl,
+    path_prefix: form.prefix,
+    ...(form.credentialMode === 'assume_role' ? { role_arn: form.roleArn } : { access_key_id: form.accessKeyId, secret_access_key: form.secret }),
+  };
+  return {
+    bucket_name: form.bucket.trim(),
     credential_mode: form.credentialMode,
     fallback_to_litegen_store: form.fallback,
+    ...Object.fromEntries(Object.entries(typed).map(([k, v]) => [k, v.trim()]).filter(([, v]) => v !== '')),
   };
-  for (const k of ['endpoint_url', 'custom_public_url', 'path_prefix'] as const) {
-    if (body[k] === undefined) delete body[k];
-  }
-  if (form.credentialMode === 'assume_role') {
-    const arn = form.roleArn.trim();
-    if (!/^arn:aws[a-z-]*:iam::\d{12}:role\/.+/.test(arn)) {
-      return { error: 'A role ARN is required: arn:aws:iam::{12-digit account}:role/{name}.' };
-    }
-    body.role_arn = arn;
-  } else if (form.accessKeyId.trim() && form.secret.trim()) {
-    body.access_key_id = form.accessKeyId.trim();
-    body.secret_access_key = form.secret.trim();
-  }
-  return { body };
 }

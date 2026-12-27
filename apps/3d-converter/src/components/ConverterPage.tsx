@@ -12,6 +12,7 @@ import type { ReadResult, WriteResult } from '../converter/protocol';
 import { ModelInspector, Thumbnails, type Dimensions, type ViewerFile } from '@litegen/3d-viewer';
 import { useTextureThumbnails } from '../texture-thumbnails';
 import { viewerFilesOf } from '../viewer-files';
+import { refusal } from '../refusals';
 import DropZone from './DropZone';
 import SampleGallery, { loadSample, type Sample } from './SampleGallery';
 import FormatPicker from './FormatPicker';
@@ -101,11 +102,15 @@ export default function ConverterPage({ client: given }: { client?: ConverterCli
   const [options, setOptions] = useState<Options>({ package: 'file' });
   const [output, setOutput] = useState<Output | null>(null);
   const [busy, setBusy] = useState<'reading' | 'converting' | null>(null);
-  const [error, setError] = useState<ClientError | null>(null);
+  // What went wrong; `files`: with reading these, which is step 1's to say.
+  const [error, setError] = useState<(ClientError & { files?: string[] }) | null>(null);
   // Files that could be read several ways, and the candidates the converter named.
   const [ambiguous, setAmbiguous] = useState<{ files: Record<string, Uint8Array>; sampleId: string | null; candidates: string[] } | null>(null);
   // Each read or write takes a number; a reply for an older one is dropped.
   const run = useRef(0);
+  const convertTo = useRef<HTMLElement | null>(null);
+  /** A model has just been opened, and isn't on the page yet. */
+  const opened = useRef(false);
 
   useEffect(() => {
     // A client disposed before it answered (React's dev double mount) is not
@@ -144,16 +149,26 @@ export default function ConverterPage({ client: given }: { client?: ConverterCli
       setOptions((o) => ({ ...o, fromUnits: undefined, fromUp: undefined }));
       const main = read.files.find((f) => f.role === 'model')?.name ?? Object.keys(files)[0] ?? 'model';
       setInput({ files, ...(fileName ? { fileName } : {}), stem: stemOf(main), sampleId, read, readKey: JSON.stringify({}) });
+      opened.current = true;
     } catch (e) {
       if (id !== run.current) return;
       const err = e as ClientError;
-      setError(err);
       setInput(null);
+      // A question, asked beside the files, and no error.
       if (err.code === 'input_ambiguous' && err.candidates?.length) setAmbiguous({ files, sampleId, candidates: err.candidates });
+      else setError({ ...err, files: Object.keys(files) });
     } finally {
       if (id === run.current) setBusy(null);
     }
   };
+
+  // On a phone the next step is three screens down, below the samples and the
+  // model that has just been drawn there: go to it.
+  useEffect(() => {
+    if (!input || !opened.current) return;
+    opened.current = false;
+    if (window.matchMedia('(max-width: 860px)').matches) convertTo.current?.scrollIntoView({ block: 'start' });
+  }, [input]);
 
   // A read option changed: read again with it.
   useEffect(() => {
@@ -223,12 +238,19 @@ export default function ConverterPage({ client: given }: { client?: ConverterCli
   const inputThumbs = useTextureThumbnails(inputFiles);
   const outputThumbs = useTextureThumbnails(outputFiles);
   const size = (files: { data: Uint8Array }[]) => files.reduce((n, f) => n + f.data.length, 0);
+  const said = error && (
+    <div className="alert alert-error error" role="alert" data-testid="error" data-code={error.code}>
+      {refusal(error, error.files ?? [], formats)}
+    </div>
+  );
+  const unread = error?.files !== undefined;
 
   return (
     <div className="playground-layout converter">
       <section className="playground-panel pane" aria-label="Your model">
         <h2 className="pane-title"><span className="step">1</span> Your model</h2>
         <DropZone busy={busy === 'reading'} onFiles={(files) => void open(files, null)} />
+        {unread && said}
         {ambiguous && (
           <div className="choices" role="group" aria-label="Which file is the model?" data-testid="model-choices">
             <p className="hint">Several of these files could be the model. Which one is it?</p>
@@ -249,7 +271,7 @@ export default function ConverterPage({ client: given }: { client?: ConverterCli
           busy={busy === 'reading'}
           current={input?.sampleId ?? null}
           onPick={(s: Sample) => {
-            loadSample(s).then((files) => open(files, s.id), (e: Error) => setError({ code: 'format_unrecognized', message: e.message }));
+            loadSample(s).then((files) => open(files, s.id), (e: Error) => setError({ code: 'sample_unavailable', message: `The sample couldn't be loaded (${e.message}).`, files: s.files }));
           }}
         />
         {input && source && (
@@ -277,24 +299,19 @@ export default function ConverterPage({ client: given }: { client?: ConverterCli
         )}
       </section>
 
-      <section className="playground-panel pane" aria-label="Convert to">
+      <section ref={convertTo} className="playground-panel pane" aria-label="Convert to">
         <h2 className="pane-title"><span className="step">2</span> Convert to</h2>
         {formats.length > 0 && (
           <FormatPicker formats={formats} value={target} packaged={options.package !== 'file'} busy={busy !== null || !input} onChange={setTarget} />
         )}
         <OptionsPanel source={source} target={targetInfo} value={options} busy={busy !== null} onChange={setOptions} />
-        {error && (
-          <div className="alert alert-error error" role="alert" data-testid="error" data-code={error.code}>
-            <code className="error-code">{error.code}</code>
-            <span>{error.message}</span>
-          </div>
-        )}
+        {!unread && said}
         {busy === 'converting' && (
           <p className="loading" data-testid="converting">
             <span className="spinner" aria-hidden="true" /> Converting in your browser…
           </p>
         )}
-        {!output && !error && busy !== 'converting' && (
+        {!output && (unread || !error) && busy !== 'converting' && (
           <div className="output-empty">
             {input ? <MousePointerClick size={26} aria-hidden="true" /> : <Box size={26} aria-hidden="true" />}
             <p>{input ? 'Pick a format above: it converts here, in your browser.' : 'Choose a model, then a format to convert it to. The result shows here.'}</p>

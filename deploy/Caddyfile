@@ -4,12 +4,48 @@ www.litegen.ai {
 
 litegen.ai {
     root * /srv/landing
-    encode gzip
-    # Next.js static export with next-intl: pages are emitted as <path>.html and
-    # the home route lives at /en.html (the CF-Pages _redirects file that maps
-    # `/` → `/en` is ignored by Caddy), so fall back to the default locale.
-    try_files {path} {path}.html {path}/index.html /en.html
+    encode zstd gzip
+    header {
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "DENY"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        Strict-Transport-Security "max-age=31536000"
+    }
+    # Kept, but asked about each time, so that a deploy shows at once: told
+    # nothing, a browser keeps a page for a tenth of its file's age.
+    header ?Cache-Control "no-cache"
+    # The build names these by what is in them.
+    @built {
+        path /_next/static/* /3d-converter/assets/*
+        file
+    }
+    header @built Cache-Control "public, max-age=31536000, immutable"
+    header /logos/* Cache-Control "public, max-age=86400"
+    # The share card has no extension to tell its type by.
+    header /*/opengraph-image Content-Type "image/png"
+
+    # The front page is the default language's. Then what people type: the
+    # reference without a language, and a slash at the end (the converter's page
+    # has one: its files are found by it). Only plain names go into the redirect:
+    # a browser reads "/\example.com" as another host.
+    redir / /en
+    redir /reference /en/reference
+    @slash {
+        not path /3d-converter/*
+        path_regexp slash ^((?:/[\w.-]+)+)/$
+    }
+    redir @slash {re.slash.1} permanent
+
+    # Next's static export has a page in <path>.html. An address nobody has is a
+    # 404: with the front page in its place, search engines would find endless
+    # copies of it.
+    try_files {path} {path}.html
     file_server
+    handle_errors 404 {
+        header Cache-Control "no-cache"
+        rewrite * /404.html
+        file_server
+    }
 }
 
 app.litegen.ai {
@@ -22,14 +58,30 @@ app.litegen.ai {
     handle_path /api/* {
         reverse_proxy litegen:4000
     }
-    handle {
-        # The MCP OAuth consent page grants apps access: no other site may frame it.
-        @consent path /oauth/consent
-        header @consent Content-Security-Policy "frame-ancestors 'none'"
-        header @consent X-Frame-Options "DENY"
+    # The dashboard, with the headers litegen itself serves it with
+    # (litegen-core/src/api/dashboard.rs). Its build names these files by what is
+    # in them; one of an older build is a 404, not the page in its place.
+    handle /assets/* {
         root * /srv/app
+        encode zstd gzip
+        header X-Content-Type-Options "nosniff"
+        @built file
+        header @built Cache-Control "public, max-age=31536000, immutable"
+        file_server
+    }
+    handle {
+        # No other site may frame the dashboard: its buttons act for whoever is
+        # signed in, the MCP OAuth consent page's too, which grants apps access.
+        header {
+            Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src * data: blob:; media-src * data: blob:; connect-src * data: blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+            X-Frame-Options "DENY"
+            X-Content-Type-Options "nosniff"
+            Strict-Transport-Security "max-age=31536000"
+            Cache-Control "no-cache"
+        }
+        root * /srv/app
+        encode zstd gzip
         try_files {path} /index.html
         file_server
-        encode gzip
     }
 }

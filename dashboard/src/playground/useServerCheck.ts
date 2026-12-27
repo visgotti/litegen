@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { quietClient } from '../sdk-client';
+import { client } from '../sdk-client';
 import { checkKey, checkWithServer, createCheckLedger, type CheckKind, type Verdict } from './server-check';
 
 /** How long a body must stay unchanged before it is checked, as Compare's cost preview always waited. */
@@ -23,7 +23,7 @@ export interface LaneCheck {
 }
 
 /**
- * Pre-submit checks from the server (E11b; costs in `server-check.ts`): each
+ * Pre-submit checks from the server (costs in `server-check.ts`): each
  * body goes to its family's quote route once it has stayed unchanged for
  * 400 ms; a call superseded by a newer body in its lane is aborted, and each
  * verdict is kept under its body's key, so the same body is not asked twice
@@ -49,7 +49,7 @@ export function useServerChecks(items: CheckItem[]): Record<string, LaneCheck> {
     const timer = setTimeout(() => {
       for (const item of latest.current) {
         if (ledger.knows(item.key)) continue;
-        void ledger.check(item.lane, item.key, signal => checkWithServer(item.kind, item.body, quietClient, signal));
+        void ledger.check(item.lane, item.key, signal => checkWithServer(item.kind, item.body, client, signal));
       }
     }, DEBOUNCE_MS);
     return () => clearTimeout(timer);

@@ -22,13 +22,19 @@ HTTP route. Keep that true when the API changes:
   text a tool shows, run this from `litegen-core/`:
   `cargo run --example mcp_tools_doc > ../docs/mcp/tools.md`. Otherwise
   `tools_reference_is_current` fails.
-- **Update the tool counts together.** They're pinned in `src/mcp/tests.rs`
-  (`TOOLS`, `EXCLUDED`) and `tests/mcp_api.rs` (`AI_TOOLS_FOR_KEYS`), and
-  written in `docs/mcp/README.md` and `docs/mcp/clients/mcp-inspector.md`.
+- **The documents count the tools.** `the_documents_count_the_tools` holds the
+  numbers in `docs/mcp/README.md`, `docs/mcp/permissions.md` and
+  `docs/mcp/clients/mcp-inspector.md` to the catalog, and says what to write.
+- **Texts go through `src/mcp/words.rs`:** what a tool is offered with and what an
+  error says. An agent reads of tools there, never of HTTP routes. Every argument
+  needs a text (`every_argument_says_what_it_is`): a doc comment on the type, so
+  that SDK users read it too.
+- **A route whose `PUT` clears what a request leaves out** goes into `REPLACES`
+  (`src/mcp/replace.rs`): its tool then refuses to clear anything unnamed.
 - **Map each header parameter to a tool argument** in `src/mcp/schema.rs`:
   - `Idempotency-Key` becomes `idempotency_key`;
   - `X-Litegen-Keep-Outputs` becomes `keep_outputs`;
-  - `Prefer` is skipped, because a tool answers only when the job is done.
+  - `Prefer` is sent by `generate_image` alone, from its `timeout_seconds`.
 
   If a new header parameter has no mapping, the registry fails to build
   ("unsupported header parameter") and the MCP tests panic.
@@ -68,9 +74,3 @@ visgotti file since 2026-11-12). Caddy's `reverse_proxy` sets
   keep reading the pty, or the client stalls.
 - **Start a fresh server for each run.** A single-tenant server lets only its
   first account sign up.
-
-## Open question
-
-The dashboard's Connect page links to its docs at `github.com/litegen/litegen`
-(the README's URL), but the git remote is `github.com/visgotti/litegen`. Which
-one is right is the user's call, so don't change either link without asking.

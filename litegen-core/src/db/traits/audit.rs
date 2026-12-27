@@ -1,10 +1,14 @@
 /// Optional filters for a tenant-scoped audit-log query. Any `None` field is
-/// ignored. `from`/`to` bound the `created_at` range (inclusive). Named to avoid
-/// colliding with the older global `types::AuditLogFilter`.
+/// ignored. `from`/`to` bound the `created_at` range (inclusive).
 #[derive(Default)]
 pub struct TenantAuditFilter<'a> {
+    /// One entry, by its id.
+    pub id: Option<&'a str>,
     pub actor_key_id: Option<&'a str>,
+    /// Who did it, by the label or by the key's id, in any case.
+    pub actor: Option<&'a str>,
     pub action: Option<&'a str>,
+    pub target_id: Option<&'a str>,
     pub from: Option<chrono::DateTime<chrono::Utc>>,
     pub to: Option<chrono::DateTime<chrono::Utc>>,
 }

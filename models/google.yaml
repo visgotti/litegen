@@ -19,6 +19,14 @@ models:
   #   is a Gemini Enterprise/Vertex field).
   #   @see https://generativelanguage.googleapis.com/$discovery/rest?version=v1beta (schemas.ImageConfig, 2026-12-23)
   #   @see https://raw.githubusercontent.com/googleapis/python-genai/main/google/genai/models.py (2026-12-23)
+  # - prices: each image a request sends is billed as well, at its model's input
+  #   rate. On Gemini 3 it is 1,120 tokens: "| `unspecified` (Default) | 1120 |",
+  #   and litegen names no media_resolution. A prompt's text is billed at that
+  #   rate too, and each row charges what a long one has past its first 1,000
+  #   tokens. Thinking is billed by Google and not by litegen, which learns it
+  #   only from the answer.
+  #   @see https://aistudio.google.com/docs/media-resolution (2026-12-23)
+  #   @see https://aistudio.google.com/docs/pricing (2026-12-23)
 
   # Gemini Nano Banana 3 (GA 2026-12-08, paid tier only): the generateContent
   # body its siblings take, plus three fields "Available only on Gemini Nano
@@ -40,14 +48,19 @@ models:
       to 14 images, transparent backgrounds, and edits kept inside a mask.
     # Standard tier: "$30.00 (images)" per 1M output tokens, "Equivalent to
     # $0.0336 per 1K image, $0.0504 per 2K image, $0.113 per 4K image, and
-    # $0.3402 per 8K image": the default request is 1K. Thinking (default
-    # medium) and input tokens are billed apart and not modelled.
+    # $0.3402 per 8K image": the default request is 1K. An image sent is 1,120
+    # input tokens at "$1.50 (text/image/video)" per 1M = $0.00168; the mask is
+    # one too, sent or drawn from a region.
     # @see https://aistudio.google.com/docs/pricing (2026-12-23)
     pricing:
       base_cost_usd: 0.0336
       variable_pricing:
         - { when: { resolution: "2K" }, usd: 0.0504 }
         - { when: { resolution: "4K" }, usd: 0.113 }
+        - { add_per_item_usd: 0.00168, per_item: references }
+        - { when: { region: '*' }, add_usd: 0.00168 }
+        # The prompt past its first 1,000 tokens, at $1.50 per 1M.
+        - { add_per_item_usd: 0.0000015, per_item: prompt_tokens_over_1000 }
     capabilities: { text_to_image: true, image_to_image: true, inpainting: true }
     # No character limit: Google limits a request's tokens ("Input token limit",
     # 131,072), images included.
@@ -149,14 +162,18 @@ models:
     replaced_by: google/gemini-nano-banana-3
     # Standard tier: $60 per 1M image output tokens, "Equivalent to $0.045 per
     # 0.5K image … $0.067 per 1K image, $0.101 per 2K image, and $0.151 per 4K
-    # image" (747, 1120, 1680 and 2520 tokens); the default request is 1K.
-    # @see https://aistudio.google.com/docs/pricing (2026-11-09)
+    # image" (747, 1120, 1680 and 2520 tokens); the default request is 1K. An
+    # image sent is 1,120 input tokens at "$0.50 (text/image)" per 1M = $0.00056.
+    # @see https://aistudio.google.com/docs/pricing (2026-12-23)
     pricing:
       base_cost_usd: 0.067
       variable_pricing:
         - { when: { resolution: "0.5K" }, usd: 0.045 }
         - { when: { resolution: "2K" }, usd: 0.101 }
         - { when: { resolution: "4K" }, usd: 0.151 }
+        - { add_per_item_usd: 0.00056, per_item: references }
+        # The prompt past its first 1,000 tokens, at $0.50 per 1M.
+        - { add_per_item_usd: 0.0000005, per_item: prompt_tokens_over_1000 }
     capabilities: { text_to_image: true, image_to_image: true }
     prompt: { required: true, max_length: 8000 }
     params:
@@ -196,14 +213,17 @@ models:
     description: Google's update to Nano Banana 2 (gemini-3.1-flash-image), GA 2026-10-06.
     docs_url: https://aistudio.google.com/docs/image-generation?generate-content=true
     # "Equivalent to $0.0336 per 1K image, $0.0504 per 2K image, and $0.113
-    # per 4K image": the default request is 1K. Thinking (default medium) is
-    # billed apart and not modelled.
-    # @see https://aistudio.google.com/docs/pricing (2026-11-09)
+    # per 4K image": the default request is 1K. An image sent is 1,120 input
+    # tokens at "$1.50 (text/image/video)" per 1M = $0.00168.
+    # @see https://aistudio.google.com/docs/pricing (2026-12-23)
     pricing:
       base_cost_usd: 0.0336
       variable_pricing:
         - { when: { resolution: "2K" }, usd: 0.0504 }
         - { when: { resolution: "4K" }, usd: 0.113 }
+        - { add_per_item_usd: 0.00168, per_item: references }
+        # The prompt past its first 1,000 tokens, at $1.50 per 1M.
+        - { add_per_item_usd: 0.0000015, per_item: prompt_tokens_over_1000 }
     capabilities: { text_to_image: true, image_to_image: true }
     prompt: { required: true, max_length: 8000 }
     params:
@@ -234,9 +254,15 @@ models:
     # Standard tier: "$30.00 (images)" per 1M output tokens, "Equivalent to
     # $0.0336 per 1K resolution image"; "Output images at 1K (1024x1024px)
     # consume 1120 tokens and are equivalent to $0.0336 per image". 1K is its
-    # only size.
-    # @see https://aistudio.google.com/docs/pricing (ai.google.dev/gemini-api/docs/pricing redirects here, 2026-11-09)
-    pricing: { base_cost_usd: 0.0336 }
+    # only size. An image sent is 1,120 input tokens at "$0.25 (text/image/video)"
+    # per 1M = $0.00028.
+    # @see https://aistudio.google.com/docs/pricing (2026-12-23)
+    pricing:
+      base_cost_usd: 0.0336
+      variable_pricing:
+        - { add_per_item_usd: 0.00028, per_item: references }
+        # The prompt past its first 1,000 tokens, at $0.25 per 1M.
+        - { add_per_item_usd: 0.00000025, per_item: prompt_tokens_over_1000 }
     capabilities: { text_to_image: true, image_to_image: true }
     prompt: { required: true, max_length: 8000 }
     params:
@@ -280,9 +306,19 @@ models:
     retires_at: 2027-03-15
     replaced_by: google/gemini-3.1-flash-lite-image
     # Standard tier, "Output price": "$0.039 per image" ($0.0195 on the Batch
-    # and Flex tiers, which litegen does not use).
-    # @see https://aistudio.google.com/docs/pricing (ai.google.dev/gemini-api/docs/pricing redirects here, 2026-11-09)
-    pricing: { base_cost_usd: 0.039 }
+    # and Flex tiers, which litegen does not use). An image sent is tiled: "Larger
+    # images are tiled into 768x768 pixel tiles, each counting as 258 tokens", at
+    # "$0.30 (text / image)" per 1M. The quote can't see its size, so each counts
+    # four tiles, what one of up to 1536 pixels a side takes: 1,032 tokens =
+    # $0.00031.
+    # @see https://aistudio.google.com/docs/pricing (2026-12-23)
+    # @see https://aistudio.google.com/docs/tokens (2026-12-23)
+    pricing:
+      base_cost_usd: 0.039
+      variable_pricing:
+        - { add_per_item_usd: 0.00031, per_item: references }
+        # The prompt past its first 1,000 tokens, at $0.30 per 1M.
+        - { add_per_item_usd: 0.0000003, per_item: prompt_tokens_over_1000 }
     capabilities: { text_to_image: true, image_to_image: true }
     prompt: { required: true, max_length: 4000 }
     params:
@@ -312,12 +348,17 @@ models:
     description: Gemini 3 Pro image generation.
     # Standard tier: "$120.00 (images)" per 1M output tokens, "Equivalent to
     # $0.134 per 1K/2K image and $0.24 per 4K image" (1120 tokens at 1K/2K).
-    # @see https://aistudio.google.com/docs/pricing (2026-11-09)
+    # "Image input is set at 560 tokens or $0.0011 per image.", and text at the same
+    # "$2.00 (text/image)" per 1M.
+    # @see https://aistudio.google.com/docs/pricing (2026-12-26)
     pricing:
       base_cost_usd: 0.134
       # A 4K image (`resolution: 4K`) is $0.24.
       variable_pricing:
         - { when: { resolution: "4K" }, usd: 0.24 }
+        - { add_per_item_usd: 0.0011, per_item: references }
+        # The prompt past its first 1,000 tokens, at $2.00 per 1M.
+        - { add_per_item_usd: 0.000002, per_item: prompt_tokens_over_1000 }
     capabilities: { text_to_image: true, image_to_image: true }
     prompt: { required: true, max_length: 8000 }
     params:

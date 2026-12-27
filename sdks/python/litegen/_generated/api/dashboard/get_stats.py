@@ -6,14 +6,35 @@ import httpx
 from ... import errors
 from ...client import AuthenticatedClient, Client
 from ...models.error_response import ErrorResponse
+from ...models.get_stats_metadata import GetStatsMetadata
 from ...models.proxy_stats import ProxyStats
-from ...types import Response
+from ...types import UNSET, Response, Unset
 
 
-def _get_kwargs() -> Dict[str, Any]:
+def _get_kwargs(
+    *,
+    days: Union[Unset, int] = 30,
+    org_id: Union[Unset, str] = UNSET,
+    metadata: Union[Unset, "GetStatsMetadata"] = UNSET,
+) -> Dict[str, Any]:
+    params: Dict[str, Any] = {}
+
+    params["days"] = days
+
+    params["org_id"] = org_id
+
+    json_metadata: Union[Unset, Dict[str, Any]] = UNSET
+    if not isinstance(metadata, Unset):
+        json_metadata = metadata.to_dict()
+    if not isinstance(json_metadata, Unset):
+        params.update(json_metadata)
+
+    params = {k: v for k, v in params.items() if v is not UNSET and v is not None}
+
     _kwargs: Dict[str, Any] = {
         "method": "get",
         "url": "/v1/stats",
+        "params": params,
     }
 
     return _kwargs
@@ -30,6 +51,14 @@ def _parse_response(
         response_400 = ErrorResponse.from_dict(response.json())
 
         return response_400
+    if response.status_code == 401:
+        response_401 = ErrorResponse.from_dict(response.json())
+
+        return response_401
+    if response.status_code == 403:
+        response_403 = ErrorResponse.from_dict(response.json())
+
+        return response_403
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
     else:
@@ -50,11 +79,23 @@ def _build_response(
 def sync_detailed(
     *,
     client: Union[AuthenticatedClient, Client],
+    days: Union[Unset, int] = 30,
+    org_id: Union[Unset, str] = UNSET,
+    metadata: Union[Unset, "GetStatsMetadata"] = UNSET,
 ) -> Response[Union[ErrorResponse, ProxyStats]]:
     """GET /v1/stats — Get aggregate usage statistics.
 
-     `metadata.<key>=<value>` (repeatable) narrows them to the requests whose
-    `metadata` holds every pair: spend per project, per asset (L17).
+     They cover the last 30 days, or the `days` asked for, up to 365; `since`
+    says from when. `requests_per_minute` is the last minute's, and
+    `latency_percentiles` the last hour's.
+
+    `metadata[<key>]=<value>` (repeatable) narrows them to the requests whose
+    `metadata` holds every pair: spend per project, per asset.
+
+    Args:
+        days (Union[Unset, int]):  Default: 30.
+        org_id (Union[Unset, str]):
+        metadata (Union[Unset, GetStatsMetadata]):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -64,7 +105,11 @@ def sync_detailed(
         Response[Union[ErrorResponse, ProxyStats]]
     """
 
-    kwargs = _get_kwargs()
+    kwargs = _get_kwargs(
+        days=days,
+        org_id=org_id,
+        metadata=metadata,
+    )
 
     response = client.get_httpx_client().request(
         **kwargs,
@@ -76,11 +121,23 @@ def sync_detailed(
 def sync(
     *,
     client: Union[AuthenticatedClient, Client],
+    days: Union[Unset, int] = 30,
+    org_id: Union[Unset, str] = UNSET,
+    metadata: Union[Unset, "GetStatsMetadata"] = UNSET,
 ) -> Optional[Union[ErrorResponse, ProxyStats]]:
     """GET /v1/stats — Get aggregate usage statistics.
 
-     `metadata.<key>=<value>` (repeatable) narrows them to the requests whose
-    `metadata` holds every pair: spend per project, per asset (L17).
+     They cover the last 30 days, or the `days` asked for, up to 365; `since`
+    says from when. `requests_per_minute` is the last minute's, and
+    `latency_percentiles` the last hour's.
+
+    `metadata[<key>]=<value>` (repeatable) narrows them to the requests whose
+    `metadata` holds every pair: spend per project, per asset.
+
+    Args:
+        days (Union[Unset, int]):  Default: 30.
+        org_id (Union[Unset, str]):
+        metadata (Union[Unset, GetStatsMetadata]):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -92,17 +149,32 @@ def sync(
 
     return sync_detailed(
         client=client,
+        days=days,
+        org_id=org_id,
+        metadata=metadata,
     ).parsed
 
 
 async def asyncio_detailed(
     *,
     client: Union[AuthenticatedClient, Client],
+    days: Union[Unset, int] = 30,
+    org_id: Union[Unset, str] = UNSET,
+    metadata: Union[Unset, "GetStatsMetadata"] = UNSET,
 ) -> Response[Union[ErrorResponse, ProxyStats]]:
     """GET /v1/stats — Get aggregate usage statistics.
 
-     `metadata.<key>=<value>` (repeatable) narrows them to the requests whose
-    `metadata` holds every pair: spend per project, per asset (L17).
+     They cover the last 30 days, or the `days` asked for, up to 365; `since`
+    says from when. `requests_per_minute` is the last minute's, and
+    `latency_percentiles` the last hour's.
+
+    `metadata[<key>]=<value>` (repeatable) narrows them to the requests whose
+    `metadata` holds every pair: spend per project, per asset.
+
+    Args:
+        days (Union[Unset, int]):  Default: 30.
+        org_id (Union[Unset, str]):
+        metadata (Union[Unset, GetStatsMetadata]):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -112,7 +184,11 @@ async def asyncio_detailed(
         Response[Union[ErrorResponse, ProxyStats]]
     """
 
-    kwargs = _get_kwargs()
+    kwargs = _get_kwargs(
+        days=days,
+        org_id=org_id,
+        metadata=metadata,
+    )
 
     response = await client.get_async_httpx_client().request(**kwargs)
 
@@ -122,11 +198,23 @@ async def asyncio_detailed(
 async def asyncio(
     *,
     client: Union[AuthenticatedClient, Client],
+    days: Union[Unset, int] = 30,
+    org_id: Union[Unset, str] = UNSET,
+    metadata: Union[Unset, "GetStatsMetadata"] = UNSET,
 ) -> Optional[Union[ErrorResponse, ProxyStats]]:
     """GET /v1/stats — Get aggregate usage statistics.
 
-     `metadata.<key>=<value>` (repeatable) narrows them to the requests whose
-    `metadata` holds every pair: spend per project, per asset (L17).
+     They cover the last 30 days, or the `days` asked for, up to 365; `since`
+    says from when. `requests_per_minute` is the last minute's, and
+    `latency_percentiles` the last hour's.
+
+    `metadata[<key>]=<value>` (repeatable) narrows them to the requests whose
+    `metadata` holds every pair: spend per project, per asset.
+
+    Args:
+        days (Union[Unset, int]):  Default: 30.
+        org_id (Union[Unset, str]):
+        metadata (Union[Unset, GetStatsMetadata]):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -139,5 +227,8 @@ async def asyncio(
     return (
         await asyncio_detailed(
             client=client,
+            days=days,
+            org_id=org_id,
+            metadata=metadata,
         )
     ).parsed

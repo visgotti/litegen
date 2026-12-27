@@ -3,7 +3,8 @@
 Purely static (no network, no running server):
 
 1. Parse ``sdks/openapi.json`` into a set of ``METHOD /normalized/path``.
-2. Scan ``litegen/client.py`` for every ``_request("METHOD", "/path")`` call and
+2. Scan ``litegen/client.py`` for every ``_request("METHOD", "/path")`` call, and
+   every list it reads to its end (``_every_page("/path")``, a GET), and
    normalize the same way (strip query string, collapse ``{id}`` -> ``{}``).
 3. Diff the two sets, honoring two ratchets in ``sdks/contract-allowlist.json``:
      - ``known_uncovered.python``   — spec ops with no facade method yet
@@ -31,6 +32,7 @@ HTTP_METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE")
 # Matches:  _request("POST", "/v1/...")  and  _request("GET", f"/v1/.../{id}").
 # The leading-slash requirement avoids matching method arrays etc.
 _CALL_RE = re.compile(r'"(GET|POST|PUT|PATCH|DELETE)"\s*,\s*f?"(/[^"]+)"')
+_LIST_RE = re.compile(r'_every_page\(f?"(/[^"]+)"')
 
 
 def _normalize_path(path: str) -> str:
@@ -53,9 +55,8 @@ def _spec_operations() -> set[str]:
 
 def _facade_operations() -> set[str]:
     src = FACADE_PATH.read_text()
-    return {
-        f"{m.group(1)} {_normalize_path(m.group(2))}" for m in _CALL_RE.finditer(src)
-    }
+    calls = [(m[1], m[2]) for m in _CALL_RE.finditer(src)] + [("GET", m[1]) for m in _LIST_RE.finditer(src)]
+    return {f"{method} {_normalize_path(path)}" for method, path in calls}
 
 
 _ALLOW = json.loads(ALLOWLIST_PATH.read_text())

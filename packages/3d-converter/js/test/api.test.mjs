@@ -60,6 +60,8 @@ test('errors are ConvertError, with the API codes and the option named in TS spe
     [() => convert(SKINNED_GLB, { to: 'obj', fbxLightUnits: 'blender' }), 'param_unsupported', 'fbxLightUnits'],
     [() => convert(SKINNED_GLB, { to: 'fbx', usdLightUnits: 'blender' }), 'param_unsupported', 'usdLightUnits'],
     [() => convert(SKINNED_GLB, { to: 'fbx', fbxLightUnits: 'watts' }), 'param_invalid', 'fbxLightUnits'],
+    [() => convert(SKINNED_GLB, { to: 'glb', fbxEncoding: 'ascii' }), 'param_unsupported', 'fbxEncoding'],
+    [() => convert(SKINNED_GLB, { to: 'fbx', fbxEncoding: 'text' }), 'param_invalid', 'fbxEncoding'],
     [() => convert(SKINNED_GLB, { to: 'glb', daeMorphs: 'keep' }), 'param_unsupported', 'daeMorphs'],
     [() => convert(SKINNED_GLB, { to: 'dae', daeMorphs: 'baked' }), 'param_invalid', 'daeMorphs'],
     [() => convert(SKINNED_GLB, { to: 'usda', usdzRoot: 'usdc' }), 'param_unsupported', 'usdzRoot'],
@@ -122,6 +124,15 @@ test('usdzRoot picks the USDZ root layer, and usdClips reaches every USD write',
       }
     }
   }
+});
+
+test('fbxEncoding writes an fbx as binary or as text', () => {
+  const [binary, ascii] = ['binary', 'ascii'].map((fbxEncoding) => convert(SKINNED_GLB, { to: 'fbx', fbxEncoding }).files[0].data);
+  assert.deepEqual(convert(SKINNED_GLB, { to: 'fbx' }).files[0].data, binary);
+  assert.match(new TextDecoder().decode(ascii), /^; FBX 7\.4\.0 project file\n/);
+  assert.deepEqual(convert(ascii, { to: 'glb' }).files, convert(binary, { to: 'glb' }).files);
+  using m = readModel(SKINNED_GLB);
+  assert.deepEqual(m.write({ to: 'fbx', fbxEncoding: 'ascii' }).files[0].data, ascii);
 });
 
 test('daeMorphs bakes or keeps the morph targets', () => {
@@ -206,6 +217,15 @@ test('several files read as one model, with each file in its role', () => {
   m.free();
 });
 
+// Objects read from a query string, a form or `Object.groupBy` have no prototype, so no `constructor` either.
+test('a files object without a prototype reads like any other', () => {
+  const files = { 'scene.glb': SKINNED_GLB };
+  const bare = Object.assign(Object.create(null), files);
+  assert.deepEqual(convert(bare, { to: 'obj' }), convert(files, { to: 'obj' }));
+  assert.equal(readModel(bare).format, 'glb');
+  assert.throws(() => convert(Object.create(null), { to: 'glb' }), { name: 'ConvertError' });
+});
+
 test('a package zip reads back', () => {
   const zipped = convert(testdata('fbx/textured_assimp_7500.fbx'), { to: 'obj', package: 'zip' });
   assert.equal(zipped.files[0].name, 'model.obj.zip');
@@ -245,7 +265,7 @@ test('formats, limits and version', () => {
   assert.deepEqual(stl.writeOptions, ['units', 'up']);
   const fbx = all.find((f) => f.format === 'fbx');
   assert.deepEqual(fbx.readOptions, ['fbxColorSpace', 'fbxLightUnits']);
-  assert.deepEqual(fbx.writeOptions, ['fbxColorSpace', 'fbxLightUnits', 'fps']);
+  assert.deepEqual(fbx.writeOptions, ['fbxColorSpace', 'fbxLightUnits', 'fbxEncoding', 'fps']);
   const usdz = all.find((f) => f.format === 'usdz');
   assert.deepEqual([usdz.readOptions, usdz.writeOptions], [['usdLightUnits'], ['usdLightUnits', 'usdzRoot', 'usdClips', 'fps']]);
   for (const name of ['usda', 'usdc']) {

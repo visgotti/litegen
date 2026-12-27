@@ -1,5 +1,6 @@
 import type { components } from "./generated/schema";
-import { LiteGenAPIError, LiteGenPollingTimeoutError, LiteGenTimeoutError } from "./errors";
+import { LiteGenAPIError, LiteGenConnectionError, LiteGenPollingTimeoutError, LiteGenTimeoutError } from "./errors";
+import { pauseAfter, SHORTEST_PAUSE_MS, sleep } from "./waits";
 
 type VideoResponse = components["schemas"]["VideoGenerationResponse"];
 type Model3dResponse = components["schemas"]["Model3dGenerationResponse"];
@@ -7,8 +8,15 @@ type Model3dResponse = components["schemas"]["Model3dGenerationResponse"];
 /** Any pollable job response. */
 type WithStatus = { status: string };
 
+/** Reads a job's state by its id. */
+type GetStatus<T> = (id: string) => Promise<T>;
+
 export interface WaitForCompletionOptions {
-  /** Milliseconds between polls. Default 2000. */
+  /**
+   * Milliseconds between two reads of the job's state. Left out, they are 2 s
+   * for the first 20 s, and then a tenth of the time waited so far, at most
+   * 10 s: a job of ten minutes is read some 77 times.
+   */
   intervalMs?: number;
   /** Total timeout in milliseconds. Default {@link JOB_DEFAULT_TIMEOUT_MS}. */
   timeoutMs?: number;
@@ -19,8 +27,8 @@ export interface WaitForCompletionOptions {
 const TERMINAL_STATUSES = new Set<string>(["completed", "failed", "cancelled"]);
 
 /**
- * What a timeout on this family calls itself. Exported so the 3D wrappers that
- * go through the generic `waitForJob` report the same word as `poll3d`.
+ * What a timeout on this family calls itself. Exported so the client's own 3D
+ * polls report the same word as `poll3d`.
  */
 export const MODEL3D_KIND = "3D generation";
 
@@ -45,9 +53,14 @@ export const MODEL3D_DEFAULT_TIMEOUT_MS = JOB_DEFAULT_TIMEOUT_MS;
 const MAX_POLL_RETRIES = 5;
 const MAX_RETRY_DELAY_MS = 30_000;
 
-/** What `fetch` rejects with when a request got no answer at all. */
+/**
+ * What `fetch` rejects with when a request got no answer at all, and in Node
+ * an answer that breaks off: the errors of a `getStatus` that isn't this
+ * client's, which throws its own {@link LiteGenConnectionError}.
+ */
 const NETWORK_ERROR_MESSAGES = new Set([
   "fetch failed", // Node (undici)
+  "terminated", // Node, reading the body
   "Failed to fetch", // Chromium
   "NetworkError when attempting to fetch resource.", // Firefox
   "Load failed", // Safari
@@ -62,15 +75,18 @@ function retryDelayMs(err: unknown, failures: number, intervalMs: number): numbe
   if (err instanceof LiteGenAPIError) {
     if (err.status !== 429 && err.status < 500) return undefined;
     if (err.retryAfterMs !== undefined) return err.retryAfterMs;
-  } else if (!(err instanceof LiteGenTimeoutError)) {
+  } else if (!(err instanceof LiteGenTimeoutError || err instanceof LiteGenConnectionError)) {
     const e = err as { name?: unknown; message?: unknown };
     if (e?.name !== "TypeError" || !NETWORK_ERROR_MESSAGES.has(String(e.message))) return undefined;
   }
   return Math.min(intervalMs * 2 ** (failures - 1), MAX_RETRY_DELAY_MS);
 }
 
-/** `opts` with the 3D family's default timeout filled in where none was given. */
-function withModel3dDefaults(opts: WaitForCompletionOptions = {}): WaitForCompletionOptions {
+/**
+ * `opts` with the 3D family's default timeout filled in where none was given.
+ * @internal
+ */
+export function withModel3dDefaults(opts: WaitForCompletionOptions = {}): WaitForCompletionOptions {
   return { ...opts, timeoutMs: opts.timeoutMs ?? MODEL3D_DEFAULT_TIMEOUT_MS };
 }
 
@@ -86,19 +102,37 @@ function withModel3dDefaults(opts: WaitForCompletionOptions = {}): WaitForComple
  * connection) is retried, after the server's `Retry-After` when it sent one,
  * up to five times in a row; any other error is thrown at once.
  *
+ * `getStatus` is called with the id alone and waited for, however long it
+ * takes. The client's own polls (`videos.poll`, `generations.waitForCompletion`
+ * and so on) also end a status read that hangs once `timeoutMs` is up.
+ *
  * `pollVideo` / `poll3d` are thin instantiations of this generator, not
  * separate implementations — a new async media family gets polling for free
  * by wrapping this with its own response type.
  */
-export async function* pollJob<T extends WithStatus>(
+export function pollJob<T extends WithStatus>(
   id: string,
-  getStatus: (id: string) => Promise<T>,
+  getStatus: GetStatus<T>,
+  opts?: WaitForCompletionOptions,
+  kind?: string,
+): AsyncGenerator<T, T, void> {
+  return pollWithin<T>(id, (job) => getStatus(job), opts, kind);
+}
+
+/**
+ * {@link pollJob} for the client's own status reads: each is told what is left
+ * of the poll's timeout, to end by then.
+ * @internal
+ */
+export async function* pollWithin<T extends WithStatus>(
+  id: string,
+  read: (id: string, leftMs: number) => Promise<T>,
   opts: WaitForCompletionOptions = {},
   kind = "job",
 ): AsyncGenerator<T, T, void> {
-  const intervalMs = opts.intervalMs ?? 2000;
   const timeoutMs = opts.timeoutMs ?? JOB_DEFAULT_TIMEOUT_MS;
-  const deadline = Date.now() + timeoutMs;
+  const started = Date.now();
+  const deadline = started + timeoutMs;
 
   let last: T | undefined;
   let failures = 0;
@@ -106,15 +140,16 @@ export async function* pollJob<T extends WithStatus>(
     if (opts.signal?.aborted) {
       throw new DOMException("Polling aborted", "AbortError");
     }
-    if (Date.now() > deadline) {
+    const leftMs = deadline - Date.now();
+    if (leftMs < 0) {
       throw new LiteGenPollingTimeoutError(id, last?.status, kind);
     }
     try {
-      last = await getStatus(id);
+      last = await read(id, leftMs);
     } catch (err) {
-      const delay = retryDelayMs(err, ++failures, intervalMs);
+      const delay = retryDelayMs(err, ++failures, opts.intervalMs ?? SHORTEST_PAUSE_MS);
       if (delay === undefined || failures > MAX_POLL_RETRIES) throw err;
-      await sleep(Math.min(delay, Math.max(0, deadline - Date.now())), opts.signal);
+      await sleep(Math.min(delay, Math.max(0, deadline - Date.now())), opts.signal, "Polling aborted");
       continue;
     }
     failures = 0;
@@ -122,22 +157,29 @@ export async function* pollJob<T extends WithStatus>(
     if (TERMINAL_STATUSES.has(last.status)) {
       return last;
     }
-    await sleep(intervalMs, opts.signal);
+    const now = Date.now();
+    await sleep(opts.intervalMs ?? pauseAfter(now - started, deadline - now), opts.signal, "Polling aborted");
   }
 }
 
 /** Resolve once any job reaches a terminal status, returning the final state. */
-export async function waitForJob<T extends WithStatus>(
+export function waitForJob<T extends WithStatus>(
   id: string,
-  getStatus: (id: string) => Promise<T>,
-  opts: WaitForCompletionOptions = {},
-  kind = "job",
+  getStatus: GetStatus<T>,
+  opts?: WaitForCompletionOptions,
+  kind?: string,
 ): Promise<T> {
+  return lastUpdate(pollJob(id, getStatus, opts, kind));
+}
+
+/**
+ * The update a poll ends on: the job's final state.
+ * @internal
+ */
+export async function lastUpdate<T>(updates: AsyncGenerator<T, T, void>): Promise<T> {
   let last: T | undefined;
-  for await (const update of pollJob(id, getStatus, opts, kind)) {
-    last = update;
-  }
-  // pollJob always yields at least once before completing.
+  for await (const update of updates) last = update;
+  // A poll always yields at least once before completing.
   return last as T;
 }
 
@@ -146,7 +188,7 @@ export async function waitForJob<T extends WithStatus>(
  */
 export const pollVideo = (
   id: string,
-  getStatus: (id: string) => Promise<VideoResponse>,
+  getStatus: GetStatus<VideoResponse>,
   opts?: WaitForCompletionOptions,
 ): AsyncGenerator<VideoResponse, VideoResponse, void> =>
   pollJob<VideoResponse>(id, getStatus, opts, "video");
@@ -157,7 +199,7 @@ export const pollVideo = (
  */
 export const poll3d = (
   id: string,
-  getStatus: (id: string) => Promise<Model3dResponse>,
+  getStatus: GetStatus<Model3dResponse>,
   opts?: WaitForCompletionOptions,
 ): AsyncGenerator<Model3dResponse, Model3dResponse, void> =>
   pollJob<Model3dResponse>(id, getStatus, withModel3dDefaults(opts), MODEL3D_KIND);
@@ -168,7 +210,7 @@ export const poll3d = (
  */
 export const waitForModel3d = (
   id: string,
-  getStatus: (id: string) => Promise<Model3dResponse>,
+  getStatus: GetStatus<Model3dResponse>,
   opts?: WaitForCompletionOptions,
 ): Promise<Model3dResponse> =>
   waitForJob<Model3dResponse>(id, getStatus, withModel3dDefaults(opts), MODEL3D_KIND);
@@ -181,20 +223,6 @@ export const waitForModel3d = (
  */
 export const waitForCompletion = (
   id: string,
-  getStatus: (id: string) => Promise<VideoResponse>,
+  getStatus: GetStatus<VideoResponse>,
   opts?: WaitForCompletionOptions,
 ): Promise<VideoResponse> => waitForJob<VideoResponse>(id, getStatus, opts, "video");
-
-function sleep(ms: number, signal?: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const t = setTimeout(() => resolve(), ms);
-    signal?.addEventListener(
-      "abort",
-      () => {
-        clearTimeout(t);
-        reject(new DOMException("Polling aborted", "AbortError"));
-      },
-      { once: true },
-    );
-  });
-}

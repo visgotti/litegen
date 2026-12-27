@@ -1,6 +1,6 @@
 [package]
 name = "litegen-3d-converter"
-description = "Convert 3D models between glb, gltf, obj, stl, ply, 3mf, dae, fbx, usdz and usda: litegen's converter as a library."
+description = "Convert 3D models between glb, gltf, obj, stl, ply, 3mf, dae, fbx, usdz, usda and usdc: litegen's converter as a library."
 version.workspace = true
 license.workspace = true
 edition.workspace = true

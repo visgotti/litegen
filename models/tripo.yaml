@@ -46,10 +46,10 @@ models:
       source_model:
         kind: source_model
         formats: [glb, fbx, obj, stl]
-        max_bytes: 150000000
+        max_bytes: 134217728 # 150 MB at Tripo; the most litegen's own reader takes
         max_faces: 100000
         label: Source mesh
-        description: The mesh to rig. GLB, FBX, OBJ or STL up to 150 MB and 100,000 faces; anything else litegen reads is converted.
+        description: The mesh to rig. GLB, FBX, OBJ or STL up to 128 MiB and 100,000 faces; anything else litegen reads is converted.
       skeleton:
         kind: string
         enum_values: [humanoid, quadruped, hexapod, octopod, avian, serpentine, aquatic, other]
@@ -481,9 +481,9 @@ models:
       source_model:
         kind: source_model
         formats: [glb, fbx, obj, stl]
-        max_bytes: 150000000
+        max_bytes: 134217728 # 150 MB at Tripo; the most litegen's own reader takes
         label: Source mesh
-        description: "The mesh to paint: Tripo's own by its task id, anything else uploaded. GLB, FBX, OBJ or STL up to 150 MB; anything else litegen reads is converted."
+        description: "The mesh to paint: Tripo's own by its task id, anything else uploaded. GLB, FBX, OBJ or STL up to 128 MiB; anything else litegen reads is converted."
       pbr: { kind: bool, default: true, label: PBR maps, description: "Metallic, roughness and normal maps besides the base colour. No extra charge." }
       # texture_seed, an integer with no stated bounds; u32, as on the other rows.
       seed: { kind: seed, min: 0, max: 4294967295 }
@@ -540,9 +540,9 @@ models:
       source_model:
         kind: source_model
         formats: [glb, fbx, obj, stl]
-        max_bytes: 150000000
+        max_bytes: 134217728 # 150 MB at Tripo; the most litegen's own reader takes
         label: Source mesh
-        description: "The mesh to paint: Tripo's own by its task id, anything else uploaded. GLB, FBX, OBJ or STL up to 150 MB; anything else litegen reads is converted."
+        description: "The mesh to paint: Tripo's own by its task id, anything else uploaded. GLB, FBX, OBJ or STL up to 128 MiB; anything else litegen reads is converted."
       pbr: { kind: bool, default: true, label: PBR maps, description: "Metallic, roughness and normal maps besides the base colour. No extra charge." }
       # texture_seed, an integer with no stated bounds; u32, as on the other rows.
       seed: { kind: seed, min: 0, max: 4294967295 }

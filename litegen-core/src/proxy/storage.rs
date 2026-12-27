@@ -8,62 +8,14 @@ use crate::config::ImageStorageConfig;
 // and building stores from config, and keeps the old paths working.
 pub use crate::store::*;
 
-/// S3-compatible object storage backend.
-/// Works with AWS S3, MinIO, Cloudflare R2, DigitalOcean Spaces, etc.
-pub struct S3Store {
-    bucket: s3::Bucket,
-    path_prefix: String,
-    custom_public_url: Option<String>,
-    /// Set by [`S3Store::guarded`] (see [`S3Storage::guarded`]): images go
-    /// up through the guarded [`upload_client`].
-    guarded: bool,
-}
-
-impl S3Store {
-    pub fn from_config(config: &ImageStorageConfig) -> Result<Self, ImageStoreError> {
-        let s3_cfg = config.s3.as_ref().ok_or(ImageStoreError::NotConfigured)?;
-
-        let credentials = s3::creds::Credentials::new(
-            s3_cfg.access_key_id.as_deref(),
-            s3_cfg.secret_access_key.as_deref(),
-            None, // security token
-            s3_cfg.session_token.as_deref(),
-            None, // profile
-        )
-        .map_err(|e| ImageStoreError::UploadFailed(format!("Invalid credentials: {e}")))?;
-
-        // The same builder `s3_base_url` uses, so the URL a tenant's bucket is
-        // checked at is the one its requests go to.
-        let bucket = s3_bucket(&s3_cfg.bucket_name, &s3_cfg.region, s3_cfg.endpoint_url.as_deref(), credentials)?;
-
-        let path_prefix = config
-            .path_prefix
-            .clone()
-            .unwrap_or_else(|| "litegen/images".to_string());
-
-        Ok(Self {
-            bucket: *bucket,
-            path_prefix,
-            custom_public_url: s3_cfg.custom_public_url.clone(),
-            guarded: false,
-        })
-    }
-
-    /// Send this store's requests guarded (see [`S3Storage::guarded`]).
-    pub fn guarded(mut self) -> Self {
-        self.guarded = true;
-        self
-    }
-}
-
 /// How long a presigned request stays valid. Only its start is judged, so a
 /// long upload still completes.
 const PRESIGN_SECS: u32 = 300;
 
 /// The client a guarded bucket's reads and deletes go through: no
 /// redirects, no proxy, and only public addresses, judged at every connect
-/// ([`crate::util::ssrf::public_only_download_client`]). One for the
-/// process: its resolver holds no state, its pool is keyed by each URL's
+/// ([`crate::util::ssrf::public_only_download_client`]). One for every
+/// bucket: its resolver holds no state, its pool is keyed by each URL's
 /// host, and credentials travel in each presigned request. A read that
 /// keeps moving runs up to an hour (a large video on a slow link); one that
 /// stalls for 60 s is cut off. Uploads go through [`upload_client`]
@@ -71,10 +23,7 @@ const PRESIGN_SECS: u32 = 300;
 /// for a PUT comes after the last byte, so it would cut off any upload that
 /// takes over 60 s.
 fn guarded_client() -> reqwest::Client {
-    static CLIENT: once_cell::sync::Lazy<reqwest::Client> = once_cell::sync::Lazy::new(|| {
-        crate::util::ssrf::public_only_download_client(std::time::Duration::from_secs(3600), std::time::Duration::from_secs(60))
-    });
-    CLIENT.clone()
+    crate::util::ssrf::public_only_download_client(std::time::Duration::from_secs(3600), std::time::Duration::from_secs(60))
 }
 
 /// The most a guarded GET reads into memory, and the most a streamed read
@@ -152,16 +101,13 @@ async fn guarded_get(client: &reqwest::Client, bucket: &s3::Bucket, key: &str) -
 }
 
 /// The client the operator's own bucket is read through when litegen
-/// streams a file from it ([`S3Storage::open`]): one for the process, no
+/// streams a file from it ([`S3Storage::open`]): no
 /// redirects (a presigned request is signed for its host), the
 /// environment's proxy as rust-s3's own client, and the guarded client's
 /// transfer limits. Not address-guarded: the operator's bucket may sit on
 /// a private address.
 fn operator_bucket_client() -> reqwest::Client {
-    static CLIENT: once_cell::sync::Lazy<reqwest::Client> = once_cell::sync::Lazy::new(|| {
-        crate::util::ssrf::no_redirect_download_client(std::time::Duration::from_secs(3600), std::time::Duration::from_secs(60))
-    });
-    CLIENT.clone()
+    crate::util::ssrf::no_redirect_download_client(std::time::Duration::from_secs(3600), std::time::Duration::from_secs(60))
 }
 
 /// How long an upload into a bucket may go without moving before it is cut
@@ -366,50 +312,6 @@ async fn guarded_delete(client: &reqwest::Client, bucket: &s3::Bucket, key: &str
     }
 }
 
-#[async_trait::async_trait]
-impl ImageStore for S3Store {
-    async fn store(
-        &self,
-        data: &[u8],
-        content_type: &str,
-        generation_id: &str,
-    ) -> Result<String, ImageStoreError> {
-        let ext = image_format(content_type);
-
-        let key = format!("{}/{}.{}", self.path_prefix, generation_id, ext);
-
-        if self.guarded {
-            presigned_put(&upload_client(true), &self.bucket, &key, bytes::Bytes::copy_from_slice(data), content_type, UPLOAD_IDLE).await?;
-            info!(key = %key, "Image uploaded to S3");
-            return Ok(self.url_for(&key));
-        }
-
-        let response = self
-            .bucket
-            .put_object_with_content_type(&key, data, content_type)
-            .await
-            .map_err(|e| ImageStoreError::UploadFailed(format!("S3 PUT failed: {e}")))?;
-
-        if response.status_code() >= 300 {
-            return Err(ImageStoreError::UploadFailed(format!(
-                "S3 returned HTTP {}",
-                response.status_code()
-            )));
-        }
-
-        info!(key = %key, "Image uploaded to S3");
-        Ok(self.url_for(&key))
-    }
-}
-
-impl S3Store {
-    /// The absolute URL an image stored at `key` is served from: the same URL
-    /// [`S3Storage`] mints for that key, so its `key_of` finds the image again.
-    pub fn url_for(&self, key: &str) -> String {
-        object_url(&self.bucket, self.custom_public_url.as_deref(), key)
-    }
-}
-
 /// The absolute URL an object at `key` is served from.
 ///
 /// For an S3-compatible endpoint (path-style) this is the bucket's own URL,
@@ -540,10 +442,24 @@ pub fn tenant_bucket_base_url(bucket_name: &str, region: &str, endpoint_url: Opt
 /// is the remaining gap, so callers check again at every use (`app_bucket`).
 pub async fn check_tenant_bucket(bucket_name: &str, region: &str, endpoint_url: Option<&str>) -> Result<(), TenantBucketError> {
     let base = tenant_bucket_base_url(bucket_name, region, endpoint_url)?;
-    crate::util::ssrf::check_public_url(&base).await.map_err(|e| match e {
-        crate::util::ssrf::UrlCheckError::Lookup(why) => TenantBucketError::Lookup(why),
-        crate::util::ssrf::UrlCheckError::Refused(why) => TenantBucketError::Endpoint(why),
-    })
+    Ok(crate::util::ssrf::check_public_url(&base).await?)
+}
+
+/// [`check_tenant_bucket`] as far as the row itself says, without looking its
+/// host up: for a bucket that only signs links, and is sent nothing.
+pub fn check_tenant_bucket_itself(bucket_name: &str, region: &str, endpoint_url: Option<&str>) -> Result<(), TenantBucketError> {
+    let base = tenant_bucket_base_url(bucket_name, region, endpoint_url)?;
+    crate::util::ssrf::check_url_itself(&base)?;
+    Ok(())
+}
+
+impl From<crate::util::ssrf::UrlCheckError> for TenantBucketError {
+    fn from(e: crate::util::ssrf::UrlCheckError) -> Self {
+        match e {
+            crate::util::ssrf::UrlCheckError::Lookup(why) => Self::Lookup(why),
+            crate::util::ssrf::UrlCheckError::Refused(why) => Self::Endpoint(why),
+        }
+    }
 }
 
 /// S3Storage: delegates to the S3 bucket.
@@ -569,7 +485,8 @@ impl S3Storage {
             s3_cfg.secret_access_key.as_deref(),
             None, s3_cfg.session_token.as_deref(), None,
         ).map_err(|e| ImageStoreError::UploadFailed(format!("Invalid credentials: {e}")))?;
-        // The same builder `s3_base_url` uses (see `S3Store::from_config`).
+        // The same builder `s3_base_url` uses, so the URL a tenant's bucket is
+        // checked at is the one its requests go to.
         let bucket = s3_bucket(&s3_cfg.bucket_name, &s3_cfg.region, s3_cfg.endpoint_url.as_deref(), credentials)?;
         Ok(Self {
             bucket: *bucket,
@@ -615,7 +532,7 @@ impl ImageStorage for S3Storage {
     /// bucket), as [`put_file`](Self::put_file) sends a file: cut off once it
     /// stops moving, never after a fixed time. rust-s3's own PUT had 60 s for
     /// the whole request, too short for a large video handed over as bytes
-    /// (Veo, Bedrock, Sora), and hashed the whole body for its signature on
+    /// (Bedrock's), and hashed the whole body for its signature on
     /// the runtime's thread (payloads fix-up follow-up 1).
     async fn put(&self, key: &str, bytes: &bytes::Bytes, content_type: &str) -> Result<String, ImageStoreError> {
         presigned_put(&upload_client(self.guard.is_some()), &self.bucket, key, bytes.clone(), content_type, self.upload_idle).await?;
@@ -667,12 +584,42 @@ impl ImageStorage for S3Storage {
         presigned_put_file(&upload_client(self.guard.is_some()), &self.bucket, key, path, content_type, self.upload_idle).await?;
         Ok(self.object_url(key))
     }
+    fn answers_by_url(&self) -> bool {
+        true
+    }
     fn url_of(&self, key: &str) -> Option<String> {
         Some(self.object_url(key))
     }
+    /// The bucket where litegen reaches it, not the address its files are
+    /// handed out at.
+    fn id(&self) -> Option<String> {
+        let at = self.bucket.url();
+        Some(format!("s3:{}", at.split_once("://").map_or(at.as_str(), |(_, rest)| rest)))
+    }
+    /// One byte of it, read. A key that may not list the bucket gets 403 for an
+    /// object that isn't there (S3 says so on purpose), as for one it may not
+    /// read: neither is a file litegen can reach.
+    async fn has(&self, key: &str) -> Result<bool, ImageStoreError> {
+        let client = self.guard.clone().unwrap_or_else(operator_bucket_client);
+        let url = self
+            .bucket
+            .presign_get(format!("/{key}"), PRESIGN_SECS, None)
+            .await
+            .map_err(|e| ImageStoreError::UploadFailed(format!("S3 GET could not be signed: {e}")))?;
+        let first = ByteRange::FromTo(0, 0).header_value();
+        match send_signed(&self.bucket, client.get(url).header(reqwest::header::RANGE, first)).await?.status().as_u16() {
+            // 416: there, and empty.
+            200 | 206 | 416 => Ok(true),
+            403 | 404 => Ok(false),
+            code => Err(ImageStoreError::UploadFailed(format!("S3 GET returned HTTP {code}"))),
+        }
+    }
+    /// By the address its files are handed out at, or by the bucket's own: a
+    /// file stored before a CDN was put in front of it (`custom_public_url`)
+    /// has that one.
     fn key_of(&self, url: &str) -> Option<String> {
-        let base = self.object_url("");
-        url.strip_prefix(&base).filter(|k| !k.is_empty()).map(str::to_string)
+        let addresses = [self.object_url(""), object_url(&self.bucket, None, "")];
+        addresses.iter().find_map(|base| url.strip_prefix(base.as_str())).filter(|k| !k.is_empty()).map(str::to_string)
     }
     /// A presigned GET on the bucket's own endpoint, never `custom_public_url`:
     /// a CDN in front of the bucket cannot check an S3 signature.
@@ -699,35 +646,30 @@ impl ImageStorage for S3Storage {
     }
 }
 
-/// Build the appropriate image store from configuration.
-pub fn build_image_store(config: &ImageStorageConfig) -> Arc<dyn ImageStore> {
-    match config.backend.as_str() {
-        "s3" => match S3Store::from_config(config) {
-            Ok(store) => {
-                info!("Image storage: S3 bucket configured");
-                Arc::new(store)
-            }
-            Err(e) => {
-                error!(error = %e, "Failed to configure S3 storage, falling back to local");
-                Arc::new(LocalStore)
-            }
-        },
-        _ => {
-            info!("Image storage: local (base64 inline)");
-            Arc::new(LocalStore)
-        }
-    }
-}
-
 // ─── 3D asset storage ───────────────────────────────────────────────────────
 
-/// Delete every file litegen keeps under `root` — its own `litegen/` tree,
-/// never anything else in the directory — last modified more than
-/// `retention` before `now`, then every directory that leaves empty (never
-/// `root` itself). Returns how many files were deleted. Best-effort: an entry
-/// that cannot be read or removed is skipped, and the next sweep tries again.
+/// How old a file of a write or a download may get: past the longest of those
+/// (an upload to a bucket may take an hour), so one this old was left by a
+/// crash.
+const LEFT_BEHIND: std::time::Duration = std::time::Duration::from_secs(3 * 3600);
+
+/// Whether `name` is a file's that only a write or a download under way has: a
+/// spool file, or one a local store is writing.
+fn is_temporary(name: &std::ffi::OsStr) -> bool {
+    let name = name.to_string_lossy();
+    crate::store::is_being_written(&name) || is_spool_file(&name)
+}
+
+/// Delete every file litegen keeps under `root` (its own `litegen/` tree,
+/// never anything else in the directory) last modified more than `retention`
+/// before `now` (what a crash left half written, after [`LEFT_BEHIND`]), then
+/// every directory that leaves empty. Not the files of generations: whether one
+/// of those may go is for their rows to say ([`ResultFolders`]). Returns how
+/// many files were deleted. Best-effort: an entry that cannot be read or
+/// removed is skipped, and the next sweep tries again.
 pub fn sweep_expired(root: &std::path::Path, retention: std::time::Duration, now: std::time::SystemTime) -> usize {
-    let cutoff = now.checked_sub(retention).unwrap_or(std::time::UNIX_EPOCH);
+    let past = Past::at(now, retention);
+    let results: Vec<_> = RESULT_PREFIXES.iter().map(|prefix| root.join(prefix)).collect();
     let mut removed = 0;
     // Explicit stacks: a directory walk must not recurse on attacker-shaped depth.
     let mut dirs = vec![root.join("litegen")];
@@ -736,14 +678,12 @@ pub fn sweep_expired(root: &std::path::Path, retention: std::time::Duration, now
         let Ok(entries) = std::fs::read_dir(&dir) else { continue };
         for entry in entries.flatten() {
             let Ok(ft) = entry.file_type() else { continue };
-            let path = entry.path();
             if ft.is_dir() {
-                dirs.push(path);
-            } else if ft.is_file() {
-                let expired = entry.metadata().and_then(|m| m.modified()).is_ok_and(|t| t < cutoff);
-                if expired && std::fs::remove_file(&path).is_ok() {
-                    removed += 1;
+                if !results.contains(&dir) {
+                    dirs.push(entry.path());
                 }
+            } else if ft.is_file() && past.its_time(&entry).is_some() && std::fs::remove_file(entry.path()).is_ok() {
+                removed += 1;
             }
         }
         visited.push(dir);
@@ -751,11 +691,95 @@ pub fn sweep_expired(root: &std::path::Path, retention: std::time::Duration, now
     // Deepest first, so a parent is only tried once its children are gone.
     visited.sort_by_key(|d| std::cmp::Reverse(d.components().count()));
     for dir in visited {
-        if dir != root {
-            let _ = std::fs::remove_dir(&dir); // fails, harmlessly, unless empty
-        }
+        let _ = std::fs::remove_dir(&dir); // fails, harmlessly, unless empty
     }
     removed
+}
+
+/// The moments before which a file has had its time.
+#[derive(Clone, Copy)]
+pub(crate) struct Past {
+    whole: std::time::SystemTime,
+    left_behind: std::time::SystemTime,
+}
+
+impl Past {
+    pub(crate) fn at(now: std::time::SystemTime, retention: std::time::Duration) -> Self {
+        let before = |age: std::time::Duration| now.checked_sub(age).unwrap_or(std::time::UNIX_EPOCH);
+        Self { whole: before(retention), left_behind: before(LEFT_BEHIND) }
+    }
+
+    /// When the file was last modified, if that was before its time was over.
+    fn its_time(&self, entry: &std::fs::DirEntry) -> Option<std::time::SystemTime> {
+        let until = if is_temporary(&entry.file_name()) { self.left_behind } else { self.whole };
+        entry.metadata().and_then(|m| m.modified()).ok().filter(|t| *t < until)
+    }
+}
+
+/// A generation's folder on litegen's own disk, and the files in it that are
+/// past the days the disk keeps what nobody named: each with its key in the
+/// store and when it was last modified.
+pub(crate) struct OldFolder {
+    pub(crate) generation: String,
+    pub(crate) path: std::path::PathBuf,
+    pub(crate) files: Vec<(String, std::time::SystemTime)>,
+}
+
+/// Goes through the folders of generations under a local store's root, so many
+/// at a time: a disk that keeps files for good may hold a million.
+pub(crate) struct ResultFolders {
+    root: std::path::PathBuf,
+    prefixes: Vec<&'static str>,
+    open: Option<(&'static str, std::fs::ReadDir)>,
+}
+
+impl ResultFolders {
+    pub(crate) fn under(root: &std::path::Path) -> Self {
+        Self { root: root.to_path_buf(), prefixes: RESULT_PREFIXES.to_vec(), open: None }
+    }
+
+    /// The next `most` folders: those of them with a file past its time. `None`
+    /// once there are no more. What a crash left half written goes on the way,
+    /// and so does a folder that nothing is in.
+    pub(crate) fn next(&mut self, most: usize, past: Past) -> Option<Vec<OldFolder>> {
+        let mut old = Vec::new();
+        for _ in 0..most {
+            let Some((prefix, entry)) = self.next_folder() else { return (!old.is_empty()).then_some(old) };
+            let Ok(generation) = entry.file_name().into_string() else { continue };
+            let (path, mut files, mut empty) = (entry.path(), Vec::new(), true);
+            for file in std::fs::read_dir(&path).into_iter().flatten().flatten() {
+                empty = false;
+                let (true, Some(modified)) = (file.file_type().is_ok_and(|t| t.is_file()), past.its_time(&file)) else { continue };
+                if is_temporary(&file.file_name()) {
+                    let _ = std::fs::remove_file(file.path());
+                } else if let Ok(name) = file.file_name().into_string() {
+                    files.push((format!("{prefix}/{generation}/{name}"), modified));
+                }
+            }
+            // One made a moment ago is about to be written to.
+            if empty && entry.metadata().and_then(|m| m.modified()).is_ok_and(|t| t < past.left_behind) {
+                let _ = std::fs::remove_dir(&path);
+            }
+            if !files.is_empty() {
+                old.push(OldFolder { generation, path, files });
+            }
+        }
+        Some(old)
+    }
+
+    fn next_folder(&mut self) -> Option<(&'static str, std::fs::DirEntry)> {
+        loop {
+            if let Some((prefix, entries)) = &mut self.open {
+                match entries.next() {
+                    Some(Ok(entry)) if entry.file_type().is_ok_and(|t| t.is_dir()) => return Some((*prefix, entry)),
+                    Some(_) => continue,
+                    None => self.open = None,
+                }
+            }
+            let prefix = self.prefixes.pop()?;
+            self.open = std::fs::read_dir(self.root.join(prefix)).ok().map(|entries| (prefix, entries));
+        }
+    }
 }
 
 /// Where a kept video waits on disk between its download and a store that
@@ -773,15 +797,15 @@ pub fn set_video_spool_dir(dir: std::path::PathBuf) {
 
 static VIDEO_SPOOL: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 
-/// How a spool file's name starts and ends: [`sweep_spool`] removes only these.
-pub const SPOOL_FILE_PREFIX: &str = "litegen-video-";
-pub const SPOOL_FILE_SUFFIX: &str = ".part";
+fn is_spool_file(name: &str) -> bool {
+    name.starts_with(SPOOL_FILE_PREFIX) && name.ends_with(SPOOL_FILE_SUFFIX)
+}
 
 /// A file that bytes wait in between their arrival and the store (a kept
 /// video, an upload): `litegen-video-<uuid>.part` in the spool, removed when
-/// dropped, on every path, a failure included. After a rename into place there
-/// is nothing left to remove. A crash leaves it to [`sweep_spool`].
-pub(crate) struct SpoolFile(std::path::PathBuf);
+/// dropped ([`TempFile`](crate::store::TempFile)). A crash leaves it to
+/// [`sweep_spool`].
+pub(crate) struct SpoolFile(crate::store::TempFile);
 
 impl SpoolFile {
     /// One in `dir` (a store's [`spool_dir`](ImageStorage::spool_dir)), else in
@@ -790,13 +814,8 @@ impl SpoolFile {
     /// review #3).
     pub(crate) async fn create(dir: Option<std::path::PathBuf>) -> Result<(Self, tokio::fs::File), std::io::ErrorKind> {
         let dir = dir.unwrap_or_else(video_spool_dir);
-        let spool = Self(dir.join(format!("{SPOOL_FILE_PREFIX}{}{SPOOL_FILE_SUFFIX}", uuid::Uuid::new_v4().simple())));
-        let opened = async {
-            tokio::fs::create_dir_all(&dir).await?;
-            tokio::fs::File::create(&spool.0).await
-        };
-        match opened.await {
-            Ok(file) => Ok((spool, file)),
+        match crate::store::TempFile::spool(&dir).await {
+            Ok((spool, file)) => Ok((Self(spool), file)),
             Err(e) => {
                 tracing::warn!(dir = %dir.display(), error = %e, "could not make a spool file");
                 Err(e.kind())
@@ -805,13 +824,7 @@ impl SpoolFile {
     }
 
     pub(crate) fn path(&self) -> &std::path::Path {
-        &self.0
-    }
-}
-
-impl Drop for SpoolFile {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        self.0.path()
     }
 }
 
@@ -824,11 +837,7 @@ pub fn sweep_spool(dir: &std::path::Path, older_than: std::time::Duration, now: 
     let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
     entries
         .flatten()
-        .filter(|e| {
-            let name = e.file_name();
-            let name = name.to_string_lossy();
-            name.starts_with(SPOOL_FILE_PREFIX) && name.ends_with(SPOOL_FILE_SUFFIX)
-        })
+        .filter(|e| is_spool_file(&e.file_name().to_string_lossy()))
         .filter(|e| e.metadata().is_ok_and(|m| m.is_file() && m.modified().is_ok_and(|t| t < cutoff)))
         .filter(|e| std::fs::remove_file(e.path()).is_ok())
         .count()
@@ -838,7 +847,7 @@ pub fn sweep_spool(dir: &std::path::Path, older_than: std::time::Duration, now: 
 /// directory: it is created if missing, then written to and read back.
 pub fn check_local_dir_writable(dir: &std::path::Path) -> Result<(), String> {
     let fail = |e: std::io::Error| {
-        format!("litegen cannot write its asset directory {} ({e}); make it writable by the user litegen runs as, or set image_storage.local_dir", dir.display())
+        format!("litegen cannot write its asset directory {} ({e}): make it writable by the user litegen runs as, or name another in LITEGEN_ASSET_DIR (image_storage.local_dir)", dir.display())
     };
     std::fs::create_dir_all(dir).map_err(fail)?;
     let probe = dir.join(format!(".litegen-write-check-{}", std::process::id()));
@@ -848,25 +857,19 @@ pub fn check_local_dir_writable(dir: &std::path::Path) -> Result<(), String> {
     read.map(|_| ())
 }
 
-/// Run [`sweep_expired`] over `root` every hour, off the async runtime.
-pub fn spawn_retention_sweeper(root: std::path::PathBuf, retention_days: u32) -> tokio::task::JoinHandle<()> {
-    let retention = std::time::Duration::from_secs(u64::from(retention_days) * 86_400);
+/// Run [`sweep_spool`] over [`video_spool_dir`] now and every hour, off the
+/// async runtime: a video or an upload that a crash or a stop left there may be
+/// up to 1 GiB, and a process that is killed for memory leaves several each
+/// time. In S3 mode too, where nothing else sweeps this disk.
+pub fn spawn_spool_sweeper() -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(std::time::Duration::from_secs(3600));
         loop {
             tick.tick().await;
-            let root = root.clone();
-            match tokio::task::spawn_blocking(move || {
-                // Published references go within the hour (L4); everything
-                // else keeps the retention.
-                crate::proxy::ref_publish::sweep_expired_refs(&root, chrono::Utc::now().timestamp())
-                    + sweep_expired(&root, retention, std::time::SystemTime::now())
-            })
-            .await
-            {
-                Ok(n) if n > 0 => info!(removed = n, "asset retention sweep"),
+            match tokio::task::spawn_blocking(|| sweep_spool(&video_spool_dir(), LEFT_BEHIND, std::time::SystemTime::now())).await {
+                Ok(n) if n > 0 => info!(removed = n, "removed files that an earlier run left on their way to the store"),
                 Ok(_) => {}
-                Err(e) => error!(error = %e, "asset retention sweep panicked"),
+                Err(e) => error!(error = %e, "the spool sweep panicked"),
             }
         }
     })
@@ -874,9 +877,8 @@ pub fn spawn_retention_sweeper(root: std::path::PathBuf, retention_days: u32) ->
 
 /// Build the 3D asset store from configuration.
 ///
-/// Mirrors [`build_image_store`] but returns the key-explicit [`ImageStorage`]
-/// trait, and falls back to [`LocalModel3dStorage`] (absolute URLs) rather than
-/// a no-op store, because a 3D generation with no reachable mesh URL is a
+/// A bucket that can't be set up falls back to [`LocalModel3dStorage`]
+/// (absolute URLs), because a 3D generation with no reachable mesh URL is a
 /// failed generation, not a degraded one.
 pub fn build_model3d_store(config: &ImageStorageConfig, public_base_url: &str) -> Arc<dyn ImageStorage> {
     match config.backend.as_str() {
@@ -900,6 +902,25 @@ pub fn build_model3d_store(config: &ImageStorageConfig, public_base_url: &str) -
 #[cfg(test)]
 mod model3d_storage_tests {
     use super::*;
+
+    /// A file is read over connections of the runtime that reads it, out of a
+    /// bucket or from its vendor. Those of another are cut when that one stops,
+    /// in the middle of a file: tests that run side by side have a runtime each.
+    #[test]
+    fn each_runtime_reads_files_through_clients_of_its_own() {
+        use crate::util::http_clients::{builds, ClientKey};
+        let (timeout, idle) = (std::time::Duration::from_secs(3600), std::time::Duration::from_secs(60));
+        for _ in 0..2 {
+            tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+                for _ in 0..2 {
+                    drop((operator_bucket_client(), guarded_client(), crate::proxy::router::vendor_download_client()));
+                }
+                let a_vendors = ClientKey::PublicOnlyDownload { timeout: std::time::Duration::from_secs(600), idle };
+                let built = [ClientKey::NoRedirectDownload { timeout, idle }, ClientKey::PublicOnlyDownload { timeout, idle }, a_vendors].map(|key| builds(&key));
+                assert_eq!(built, [1, 1, 1]);
+            });
+        }
+    }
 
     fn s3(endpoint: Option<&str>, public: Option<&str>) -> S3Storage {
         S3Storage::from_config(&ImageStorageConfig {
@@ -956,6 +977,61 @@ mod model3d_storage_tests {
         assert_eq!(local.url_of("litegen/uploads/../../etc/passwd"), None, "nor names what it wouldn't store");
     }
 
+    /// A bucket's files are its own whatever address they are handed out at, and it is one bucket.
+    #[test]
+    fn a_bucket_knows_its_files_by_either_address() {
+        let key = "litegen/3d/litegen-3d-abc/model.glb";
+        for endpoint in [Some("http://minio:9000"), None] {
+            let (before, now) = (s3(endpoint, None), s3(endpoint, Some("https://cdn.example.com/files")));
+            assert_eq!(now.key_of(&before.object_url(key)).as_deref(), Some(key), "stored before the CDN");
+            assert_eq!(now.key_of(&now.object_url(key)).as_deref(), Some(key));
+            assert_eq!(before.id(), now.id());
+            assert_eq!(now.key_of("https://other.example.com/files/litegen/x.glb"), None);
+        }
+        assert_eq!(s3(Some("http://minio:9000"), None).id().as_deref(), Some("s3:minio:9000/litegen"));
+        assert_ne!(s3(Some("http://minio:9000"), None).id(), s3(None, None).id());
+    }
+
+    /// Whether a file is there. A key that may not list the bucket gets 403 for one that isn't.
+    #[tokio::test]
+    async fn a_store_says_whether_a_file_is_there() {
+        use wiremock::matchers::{header, method, path};
+        let server = wiremock::MockServer::start().await;
+        for (name, status) in [("there", 206), ("empty", 416), ("gone", 404), ("unlisted", 403), ("busy", 503)] {
+            let at = wiremock::Mock::given(method("GET")).and(path(format!("/litegen/{name}"))).and(header("range", "bytes=0-0"));
+            at.respond_with(wiremock::ResponseTemplate::new(status)).mount(&server).await;
+        }
+        let store = s3(Some(&server.uri()), None);
+        for (name, there) in [("there", true), ("empty", true), ("gone", false), ("unlisted", false)] {
+            assert_eq!(store.has(name).await.map_err(|e| e.to_string()), Ok(there), "{name}");
+        }
+        assert!(store.has("busy").await.is_err_and(|e| e.to_string().contains("503")));
+        let dir = tempfile::tempdir().unwrap();
+        let local = LocalModel3dStorage::new(dir.path(), "http://127.0.0.1:4000".into());
+        local.put("litegen/3d/g/model.glb", &bytes::Bytes::from_static(b"glTF"), "model/gltf-binary").await.unwrap();
+        assert!(local.has("litegen/3d/g/model.glb").await.unwrap() && !local.has("litegen/3d/g/other.glb").await.unwrap());
+        assert_eq!(local.key_of("https://moved.example/api/v1/models3d/assets/litegen/3d/g/model.glb").as_deref(), Some("litegen/3d/g/model.glb"));
+    }
+
+    /// A write that failed left what it had written so far beside its target, once for every try. A full disk stayed
+    /// full after its cause was gone.
+    #[tokio::test]
+    async fn a_failed_write_leaves_nothing_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = LocalModel3dStorage::new(dir.path().join("assets"), "http://127.0.0.1:4000".into());
+        let key = "litegen/3d/litegen-3d-abc/model.glb";
+        // Something in the way: the bytes are written, and can't be put in their place.
+        let in_the_way = dir.path().join("assets").join(key);
+        std::fs::create_dir_all(in_the_way.join("child")).unwrap();
+        let spool = dir.path().join("spooled");
+        std::fs::write(&spool, b"glTF").unwrap();
+        assert!(store.put(key, &bytes::Bytes::from_static(b"glTF"), "model/gltf-binary").await.is_err());
+        assert!(store.put_file(key, &spool, "model/gltf-binary").await.is_err());
+        let left: Vec<_> = std::fs::read_dir(in_the_way.parent().unwrap()).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(left, ["model.glb"], "only what was in the way");
+        assert!(spool.exists(), "the caller's file is the caller's");
+    }
+
     #[tokio::test]
     async fn an_s3_store_presigns_on_the_bucket_endpoint_with_the_ttl() {
         let signer = crate::access::signing::LinkSigner::from_secrets_key(None);
@@ -994,11 +1070,7 @@ mod model3d_storage_tests {
     }
 
     #[test]
-    fn the_image_store_mints_the_same_url_as_the_asset_store() {
-        // S3Store (the image path) and S3Storage (every other file) share a
-        // bucket config; a signed or private answer finds the image's key
-        // through S3Storage::key_of, so their URLs must agree. Path-style
-        // endpoints used to give the image store a relative `region/bucket/key`.
+    fn a_buckets_url_is_absolute_and_leads_back_to_its_key() {
         for (endpoint, public) in [
             (Some("http://minio:9000"), None),
             (None, None),
@@ -1019,26 +1091,19 @@ mod model3d_storage_tests {
                 path_prefix: None,
                 ..Default::default()
             };
-            let images = S3Store::from_config(&config).unwrap();
-            let assets = S3Storage::from_config(&config).unwrap();
-            let key = "litegen/images/2b1c.png";
-            assert_eq!(images.url_for(key), assets.object_url(key), "{endpoint:?} {public:?}");
-            assert!(images.url_for(key).starts_with("http"), "absolute: {}", images.url_for(key));
-            assert_eq!(assets.key_of(&images.url_for(key)).as_deref(), Some(key));
+            let store = S3Storage::from_config(&config).unwrap();
+            let key = "litegen/images/g1/image_0.png";
+            let url = store.object_url(key);
+            assert!(url.starts_with("http"), "{url}");
+            assert_eq!(store.key_of(&url).as_deref(), Some(key), "{url}");
         }
     }
 
     #[test]
     fn asset_key_takes_its_extension_from_the_caller_not_the_content_type() {
-        // Regression guard for the S3Store bug this path deliberately avoids:
-        // `S3Store::store` maps content_type → extension through a hardcoded
-        // image switch and would save a mesh as ".png".
-        let key = model3d_asset_key(None, "litegen-3d-abc", "model", "glb");
-        assert_eq!(key, "litegen/3d/litegen-3d-abc/model.glb");
-        assert!(key.ends_with(".glb"));
-
-        let prefixed = model3d_asset_key(Some("tenant-7/meshes"), "litegen-3d-abc", "preview", "png");
-        assert_eq!(prefixed, "tenant-7/meshes/litegen-3d-abc/preview.png");
+        let names = FileNames::tagged_t("litegen/3d/litegen-3d-abc");
+        assert_eq!(names.key("model", "glb"), "litegen/3d/litegen-3d-abc/model-t.glb");
+        assert_eq!(names.key("model", "../GLB"), "litegen/3d/litegen-3d-abc/model-t.glb", "whatever a vendor calls it");
     }
 
     #[test]
@@ -1054,9 +1119,9 @@ mod model3d_storage_tests {
         // from a provider outage.
         let dir = tempfile::tempdir().unwrap();
         let store = LocalModel3dStorage::new(dir.path(), "http://127.0.0.1:8080".into());
-        let key = model3d_asset_key(None, "litegen-3d-local", "model", "glb");
+        let key = "litegen/3d/litegen-3d-local/model.glb";
         let url = store
-            .put(&key, &bytes::Bytes::from_static(b"glTF\x02\x00\x00\x00"), "model/gltf-binary")
+            .put(key, &bytes::Bytes::from_static(b"glTF\x02\x00\x00\x00"), "model/gltf-binary")
             .await
             .unwrap();
 
@@ -1064,7 +1129,7 @@ mod model3d_storage_tests {
         assert!(url.starts_with("http://") || url.starts_with("https://"), "must be absolute");
         assert!(!url.starts_with("local://"));
 
-        let (bytes, ct) = store.get(&key).await.unwrap().expect("bytes are retrievable");
+        let (bytes, ct) = store.get(key).await.unwrap().expect("bytes are retrievable");
         assert_eq!(&bytes[0..4], b"glTF");
         assert_eq!(ct, "model/gltf-binary");
     }
@@ -1085,13 +1150,13 @@ mod model3d_storage_tests {
     #[tokio::test]
     async fn a_store_over_the_same_dir_serves_what_an_earlier_one_stored() {
         let dir = tempfile::tempdir().unwrap();
-        let key = model3d_asset_key(None, "litegen-3d-restart", "model", "glb");
+        let key = "litegen/3d/litegen-3d-restart/model.glb";
         let first = LocalModel3dStorage::new(dir.path(), "http://127.0.0.1:8080".into());
-        first.put(&key, &bytes::Bytes::from_static(b"glTF\x02\x00\x00\x00"), "model/gltf-binary").await.unwrap();
+        first.put(key, &bytes::Bytes::from_static(b"glTF\x02\x00\x00\x00"), "model/gltf-binary").await.unwrap();
         drop(first);
         // Nothing in memory survives a restart; only the directory does.
         let second = LocalModel3dStorage::new(dir.path(), "http://127.0.0.1:8080".into());
-        let (bytes, ct) = second.get(&key).await.unwrap().expect("bytes survive a restart");
+        let (bytes, ct) = second.get(key).await.unwrap().expect("bytes survive a restart");
         assert_eq!(&bytes[..4], b"glTF");
         assert_eq!(ct, "model/gltf-binary");
         assert!(second.get("litegen/3d/litegen-3d-restart/model.obj").await.unwrap().is_none());
@@ -1191,30 +1256,6 @@ mod model3d_storage_tests {
         assert_eq!(sweep_spool(dir.path(), std::time::Duration::from_secs(3600), later), 1);
         assert!(!dir.path().join("litegen-video-a.part").exists());
         assert!(dir.path().join("someone-else.part").exists() && dir.path().join("litegen-video-b.txt").exists());
-    }
-
-    #[test]
-    fn the_sweeper_deletes_only_files_older_than_retention() {
-        let dir = tempfile::tempdir().unwrap();
-        let old = dir.path().join("litegen/3d/old/model.glb");
-        let new = dir.path().join("litegen/3d/new/model.glb");
-        for p in [&old, &new] {
-            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-            std::fs::write(p, b"x").unwrap();
-        }
-        let now = std::time::SystemTime::now();
-        std::fs::File::options()
-            .write(true)
-            .open(&old)
-            .unwrap()
-            .set_modified(now - std::time::Duration::from_secs(8 * 86_400))
-            .unwrap();
-        let removed = sweep_expired(dir.path(), std::time::Duration::from_secs(7 * 86_400), now);
-        assert_eq!(removed, 1);
-        assert!(!old.exists(), "the expired file goes");
-        assert!(!old.parent().unwrap().exists(), "and so does the directory it emptied");
-        assert!(new.exists(), "a fresh file stays");
-        assert!(dir.path().exists(), "the root itself is never removed");
     }
 
     /// The shipped image ran as a user who could not write its asset
@@ -1501,8 +1542,6 @@ mod guarded_bucket_tests {
         assert!(storage.put("k.glb", &body, "model/gltf-binary").await.is_err(), "put");
         assert!(storage.get("k.glb").await.is_err(), "get");
         assert!(storage.delete("k.glb").await.is_err(), "delete");
-        let images = S3Store::from_config(&config(&by_name)).unwrap().guarded();
-        assert!(images.store(b"x", "image/png", "g1").await.is_err(), "store");
         assert_eq!(server.received_requests().await.unwrap().len(), 0, "nothing reached the address inside");
 
         // The operator's upload client, which isn't address-guarded, gets there.
@@ -1519,11 +1558,10 @@ mod guarded_bucket_tests {
         let (got, content_type) = storage.get("litegen/3d/g/model.glb").await.unwrap().expect("found");
         assert_eq!((got.as_ref(), content_type.as_str()), (b"mesh".as_ref(), "model/gltf-binary"));
         storage.delete("litegen/3d/g/model.glb").await.unwrap();
-        S3Store::from_config(&config(&server.uri())).unwrap().guarded().store(b"png", "image/png", "g1").await.unwrap();
 
         let requests = server.received_requests().await.unwrap();
         let methods: Vec<&str> = requests.iter().map(|r| r.method.as_str()).collect();
-        assert_eq!(methods, ["PUT", "GET", "DELETE", "PUT"]);
+        assert_eq!(methods, ["PUT", "GET", "DELETE"]);
         for r in &requests {
             assert!(r.url.query().is_some_and(|q| q.contains("X-Amz-Signature=")), "presigned: {}", r.url);
             assert!(r.headers.get("authorization").is_none(), "no Authorization header: {}", r.url);
@@ -1687,8 +1725,8 @@ mod guarded_bucket_tests {
     }
 
     /// The four ways a kept file goes up to a bucket: a spool file (a video
-    /// named by a link) and bytes in memory (a video handed over whole: Veo,
-    /// Bedrock, Sora), each to the operator's bucket and to a tenant's
+    /// named by a link) and bytes in memory (a video handed over whole:
+    /// Bedrock's), each to the operator's bucket and to a tenant's
     /// (guarded) one.
     const UPLOAD_PATHS: [(&str, bool, bool); 4] = [
         ("operator, from a file", false, true),
@@ -1854,7 +1892,7 @@ mod guarded_bucket_tests {
 
     /// Against a real S3-compatible server, which checks the presigned
     /// signatures that wiremock doesn't. Gated on `LITEGEN_S3_TEST_ENDPOINT`,
-    /// as tests/output_access_s3.rs is (a throwaway MinIO).
+    /// as tests/api/output_access_s3.rs is (a throwaway MinIO).
     #[tokio::test]
     async fn a_guarded_bucket_round_trips_against_a_real_s3() {
         let Ok(endpoint) = std::env::var("LITEGEN_S3_TEST_ENDPOINT") else {
@@ -1885,8 +1923,8 @@ mod guarded_bucket_tests {
         storage.delete("k/model.glb").await.expect("presigned DELETE accepted");
         assert!(storage.get("k/model.glb").await.unwrap().is_none(), "deleted");
 
-        // The operator's own bucket (no guard): bytes (a video Veo, Bedrock
-        // or Sora handed over) go in with a presigned PUT through litegen's
+        // The operator's own bucket (no guard): bytes (a video Bedrock
+        // handed over) go in with a presigned PUT through litegen's
         // upload client too, and the bucket takes its signature (payloads
         // fix-up follow-up 1).
         let operator = S3Storage::from_config(&cfg).unwrap();
@@ -1896,11 +1934,6 @@ mod guarded_bucket_tests {
         assert!(got == video && content_type == "video/mp4", "the video arrived whole ({} of {} bytes, {content_type})", got.len(), video.len());
         operator.delete("k/video.mp4").await.expect("deleted");
 
-        let images = S3Store::from_config(&cfg).unwrap().guarded();
-        let url = images.store(b"png", "image/png", "g1").await.expect("presigned image PUT accepted");
-        let image_key = url.rsplit_once(&format!("/{name}/")).map(|(_, k)| k.to_string()).expect("the bucket's own URL");
-        assert!(storage.get(&image_key).await.unwrap().is_some(), "{image_key}");
-        storage.delete(&image_key).await.unwrap();
         created.bucket.delete().await.expect("remove the test bucket");
     }
 }

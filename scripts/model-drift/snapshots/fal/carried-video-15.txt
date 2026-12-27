@@ -239,6 +239,102 @@
   }
 }
 
+## fal-ai/wan/v2.7/text-to-video — active text-to-video (spec written for fal-ai/wan-27-t2v/text-to-video)
+{
+  "POST /fal-ai/wan-27-t2v/text-to-video (application/json)": {
+    "properties": {
+      "aspect_ratio": {
+        "default": "16:9",
+        "enum": [
+          "16:9",
+          "9:16",
+          "1:1",
+          "4:3",
+          "3:4"
+        ],
+        "type": "string"
+      },
+      "audio_url": {
+        "anyOf": [
+          {
+            "type": "string",
+            "ui": {
+              "field": "audio"
+            }
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "duration": {
+        "default": 5,
+        "enum": [
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15
+        ],
+        "type": "integer"
+      },
+      "enable_prompt_expansion": {
+        "default": true,
+        "type": "boolean"
+      },
+      "enable_safety_checker": {
+        "default": true,
+        "type": "boolean"
+      },
+      "negative_prompt": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "prompt": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "resolution": {
+        "default": "1080p",
+        "enum": [
+          "720p",
+          "1080p"
+        ],
+        "type": "string"
+      },
+      "seed": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "prompt"
+    ],
+    "type": "object"
+  }
+}
+
 ## minimax/h3-max/image-to-video — active image-to-video (spec written for fal-ai/minimax-h3-turbo/image-to-video)
 {
   "POST /fal-ai/minimax-h3-turbo/image-to-video (application/json)": {
@@ -290,185 +386,6 @@
           "quality"
         ],
         "type": "string"
-      },
-      "resolution": {
-        "default": "768P",
-        "enum": [
-          "480P",
-          "768P",
-          "1080P"
-        ],
-        "type": "string"
-      },
-      "seed": {
-        "anyOf": [
-          {
-            "type": "integer"
-          },
-          {
-            "type": "null"
-          }
-        ]
-      },
-      "sync_mode": {
-        "default": false,
-        "type": "boolean"
-      },
-      "target_audio_url": {
-        "anyOf": [
-          {
-            "minLength": 1,
-            "pattern": "\\S",
-            "type": "string"
-          },
-          {
-            "type": "null"
-          }
-        ]
-      }
-    },
-    "required": [
-      "prompt"
-    ],
-    "type": "object"
-  }
-}
-
-## minimax/h3-max/reference-to-video — active image-to-video (spec written for fal-ai/minimax-h3-turbo/reference-to-video)
-{
-  "POST /fal-ai/minimax-h3-turbo/reference-to-video (application/json)": {
-    "properties": {
-      "aspect_ratio": {
-        "default": "adaptive",
-        "enum": [
-          "adaptive",
-          "21:9",
-          "16:9",
-          "4:3",
-          "1:1",
-          "3:4",
-          "9:16"
-        ],
-        "type": "string"
-      },
-      "duration": {
-        "default": 5,
-        "maximum": 15,
-        "minimum": 0.92,
-        "type": "number"
-      },
-      "enable_safety_checker": {
-        "default": true,
-        "type": "boolean"
-      },
-      "end_image_url": {
-        "anyOf": [
-          {
-            "minLength": 1,
-            "type": "string"
-          },
-          {
-            "type": "null"
-          }
-        ]
-      },
-      "generate_audio": {
-        "default": true,
-        "type": "boolean"
-      },
-      "image_url": {
-        "anyOf": [
-          {
-            "minLength": 1,
-            "type": "string"
-          },
-          {
-            "type": "null"
-          }
-        ]
-      },
-      "middle_frame_time": {
-        "anyOf": [
-          {
-            "exclusiveMaximum": 15,
-            "exclusiveMinimum": 0,
-            "type": "number"
-          },
-          {
-            "type": "null"
-          }
-        ]
-      },
-      "middle_image_url": {
-        "anyOf": [
-          {
-            "minLength": 1,
-            "type": "string"
-          },
-          {
-            "type": "null"
-          }
-        ]
-      },
-      "prompt": {
-        "maxLength": 50000,
-        "minLength": 1,
-        "type": "string"
-      },
-      "prompt_expansion_mode": {
-        "default": "balanced",
-        "enum": [
-          "disabled",
-          "balanced",
-          "quality"
-        ],
-        "type": "string"
-      },
-      "reference_audio_urls": {
-        "items": {
-          "type": "string"
-        },
-        "maxItems": 3,
-        "type": "array"
-      },
-      "reference_conditions": {
-        "items": {
-          "properties": {
-            "type": {
-              "enum": [
-                "image",
-                "video",
-                "audio"
-              ],
-              "type": "string"
-            },
-            "url": {
-              "minLength": 1,
-              "type": "string"
-            }
-          },
-          "required": [
-            "type",
-            "url"
-          ],
-          "type": "object"
-        },
-        "maxItems": 12,
-        "type": "array"
-      },
-      "reference_image_urls": {
-        "items": {
-          "type": "string"
-        },
-        "maxItems": 9,
-        "type": "array"
-      },
-      "reference_video_urls": {
-        "items": {
-          "type": "string"
-        },
-        "maxItems": 3,
-        "type": "array"
       },
       "resolution": {
         "default": "768P",

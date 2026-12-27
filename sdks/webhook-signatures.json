@@ -1,0 +1,89 @@
+{
+  "_comment": "Webhook signatures both SDKs' tests check (python/tests/test_webhooks.py, typescript/test/webhooks.test.ts). X-Litegen-Signature is `sha256=` and the hex HMAC-SHA256 of the raw body, keyed with the SHA-256 of the API key in hex (litegen-core/src/proxy/webhook.rs).",
+  "cases": [
+    {
+      "name": "signed with this key",
+      "body": "{\"id\":\"litegen-vid-1\",\"status\":\"completed\",\"video_url\":\"https://files.example/v.mp4\"}",
+      "signature": "sha256=8b4b4fa5938e7800b03c6c47ff3467095f219c14e5c42c4b04a4257f045eff65",
+      "api_key": "sk_live_made-up-for-these-tests",
+      "valid": true
+    },
+    {
+      "name": "a body that is not ASCII",
+      "body": "{\"id\":\"litegen-3d-1\",\"status\":\"failed\",\"error\":\"el modelo rechazó la petición: 猫 🐈\"}",
+      "signature": "sha256=8c79aecb4d9261bd39c17dda1beff58adeb647e858a3256ae4b1c11d75f34a03",
+      "api_key": "sk_live_made-up-for-these-tests",
+      "valid": true
+    },
+    {
+      "name": "an empty body",
+      "body": "",
+      "signature": "sha256=831b7b110579344d1264e6854cb5e82aadee19356e52b440bee3b4633608f82b",
+      "api_key": "sk_live_made-up-for-these-tests",
+      "valid": true
+    },
+    {
+      "name": "upper-case hex",
+      "body": "{\"id\":\"litegen-vid-1\",\"status\":\"completed\",\"video_url\":\"https://files.example/v.mp4\"}",
+      "signature": "sha256=8B4B4FA5938E7800B03C6C47FF3467095F219C14E5C42C4B04A4257F045EFF65",
+      "api_key": "sk_live_made-up-for-these-tests",
+      "valid": true
+    },
+    {
+      "name": "a body changed on the way",
+      "body": "{\"id\":\"litegen-vid-1\",\"status\":\"cancelled\",\"video_url\":\"https://files.example/v.mp4\"}",
+      "signature": "sha256=8b4b4fa5938e7800b03c6c47ff3467095f219c14e5c42c4b04a4257f045eff65",
+      "api_key": "sk_live_made-up-for-these-tests",
+      "valid": false
+    },
+    {
+      "name": "another key",
+      "body": "{\"id\":\"litegen-vid-1\",\"status\":\"completed\",\"video_url\":\"https://files.example/v.mp4\"}",
+      "signature": "sha256=8b4b4fa5938e7800b03c6c47ff3467095f219c14e5c42c4b04a4257f045eff65",
+      "api_key": "sk_live_another-made-up-one",
+      "valid": false
+    },
+    {
+      "name": "keyed with the API key itself instead of its hash",
+      "body": "{\"id\":\"litegen-vid-1\",\"status\":\"completed\",\"video_url\":\"https://files.example/v.mp4\"}",
+      "signature": "sha256=12be82bc13382c880fb8b00dd589f506467f0c16abfadb671efcc0e92c67819c",
+      "api_key": "sk_live_made-up-for-these-tests",
+      "valid": false
+    },
+    {
+      "name": "no sha256= in front",
+      "body": "{\"id\":\"litegen-vid-1\",\"status\":\"completed\",\"video_url\":\"https://files.example/v.mp4\"}",
+      "signature": "8b4b4fa5938e7800b03c6c47ff3467095f219c14e5c42c4b04a4257f045eff65",
+      "api_key": "sk_live_made-up-for-these-tests",
+      "valid": false
+    },
+    {
+      "name": "cut short",
+      "body": "{\"id\":\"litegen-vid-1\",\"status\":\"completed\",\"video_url\":\"https://files.example/v.mp4\"}",
+      "signature": "sha256=8b4b4fa5938e7800b03c6c47ff3467095f219c14e5c42c4b04a4257f045eff",
+      "api_key": "sk_live_made-up-for-these-tests",
+      "valid": false
+    },
+    {
+      "name": "something after it",
+      "body": "{\"id\":\"litegen-vid-1\",\"status\":\"completed\",\"video_url\":\"https://files.example/v.mp4\"}",
+      "signature": "sha256=8b4b4fa5938e7800b03c6c47ff3467095f219c14e5c42c4b04a4257f045eff65\n",
+      "api_key": "sk_live_made-up-for-these-tests",
+      "valid": false
+    },
+    {
+      "name": "not hex",
+      "body": "{\"id\":\"litegen-vid-1\",\"status\":\"completed\",\"video_url\":\"https://files.example/v.mp4\"}",
+      "signature": "sha256=zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+      "api_key": "sk_live_made-up-for-these-tests",
+      "valid": false
+    },
+    {
+      "name": "an empty header",
+      "body": "{\"id\":\"litegen-vid-1\",\"status\":\"completed\",\"video_url\":\"https://files.example/v.mp4\"}",
+      "signature": "",
+      "api_key": "sk_live_made-up-for-these-tests",
+      "valid": false
+    }
+  ]
+}

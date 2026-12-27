@@ -17,6 +17,7 @@ __all__ = [
     "DaeMorphs",
     "ErrorCode",
     "FbxColorSpace",
+    "FbxEncoding",
     "FileRole",
     "Format",
     "FormatInfo",
@@ -78,6 +79,11 @@ r"""
 How FBX material colours are stored: `srgb` (the default; three.js reads them so) or `linear` (Blender, Unity, Unreal, ufbx and assimp do).
 """
 
+FbxEncoding: TypeAlias = typing.Literal["binary", "ascii"]
+r"""
+How an FBX file is spelled: `binary` (the default), which everything that reads FBX reads, or `ascii`, its text form, for a person or a `diff` to read (the Autodesk SDK, Unity, Unreal, Godot, assimp, three.js and Blender's importer since 4.5 read it; Blender's older importer refuses it). Either holds the same scene, and one that is read may be either.
+"""
+
 FileRole: TypeAlias = typing.Literal["model", "material_library", "buffer", "texture", "layer", "unused"]
 r"""
 What a file is to its model.
@@ -118,7 +124,7 @@ r"""
 One model file's bytes, or several files by name: the model and the files it references, such as an OBJ's `.mtl` and textures. A zip of a package is unpacked.
 """
 
-OptionName: TypeAlias = typing.Literal["from_format", "to_format", "file_name", "package", "units", "up", "from_units", "from_up", "fbx_color_space", "fbx_light_units", "usd_light_units", "dae_morphs", "usdz_root", "usd_clips", "fps"]
+OptionName: TypeAlias = typing.Literal["from_format", "to_format", "file_name", "package", "units", "up", "from_units", "from_up", "fbx_color_space", "fbx_light_units", "fbx_encoding", "usd_light_units", "dae_morphs", "usdz_root", "usd_clips", "fps"]
 r"""
 An option's name, as this package spells it.
 """
@@ -528,7 +534,7 @@ class Model:
         r"""
         Every input file and the role it played.
         """
-    def write(self, *, to_format: Format, package: typing.Optional[Packaging] = None, units: typing.Optional[Unit] = None, up: typing.Optional[UpAxis] = None, fbx_color_space: typing.Optional[FbxColorSpace] = None, fbx_light_units: typing.Optional[LightUnits] = None, usd_light_units: typing.Optional[LightUnits] = None, dae_morphs: typing.Optional[DaeMorphs] = None, usdz_root: typing.Optional[UsdzRoot] = None, usd_clips: typing.Optional[UsdClips] = None, fps: typing.Optional[builtins.int] = None) -> Conversion:
+    def write(self, *, to_format: Format, package: typing.Optional[Packaging] = None, units: typing.Optional[Unit] = None, up: typing.Optional[UpAxis] = None, fbx_color_space: typing.Optional[FbxColorSpace] = None, fbx_light_units: typing.Optional[LightUnits] = None, fbx_encoding: typing.Optional[FbxEncoding] = None, usd_light_units: typing.Optional[LightUnits] = None, dae_morphs: typing.Optional[DaeMorphs] = None, usdz_root: typing.Optional[UsdzRoot] = None, usd_clips: typing.Optional[UsdClips] = None, fps: typing.Optional[builtins.int] = None) -> Conversion:
         r"""
         Write the model. `package` is `"file"` (the default), `"zip"` or
         `"files"`. The GIL is released while the converter works.
@@ -663,7 +669,7 @@ class SkinInfo:
         naming scheme litegen knows.
         """
 
-def convert(data: ModelInput, *, to_format: Format, from_format: typing.Optional[Format] = None, file_name: typing.Optional[builtins.str] = None, package: typing.Optional[Packaging] = None, units: typing.Optional[Unit] = None, up: typing.Optional[UpAxis] = None, from_units: typing.Optional[Unit] = None, from_up: typing.Optional[UpAxis] = None, fbx_color_space: typing.Optional[FbxColorSpace] = None, fbx_light_units: typing.Optional[LightUnits] = None, usd_light_units: typing.Optional[LightUnits] = None, dae_morphs: typing.Optional[DaeMorphs] = None, usdz_root: typing.Optional[UsdzRoot] = None, usd_clips: typing.Optional[UsdClips] = None, fps: typing.Optional[builtins.int] = None) -> Conversion:
+def convert(data: ModelInput, *, to_format: Format, from_format: typing.Optional[Format] = None, file_name: typing.Optional[builtins.str] = None, package: typing.Optional[Packaging] = None, units: typing.Optional[Unit] = None, up: typing.Optional[UpAxis] = None, from_units: typing.Optional[Unit] = None, from_up: typing.Optional[UpAxis] = None, fbx_color_space: typing.Optional[FbxColorSpace] = None, fbx_light_units: typing.Optional[LightUnits] = None, fbx_encoding: typing.Optional[FbxEncoding] = None, usd_light_units: typing.Optional[LightUnits] = None, dae_morphs: typing.Optional[DaeMorphs] = None, usdz_root: typing.Optional[UsdzRoot] = None, usd_clips: typing.Optional[UsdClips] = None, fps: typing.Optional[builtins.int] = None) -> Conversion:
     r"""
     Convert a model to another format, in one call.
     

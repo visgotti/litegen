@@ -1,17 +1,26 @@
 use async_trait::async_trait;
-use base64::{engine::general_purpose::STANDARD as B64, Engine};
-use reqwest::Client;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
 use crate::capabilities::ModelSchema;
-use crate::proxy::materializer::{MaterializedRefForm, MaterializedRequest};
-use crate::providers::auth::{AuthSpec, ProviderCredentials};
+use crate::proxy::materializer::MaterializedRequest;
+use crate::providers::auth::AuthSpec;
+use crate::providers::vendor_api::VendorApi;
+use crate::providers::vendor_call::{send, with_json, Answer, Call, Refusal, Refused};
+use crate::providers::video::minimax::{made_of, minimax_refusal, v2_base, KEY_QUESTION};
 use crate::providers::{
-    ApiKeyPool, BaseGenerationRequest, GenerationOutput, ImageExtras,
-    ImageProvider, KeyCheck, ProviderError, ProviderInstanceConfig, build_cost_estimate,
+    BaseGenerationRequest, Failure, GenerationOutput, ImageExtras,
+    ImageProvider, KeyCheck, Made, ProviderError, ProviderInstanceConfig,
 };
-use crate::types::*;
+
+/// MiniMax's refusal of a call to image-01, which makes the image while it is
+/// open: [`minimax_refusal`], but of an image it had made and withheld
+/// ([`made_of`]) it doesn't say that this isn't billed.
+fn image_refusal(answer: &Answer) -> Option<Refusal> {
+    let refusal = minimax_refusal(answer)?;
+    let withheld = answer.json.as_ref().is_some_and(|body| made_of(body) == Made::Maybe);
+    Some(Refusal { refused: if withheld { Refused::Taken } else { refusal.refused }, ..refusal })
+}
 
 /// MiniMax image generation provider.
 ///
@@ -33,45 +42,14 @@ use crate::types::*;
 ///   Verbatim: "`b64_json`: Base64-encoded image data, not supported with streaming"
 /// @see <https://platform.minimax.io/docs/api-reference/image-generation-h3-edits.md> (2026-12-23)
 pub struct MiniMaxImageProvider {
-    config: Option<ProviderInstanceConfig>,
-    key_pool: Option<ApiKeyPool>,
-    auth: AuthSpec,
-    client: Client,
+    api: VendorApi,
 }
 
 impl MiniMaxImageProvider {
-    /// The client for the vendor's API, carrying the operator's `extra_headers`
-    /// (result downloads use their own client and never carry them).
-    fn api_client(extra_headers: &std::collections::HashMap<String, String>) -> Client {
-        crate::providers::api_client(std::time::Duration::from_secs(180), extra_headers)
-    }
-
     pub fn new() -> Self {
         Self {
-            config: None,
-            key_pool: None,
-            auth: AuthSpec::bearer(),
-            client: Self::api_client(&Default::default()),
+            api: VendorApi::new("minimax", "https://api.minimax.io/v1", AuthSpec::bearer(), super::LONGEST_CALL),
         }
-    }
-
-    fn api_base(&self) -> &str {
-        self.config
-            .as_ref()
-            .and_then(|c| c.api_base.as_deref())
-            .unwrap_or("https://api.minimax.io/v1")
-    }
-
-    fn creds(&self) -> Result<ProviderCredentials, ProviderError> {
-        let base = self
-            .config
-            .as_ref()
-            .map(|c| c.credentials.clone())
-            .ok_or_else(|| ProviderError::NotConfigured("minimax".into()))?;
-        if let Some(pool) = &self.key_pool {
-            return Ok(base.with_api_key(pool.next().to_string()));
-        }
-        Ok(base)
     }
 
     fn resolve_model(model_id: &str) -> &str {
@@ -95,9 +73,8 @@ impl MiniMaxImageProvider {
         extras: &ImageExtras,
         materialized: &MaterializedRequest,
     ) -> Result<GenerationOutput, ProviderError> {
-        let creds = self.creds()?;
-        let native = crate::providers::wire_model(self.config.as_ref(), &model.id, Self::resolve_model(&model.id));
-        let images: Vec<Value> = materialized.refs.iter().filter_map(|r| ref_image(&r.form)).map(|url| json!({ "image_url": url })).collect();
+        let native = self.api.wire_model(&model.id, Self::resolve_model(&model.id));
+        let images: Vec<Value> = materialized.refs.iter().map(|r| json!({ "image_url": r.form.to_url() })).collect();
         let edit = !images.is_empty();
         let mut body = json!({
             "model": native,
@@ -137,43 +114,25 @@ impl MiniMaxImageProvider {
             }
         }
 
-        let url = format!("{}/images/{}", self.api_base(), if edit { "edits" } else { "generations" });
-        let builder = crate::providers::auth::apply(
-            &self.auth,
-            &creds,
-            // "The server waits up to 600 seconds; set the client timeout to at
-            // least 600 seconds."; litegen's vendor timeout still ends the call
-            // first where it is shorter.
-            self.client.post(&url).timeout(std::time::Duration::from_secs(600)).header("Content-Type", "application/json").json(&body),
-        )?;
-        let resp = crate::providers::inject_trace_headers(builder)
-            .send()
-            .await
-            .map_err(|e| ProviderError::RequestFailed {
-                message: format!("MiniMax request failed: {e}"),
-                status_code: e.status().map(|s| s.as_u16()),
-                provider_error: None,
-                // "This endpoint is not idempotent": a call that timed out may
-                // still run, and bill; only a connection that never opened is
-                // sent again.
-                retryable: e.is_connect(),
-            })?;
+        let request = with_json(self.api.post(if edit { "images/edits" } else { "images/generations" })?, body);
         // "if all images fail, a 402, 422 or 500 error response is returned.
         // Only successful images are charged."
-        let data = crate::providers::read_vendor_json(resp, "MiniMax").await?;
-        let image = &data["data"][0];
-        if let Some(b64) = image["b64_json"].as_str() {
-            let mut out = output(native, b64)?;
-            if let Some(prompt) = image["revised_prompt"].as_str() {
-                out.metadata.insert("revised_prompt".to_string(), Value::String(prompt.to_string()));
-            }
-            return Ok(out);
-        }
-        let message = match (image["error"]["code"].as_str(), image["error"]["message"].as_str()) {
-            (Some(code), Some(why)) => format!("MiniMax made no image ({code}): {why}"),
-            _ => "MiniMax response missing data[0].b64_json".to_string(),
+        let answer = send(request, "MiniMax", Call::Billed).await?.json()?;
+        let image = &answer["data"][0];
+        let Some(b64) = image["b64_json"].as_str() else {
+            return Err(super::failed(
+                match (image["error"]["code"].as_str(), image["error"]["message"].as_str()) {
+                    (Some(code), Some(why)) => Failure::by_vendor(format!("MiniMax made no image ({code}): {why}")),
+                    _ => super::by_its_list(&answer["data"], "MiniMax response missing data[0].b64_json"),
+                },
+                &answer,
+            ));
         };
-        Err(ProviderError::RequestFailed { message, status_code: None, provider_error: Some(data), retryable: false })
+        let mut out = output(native, b64)?;
+        if let Some(prompt) = image["revised_prompt"].as_str() {
+            out.metadata.insert("revised_prompt".to_string(), json!(prompt));
+        }
+        Ok(out)
     }
 }
 
@@ -182,26 +141,10 @@ impl MiniMaxImageProvider {
 /// @see <https://platform.minimax.io/docs/api-reference/image-generation-h3-generations.md> (2026-12-23)
 const PROMPT_AS_WRITTEN: &str = "disable_prompt_enhanced";
 
-/// A reference image as a public URL or a data URI of the bytes' own type.
-fn ref_image(form: &MaterializedRefForm) -> Option<String> {
-    match form {
-        MaterializedRefForm::Url(u) => Some(u.clone()),
-        MaterializedRefForm::Base64(b64) => Some(crate::proxy::materializer::base64_data_uri(b64, Some("image/png"))),
-        _ => None,
-    }
-}
-
-/// The image MiniMax answered with, typed by its own bytes.
+/// The image MiniMax answered with.
 fn output(native: &str, b64: &str) -> Result<GenerationOutput, ProviderError> {
-    let data = B64.decode(b64).map_err(|e| ProviderError::RequestFailed {
-        message: format!("Failed to decode MiniMax image: {e}"),
-        status_code: None,
-        provider_error: None,
-        retryable: false,
-    })?;
-    let content_type = crate::proxy::materializer::sniff_image_mime(&data).unwrap_or("image/png").to_string();
-    let metadata = HashMap::from([("model".to_string(), Value::String(native.to_string()))]);
-    Ok(GenerationOutput { data, content_type, metadata, more: Vec::new() })
+    let metadata = HashMap::from([("model".to_string(), json!(native))]);
+    Ok(super::output(super::inline_image(b64, "MiniMax")?, "image/png", metadata))
 }
 
 impl Default for MiniMaxImageProvider {
@@ -217,17 +160,11 @@ impl ImageProvider for MiniMaxImageProvider {
     }
 
     fn configure(&mut self, config: ProviderInstanceConfig) {
-        if !config.api_keys.is_empty() {
-            self.key_pool = Some(ApiKeyPool::shared(config.api_keys.clone()));
-        }
-        self.client = Self::api_client(&config.extra_headers);
-        self.config = Some(config);
+        self.api.configure(config);
     }
 
     fn is_configured(&self) -> bool {
-        self.config
-            .as_ref()
-            .is_some_and(|c| self.auth.is_satisfied_by(&c.credentials) || self.key_pool.is_some())
+        self.api.is_configured()
     }
 
     /// What H3-Image can't take, refused before anything is quoted, reserved or
@@ -264,14 +201,12 @@ impl ImageProvider for MiniMaxImageProvider {
         materialized: &MaterializedRequest,
     ) -> Result<GenerationOutput, ProviderError> {
         // The quote asked the same before anything was reserved.
-        let roles: Vec<&str> = materialized.refs.iter().map(|r| r.role.as_str()).collect();
+        let roles = materialized.roles();
         self.preflight(model, base, extras, &roles)?;
         if Self::is_h3(&model.id) {
             return self.generate_h3(model, base, extras, materialized).await;
         }
-        let creds = self.creds()?;
-        let native = crate::providers::wire_model(self.config.as_ref(), &model.id, Self::resolve_model(&model.id));
-        let url = format!("{}/image_generation", self.api_base());
+        let native = self.api.wire_model(&model.id, Self::resolve_model(&model.id));
 
         let mut body = json!({
             "model": native,
@@ -284,10 +219,9 @@ impl ImageProvider for MiniMaxImageProvider {
         // `width/height` and `aspect_ratio` are provided, `aspect_ratio` takes
         // priority": an exact size goes alone, so the ratio cannot override it.
         // @see https://platform.minimax.io/docs/api-reference/image-generation-t2i.md (2026-11-03)
-        let size = extras.size.as_deref().and_then(|s| s.split_once('x')).and_then(|(w, h)| Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?)));
-        if let Some((w, h)) = size {
-            body["width"] = Value::Number(w.into());
-            body["height"] = Value::Number(h.into());
+        if let Some((w, h)) = super::asked_size(extras) {
+            body["width"] = json!(w);
+            body["height"] = json!(h);
         } else if let Some(ar) = extras.aspect_ratio.as_deref() {
             body["aspect_ratio"] = Value::String(ar.to_string());
         }
@@ -297,7 +231,7 @@ impl ImageProvider for MiniMaxImageProvider {
         }
         // subject_reference: [{type: "character", image_file: <url or data-uri>}]
         let subject_ref: Vec<Value> =
-            materialized.refs.iter().filter_map(|r| ref_image(&r.form)).map(|f| json!({ "type": "character", "image_file": f })).collect();
+            materialized.refs.iter().map(|r| json!({ "type": "character", "image_file": r.form.to_url() })).collect();
         if !subject_ref.is_empty() {
             body["subject_reference"] = Value::Array(subject_ref);
         }
@@ -310,81 +244,37 @@ impl ImageProvider for MiniMaxImageProvider {
             }
         }
 
-        let builder = crate::providers::auth::apply(
-            &self.auth,
-            &creds,
-            self.client.post(&url).header("Content-Type", "application/json").json(&body),
-        )?;
-        let resp = crate::providers::inject_trace_headers(builder)
-            .send()
-            .await
-            .map_err(|e| ProviderError::RequestFailed {
-                message: format!("MiniMax request failed: {e}"),
-                status_code: e.status().map(|s| s.as_u16()),
-                provider_error: None,
-                // A call that timed out may still run, and bill: only a
-                // connection that never opened is sent again.
-                retryable: e.is_connect(),
-            })?;
-
-        let status = resp.status();
-        let data = crate::providers::read_vendor_json(resp, "MiniMax").await?;
-
-        // MiniMax returns HTTP 200 with base_resp.status_code != 0 on logical errors.
-        let code = data["base_resp"]["status_code"].as_i64().unwrap_or(0);
-        if code != 0 {
-            let msg = data["base_resp"]["status_msg"].as_str().unwrap_or("Unknown error").to_string();
-            return Err(ProviderError::RequestFailed {
-                message: format!("MiniMax API error ({code}): {msg}"),
-                status_code: Some(status.as_u16()),
-                provider_error: Some(data),
-                retryable: false,
-            });
-        }
-
-        let b64 = data["data"]["image_base64"][0]
-            .as_str()
-            .or_else(|| data["data"]["image_base64"].as_str())
-            .ok_or_else(|| ProviderError::RequestFailed {
-                message: "MiniMax response missing data.image_base64".to_string(),
-                status_code: None,
-                provider_error: Some(data.clone()),
-                retryable: false,
-            })?;
+        let answer = send(with_json(self.api.post("image_generation")?, body), "MiniMax", Call::Billed).await?.json_unless(image_refusal)?;
+        let images = &answer["data"]["image_base64"];
+        let Some(b64) = images[0].as_str().or(images.as_str()) else {
+            // "`failed_count` … Number of images blocked due to content safety." An
+            // integer in the schema, a text in the example. What a blocked one costs
+            // MiniMax's documents don't say.
+            // @see https://platform.minimax.io/docs/api-reference/image-generation-t2i.md (2026-12-26)
+            let blocked = &answer["metadata"]["failed_count"];
+            let blocked = blocked.as_u64().or_else(|| blocked.as_str()?.parse().ok()).unwrap_or(0);
+            let why = if blocked > 0 { "MiniMax withheld the image for content safety".into() } else { super::by_its_list(images, "MiniMax response missing data.image_base64") };
+            return Err(super::failed(why, &answer));
+        };
         output(native, b64)
     }
 
-    async fn estimate_cost(
-        &self,
-        model: &ModelSchema,
-        _request: &ImageGenerationRequest,
-    ) -> Result<CostEstimate, ProviderError> {
-        Ok(build_cost_estimate(
-            model.pricing.base_cost_usd,
-            0.0,
-            CostSource::Estimated,
-            Some(json!({ "model": model.id })),
-        ))
-    }
-
     async fn check_key(&self) -> KeyCheck {
-        use crate::providers::video::minimax::{v2_base, KEY_QUESTION};
-        KEY_QUESTION.ask(&self.client, &v2_base(self.api_base()), &self.auth, self.creds()).await
+        self.api.check_key_at(&v2_base(self.api.base()), &KEY_QUESTION).await
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::proxy::materializer::Cleanup;
+    use crate::types::*;
+    use crate::proxy::materializer::MaterializedRefForm;
+    use base64::{engine::general_purpose::STANDARD as B64, Engine};
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     fn ref_schema(id: &str) -> crate::capabilities::ModelSchema {
-        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        p.pop();
-        p.push("models");
-        let r = crate::capabilities::CapabilityRegistry::from_dir(&p).expect("load");
+        let r = crate::capabilities::CapabilityRegistry::shipped();
         r.get(id).expect("model").clone()
     }
 
@@ -417,6 +307,55 @@ mod tests {
         }
     }
 
+    /// MiniMax says no in an HTTP 200, with a code in `base_resp`.
+    /// "`1002`, Rate limit triggered, please try again later" is a rate limit
+    /// like any vendor's 429, so it is retried; any other code is an answer.
+    /// @see <https://platform.minimax.io/docs/api-reference/video-generation-t2v.md> (2026-10-30)
+    #[tokio::test]
+    async fn a_rate_limit_in_a_200_is_retried_and_a_refusal_is_not() {
+        for (code, says, again) in [(1002, "rate limit", true), (1004, "authentication failed", false), (2013, "invalid params", false)] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "base_resp": { "status_code": code, "status_msg": says } })))
+                .mount(&server)
+                .await;
+            let id = "minimax/image-01";
+            let e = make_provider(&server.uri()).generate(&ref_schema(id), &make_base("a koi pond", id), &make_extras(), &Default::default()).await.expect_err("no image");
+            assert_eq!(e.is_retryable(), again, "{code}: {e:?}");
+            assert!(e.to_string().contains(says) && e.to_string().contains(&code.to_string()), "{e}");
+        }
+    }
+
+    /// An image that MiniMax made and withheld, by its code ("1027 | output
+    /// content flagged as sensitive") or by its count ("`failed_count` … Number
+    /// of images blocked due to content safety."), may have been billed: its
+    /// documents don't say that it isn't. One refused for its input was never
+    /// made, nor is anything named by an empty list with no such count.
+    /// @see <https://platform.minimax.io/docs/api-reference/errorcode.md> (2026-12-26)
+    /// @see <https://platform.minimax.io/docs/api-reference/image-generation-t2i.md> (2026-12-26)
+    #[tokio::test]
+    async fn an_image_minimax_withheld_may_have_been_billed() {
+        use crate::providers::Made;
+        use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+        let ok = json!({ "status_code": 0, "status_msg": "success" });
+        for (answer, made) in [
+            (json!({ "base_resp": { "status_code": 1027, "status_msg": "output content flagged as sensitive" } }), Made::Maybe),
+            (json!({ "data": { "image_base64": [] }, "metadata": { "failed_count": "1", "success_count": "0" }, "base_resp": ok }), Made::Maybe),
+            (json!({ "data": { "image_base64": [] }, "metadata": { "failed_count": 1, "success_count": 0 }, "base_resp": ok }), Made::Maybe),
+            (json!({ "data": { "image_base64": [] }, "metadata": { "failed_count": "0", "success_count": "0" }, "base_resp": ok }), Made::Nothing),
+            (json!({ "data": { "image_base64": [] }, "base_resp": ok }), Made::Nothing),
+            (json!({ "base_resp": { "status_code": 1026, "status_msg": "input content flagged as sensitive" } }), Made::Nothing),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST")).respond_with(ResponseTemplate::new(200).set_body_json(&answer)).mount(&server).await;
+            let (provider, taken) = (make_provider(&server.uri()), std::sync::Arc::new(AtomicBool::new(false)));
+            let id = "minimax/image-01";
+            let (model, base, extras, no_images) = (ref_schema(id), make_base("a koi pond", id), make_extras(), MaterializedRequest::default());
+            let e = crate::providers::noting_taken_work(taken.clone(), provider.generate(&model, &base, &extras, &no_images)).await.expect_err("no image");
+            assert_eq!((e.made(taken.load(SeqCst)), e.is_retryable()), (made, false), "{answer}: {e:?}");
+        }
+    }
+
     #[tokio::test]
     async fn generates_image_01() {
         let server = MockServer::start().await;
@@ -435,7 +374,7 @@ mod tests {
         let schema = ref_schema("minimax/image-01");
         let base = make_base("a koi pond at dusk", "minimax/image-01");
         let extras = make_extras();
-        let materialized = MaterializedRequest { refs: vec![], cleanup: Cleanup::empty() };
+        let materialized = MaterializedRequest { refs: vec![] };
 
         let result = provider.generate(&schema, &base, &extras, &materialized).await;
         assert!(result.is_ok(), "generate failed: {:?}", result.err());
@@ -503,9 +442,9 @@ mod tests {
             .mount(&server)
             .await;
         let mut p = make_provider(&server.uri());
-        p.client = reqwest::Client::builder().timeout(std::time::Duration::from_millis(100)).build().unwrap();
+        p.api.client = reqwest::Client::builder().timeout(std::time::Duration::from_millis(100)).build().unwrap();
         let err = p.generate(&ref_schema("minimax/image-01"), &make_base("x", "minimax/image-01"), &make_extras(), &crate::proxy::materializer::MaterializedRequest::default()).await.unwrap_err();
-        assert!(matches!(err, ProviderError::RequestFailed { retryable: false, .. }), "{err:?}");
+        assert!(matches!(err, ProviderError::Lost { .. }), "{err:?}");
     }
 
     /// W14: a gateway's 5xx page is not JSON and a 429 turned the call away;
@@ -515,7 +454,7 @@ mod tests {
         for (status, body) in [(502, "<html>bad gateway</html>"), (429, "too many requests")] {
             let server = MockServer::start().await;
             Mock::given(method("POST")).respond_with(ResponseTemplate::new(status).set_body_string(body)).mount(&server).await;
-            let materialized = MaterializedRequest { refs: vec![], cleanup: Cleanup::empty() };
+            let materialized = MaterializedRequest { refs: vec![] };
             let err = make_provider(&server.uri())
                 .generate(&ref_schema("minimax/image-01"), &make_base("x", "minimax/image-01"), &make_extras(), &materialized)
                 .await
@@ -602,7 +541,6 @@ mod tests {
                 crate::proxy::materializer::MaterializedRef { role: "init".into(), form: MaterializedRefForm::Url("https://img.test/cat.jpg".into()), time_s: None },
                 crate::proxy::materializer::MaterializedRef { role: "init".into(), form: MaterializedRefForm::Base64(B64.encode(png())), time_s: None },
             ],
-            cleanup: Cleanup::empty(),
         };
         make_provider(&server.uri()).generate(&ref_schema(id), &make_base("swap the cat in image 1 for the dog in image 2", id), &h3_extras(), &refs).await.unwrap();
         let body = first_body(&server).await;
@@ -652,7 +590,6 @@ mod tests {
         let off = |ratio: Option<&str>| ImageExtras { aspect_ratio: ratio.map(str::to_string), extra: Some(json!({ "disable_prompt_enhanced": true })), ..make_extras() };
         let image = || MaterializedRequest {
             refs: vec![crate::proxy::materializer::MaterializedRef { role: "init".into(), form: MaterializedRefForm::Url("https://img.test/cat.jpg".into()), time_s: None }],
-            cleanup: Cleanup::empty(),
         };
         for (extras, refs) in [(off(None), MaterializedRequest::default()), (off(Some("1:1")), image())] {
             let err = p.generate(&ref_schema(id), &make_base("x", id), &extras, &refs).await.unwrap_err();

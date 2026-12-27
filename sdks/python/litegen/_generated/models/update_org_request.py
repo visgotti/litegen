@@ -10,7 +10,7 @@ T = TypeVar("T", bound="UpdateOrgRequest")
 class UpdateOrgRequest:
     """
     Attributes:
-        name (str):
+        name (str): The organization's new name.
     """
 
     name: str

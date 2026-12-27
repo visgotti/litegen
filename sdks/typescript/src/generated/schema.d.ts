@@ -12,12 +12,9 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * GET /auth/redirect — Unified OAuth callback for BOTH providers.
-         * @description The deployed Google + GitHub OAuth apps share a single redirect URI
-         *     (`https://app.litegen.ai/api/auth/redirect`, served to the backend as
-         *     `/auth/redirect` once nginx strips `/api`). We disambiguate the provider via
-         *     the short-lived `litegen_oauth_provider` cookie set at `*_start`, then
-         *     dispatch to the matching core callback fn.
+         * GET /auth/redirect — Where GitHub and Google send the browser back to.
+         * @description Register this address at both, `{callback base}/auth/redirect`, with the base of `LITEGEN__OAUTH__CALLBACK_BASE`. A
+         *     proxy that serves the API under a prefix strips it, so `/api/auth/redirect` arrives here as `/auth/redirect`.
          */
         get: operations["oauth_redirect"];
         put?: never;
@@ -37,10 +34,12 @@ export interface paths {
         };
         /**
          * GET /health — Health check for all providers.
-         * @description Checks each provider configured with the gateway's own keys, side by
-         *     side, and reports what each vendor answered. It reads the deployment's
-         *     own state, so it takes the master key, or, in single-tenant mode, the
-         *     `read` scope in the deployment's org.
+         * @description Asks each vendor about each of the gateway's own keys, side by side, with a
+         *     request that costs nothing, and reports what it answered. A vendor may take
+         *     the key and make nothing all the same: `circuits` is what kept failing and is
+         *     left alone now, and each provider's `recent` how many of the last 15 minutes'
+         *     requests failed. It reads the deployment's own state, so it takes the master
+         *     key, or, in single-tenant mode, the `read` scope in the deployment's org.
          */
         get: operations["health_check"];
         put?: never;
@@ -82,7 +81,7 @@ export interface paths {
          *     org-scoped BYO credentials — so it does NOT gate readiness. No vendor is
          *     called: the body lists the providers configured with the gateway's own
          *     keys, by name, and `GET /health` checks them.
-         *     Returns 503 only when the DB is unreachable. No auth required.
+         *     Returns 503 only when the DB doesn't answer within 5 s. No auth required.
          *     Live: `curl https://app.litegen.ai/api/health/ready`
          */
         get: operations["readiness"];
@@ -108,8 +107,50 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        /** PATCH /v1/account — Update the current user's account (e.g. change password). */
+        /** PATCH /v1/account — Change your password, the address you sign in with, or both at once. */
         patch: operations["patch_account"];
+        trace?: never;
+    };
+    "/v1/account/connections/{provider}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** POST /v1/account/connections/{provider} — Connect GitHub or Google to your account, to sign in with it from then on. */
+        post: operations["connect_provider"];
+        /**
+         * DELETE /v1/account/connections/{provider} — Take GitHub or Google off your account: it signs in here no more.
+         * @description Every other sign-in of yours ends with it, your connected apps' too, since whoever holds that GitHub or Google account
+         *     may have made one. The session you ask from stays, and so do your API keys.
+         */
+        delete: operations["disconnect_provider"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/account/invitations/{token}/accept": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * POST /v1/account/invitations/{token}/accept — Join the organization an invitation is for, with the account you are signed in to.
+         * @description No password and no new sign-in: the session you have shows that the account is yours. The invitation must be for its address.
+         */
+        post: operations["accept_invitation_signed_in"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/v1/account/sessions": {
@@ -146,6 +187,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/admin/alerts/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * POST /v1/admin/alerts/test — Send a test alert to the gateway's
+         *     `alert_webhook_url` now, and say what its receiver answered. It isn't sent
+         *     again.
+         */
+        post: operations["admin_test_alert"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/admin/models": {
         parameters: {
             query?: never;
@@ -153,7 +215,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** GET /v1/admin/models — Every model (catalog and runtime, enabled or not). */
+        /** GET /v1/admin/models — Every model (catalog and runtime, enabled or not), or those that the filters leave. */
         get: operations["admin_list_models"];
         put?: never;
         /**
@@ -176,7 +238,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** GET /v1/admin/models/{id} */
+        /**
+         * GET /v1/admin/models/{id} — One model with its whole schema, and how the
+         *     gateway has it: from the catalog or added here, and whether it is disabled.
+         */
         get: operations["admin_get_model"];
         /** PUT /v1/admin/models/{id} — Replace a runtime model's schema (LiteLLM `/model/update`). */
         put: operations["admin_replace_model"];
@@ -191,6 +256,126 @@ export interface paths {
          *     generation requests for them answer 404 `model_not_found`.
          */
         patch: operations["admin_patch_model"];
+        trace?: never;
+    };
+    "/v1/admin/orgs/limits": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /v1/admin/orgs/limits — Every organization, newest first, a page at a
+         *     time, with what the gateway lets it use: limits of its own, the gateway's
+         *     default (`follows_default`), or null when nothing holds it. And whether it
+         *     is suspended.
+         */
+        get: operations["admin_list_org_limits"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/orgs/{id}/limits": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /v1/admin/orgs/{id}/limits — What the gateway lets an organization use:
+         *     the limits set for it here, or the gateway's default (`follows_default`).
+         */
+        get: operations["admin_get_org_limits"];
+        /**
+         * PUT /v1/admin/orgs/{id}/limits — Set what the gateway lets an organization
+         *     use. Its people can read it and not change it. `max_budget_usd` counts only
+         *     what runs on the gateway's own vendor keys, so 0 leaves the organization
+         *     the models it has vendor keys of its own for; the other limits hold for
+         *     every request it makes. These limits take the place of the gateway's
+         *     default, budget and all. So while there is a default, a request says what of
+         *     the budget: `max_budget_usd` is a number, or `null` for no budget at all.
+         *     Left out, it is refused.
+         */
+        put: operations["admin_put_org_limits"];
+        post?: never;
+        /**
+         * DELETE /v1/admin/orgs/{id}/limits — Take the limits set for an organization
+         *     away. The gateway's default, if there is one, then holds it, with nothing
+         *     spent.
+         */
+        delete: operations["admin_delete_org_limits"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/orgs/{id}/limits/reset": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * POST /v1/admin/orgs/{id}/limits/reset — Count what an organization uses on
+         *     the gateway's own vendor keys from zero again, in a window that starts now.
+         */
+        post: operations["admin_reset_org_limits"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/orgs/{id}/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * POST /v1/admin/orgs/{id}/resume — End an organization's suspension: its keys
+         *     and its people make and change things again.
+         */
+        post: operations["admin_resume_org"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/admin/orgs/{id}/suspend": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * POST /v1/admin/orgs/{id}/suspend — Stop an organization without deleting it:
+         *     its keys and its people are refused whatever makes or changes something (403
+         *     `org_suspended`, with the reason). They go on reading and downloading what
+         *     it has, and its running jobs finish and are charged. Suspending it again
+         *     changes the reason.
+         */
+        post: operations["admin_suspend_org"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/v1/admin/providers": {
@@ -226,8 +411,9 @@ export interface paths {
         /**
          * POST /v1/admin/providers/import-keys — Copy provider API keys from a file
          *     on the server's disk into its database, encrypted, without showing them.
-         *     The file is a `.env` file, a YAML or JSON file of variables, or a
-         *     litegen.yaml; its vendor variables (`OPENAI_API_KEY`, `FAL_KEY`, …) say
+         *     The file is a `.env` file, a file of variables in a format litegen's config
+         *     file may have (YAML, JSON, JSON5, TOML, INI, RON), or that config file
+         *     itself, whose `providers` are read; its vendor variables (`OPENAI_API_KEY`, `FAL_KEY`, …) say
          *     whose key each is, with the region, api_base or workspace set beside them.
          *     Only files the operator listed in `provider_key_files` can be read. Each key is shown
          *     to its vendor first, with a request that costs nothing, and one the vendor
@@ -249,14 +435,19 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** GET /v1/admin/providers/{name} */
+        /**
+         * GET /v1/admin/providers/{name} — One provider's config in force, and where it
+         *     comes from. Its secrets are masked.
+         */
         get: operations["admin_get_provider"];
         /**
          * PUT /v1/admin/providers/{name} — Set a provider's keys, api_base, model
          *     mapping, headers, options or enabled flag at runtime. Secret fields left
-         *     out keep their stored value; every unset field falls back to env/YAML.
-         *     In-flight jobs finish on the instance they started with. To change some
-         *     fields and keep the rest, use PATCH.
+         *     out keep their stored value (`api_key` and `api_keys` are one setting:
+         *     either one sent replaces both), and so do the headers `extra_header_names`
+         *     names; every other unset field falls back to env/YAML. In-flight jobs
+         *     finish on the instance they started with. To change some fields and keep
+         *     the rest, use PATCH.
          */
         put: operations["admin_put_provider"];
         post?: never;
@@ -272,12 +463,36 @@ export interface paths {
          *     config and keep the rest. A field sent is set, `null` clears it (it
          *     falls back to env/YAML), and a field left out keeps its stored value.
          *     A key left out or `null` keeps its stored value, and one sent as `""`
-         *     removes it (the env/YAML key applies again). A map (`model_mapping`,
+         *     removes it (the env/YAML key applies again). `api_key` and `api_keys` are
+         *     one setting: either one sent replaces both. A map (`model_mapping`,
          *     `extra_headers`, `credentials_extra`) or `options` sent replaces the stored
          *     one whole.
          *     In-flight jobs finish on the instance they started with.
          */
         patch: operations["admin_patch_provider"];
+        trace?: never;
+    };
+    "/v1/admin/providers/{name}/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * POST /v1/admin/providers/{name}/check — Ask a vendor whether it takes the
+         *     gateway's own key for it, with a request that costs nothing: the key in
+         *     force, from the environment and `litegen.yaml` too, and of several each.
+         *     Nothing changes, whatever the vendor answers. A provider that is switched off
+         *     is asked too.
+         */
+        post: operations["admin_check_provider"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/v1/admin/revoke-links": {
@@ -308,7 +523,9 @@ export interface paths {
         get: operations["admin_get_routes"];
         /**
          * PUT /v1/admin/routes — Replace every model route at runtime. Order matters:
-         *     the first route whose pattern matches a model wins.
+         *     the first route whose pattern matches a model wins. A route that couldn't
+         *     work is refused with the reason: a pattern no model has, or a deployment
+         *     whose provider doesn't have the model it would be sent.
          */
         put: operations["admin_put_routes"];
         post?: never;
@@ -326,12 +543,18 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** GET /v1/admin/settings */
+        /**
+         * GET /v1/admin/settings — The gateway settings saved here, and the values in
+         *     force, which are `litegen.yaml`'s where none is saved.
+         */
         get: operations["admin_get_settings"];
         /**
-         * PUT /v1/admin/settings — Replace the gateway settings (markup, budget alert
-         *     webhook, default end-user budget). An omitted field is cleared, except
-         *     `encrypt_provider_credentials`, which keeps its stored value.
+         * PUT /v1/admin/settings — Replace the gateway settings (markup, alert
+         *     webhook, default budgets of organizations and end users). An omitted field
+         *     is cleared, except `encrypt_provider_credentials` and the default budgets
+         *     with their windows (`default_org_…`, `default_end_user_…`), which keep their
+         *     stored values until they are sent: `null` takes a default budget off. A new
+         *     window for one is refused while no amount is sent or stored with it.
          */
         put: operations["admin_put_settings"];
         post?: never;
@@ -426,12 +649,18 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** GET /v1/apps/{app_id}/limits */
+        /**
+         * GET /v1/apps/{app_id}/limits — The limits set for an app, and what it has
+         *     spent of its budget.
+         */
         get: operations["get_app_limits"];
         /** PUT /v1/apps/{app_id}/limits — Budget and caps for one application (LiteLLM team budget). */
         put: operations["put_app_limits"];
         post?: never;
-        /** DELETE /v1/apps/{app_id}/limits */
+        /**
+         * DELETE /v1/apps/{app_id}/limits — Take an app's limits off, its budget among
+         *     them. Its organization's still hold it.
+         */
         delete: operations["delete_app_limits"];
         options?: never;
         head?: never;
@@ -447,7 +676,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** POST /v1/apps/{app_id}/limits/reset */
+        /**
+         * POST /v1/apps/{app_id}/limits/reset — Count what an app spends from 0 again,
+         *     in a window that starts now. Its limits stay.
+         */
         post: operations["reset_app_limits"];
         delete?: never;
         options?: never;
@@ -483,9 +715,31 @@ export interface paths {
         };
         /**
          * GET /v1/audit — List audit log entries (admin scope required). Supports `?format=csv`.
+         *     What a removal took is named in `before_json`: a person by their e-mail address,
+         *     a key or an application by its name.
+         *     What a change found or left (`before_json`, `after_json`) isn't in a list
+         *     when it is over 16 KiB: its entry says so in `left_out`, and `GET
+         *     /v1/audit/{id}` has it.
          *     Live: `curl https://app.litegen.ai/api/v1/audit -H "Authorization: Bearer sk_live_..."`
          */
         get: operations["list_audit"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/audit/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** GET /v1/audit/{id} — One audit log entry, all of it, for whoever finds it in `GET /v1/audit`. */
+        get: operations["get_audit_entry"];
         put?: never;
         post?: never;
         delete?: never;
@@ -562,6 +816,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/auth/key": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /v1/auth/key — Who the key is that asks: its name, its scopes, where it
+         *     acts and what it may do there. Any key may ask, about itself.
+         */
+        get: operations["who_am_i"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/auth/login": {
         parameters: {
             query?: never;
@@ -613,23 +887,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/v1/auth/oauth/github/callback": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** GET /v1/auth/oauth/github/callback — Handle GitHub OAuth callback. */
-        get: operations["github_callback"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/v1/auth/oauth/github/start": {
         parameters: {
             query?: never;
@@ -637,25 +894,8 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** GET /v1/auth/oauth/github/start — Redirect to GitHub OAuth authorize page. */
+        /** GET /v1/auth/oauth/github/start — Sign in with GitHub: a redirect to its page. */
         get: operations["github_start"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/v1/auth/oauth/google/callback": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** GET /v1/auth/oauth/google/callback — Handle Google OAuth callback. */
-        get: operations["google_callback"];
         put?: never;
         post?: never;
         delete?: never;
@@ -671,7 +911,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** GET /v1/auth/oauth/google/start — Redirect to Google OAuth authorize page. */
+        /** GET /v1/auth/oauth/google/start — Sign in with Google: a redirect to its page. */
         get: operations["google_start"];
         put?: never;
         post?: never;
@@ -707,7 +947,11 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** POST /v1/auth/password-reset/request — Request a password reset email. */
+        /**
+         * POST /v1/auth/password-reset/request — Ask for a password reset. LiteGen sends no email, so this does nothing.
+         * @description It answers the same for every address, and tells nobody which have an account. Don't tell people to check their
+         *     inbox: a reset link comes from someone who may issue one (`POST /v1/users/{id}/password-reset`), who hands it on.
+         */
         post: operations["password_reset_request"];
         delete?: never;
         options?: never;
@@ -756,12 +1000,18 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** GET /v1/end-users — End users seen in, or created for, the organization. */
+        /**
+         * GET /v1/end-users — End users seen in, or created for, the organization,
+         *     newest first, a page at a time, each with its limits.
+         */
         get: operations["list_end_users"];
         put?: never;
         /**
          * POST /v1/end-users — Register an end user ahead of its first request,
-         *     optionally with limits.
+         *     optionally with limits. Without them the gateway's default budget for end
+         *     users holds it, if there is one. Limits take the default's place, so while
+         *     there is one they say what of the budget: `max_budget_usd` is a number, or
+         *     `null` for no budget at all. Left out, the request is refused.
          */
         post: operations["create_end_user"];
         delete?: never;
@@ -777,7 +1027,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** GET /v1/end-users/{end_user_id} */
+        /**
+         * GET /v1/end-users/{end_user_id} — One end user: whether it is blocked, when
+         *     it was last seen, and its limits.
+         */
         get: operations["get_end_user"];
         put?: never;
         post?: never;
@@ -788,7 +1041,11 @@ export interface paths {
         delete: operations["delete_end_user"];
         options?: never;
         head?: never;
-        /** PATCH /v1/end-users/{end_user_id} — Change alias, blocked or metadata. */
+        /**
+         * PATCH /v1/end-users/{end_user_id} — Change alias, blocked or metadata. A
+         *     field left out stays as it is, `null` clears the alias or the metadata, and
+         *     a `metadata` you send replaces the old one whole.
+         */
         patch: operations["update_end_user"];
         trace?: never;
     };
@@ -816,15 +1073,26 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** GET /v1/end-users/{end_user_id}/limits */
+        /**
+         * GET /v1/end-users/{end_user_id}/limits — The limits that hold an end user, its
+         *     own or the gateway's default (`follows_default`), and what it has spent of
+         *     its budget.
+         */
         get: operations["get_end_user_limits"];
         /**
          * PUT /v1/end-users/{end_user_id}/limits — An end user's budget and caps.
-         *     Registers the end user if it was never seen.
+         *     Registers the end user if it was never seen. These limits take the place of
+         *     the gateway's default budget for end users. So while there is one, a request
+         *     says what of the budget: `max_budget_usd` is a number, or `null` for no budget
+         *     at all. Left out, it is refused.
          */
         put: operations["put_end_user_limits"];
         post?: never;
-        /** DELETE /v1/end-users/{end_user_id}/limits */
+        /**
+         * DELETE /v1/end-users/{end_user_id}/limits — Take the limits set for an end
+         *     user off. The gateway's default budget, if there is one, then holds it, with
+         *     nothing spent.
+         */
         delete: operations["delete_end_user_limits"];
         options?: never;
         head?: never;
@@ -840,7 +1108,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** POST /v1/end-users/{end_user_id}/limits/reset */
+        /**
+         * POST /v1/end-users/{end_user_id}/limits/reset — Count what an end user spends
+         *     from 0 again, in a window that starts now. Its limits stay.
+         */
         post: operations["reset_end_user_limits"];
         delete?: never;
         options?: never;
@@ -857,7 +1128,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** POST /v1/end-users/{end_user_id}/unblock */
+        /**
+         * POST /v1/end-users/{end_user_id}/unblock — Let a blocked end user's requests
+         *     through again.
+         */
         post: operations["unblock_end_user"];
         delete?: never;
         options?: never;
@@ -873,8 +1147,11 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * GET /v1/generations — Paginated list of generations.
-         *     Live: `curl https://app.litegen.ai/api/v1/generations?page=1&per_page=50 -H "Authorization: Bearer sk_live_..."`
+         * GET /v1/generations — Paginated list of generations. A person who may read
+         *     only their own (a Member or a Viewer) finds those they made, signed in or
+         *     with an API key they own. What is large isn't in a list: a row whose request
+         *     is over 16 KiB says so in `left_out`, and `GET /v1/generations/{id}` has it.
+         *     Live: `curl "https://app.litegen.ai/api/v1/generations?status=failed&per_page=50" -H "Authorization: Bearer sk_live_..."`
          */
         get: operations["list_generations"];
         put?: never;
@@ -904,8 +1181,8 @@ export interface paths {
         options?: never;
         head?: never;
         /**
-         * PATCH /v1/generations/{id} — Soft-cancel a generation.
-         *     Live: `curl -X PATCH https://app.litegen.ai/api/v1/generations/{id} -H "Authorization: Bearer sk_live_..." -d '{"status":"cancelled"}'`
+         * PATCH /v1/generations/{id} — Cancel a generation, and give back what it was charged.
+         *     Live: `curl -X PATCH https://app.litegen.ai/api/v1/generations/{id} -H "Authorization: Bearer sk_live_..." -H "Content-Type: application/json" -d '{"status":"cancelled"}'`
          */
         patch: operations["cancel_generation"];
         trace?: never;
@@ -990,9 +1267,33 @@ export interface paths {
         /**
          * POST /v1/images/cost — Estimate cost for image generation.
          * @description Runs the same validation as the matching generation route and calls no
-         *     vendor: a body this refuses, the generation refuses too.
+         *     vendor: a body this refuses, the generation refuses too, and so it does a
+         *     model the caller may not use. It asks for no budget and no quota: anybody
+         *     may ask what something costs.
          */
         post: operations["estimate_image_cost"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/images/edits": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * POST /v1/images/edits — Edit a picture, asked for as OpenAI's API has it, so that its SDKs' `images.edit` works here.
+         * @description It is the request that `POST /v1/images/generations` takes with the picture as its `init` reference, and is checked, billed, kept
+         *     and answered as that. Pictures by URL go as JSON: `{"model": …, "prompt": …, "images": [{"image_url": "https://…"}]}`, and a
+         *     `mask` the same way; `file_id` instead names an upload (`POST /v1/uploads`). See docs/openai-sdk.md.
+         */
+        post: operations["edit_image"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1036,6 +1337,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/images/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /v1/images/{id} — One image generation as it stands: what its call
+         *     answers, with `status`, `progress` and `error`.
+         * @description For an image that runs on after its request (`Prefer: respond-async`, or a
+         *     `504 vendor_timeout` that names its `generation_id`): ask until `status` is
+         *     `completed`, `failed` or `cancelled`. One that was answered at once is read
+         *     the same way later. docs/async-images.md.
+         */
+        get: operations["get_image_status"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/keys": {
         parameters: {
             query?: never;
@@ -1043,7 +1368,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** GET /v1/keys — List API keys. */
+        /** GET /v1/keys — List API keys: whose each is, and when it was last used. */
         get: operations["list_api_keys"];
         put?: never;
         /** POST /v1/keys — Create a new API key. */
@@ -1068,13 +1393,16 @@ export interface paths {
         get: operations["get_api_key_handler"];
         put?: never;
         post?: never;
-        /** DELETE /v1/keys/:id — Revoke an API key. */
+        /**
+         * DELETE /v1/keys/:id — Revoke an API key for good. To stop one for a while, block it. The master key may revoke any
+         *     organization's key.
+         */
         delete: operations["revoke_api_key"];
         options?: never;
         head?: never;
         /**
          * PATCH /v1/keys/:id — Update an API key's quota/rpm/scopes/etc.
-         *     Live: `curl -X PATCH https://app.litegen.ai/api/v1/keys/{id} -H "Authorization: Bearer sk_live_..." -d '{"rpm_limit":120}'`
+         *     Live: `curl -X PATCH https://app.litegen.ai/api/v1/keys/{id} -H "Authorization: Bearer sk_live_..." -H "Content-Type: application/json" -d '{"rpm_limit":120}'`
          */
         patch: operations["patch_api_key_handler"];
         trace?: never;
@@ -1103,7 +1431,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** GET /v1/keys/{id}/limits */
+        /**
+         * GET /v1/keys/{id}/limits — The limits set for a key, and what it has spent
+         *     of its budget. What its app, its organization and its owner may do holds it
+         *     too (`GET /v1/limits`).
+         */
         get: operations["get_key_limits"];
         /**
          * PUT /v1/keys/{id}/limits — Set the key's budget window, soft budget, model
@@ -1112,7 +1444,10 @@ export interface paths {
          */
         put: operations["put_key_limits"];
         post?: never;
-        /** DELETE /v1/keys/{id}/limits */
+        /**
+         * DELETE /v1/keys/{id}/limits — Take a key's limits off, its budget among
+         *     them. Those of its app, its organization and its owner still hold it.
+         */
         delete: operations["delete_key_limits"];
         options?: never;
         head?: never;
@@ -1128,7 +1463,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** POST /v1/keys/{id}/limits/reset — Zero the key's window spend. */
+        /**
+         * POST /v1/keys/{id}/limits/reset — Count what a key spends from 0 again, in a
+         *     window that starts now. Its limits stay.
+         */
         post: operations["reset_key_limits"];
         delete?: never;
         options?: never;
@@ -1186,7 +1524,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** POST /v1/keys/{id}/unblock */
+        /** POST /v1/keys/{id}/unblock — Let a blocked key's requests through again. */
         post: operations["unblock_key"];
         delete?: never;
         options?: never;
@@ -1206,6 +1544,28 @@ export interface paths {
          *     Live: `curl https://app.litegen.ai/api/v1/keys/{id}/webhook-deliveries -H "Authorization: Bearer sk_live_..."`
          */
         get: operations["list_webhook_deliveries"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/keys/{id}/webhook-deliveries/{attempt_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * GET /v1/keys/{id}/webhook-deliveries/{attempt_id} — One attempt of a webhook
+         *     delivery, all of it, for whoever may list the key's deliveries. What was sent
+         *     is kept nowhere else: `GET /v1/generations/{id}` has the generation as it is
+         *     now.
+         */
+        get: operations["get_webhook_delivery"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1241,7 +1601,12 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** GET /v1/limits — Every limits row in the caller's organization. */
+        /**
+         * GET /v1/limits — The limits rows in the caller's organization, newest
+         *     first, a page at a time, each with the name of whom it holds. A row whose budget window has ended shows the
+         *     window that runs now. The one with `entity_type` `org_cap` is what the
+         *     gateway's operator lets the organization use, which only they change.
+         */
         get: operations["list_limits"];
         put?: never;
         post?: never;
@@ -1260,7 +1625,8 @@ export interface paths {
         };
         /**
          * GET /v1/limits/me — The limits that apply to the calling key or session:
-         *     its key, org, app and member rows (LiteLLM's `/key/info` for the caller).
+         *     its key, org, app and member rows (LiteLLM's `/key/info` for the caller),
+         *     and what the gateway's operator lets its organization use (`org_cap`).
          */
         get: operations["my_limits"];
         put?: never;
@@ -1280,10 +1646,33 @@ export interface paths {
         };
         /**
          * GET /v1/logs — Paginated + filtered request logs. Supports `?format=csv`.
-         * @description `metadata.<key>=<value>` (repeatable) keeps the requests whose `metadata`
-         *     holds every pair (L17).
+         * @description Each says whose it was: the key, the person, the end user and the tags,
+         *     and any of them narrows the list. A person who may read only their own (a
+         *     Member or a Viewer) finds the requests they made, signed in or with an API
+         *     key they own.
+         *
+         *     `metadata[<key>]=<value>` (repeatable) keeps the requests whose `metadata`
+         *     holds every pair. An `error` over 16 KiB isn't in a list: its row says so
+         *     in `left_out`, and `GET /v1/logs/{id}` has it.
          */
         get: operations["get_logs_filtered"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/logs/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** GET /v1/logs/{id} — One request's log row, for whoever finds it in `GET /v1/logs`. */
+        get: operations["get_log"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1366,7 +1755,9 @@ export interface paths {
         /**
          * POST /v1/models3d/cost — Estimate cost for a 3D generation.
          * @description Runs the same validation as the matching generation route and calls no
-         *     vendor: a body this refuses, the generation refuses too.
+         *     vendor: a body this refuses, the generation refuses too, and so it does a
+         *     model the caller may not use. It asks for no budget and no quota: anybody
+         *     may ask what something costs.
          */
         post: operations["estimate_3d_cost"];
         delete?: never;
@@ -1504,7 +1895,7 @@ export interface paths {
         /** GET /v1/orgs — List the orgs the caller belongs to (any session user). */
         get: operations["list_orgs"];
         put?: never;
-        /** POST /v1/orgs — Create an organization owned by the caller (any session user). */
+        /** POST /v1/orgs — Create an organization owned by the caller: any signed-in person, and in single-tenant mode one who manages the deployment. */
         post: operations["create_org"];
         delete?: never;
         options?: never;
@@ -1608,12 +1999,22 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** GET /v1/orgs/{id}/limits */
+        /**
+         * GET /v1/orgs/{id}/limits — The limits the organization's Owner set for all of
+         *     it, and what it has spent of its budget.
+         */
         get: operations["get_org_limits"];
-        /** PUT /v1/orgs/{id}/limits — Budget and caps shared by everything in the org. */
+        /**
+         * PUT /v1/orgs/{id}/limits — Budget and caps shared by everything in the org.
+         *     They are its Owner's to set. What the gateway's operator lets the org use
+         *     is apart (`entity_type` `org_cap` of `GET /v1/limits`).
+         */
         put: operations["put_org_limits"];
         post?: never;
-        /** DELETE /v1/orgs/{id}/limits */
+        /**
+         * DELETE /v1/orgs/{id}/limits — Take the organization's own limits off, its
+         *     budget among them. What the gateway lets it use (`org_cap`) still holds it.
+         */
         delete: operations["delete_org_limits"];
         options?: never;
         head?: never;
@@ -1629,7 +2030,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** POST /v1/orgs/{id}/limits/reset */
+        /**
+         * POST /v1/orgs/{id}/limits/reset — Count what the organization spends from 0
+         *     again, in a window that starts now. Its limits stay.
+         */
         post: operations["reset_org_limits"];
         delete?: never;
         options?: never;
@@ -1665,7 +2069,7 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** DELETE /v1/orgs/{id}/members/{user_id} — Remove a member (requires member:remove). */
+        /** DELETE /v1/orgs/{id}/members/{user_id} — Remove a member (requires member:remove), or leave, by naming yourself. */
         delete: operations["remove_member"];
         options?: never;
         head?: never;
@@ -1680,7 +2084,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** GET /v1/orgs/{id}/members/{user_id}/limits */
+        /**
+         * GET /v1/orgs/{id}/members/{user_id}/limits — The limits set for a member, and
+         *     what they have spent of their budget, signed in or with keys they own.
+         */
         get: operations["get_member_limits"];
         /**
          * PUT /v1/orgs/{id}/members/{user_id}/limits — A member's budget inside the
@@ -1688,7 +2095,10 @@ export interface paths {
          */
         put: operations["put_member_limits"];
         post?: never;
-        /** DELETE /v1/orgs/{id}/members/{user_id}/limits */
+        /**
+         * DELETE /v1/orgs/{id}/members/{user_id}/limits — Take a member's limits off,
+         *     their budget among them. The organization's still hold them.
+         */
         delete: operations["delete_member_limits"];
         options?: never;
         head?: never;
@@ -1704,7 +2114,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** POST /v1/orgs/{id}/members/{user_id}/limits/reset */
+        /**
+         * POST /v1/orgs/{id}/members/{user_id}/limits/reset — Count what a member
+         *     spends from 0 again, in a window that starts now. Their limits stay.
+         */
         post: operations["reset_member_limits"];
         delete?: never;
         options?: never;
@@ -1722,7 +2135,7 @@ export interface paths {
         get?: never;
         put?: never;
         /** POST /v1/orgs/{id}/transfer-owner — Transfer ownership (requires org:transfer_owner). */
-        post: operations["transfer_owner"];
+        post: operations["transfer_org_owner"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1744,7 +2157,8 @@ export interface paths {
         put?: never;
         /**
          * POST /v1/orgs/{org_id}/provider-credentials — Store a BYO credential for an org (provider_cred:write).
-         *     Encrypts the credential JSON; returns `ProviderCredentialInfo` (no plaintext).
+         *     Encrypts the credential JSON; returns `ProviderCredentialInfo` (no plaintext). It replaces what was stored for the
+         *     provider, `settings` included.
          */
         post: operations["create_org_provider_credential"];
         delete?: never;
@@ -1765,6 +2179,27 @@ export interface paths {
         post?: never;
         /** DELETE /v1/orgs/{org_id}/provider-credentials/{provider} — Delete a credential for an org (provider_cred:delete). */
         delete: operations["delete_org_provider_credential"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/orgs/{org_id}/provider-credentials/{provider}/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * POST /v1/orgs/{org_id}/provider-credentials/{provider}/check — Ask a vendor whether it takes the organization's own key
+         *     (provider_cred:write), with a request that costs nothing. Of a pool each key is asked about, the first 20 at the most.
+         *     Nothing changes, whatever the vendor answers.
+         */
+        post: operations["check_org_provider_credential"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -1798,7 +2233,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** GET /v1/spend/logs — Attributed request log (key, user, end user, tags), newest first. */
+        /** GET /v1/spend/logs — Attributed request log (key, user, end user, tags), newest first, with why a request failed. */
         get: operations["spend_logs"];
         put?: never;
         post?: never;
@@ -1815,7 +2250,12 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** GET /v1/spend/report — Spend and request counts grouped by one dimension. */
+        /**
+         * GET /v1/spend/report — Spend and request counts grouped by one dimension:
+         *     the 1,000 groups that cost most, or the latest 1,000 hours or days. Keys,
+         *     people, applications and organizations come with their names. The totals
+         *     count every request, and `truncated` says that groups were left out.
+         */
         get: operations["spend_report"];
         put?: never;
         post?: never;
@@ -1834,8 +2274,12 @@ export interface paths {
         };
         /**
          * GET /v1/stats — Get aggregate usage statistics.
-         * @description `metadata.<key>=<value>` (repeatable) narrows them to the requests whose
-         *     `metadata` holds every pair: spend per project, per asset (L17).
+         * @description They cover the last 30 days, or the `days` asked for, up to 365; `since`
+         *     says from when. `requests_per_minute` is the last minute's, and
+         *     `latency_percentiles` the last hour's.
+         *
+         *     `metadata[<key>]=<value>` (repeatable) narrows them to the requests whose
+         *     `metadata` holds every pair: spend per project, per asset.
          */
         get: operations["get_stats"];
         put?: never;
@@ -1945,7 +2389,7 @@ export interface paths {
         delete: operations["delete_user"];
         options?: never;
         head?: never;
-        /** PATCH /v1/users/{id} — Update user role or active status (requires user:write:any). */
+        /** PATCH /v1/users/{id} — Change a person's role, their address, or whether their account is active (requires user:write:any). */
         patch: operations["patch_user"];
         trace?: never;
     };
@@ -1977,7 +2421,10 @@ export interface paths {
         put?: never;
         /**
          * POST /v1/utils/models3d/convert — Convert a mesh between containers without generating anything.
-         * @description The body is the raw file. The response is the converted file, with the
+         * @description The body is the raw file, or a zip of it and the files it names: an OBJ's
+         *     `.mtl` and textures, a `.gltf`'s `.bin` and images, any model's textures.
+         *     So a model of several files keeps them all, and what `package=zip` writes
+         *     can be sent back. The response is the converted file, with the
          *     target's `Content-Type`. Whatever the target container can hold survives
          *     (materials, textures, skins, animation); what it cannot is dropped and
          *     named in `X-Litegen-Conversion-Losses`. WebP and KTX2 (Basis Universal)
@@ -2029,9 +2476,11 @@ export interface paths {
         /**
          * POST /v1/videos/cost — Estimate cost for video generation.
          * @description Runs the same validation as the matching generation route and calls no
-         *     vendor: a body this refuses, the generation refuses too. A model whose
-         *     price follows its `source_video` (its rules read `source_seconds`) is
-         *     quoted by the clip itself, read as the generation reads it.
+         *     vendor: a body this refuses, the generation refuses too, and so it does a
+         *     model the caller may not use. It asks for no budget and no quota: anybody
+         *     may ask what something costs. A model whose price follows its
+         *     `source_video` (its rules read `source_seconds`) is quoted by the clip
+         *     itself, read as the generation reads it.
          */
         post: operations["estimate_video_cost"];
         delete?: never;
@@ -2079,7 +2528,16 @@ export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
         AcceptInvitationRequest: {
-            password?: string | null;
+            /**
+             * @description The password the invited address signs in with: its account's own, or
+             *     the one for a new account. (With GitHub or Google instead, start at
+             *     `GET /v1/auth/oauth/{provider}/start?invite=<token>`.)
+             */
+            password: string;
+        };
+        /** @description Who joined. */
+        AcceptedInvitation: {
+            user: components["schemas"]["PublicUser"];
         };
         /**
          * @description How the URLs litegen hands out for stored files work.
@@ -2094,11 +2552,21 @@ export interface components {
              *     written.
              */
             keep_outputs: boolean;
+            /**
+             * Format: int32
+             * @description How many days litegen's own disk keeps a file while nobody set a
+             *     `retention_days`: for the app, for the gateway or in `litegen.yaml`.
+             *     Null once somebody did, which holds there as it does anywhere, and
+             *     where litegen keeps files in a bucket.
+             */
+            local_store_days?: number | null;
             mode: components["schemas"]["AccessMode"];
             owner_scope: components["schemas"]["OwnerScope"];
             /**
              * Format: int32
              * @description Days after which kept files are deleted; 0 keeps them until deleted.
+             *     0 too where nobody set a time: then `local_store_days` says what
+             *     litegen's own disk does.
              */
             retention_days: number;
             /**
@@ -2114,15 +2582,24 @@ export interface components {
         };
         /** @description Public user view for account responses. */
         AccountUser: {
+            /**
+             * @description The providers it signs in with: `github`, `google`. `POST
+             *     /v1/account/connections/{provider}` connects one.
+             */
+            connected_providers: string[];
             created_at: string;
             email: string;
+            /** @description Whether it has a password to sign in with. */
+            has_password: boolean;
             id: string;
             is_active: boolean;
             last_login_at?: string | null;
             role: string;
         };
         AddMemberRequest: {
+            /** @description Whom to invite, by e-mail address. */
             email: string;
+            /** @description Their role in the organization, which must be below your own. */
             role: components["schemas"]["Role"];
         };
         /** @description Response for `GET /v1/admin/models`. */
@@ -2147,7 +2624,7 @@ export interface components {
             /** @description Whether the vendor made it to loop. */
             loopable?: boolean;
         };
-        /** @description One clip an `animate` request asks for (3D doc §3C). */
+        /** @description One clip an `animate` request asks for. */
         AnimationRequest: {
             /**
              * Format: double
@@ -2180,58 +2657,33 @@ export interface components {
             /** @description Text-to-motion, where the model offers it. */
             prompt?: string | null;
         };
-        /** @description API key for authenticating with the LiteGen proxy. */
-        ApiKey: {
-            app_id?: string | null;
-            /** Format: date-time */
-            created_at: string;
-            /** Format: date-time */
-            expires_at?: string | null;
-            /** Format: uuid */
-            id: string;
-            is_active: boolean;
-            key_hash: string;
-            key_prefix: string;
-            name: string;
-            org_id?: string | null;
-            /** @description The user who owns this key (None for master-key-created keys). */
-            owner_user_id?: string | null;
-            /** @description Public key id shown to customers, e.g. "pk_live_…". None for legacy lg- keys. */
-            public_id?: string | null;
-            /**
-             * Format: int32
-             * @description Requests-per-minute cap; None = unlimited.
-             */
-            rpm_limit?: number | null;
-            /** @description CSV of scopes: "generate,read,admin". */
-            scopes: string;
-            /**
-             * Format: double
-             * @description USD budget cap; None = unlimited.
-             */
-            token_quota?: number | null;
-            /**
-             * Format: double
-             * @description Running USD spent under this key.
-             */
-            tokens_used: number;
-            /** @description Webhook URL for async notifications (future use). */
-            webhook_url?: string | null;
-        };
         /** @description Response for `POST /v1/keys`. */
         ApiKeyCreatedResponse: {
             /** Format: date-time */
             created_at: string;
             /** Format: uuid */
             id: string;
+            /**
+             * @description The secret, such as `sk_live_…`. Shown this once: litegen keeps only a hash
+             *     of it.
+             */
             key: string;
             name: string;
+            /** @description How the secret begins, to tell the key by. */
             prefix: string;
+            /** @description Its public id, such as `pk_live_…`: no secret. */
             public_id: string;
-            /** Format: int32 */
+            /**
+             * Format: int32
+             * @description How many requests a minute it may make. Null: no limit.
+             */
             rpm_limit?: number | null;
+            /** @description What it may do, separated by commas, such as `generate,read`. */
             scopes: string;
-            /** Format: double */
+            /**
+             * Format: double
+             * @description The most it may spend, in USD. Null: no limit.
+             */
             token_quota?: number | null;
         };
         /** @description Full key detail for GET /v1/keys/{id} and PATCH /v1/keys/{id} responses. */
@@ -2242,32 +2694,43 @@ export interface components {
             expires_at?: string | null;
             /** Format: uuid */
             id: string;
+            /**
+             * @description False once it is blocked or revoked. `status` says which, and whether it has
+             *     expired.
+             */
             is_active: boolean;
+            /** @description How its secret begins, to tell it by. */
             key_prefix: string;
             name: string;
-            /** Format: int32 */
-            rpm_limit?: number | null;
-            scopes: string;
-            /** Format: double */
-            token_quota?: number | null;
-            /** Format: double */
-            tokens_used: number;
-            webhook_url?: string | null;
-        };
-        /** @description An API key with weight for round-robin distribution. */
-        ApiKeyEntry: {
-            /** @description The API key value. Stored encrypted at rest. */
-            key: string;
-            /** @description Optional label for the key. */
-            label?: string | null;
+            /**
+             * Format: date-time
+             * @description When the key was revoked, which nothing undoes; `null` while it isn't.
+             */
+            revoked_at?: string | null;
             /**
              * Format: int32
-             * @description Weight for round-robin (higher = more traffic). Default: 1.
+             * @description How many requests a minute it may make. Null: no limit.
              */
-            weight?: number;
+            rpm_limit?: number | null;
+            /** @description What it may do, separated by commas, such as `generate,read`. */
+            scopes: string;
+            status: components["schemas"]["KeyStatus"];
+            /**
+             * Format: double
+             * @description The most it may spend, in USD. Null: no limit.
+             */
+            token_quota?: number | null;
+            /**
+             * Format: double
+             * @description What it has spent since it was made, in USD.
+             */
+            tokens_used: number;
+            /** @description Where litegen reports its finished jobs. Null: nowhere. */
+            webhook_url?: string | null;
         };
         /** @description Public view of an API key (no hash). */
         ApiKeyInfo: {
+            /** @description The application it works in. */
             app_id?: string | null;
             /** Format: date-time */
             created_at: string;
@@ -2275,32 +2738,95 @@ export interface components {
             expires_at?: string | null;
             /** Format: uuid */
             id: string;
+            /**
+             * @description False once it is blocked or revoked. `status` says which, and whether it has
+             *     expired.
+             */
             is_active: boolean;
+            /**
+             * Format: date-time
+             * @description When a generation was last asked for with it, as far back as the request
+             *     log goes. Null when none was. What only reads leaves no trace here.
+             */
+            last_used_at: string | null;
+            /**
+             * @description In a list, which texts of this row are cut because they are long: a
+             *     `name` or `scopes` over 256 characters, a `webhook_url` over 2,048. They
+             *     end in `…`, and `GET /v1/keys/{id}` has them whole. Absent when none is.
+             */
+            left_out?: string[];
             name: string;
+            /**
+             * @description Null for a key that belongs to its organization: one made with the master
+             *     key.
+             */
+            owner: null | components["schemas"]["ApiKeyOwner"];
+            /** @description How its secret begins, to tell it by. */
             prefix: string;
+            /** @description Its public id, such as `pk_live_…`: no secret. */
             public_id?: string | null;
-            /** Format: int32 */
+            /**
+             * Format: date-time
+             * @description When the key was revoked, which nothing undoes; `null` while it isn't.
+             */
+            revoked_at?: string | null;
+            /**
+             * Format: int32
+             * @description How many requests a minute it may make. Null: no limit.
+             */
             rpm_limit?: number | null;
+            /** @description What it may do, separated by commas, such as `generate,read`. */
             scopes: string;
-            /** Format: double */
+            status: components["schemas"]["KeyStatus"];
+            /**
+             * Format: double
+             * @description The most it may spend, in USD. Null: no limit.
+             */
             token_quota?: number | null;
-            /** Format: double */
+            /**
+             * Format: double
+             * @description What it has spent since it was made, in USD.
+             */
             tokens_used: number;
+            /** @description Where litegen reports its finished jobs. Null: nowhere. */
             webhook_url?: string | null;
         };
         /** @description Response for `GET /v1/keys`. */
         ApiKeyListResponse: {
             data: components["schemas"]["ApiKeyInfo"][];
         };
+        /**
+         * @description Whose key it is: whoever made it, or got its secret at its last rotation. It
+         *     ends with their membership.
+         */
+        ApiKeyOwner: {
+            /**
+             * @description Null when they are no member of the organization any more, and the key
+             *     has ended with that.
+             */
+            email: string | null;
+            user_id: string;
+        };
         /** @description One app's own settings; `null` uses the gateway's value. */
         AppAccessOverrides: {
+            /**
+             * @description `false` keeps nothing: answers carry the vendor's own link, or the image
+             *     itself.
+             */
             keep_outputs?: boolean | null;
             mode?: null | components["schemas"]["AccessMode"];
             owner_scope?: null | components["schemas"]["OwnerScope"];
-            /** Format: int32 */
+            /**
+             * Format: int32
+             * @description Days after which kept files are deleted; 0 keeps them until somebody deletes
+             *     them.
+             */
             retention_days?: number | null;
             signed_links?: null | components["schemas"]["SignedLinks"];
-            /** Format: int32 */
+            /**
+             * Format: int32
+             * @description How long a signed link works, in seconds.
+             */
             signed_url_ttl_seconds?: number | null;
         };
         /** @description `GET`/`PUT /v1/apps/{app_id}/access`: who may open the app's stored files. */
@@ -2325,20 +2851,32 @@ export interface components {
         AppModelAccess: {
             /** @description "all" = inherit everything in the org pool. "select" = only `models`. */
             mode: string;
+            /** @description The ids of the models that `select` allows. */
             models: string[];
         };
         /** @description Public view of per-app BYO storage config — NEVER includes the secret. */
         AppStorageInfo: {
+            /** @description The access key ID's last 4 characters, e.g. `…a1b2`. */
             access_key_id_hint?: string | null;
+            /** @description `s3`: any store that speaks S3. */
             backend?: string | null;
             bucket_name?: string | null;
+            /**
+             * @description Whether the app keeps its files in a bucket of its own. False: in litegen's
+             *     store.
+             */
             configured: boolean;
             /**
              * @description How litegen reaches the bucket: `access_key` (a key pair) or
              *     `assume_role` (a cross-account IAM role).
              */
             credential_mode?: string | null;
+            /**
+             * @description An address that serves the bucket to the public: the files' links begin with
+             *     it.
+             */
             custom_public_url?: string | null;
+            /** @description The store's S3 address, when it isn't AWS's own. */
             endpoint_url?: string | null;
             /**
              * @description The external ID the role's trust policy must require. litegen assigns
@@ -2355,8 +2893,10 @@ export interface components {
              *     litegen has no AWS identity.
              */
             litegen_principal_arn?: string | null;
+            /** @description The folder of the bucket that the files are kept in. */
             path_prefix?: string | null;
             region?: string | null;
+            /** @description The role litegen takes on, with `assume_role`. */
             role_arn?: string | null;
             /** Format: date-time */
             updated_at?: string | null;
@@ -2398,6 +2938,13 @@ export interface components {
              *     or `system`.
              */
             actor_label: string;
+            /**
+             * @description The account behind it: the signed-in person, or the owner of the API key
+             *     that acted. It stays the same when their address changes. Null for the
+             *     master key, for a key of the organization's own and for litegen itself,
+             *     and in an entry from before litegen wrote it down.
+             */
+            actor_user_id?: string | null;
             /** @description JSON snapshot of the entity state *after* the action (None on delete/revoke). */
             after_json?: string | null;
             /** @description JSON snapshot of the entity state *before* the action (None on create). */
@@ -2405,6 +2952,14 @@ export interface components {
             /** Format: date-time */
             created_at: string;
             id: string;
+            /**
+             * @description In a list, what isn't in this entry because it is over 16 KiB, or found
+             *     no room on a page that brings 4 MiB of such texts: `before_json` or
+             *     `after_json`. Or an `actor_label` or `target_id` of more than 256
+             *     characters, which is cut. `GET /v1/audit/{id}` has it. Absent when nothing
+             *     was left out.
+             */
+            left_out?: string[];
             /**
              * @description The organization this entry is filed under: the one whose object the
              *     action changed, else the one the caller acted in. Absent for an entry
@@ -2426,7 +2981,18 @@ export interface components {
             target_type: string;
         };
         AuthConfigResponse: {
+            /**
+             * @description The address programs reach the API at: `server.public_base_url`. The
+             *     routes follow it: `{api_url}/v1/images/generations`.
+             */
+            api_url: string;
+            /** @description Where MCP clients connect, when this deployment serves MCP. */
             mcp?: null | components["schemas"]["McpEndpoints"];
+            /**
+             * @description `single_tenant`: one organization runs the deployment. `hosted`: every
+             *     signup makes an organization of its own.
+             */
+            mode: components["schemas"]["DeploymentMode"];
             /** @description Whether email/password signup + login is enabled. */
             password_enabled: boolean;
             /**
@@ -2459,18 +3025,22 @@ export interface components {
              *     Strict mode refuses any other key (`extra_key_unsupported`); `strict:
              *     false` drops it and names it in `X-Litegen-Dropped-Params`. Where a
              *     job's result is sent or stored, and whether the vendor publishes it,
-             *     are litegen's: it polls every job and fires your key's webhook.
+             *     are litegen's: it polls every job and fires your key's webhook. At most
+             *     64 KiB as JSON.
              */
             extra?: unknown;
             /**
-             * @description Your own labels for the job (PixelGenie L17): a map of string values,
-             *     keys of letters, digits, `_`, `.` and `-`, at most 1 KB as JSON. Kept on
-             *     the generation, echoed on every answer and webhook, and filters
+             * @description Your own labels for the job: a map of string values,
+             *     keys of letters, digits, `_`, `.` and `-`, at most 1 KB as JSON. Sent
+             *     back as `metadata` on the answers to this request and its polls, kept on
+             *     the generation as `metadata.request.metadata` (in `GET
+             *     /v1/generations/{id}` and in the key's webhook), and filters
              *     `GET /v1/logs` and `GET /v1/stats` as `metadata.<key>=<value>`.
              */
             metadata?: {
                 [key: string]: string;
             } | null;
+            /** @description The model's id, as `GET /v1/models` lists it: `openai/gpt-image-2.6-flare`. */
             model: string;
             /**
              * Format: int32
@@ -2479,17 +3049,26 @@ export interface components {
              *     same as 1.
              */
             n?: number;
+            /** @description What to keep out of the result, in words, on a model that takes it. */
             negative_prompt?: string | null;
             /**
-             * @description Whether a prompt is required is decided per model, by its
-             *     `prompt.required` in `GET /v1/models/{id}` — never by the wire format.
-             *     Omitting it is the same as sending `""`, which an image-to-3D model
-             *     with no prompt field (TRELLIS, Hunyuan3D v2) accepts and a text model
-             *     answers with `prompt_required`.
+             * @description What to make, in words. Whether a model needs a prompt is its
+             *     `prompt.required` in `GET /v1/models/{id}`: one left out is the same as
+             *     `""`, which an image-to-3D model with no prompt field (TRELLIS, Hunyuan3D
+             *     v2) accepts and a text model answers with `prompt_required`.
              */
             prompt?: string;
+            /**
+             * @description Images the model works from: one to edit, a mask, a style, the first
+             *     frame of a clip. How many it takes, and in which roles, is its
+             *     `ref_inputs` in `GET /v1/models/{id}`.
+             */
             reference_images?: components["schemas"]["ReferenceImage"][];
-            /** Format: int64 */
+            /**
+             * Format: int64
+             * @description A number to start from, on a model that takes one: the same request with
+             *     the same seed gives a like result.
+             */
             seed?: number | null;
             /**
              * @description `true` (the default) refuses a field the request has no such name for,
@@ -2507,39 +3086,33 @@ export interface components {
         CacheClearedResponse: {
             cleared: boolean;
         };
-        CacheConfig: {
-            /** @description Enable caching for this model. */
-            enabled?: boolean;
-            /**
-             * Format: int64
-             * @description Max cached items.
-             */
-            max_items?: number;
-            /**
-             * Format: int64
-             * @description Cache TTL in seconds.
-             */
-            ttl_seconds?: number;
-        };
         /** @description Cache state included in the health response. */
         CacheStatus: {
             enabled: boolean;
-            /** Format: int64 */
+            /**
+             * Format: int64
+             * @description How many answers it holds, on this replica.
+             */
             entries: number;
         };
         CancelGenerationBody: {
-            /** @description Target status; only `"cancelled"` is honored. */
+            /**
+             * @description The status to give it. Only `"cancelled"` can be set: any other value is
+             *     a 400 `invalid_status`.
+             */
             status: string;
         };
         /**
          * @description `PATCH /v1/generations/{id}`'s answer: the cancelled generation as
-         *     settled, and whether its vendor took the cancel (L18).
+         *     settled, and whether its vendor took the cancel.
          */
         CancelledGeneration: components["schemas"]["Generation"] & {
             /**
              * @description True when the vendor accepted the cancel, so a queued job will not run;
              *     false when it has no cancel, had already finished, or did not answer
-             *     within 5 seconds. The job is `cancelled` and refunded either way.
+             *     within 5 seconds. The job is `cancelled` and refunded either way; only
+             *     what the gateway's operator lets the organization use (`org_cap`) goes on
+             *     counting one that its vendor may still bill.
              */
             vendor_cancelled: boolean;
         };
@@ -2552,7 +3125,7 @@ export interface components {
              */
             base_cost_usd: number;
             /**
-             * @description How the price follows the request (3D doc §3G, L14): rules applied in
+             * @description How the price follows the request: rules applied in
              *     order to a running price that starts at `base_cost_usd`. The quote,
              *     the quota reservation and the charge all come from them.
              */
@@ -2577,6 +3150,16 @@ export interface components {
             /** @description The endpoint it may use: `ai` (`/mcp`) or `admin` (`/admin/mcp`). */
             surface: string;
         };
+        /** @description Where to send the browser to connect a provider. */
+        ConnectionStart: {
+            /**
+             * @description The provider's page. It sends the browser back to `/account?connected=<provider>`, or to
+             *     `/account?connect_error=<code>`: `access_denied`, `sign_in_expired`, `oauth_upstream_error`, `no_verified_email`,
+             *     `email_mismatch` (the provider's address isn't the account's), `provider_in_use` (another account is connected to
+             *     it), or `server_error`.
+             */
+            authorize_url: string;
+        };
         /** @description Cost estimate returned before generation. */
         CostEstimate: {
             /**
@@ -2584,7 +3167,10 @@ export interface components {
              * @description Base cost from the provider in USD.
              */
             base_cost_usd: number;
-            /** @description Breakdown details. */
+            /**
+             * @description `model`: the model the price is of. On a model route it is the one that
+             *     the deployment a request would go to first runs.
+             */
             breakdown?: unknown;
             /** @description Where the cost data came from. */
             cost_source: components["schemas"]["CostSource"];
@@ -2609,10 +3195,16 @@ export interface components {
         CreateApiKeyRequest: {
             /**
              * Format: date-time
-             * @description Optional expiry; after this instant the key is rejected at auth. None =
-             *     never expires. Enforced in auth_middleware and honoured on PATCH too.
+             * @description When the key stops working. Left out, never.
              */
             expires_at?: string | null;
+            /**
+             * @description Limits the key has from its first request on, as `PUT
+             *     /v1/keys/{id}/limits` takes them: a budget for a day or a month, the models
+             *     it may use, how many requests at once. Limits that are refused make no key.
+             */
+            limits?: null | components["schemas"]["LimitsInput"];
+            /** @description A name to tell the key by. */
             name: string;
             /**
              * Format: int32
@@ -2620,15 +3212,8 @@ export interface components {
              *     stop a key, block it); None = unlimited.
              */
             rpm_limit?: number | null;
-            /**
-             * @description CSV of scopes (default: "generate,read"). `generate`: create generations,
-             *     quote costs, and read the model catalog and the key's generations, so a
-             *     `generate` key is an AI-only key. `read`: read the catalog, generations,
-             *     request logs, stats, spend, limits and end users. `admin`: manage keys,
-             *     budgets, end users and settings. A key gets only scopes its creator may
-             *     grant.
-             */
-            scopes?: string;
+            /** @description What the key may do: `["generate", "read"]`, or as text, `generate,read`, which it is when left out. `generate`: create generations, quote costs, and read the model catalog and every generation of the key's app, prompts included, so a `generate` key is an AI-only key. `read`: read the catalog, generations, request logs, stats, spend, limits and end users. `admin`: manage keys, budgets, end users and settings. A key gets only scopes its creator may grant. */
+            scopes?: ("generate" | "read" | "admin")[] | string;
             /**
              * Format: double
              * @description USD budget cap; None = unlimited.
@@ -2638,54 +3223,43 @@ export interface components {
             webhook_url?: string | null;
         };
         CreateAppRequest: {
+            /** @description The app's name. */
             name: string;
         };
         /** @description Request body for `POST /v1/end-users`. */
         CreateEndUserRequest: {
+            /** @description A name to tell them by. */
             alias?: string | null;
+            /** @description Refuse their requests from the start (403 `end_user_blocked`). */
             blocked?: boolean;
+            /** @description Your own id for this customer: the one their requests name as the end user. */
             id: string;
+            /**
+             * @description Limits to set in the same call. Left out, the gateway's default budget for
+             *     end users holds, if there is one.
+             */
             limits?: null | components["schemas"]["LimitsInput"];
+            /** @description Your own notes on it, as a JSON object of at most 16 KiB. litegen keeps them and reads nothing in them. */
             metadata?: unknown;
         };
         CreateOrgRequest: {
             name: string;
         };
         CreateProviderCredentialRequest: {
-            /** @description The provider's secret fields, e.g. `{"api_key":"sk-..."}`. */
+            /** @description The provider's secret fields, as its entry in `GET /v1/providers` names them: a list under its `pool_field`, e.g. `{"api_keys":[{"key":"sk-…"}]}`. One API key alone may be `{"api_key":"sk-…"}`. At most 64 KiB as JSON. */
             credentials: unknown;
+            /** @description A provider's name as `GET /v1/providers` has it, in lower case. */
             provider: string;
-        };
-        /**
-         * @description A signing credential set (key_id + key_secret, plus optional region for
-         *     SigV4/TC3) with a weight for round-robin distribution. The signing-scheme
-         *     analogue of [`ApiKeyEntry`], used by providers like Bedrock and Hunyuan
-         *     that authenticate with a credential *pair* rather than a bearer key.
-         */
-        CredentialEntry: {
-            /** @description Access key id (SigV4) / secret id (TC3). */
-            key_id: string;
-            /** @description Secret access key (SigV4) / secret key (TC3). Stored encrypted. */
-            key_secret: string;
-            /** @description Optional label for the credential set. */
-            label?: string | null;
-            /**
-             * @description Region (SigV4 / TC3). When absent the provider falls back to its
-             *     configured/default region.
-             */
-            region?: string | null;
-            /**
-             * Format: int32
-             * @description Weight for round-robin (higher = more traffic). Default: 1.
-             */
-            weight?: number;
         };
         /**
          * @description One field the dashboard must collect for a provider credential, per pool
          *     entry. Returned as part of [`ProviderCatalogEntry`].
          */
         CredentialFieldSpec: {
-            /** @description JSON key within each pool entry (e.g. "key", "key_id", "key_secret", "region"). */
+            /**
+             * @description Its JSON key: within each pool entry for one of `fields` (e.g. "key",
+             *     "key_id", "key_secret", "region"), beside the pool for one of `settings`.
+             */
             key: string;
             /** @description Human-readable label for the input. */
             label: string;
@@ -2701,39 +3275,32 @@ export interface components {
         DeletedResponse: {
             deleted: boolean;
         };
-        /** @description A single deployment in a routing chain. */
-        Deployment: {
-            /**
-             * Format: int32
-             * @description Max retries before falling to next deployment.
-             */
-            max_retries?: number;
-            /** @description Provider config name/id. */
-            provider: string;
-            /** @description Whether to skip this deployment on health check failure. */
-            respect_health?: boolean;
-            /**
-             * Format: int32
-             * @description Rate limit (requests per minute). 0 = unlimited.
-             */
-            rpm_limit?: number;
-            /**
-             * Format: int64
-             * @description Timeout in seconds.
-             */
-            timeout_seconds?: number;
-            /**
-             * Format: int32
-             * @description Weight for weighted routing.
-             */
-            weight?: number;
-        };
+        /**
+         * @description Runtime tenancy mode.
+         *     `SingleTenant` (default) preserves the original single-deployment behavior;
+         *     `Hosted` enables multi-tenant features (enforced by later tasks).
+         * @enum {string}
+         */
+        DeploymentMode: "single_tenant" | "hosted";
         /** @description The circuit breaker in force (`GET /v1/admin/settings`). */
         EffectiveBreaker: {
-            /** Format: int64 */
+            /**
+             * Format: int64
+             * @description How long an open breaker stays open.
+             */
             open_for_seconds: number;
-            /** Format: int32 */
+            /**
+             * Format: int32
+             * @description Failures in a row of one model that open its breaker.
+             */
             threshold: number;
+        };
+        /** @description A default budget in force (`GET /v1/admin/settings`). */
+        EffectiveBudget: {
+            /** @description Its window, such as `30d`. Null: it never resets. */
+            budget_duration?: string | null;
+            /** Format: double */
+            max_budget_usd: number;
         };
         /** @description The cache in force (`GET /v1/admin/settings`). */
         EffectiveCache: {
@@ -2743,24 +3310,40 @@ export interface components {
              *     row says `cache_hit`.
              */
             charge_hits: boolean;
+            /** @description Whether image answers are cached. */
             enabled: boolean;
             /**
              * Format: int64
              * @description About how many bytes each replica's cache may hold.
              */
             max_bytes: number;
-            /** Format: int64 */
+            /**
+             * Format: int64
+             * @description How many answers the cache holds.
+             */
             max_items: number;
-            /** Format: int64 */
+            /**
+             * Format: int64
+             * @description How long a cached answer lives.
+             */
             ttl_seconds: number;
         };
         /** @description Retries in force (`GET /v1/admin/settings`). */
         EffectiveRetries: {
-            /** Format: int64 */
+            /**
+             * Format: int64
+             * @description The longest first wait before a retry.
+             */
             backoff_ms: number;
-            /** Format: int64 */
+            /**
+             * Format: int64
+             * @description The longest any wait may be.
+             */
             max_backoff_ms: number;
-            /** Format: int32 */
+            /**
+             * Format: int32
+             * @description Tries after the first for a retryable vendor error.
+             */
             max_retries: number;
         };
         /**
@@ -2775,23 +3358,45 @@ export interface components {
             /** Format: date-time */
             created_at: string;
             id: string;
-            /** Format: date-time */
+            /**
+             * Format: date-time
+             * @description When its last request was, to the minute.
+             */
             last_seen_at?: string | null;
+            /**
+             * @description In a list, what isn't in this row, or not all of it: `metadata` over 16
+             *     KiB, or for which a page of 4 MiB had no room, and an `alias` over 256
+             *     characters, which is cut and ends in `…`. `GET /v1/end-users/{id}` has it.
+             *     Absent when nothing was left out.
+             */
+            left_out?: string[];
             metadata?: unknown;
             org_id: string;
             /** Format: date-time */
             updated_at: string;
         };
-        /** @description Response for `GET /v1/end-users`. */
+        /** @description Response for `GET /v1/end-users`: a page, newest first. */
         EndUserListResponse: {
             data: components["schemas"]["EndUserView"][];
+            /** Format: int32 */
+            page: number;
+            /** Format: int32 */
+            per_page: number;
+            /**
+             * Format: int64
+             * @description End users on every page together.
+             */
+            total: number;
+            /** Format: int32 */
+            total_pages: number;
         };
         /** @description End user plus its limits, as returned by the end-user endpoints. */
         EndUserView: components["schemas"]["EndUser"] & {
             limits?: null | components["schemas"]["EntityLimits"];
         };
         /**
-         * @description Budget and access limits for one key, org, app, org member or end user.
+         * @description Budget and access limits for one key, org, app, org member or end user, or
+         *     what the gateway's operator lets an org use (`org_cap`).
          *
          *     `spend_usd` is the spend inside the current budget window. With a
          *     `budget_duration` the window resets (spend back to 0) at `budget_reset_at`;
@@ -2809,12 +3414,41 @@ export interface components {
             budget_reset_at?: string | null;
             /** Format: date-time */
             created_at: string;
+            /** @description Its id: an end user's is the name that the requests give it. */
             entity_id: string;
+            /**
+             * @description In a list, whom this row holds, by name: the key's, the application's or
+             *     the organization's, the member's e-mail address, or the end user's alias,
+             *     or else its id. Absent where there is nobody by that id any more, and
+             *     where the caller may not read the name.
+             */
+            entity_name?: string | null;
             entity_type: components["schemas"]["EntityType"];
+            /**
+             * @description Whether nobody set these limits: the budget is the gateway's default for
+             *     an organization (`org_cap`) or an end user, and changes with it, while
+             *     the spend stays. Setting limits of its own ends that.
+             */
+            follows_default?: boolean;
+            /**
+             * Format: date-time
+             * @description When the hard budget was found spent in the current window, if it was.
+             */
+            hard_budget_alerted_at?: string | null;
+            /**
+             * @description In a list, what isn't in this row, or not all of it, because it is large
+             *     (these limits by themselves have it): `metadata` over 16 KiB, or for which
+             *     a page of 4 MiB had no room, a `budget_duration` over 256 characters, which
+             *     is cut, or `allowed_models` over 64 KiB, which then reads `[]`. Absent when
+             *     nothing was left out.
+             */
+            left_out?: string[];
             /**
              * Format: double
              * @description Hard cap in USD for the current window. Requests that would exceed it
-             *     are refused with 402 `budget_exceeded`. None = unlimited.
+             *     are refused with 402 `budget_exceeded`. The first one records a
+             *     `budget.hard_limit_reached` audit entry and fires the gateway's alert
+             *     webhook, once per window. None = unlimited.
              */
             max_budget_usd?: number | null;
             /**
@@ -2851,19 +3485,24 @@ export interface components {
             updated_at: string;
         };
         /**
-         * @description Which principal a limits row belongs to.
+         * @description Whose limits a row holds. `org_cap` is what the gateway's operator lets an
+         *     organization use: its people can read it, and only the operator can change
+         *     it (`/v1/admin/orgs/{id}/limits`). Its budget counts only what runs on the
+         *     gateway's own vendor keys.
          * @enum {string}
          */
-        EntityType: "key" | "org" | "app" | "member" | "end_user";
+        EntityType: "key" | "org" | "org_cap" | "app" | "member" | "end_user";
         ErrorDetail: {
             /**
-             * @description Machine-readable reason within the family, e.g. `param_unsupported`,
-             *     `param_enum_mismatch`, `prompt_required`, `ref_role_required`.
+             * @description What went wrong, to match on: `param_unsupported`, `prompt_required`,
+             *     `budget_exceeded`, `vendor_timeout`… docs/errors.md lists every code.
              */
             code?: string | null;
             /**
-             * @description On an image `vendor_timeout` whose job the vendor is still running:
-             *     the generation litegen delivers it to when it finishes
+             * @description On a generation that failed: its id in the request log
+             *     (`GET /v1/logs/{id}`), to quote when asking why. With `status:
+             *     processing`, on an image's `vendor_timeout`, the vendor still runs the
+             *     job, and litegen delivers it to this generation when it finishes
              *     (`GET /v1/generations/{id}`, the key's webhook; docs/async-images.md).
              */
             generation_id?: string | null;
@@ -2877,6 +3516,7 @@ export interface components {
              *     without parsing `message`. Validation errors only.
              */
             param?: string | null;
+            /** @description The vendor's own answer, on `vendor_rejected` and `vendor_error`. */
             provider_error?: null | components["schemas"]["VendorError"];
             /**
              * @description On `model_retired` (410): the model that replaces the retired one,
@@ -2884,9 +3524,12 @@ export interface components {
              */
             replaced_by?: string | null;
             /**
-             * @description Whether the same request may work later: a vendor's 5xx, 429 or
-             *     timeout, or a model route whose deployments were passed over (an open
-             *     circuit breaker), but not a refusal.
+             * @description Whether the same request may be sent again, as it is: on every 429, 503 and
+             *     failed generation. `true` where it was turned away for now: a limit, a
+             *     vendor's 5xx or 429, an open circuit breaker. `false` after a refusal, and
+             *     wherever a vendor may have made what was asked for, or be making it, and
+             *     bills it: after a `vendor_timeout`, say. The header `x-should-retry` says the
+             *     same, and is on every error.
              */
             retryable?: boolean | null;
             /** @description `processing`, with `generation_id`: the job runs on. */
@@ -2908,21 +3551,33 @@ export interface components {
             error: components["schemas"]["ErrorDetail"];
         };
         /**
-         * @description Pixels to add to each side of the init image's canvas (3D doc §4): the
+         * @description Pixels to add to each side of the init image's canvas: the
          *     result is the whole canvas, with the source at (`left`, `top`).
          */
         Expand: {
-            /** Format: int32 */
+            /**
+             * Format: int32
+             * @description Pixels added at the bottom.
+             */
             bottom?: number;
-            /** Format: int32 */
+            /**
+             * Format: int32
+             * @description Pixels added on the left.
+             */
             left?: number;
-            /** Format: int32 */
+            /**
+             * Format: int32
+             * @description Pixels added on the right.
+             */
             right?: number;
-            /** Format: int32 */
+            /**
+             * Format: int32
+             * @description Pixels added at the top.
+             */
             top?: number;
         };
         /**
-         * @description What an `extend` model returns (3D doc §5).
+         * @description What an `extend` model returns.
          * @enum {string}
          */
         ExtendOutput: "full" | "added";
@@ -2935,7 +3590,7 @@ export interface components {
         /**
          * @description The range of each numeric gateway setting, named as the setting is: what
          *     `PUT /v1/admin/settings` holds it to, served so a client need not keep a
-         *     copy. `default_end_user_max_budget_usd` has no upper bound, so it has none.
+         *     copy. The default budgets have no upper bound, so they have none.
          */
         GatewaySettingLimits: {
             cache_max_bytes: components["schemas"]["SettingRange"];
@@ -2953,7 +3608,12 @@ export interface components {
         };
         /** @description Gateway-wide settings editable at runtime. */
         GatewaySettings: {
-            /** @description URL that receives budget alerts (soft budget crossed, hard budget hit). */
+            /**
+             * @description URL that is told of what needs the gateway's operator: a budget that is
+             *     reached, a vendor that refuses the gateway's key or keeps failing, a
+             *     webhook that no receiver takes, a store that takes no files. A Slack or a
+             *     Discord webhook's URL works as it is.
+             */
             alert_webhook_url?: string | null;
             /**
              * @description Whether a cache hit is charged the cached answer's price (default
@@ -2986,7 +3646,7 @@ export interface components {
             circuit_breaker_open_for_seconds?: number | null;
             /**
              * Format: int32
-             * @description Consecutive failures that open a provider's breaker, 1 to 1000. Overrides `circuit_breaker.threshold`.
+             * @description Failures in a row of one model that open its breaker, 1 to 1000. Overrides `circuit_breaker.threshold`.
              */
             circuit_breaker_threshold?: number | null;
             /**
@@ -2994,20 +3654,45 @@ export interface components {
              * @description Percent added on top of provider cost when billing. Overrides the config value.
              */
             cost_markup_percent?: number | null;
-            /** @description Window for that default end-user budget. */
+            /**
+             * @description Window for that default end-user budget, such as `30d`. `null`: it never
+             *     resets. A PUT that leaves it out keeps it. It goes with an amount: a new
+             *     one is refused while none is sent or stored.
+             */
             default_end_user_budget_duration?: string | null;
             /**
              * Format: double
-             * @description Default hard budget (USD) for an end user with no limits of its own.
+             * @description Default hard budget (USD) for an end user with no limits of its own. A
+             *     change holds at once for every end user that follows it. Unlike most
+             *     fields, a PUT that leaves it out keeps it. `null` takes it off, and the
+             *     one in `litegen.yaml` holds, if that has one.
              */
             default_end_user_max_budget_usd?: number | null;
+            /**
+             * @description Window for that default organization budget, such as `30d`. `null`: it
+             *     never resets. A PUT that leaves it out keeps it. It goes with an amount: a
+             *     new one is refused while none is sent or stored.
+             */
+            default_org_budget_duration?: string | null;
+            /**
+             * Format: double
+             * @description Default hard budget (USD) for what an organization may use on the
+             *     gateway's own vendor keys, while the operator set no limits for it
+             *     (`/v1/admin/orgs/{id}/limits`). 0 leaves an organization only the models
+             *     it has vendor keys of its own for. Not for the organization a
+             *     single-tenant deployment runs on. A change holds at once for every
+             *     organization that follows it. Unlike most fields, a PUT that leaves it
+             *     out keeps it. `null` takes it off, and the one in `litegen.yaml` holds,
+             *     if that has one.
+             */
+            default_org_max_budget_usd?: number | null;
             /**
              * @description Encrypt the credentials inside runtime provider configs at rest (the
              *     keys are always encrypted): each `extra_headers` value, and the user
              *     info of `api_base` and of the URLs in `options`, are stored with the
              *     config's encrypted keys, and the row keeps `[redacted]` in their place.
              *     Needs `LITEGEN__SECRETS_KEY`. Off (the default), they are stored in
-             *     plain text, as versions before 2026-11-15 read them. Unlike the other
+             *     plain text, as versions before 2026-11-15 read them. Unlike most
              *     fields, a PUT that leaves it out keeps its stored value; `null` or
              *     `false` turns it off. Each save of these settings stores every runtime
              *     provider config again as this says. Turn it on once every replica runs
@@ -3031,7 +3716,12 @@ export interface components {
             retry_max_retries?: number | null;
             /** @description Whether litegen keeps a copy of each output. Overrides `storage_access.keep_outputs`. */
             storage_access_keep_outputs?: boolean | null;
+            /**
+             * @description How stored outputs are handed out, unless an app says otherwise.
+             *     Overrides `storage_access.mode` in the config.
+             */
             storage_access_mode?: null | components["schemas"]["AccessMode"];
+            /** @description Which keys may open a stored output. Overrides `storage_access.owner_scope`. */
             storage_access_owner_scope?: null | components["schemas"]["OwnerScope"];
             /**
              * Format: int32
@@ -3039,6 +3729,7 @@ export interface components {
              *     Overrides `storage_access.retention_days`.
              */
             storage_access_retention_days?: number | null;
+            /** @description Who signs a signed link: `store` or `litegen`. Overrides `storage_access.signed_links`. */
             storage_access_signed_links?: null | components["schemas"]["SignedLinks"];
             /**
              * Format: int32
@@ -3066,8 +3757,22 @@ export interface components {
             effective_cache: components["schemas"]["EffectiveCache"];
             /** @description The circuit breaker in force. */
             effective_circuit_breaker: components["schemas"]["EffectiveBreaker"];
-            /** Format: double */
+            /**
+             * Format: double
+             * @description The markup in force, on top of the vendor's price.
+             */
             effective_cost_markup_percent: number;
+            /**
+             * @description The budget of an end user with no limits of its own: these settings',
+             *     else `default_end_user_max_budget_usd` in `litegen.yaml`.
+             */
+            effective_default_end_user_budget?: null | components["schemas"]["EffectiveBudget"];
+            /**
+             * @description The budget of an organization the operator set no limits for: these
+             *     settings', else `default_org_max_budget_usd` in `litegen.yaml`. Null
+             *     when nothing holds one.
+             */
+            effective_default_org_budget?: null | components["schemas"]["EffectiveBudget"];
             /** @description Retries in force: these settings, else `retries` in `litegen.yaml`. */
             effective_retries: components["schemas"]["EffectiveRetries"];
             /**
@@ -3087,6 +3792,7 @@ export interface components {
              *     `retry_backoff_ms`.
              */
             limits: components["schemas"]["GatewaySettingLimits"];
+            /** @description What was set here. The rest is as `litegen.yaml` says. */
             settings: components["schemas"]["GatewaySettings"];
         };
         /** @description A DB-backed generation row (video or image, currently used for video). */
@@ -3102,13 +3808,26 @@ export interface components {
             error_message?: string | null;
             /**
              * Format: date-time
-             * @description When litegen deleted this generation's kept files: after its app's
-             *     `retention_days`, or on request. The record stays. Absent while they
+             * @description When litegen deleted this generation's kept files:
+             *     `files_deleted_reason` says why. The record stays. Absent while they
              *     are kept.
              */
             files_deleted_at?: string | null;
-            /** @description Why they were deleted: `retention` or `deleted`. */
+            /**
+             * @description Why they were deleted. `deleted`: on request. `retention`: after the
+             *     `retention_days` somebody set, for the app, the gateway or in
+             *     `litegen.yaml`. `local_store`: nobody set one, and litegen's own disk
+             *     had kept them for its days (`local_store_days` in the app's access
+             *     settings).
+             */
             files_deleted_reason?: string | null;
+            /**
+             * Format: int32
+             * @description How many of its kept files litegen couldn't delete with the rest,
+             *     because no store it uses now holds them: they are in a bucket the app
+             *     has given up, say, and stay there. Absent when there were none.
+             */
+            files_left?: number | null;
             /** @description Locally-minted ID (e.g. "litegen-vid-<uuid>"). */
             id: string;
             /**
@@ -3116,6 +3835,15 @@ export interface components {
              * @description API key that submitted this generation; None when master key was used.
              */
             key_id?: string | null;
+            /**
+             * @description In a list, what isn't in this row because it is large:
+             *     `metadata.request` (what was asked for) over 16 KiB, all of `metadata`
+             *     when the rest of it is over 32 KiB, or `error_message`, `result_url` or
+             *     `provider_job_id` over 16 KiB. Or it found no room on a page, which
+             *     brings 4 MiB of them. `GET /v1/generations/{id}` has it. Absent when
+             *     nothing was left out.
+             */
+            left_out?: string[];
             media_type: string;
             /** @description Arbitrary JSON metadata. */
             metadata?: unknown;
@@ -3156,7 +3884,7 @@ export interface components {
              * @description Videos: frames per second, when known.
              */
             fps?: number | null;
-            /** @description Whether a video carries an audio track (PixelGenie L10). */
+            /** @description Whether a video carries an audio track. */
             has_audio?: boolean | null;
             /** Format: int32 */
             height?: number | null;
@@ -3198,14 +3926,53 @@ export interface components {
         /** @description Response for `GET /health`. */
         HealthResponse: {
             cache: components["schemas"]["CacheStatus"];
+            /** @description What litegen sends nothing to now, on any replica that shares its Redis. */
+            circuits: components["schemas"]["OpenCircuit"][];
             providers: components["schemas"]["ProviderHealth"][];
+            /**
+             * @description `healthy`, or `degraded`: a provider isn't healthy, or something is left
+             *     alone (`circuits`).
+             */
             status: string;
+            /** @description Which litegen this replica is. */
+            version: components["schemas"]["VersionInfo"];
         };
         /**
-         * @description An image's background (PixelGenie L9): `transparent` is a real alpha channel.
+         * @description An image's background: `transparent` is a real alpha channel.
          * @enum {string}
          */
         ImageBackground: "transparent" | "opaque";
+        /** @description OpenAI's form for an edit. litegen's other image fields may stand beside these, each by its own name. */
+        ImageEditForm: {
+            /** @description `transparent`, `opaque`, or `auto`. */
+            background?: string | null;
+            /** @description The picture to edit: a PNG, a JPEG or a WebP. Several go as `image[]` each: the first is edited, and the model looks at the others. */
+            image: string[];
+            /**
+             * Format: binary
+             * @description Which part of the first picture to edit: a PNG of the same size that is transparent there. One in black and white, as `POST          /v1/images/generations` takes it, is refused.
+             */
+            mask?: string;
+            /** @description The model, by its id: one that edits a picture (`GET /v1/models?supports=image_to_image`). */
+            model: string;
+            /**
+             * Format: int32
+             * @description 1: litegen makes one picture a request.
+             */
+            n?: number | null;
+            /** @description `png`, `webp` or `jpeg`, by the model. */
+            output_format?: string | null;
+            /** @description What to make of the picture. */
+            prompt: string;
+            /** @description How much work goes into the picture: one of the model's `params.quality`, or `auto`. */
+            quality?: string | null;
+            /** @description What the answer holds of the picture: `url` or `b64_json`. */
+            response_format?: string | null;
+            /** @description Width and height in pixels, as `1024x1024`. `auto`, or none, leaves it to the model. */
+            size?: string | null;
+            /** @description Your own customer, as OpenAI has it. litegen keeps to budgets and blocks by the header `X-Litegen-End-User`. */
+            user?: string | null;
+        };
         /**
          * @description The answer to an image request that won't wait for its job
          *     (`Prefer: respond-async`, or a `wait` the job outlasted): litegen
@@ -3227,13 +3994,22 @@ export interface components {
             status: string;
         };
         ImageGenerationRequest: components["schemas"]["BaseGenerationRequest"] & {
+            /** @description Width to height, `16:9`: one of the model's `params.aspect_ratio` values. */
             aspect_ratio?: string | null;
+            /**
+             * @description `transparent` for a real alpha channel where the model supports it
+             *     (`supports_transparent_background`); needs `png` or `webp`.
+             */
             background?: null | components["schemas"]["ImageBackground"];
             /**
              * Format: int32
-             * @description A character in 4 or 8 facings, one labelled image each (PixelGenie L16).
+             * @description A character in 4 or 8 facings, one labelled image each.
              */
             directions?: number | null;
+            /**
+             * @description Grow the init image's canvas by this many pixels a side;
+             *     the model's `expand` spec says how much and whether it only centres.
+             */
             expand?: null | components["schemas"]["Expand"];
             /**
              * Format: int32
@@ -3242,10 +4018,13 @@ export interface components {
              *     default; at most 256).
              */
             feather_px?: number | null;
-            /** Format: double */
+            /**
+             * Format: double
+             * @description How closely to follow the prompt, within the model's range: higher is closer.
+             */
             guidance_scale?: number | null;
             /**
-             * @description Boxes for a text-to-image canvas (3D doc §4): objects and words
+             * @description Boxes for a text-to-image canvas: objects and words
              *     placed by fractions of the canvas.
              */
             layout?: components["schemas"]["LayoutItem"][] | null;
@@ -3256,24 +4035,34 @@ export interface components {
              *     dilates the mask itself. Default 0.
              */
             mask_grow_px?: number | null;
-            /**
-             * @description The area an edit replaces, named in text rather than drawn as a mask
-             *     (3D doc §4).
-             */
+            /** @description The area an edit replaces, named in text rather than drawn as a mask. */
             mask_prompt?: string | null;
+            /**
+             * @description The image container to return: one of the model's
+             *     `capabilities.output_formats`. Omitted means the vendor's default.
+             */
             output_format?: null | components["schemas"]["ImageOutputFormat"];
             /**
-             * @description Colours as `#rrggbb` (PixelGenie L16): every pixel one of them on a
+             * @description Colours as `#rrggbb`: every pixel one of them on a
              *     model whose palette is forced, a hint elsewhere.
              */
             palette?: string[] | null;
             /**
-             * @description Paste the init image's pixels back outside the edit area (3D doc §4),
+             * @description Paste the init image's pixels back outside the edit area,
              *     so they come back byte-identical from any vendor. Needs a mask or a
              *     region, a lossless container and an output the init's size.
              */
             preserve_unmasked?: boolean | null;
+            /**
+             * @description One of the model's `params.quality` values, such as `high`. The price
+             *     often goes by it.
+             */
             quality?: string | null;
+            /**
+             * @description Edit only this rectangle of the `init` image. A box-native
+             *     model receives it as its own box; a mask-only one receives it drawn as
+             *     the mask. With a `mask` too, the edit area is where they overlap.
+             */
             region?: null | components["schemas"]["Region"];
             /**
              * @description The output tier, on a model that has tiers: one of its
@@ -3283,12 +4072,32 @@ export interface components {
              *     size). An exact `size` wins where a model takes both.
              */
             resolution?: string | null;
-            response_format?: string;
+            /**
+             * @description What the answer's images hold. `url` (the default): a link to the kept
+             *     file, with its bytes in `b64_json` beside it when litegen has no object
+             *     storage to answer from; a request that keeps nothing has no link, and
+             *     gets `b64_json` alone. `b64_json`: the bytes, and the link too where
+             *     object storage holds the image.
+             * @default url
+             */
+            response_format?: components["schemas"]["ImageResponseFormat"];
+            /**
+             * @description Width by height in pixels, `1024x1024`, as the model's `params.size` allows.
+             *     `auto`, which OpenAI's clients send, is the same as none.
+             */
             size?: string | null;
-            /** Format: int32 */
+            /**
+             * Format: int32
+             * @description How many denoising steps to take, within the model's range. More take longer.
+             */
             steps?: number | null;
-            /** Format: double */
+            /**
+             * Format: double
+             * @description How far to go from the `init` image, within the model's range: near 0
+             *     keeps it, near 1 makes it anew.
+             */
             strength?: number | null;
+            /** @description One of the model's `params.style` values. */
             style?: string | null;
             /**
              * @description The views a `multiview` model makes, one image each, in this order.
@@ -3318,22 +4127,70 @@ export interface components {
             model: string;
             /** @description The provider that handled the request. */
             provider: string;
+            /** @description Cost information. */
             usage?: null | components["schemas"]["UsageInfo"];
         };
         /**
-         * @description An image container litegen asks a vendor for (PixelGenie L9).
+         * @description An image generation as it stands (`GET /v1/images/{id}`): what its call
+         *     answers, and how far it has come.
+         */
+        ImageGenerationState: {
+            /**
+             * Format: int64
+             * @description Unix seconds when it was asked for.
+             */
+            created: number;
+            /**
+             * @description The images, once it is `completed`: each by the URL of the file litegen
+             *     kept, and never inline. Which `view` or `direction` one shows is in the
+             *     call's own answer alone. Empty until then, and for good where nothing was
+             *     kept or the files were deleted.
+             */
+            data: components["schemas"]["ImageResult"][];
+            /** @description Why it failed, when it did. */
+            error?: string | null;
+            id: string;
+            /** @description The request's `metadata`, as sent. */
+            metadata?: {
+                [key: string]: string;
+            } | null;
+            model: string;
+            /**
+             * Format: int32
+             * @description 0 to 100. Vendors mostly say no more than that a job runs, which is 50.
+             */
+            progress: number;
+            /** @description The provider that took it. */
+            provider: string;
+            status: components["schemas"]["GenerationStatus"];
+            /**
+             * @description What was charged: 0 once a generation that failed or was cancelled has
+             *     been refunded.
+             */
+            usage?: null | components["schemas"]["UsageInfo"];
+        };
+        /**
+         * @description An image container litegen asks a vendor for.
          * @enum {string}
          */
         ImageOutputFormat: "png" | "webp" | "jpeg";
+        /**
+         * @description What an image answer holds (`response_format`).
+         * @enum {string}
+         */
+        ImageResponseFormat: "url" | "b64_json";
         /** @description A single generated image in the response. */
         ImageResult: {
-            /** @description Base64-encoded image data (if response_format=b64_json). */
+            /**
+             * @description The image itself, base64-encoded: always with `response_format:
+             *     b64_json`, and with `url` too when litegen has no object storage.
+             */
             b64_json?: string | null;
             /** @description Content type of the image (e.g. "image/png"). */
             content_type?: string;
             /**
              * @description The facing this image shows, from a `directions` request: `south`
-             *     (towards the viewer), `south-east`, `east`, … (PixelGenie L16).
+             *     (towards the viewer), `south-east`, `east`, …
              */
             direction?: string | null;
             /**
@@ -3351,8 +4208,12 @@ export interface components {
             index: number;
             /** @description Revised prompt (if provider modified the prompt, e.g. DALL-E 3). */
             revised_prompt?: string | null;
-            /** @description URL of the generated image (if response_format=url). */
+            /**
+             * @description Where the image is kept: always with `response_format: url`, unless the
+             *     request keeps nothing; otherwise when object storage holds it.
+             */
             url?: string | null;
+            /** @description The view this image shows, from a `multiview` model. */
             view?: null | components["schemas"]["ImageView"];
             /**
              * Format: int32
@@ -3365,11 +4226,11 @@ export interface components {
              */
             yaw_deg?: number | null;
         };
-        /** @description `POST /v1/images/segmentations` (PixelGenie L7). Answered at once. */
+        /** @description `POST /v1/images/segmentations`. Answered at once. */
         ImageSegmentationRequest: {
             /** @description The image: base64, or a `data:` URI. PNG, JPEG, WebP or GIF. */
             image: string;
-            /** @description Your own labels for the call, as on a generation (L17). */
+            /** @description Your own labels for the call, as on a generation. */
             metadata?: {
                 [key: string]: string;
             } | null;
@@ -3410,7 +4271,7 @@ export interface components {
             usage?: null | components["schemas"]["UsageInfo"];
         };
         /**
-         * @description A side of the subject a view shows (3D doc §3E). Its `yaw_deg` is the
+         * @description A side of the subject a view shows. Its `yaw_deg` is the
          *     camera's position around +Y, measured from the subject's front (+Z)
          *     towards +X — and glTF puts the subject's left at +X — so `front` is 0,
          *     `left` 90, `back` 180 and `right` 270. `top` and `bottom` have no yaw.
@@ -3482,6 +4343,10 @@ export interface components {
             status: components["schemas"]["ProviderKeyImportStatus"];
             /** @description The file's variables it was read from. */
             variables: string[];
+            /**
+             * @description What the vendor said about the file's key; absent when it wasn't asked
+             *     (`check: false`, or an incomplete credential).
+             */
             vendor?: null | components["schemas"]["VendorKeyCheck"];
         };
         /**
@@ -3489,32 +4354,22 @@ export interface components {
          * @enum {string}
          */
         InPlaceMode: "litegen" | "native";
-        Invitation: {
-            /** Format: date-time */
-            created_at: string;
-            email: string;
-            /** Format: date-time */
-            expires_at: string;
-            id: string;
-            invited_by?: string | null;
-            /**
-             * @description Organization the invitee will join on accept. Defaults to the
-             *     single-tenant default org for legacy/global invites.
-             */
-            org_id: string;
-            /** @description The role the invited user will receive in `org_id` upon accepting. */
-            role: components["schemas"]["Role"];
-            token: string;
-            /** Format: date-time */
-            used_at?: string | null;
-        };
         InvitationView: {
             email: string;
             expires_at: string;
+            /**
+             * @description The address of whoever sent it. Null when it was made with the master
+             *     key.
+             */
+            invited_by: string | null;
+            /** @description The organization it is to. */
+            org_name: string | null;
             role: string;
         };
         InviteRequest: {
+            /** @description Whom to invite, by e-mail address. */
             email: string;
+            /** @description Their role in the organization, which must be below your own. */
             role: components["schemas"]["Role"];
         };
         /**
@@ -3547,6 +4402,73 @@ export interface components {
             id: string;
             is_active: boolean;
         };
+        /** @description One of the gateway's keys at a provider, in `GET /health`. */
+        KeyHealth: {
+            /** @description What the vendor said about it. */
+            key: components["schemas"]["KeyVerdict"];
+            /**
+             * @description Null, unless requests go out on the provider's other keys for now, since
+             *     the vendor turned one down on this.
+             */
+            left_alone: null | components["schemas"]["KeyLeftAlone"];
+            message: string;
+            /** @description Its label, or `…` and its last four characters. */
+            name: string;
+            /** @description The vendor takes it, and its account can't pay. */
+            no_credit: boolean;
+        };
+        /** @description Who a key is, and what it may do. */
+        KeyIdentity: {
+            /** @description The application it acts in. */
+            app: null | components["schemas"]["WhereItActs"];
+            /**
+             * Format: uuid
+             * @description Null for the master key, which is no issued key.
+             */
+            id: string | null;
+            name: string | null;
+            /**
+             * @description Whether it runs the gateway (`/v1/admin/…`): the master key does, and in
+             *     single-tenant mode a key of the deployment's organization with `admin`.
+             */
+            operator: boolean;
+            /**
+             * @description The organization it acts in. Null for a hosted gateway's master key,
+             *     which acts in none.
+             */
+            org: null | components["schemas"]["WhereItActs"];
+            /**
+             * @description What it may do, in the words `GET /v1/auth/me` has for a person: `org:read`
+             *     for the logs, the spend and the limits, `generation:create`,
+             *     `key:write:any`… What only a signed-in person may do isn't among them.
+             */
+            permissions: string[];
+            /**
+             * @description What it holds of `generate`, `read` and `admin`: what it was given, as far
+             *     as the role of whoever it belongs to lets it.
+             */
+            scopes: string[];
+        };
+        /** @description Why a key is left alone while another will do, and for how long yet. */
+        KeyLeftAlone: {
+            /**
+             * Format: int64
+             * @description How many seconds yet.
+             */
+            for_seconds: number;
+            why: components["schemas"]["KeyTrouble"];
+        };
+        /**
+         * @description Whether an API key works, and why not.
+         * @enum {string}
+         */
+        KeyStatus: "active" | "blocked" | "expired" | "revoked";
+        /**
+         * @description What is wrong with the account that a call went out on. Where several keys were asked, the caller hears the last of
+         *     these that one of them met: the one that passes first.
+         * @enum {string}
+         */
+        KeyTrouble: "not_allowed" | "refused" | "no_credit" | "busy";
         /**
          * @description What a vendor said about a key.
          * @enum {string}
@@ -3559,15 +4481,30 @@ export interface components {
         KeyframeTiming: "any" | "even";
         /** @description Latency percentiles for the last N minutes. */
         LatencyPercentiles: {
-            /** Format: double */
+            /**
+             * Format: double
+             * @description Half of the requests took no longer than this.
+             */
             p50_ms: number;
-            /** Format: double */
+            /**
+             * Format: double
+             * @description 95 of 100 took no longer than this.
+             */
             p95_ms: number;
-            /** Format: double */
+            /**
+             * Format: double
+             * @description 99 of 100 took no longer than this.
+             */
             p99_ms: number;
-            /** Format: int64 */
+            /**
+             * Format: int64
+             * @description How many requests that comes from.
+             */
             sample_count: number;
-            /** Format: int64 */
+            /**
+             * Format: int64
+             * @description How many minutes back they were made.
+             */
             window_minutes: number;
         };
         /**
@@ -3575,21 +4512,38 @@ export interface components {
          *     origin): the output's size may not be known yet.
          */
         LayoutBox: {
-            /** Format: double */
+            /**
+             * Format: double
+             * @description Its height.
+             */
             h: number;
-            /** Format: double */
+            /**
+             * Format: double
+             * @description Its width.
+             */
             w: number;
-            /** Format: double */
+            /**
+             * Format: double
+             * @description Its left edge.
+             */
             x: number;
-            /** Format: double */
+            /**
+             * Format: double
+             * @description Its top edge.
+             */
             y: number;
         };
         /**
-         * @description One box of a text-to-image layout (3D doc §4). Boxes guide the layout;
+         * @description One box of a text-to-image layout. Boxes guide the layout;
          *     no vendor clips to them.
          */
         LayoutItem: {
+            /** @description Where on the canvas. */
             box: components["schemas"]["LayoutBox"];
+            /**
+             * @description What it holds: an `object`, or `text` to render. The model says which it
+             *     lays out (`layout_kinds`).
+             */
             kind: components["schemas"]["LayoutKind"];
             /** @description What goes there: required for an `object` box. */
             prompt?: string | null;
@@ -3597,31 +4551,68 @@ export interface components {
             text?: string | null;
         };
         /**
-         * @description What a layout box holds (3D doc §4).
+         * @description What a layout box holds.
          * @enum {string}
          */
         LayoutKind: "object" | "text";
         /**
          * @description Request body for `PUT …/limits`. A full replacement of the configurable
-         *     fields: an omitted field is cleared. Accumulated spend is kept unless the
-         *     budget window changes, which starts a fresh window from now.
+         *     fields: an omitted field is cleared. Accumulated spend is kept unless
+         *     `budget_duration` changes, which starts a fresh window from now, with
+         *     nothing spent.
          */
         LimitsInput: {
+            /** @description The only models it may generate with, by id. Without them, any. */
             allowed_models?: string[] | null;
+            /**
+             * @description How long the budget lasts before its spend counts from 0 again: `30s`,
+             *     `30m`, `12h`, `30d`, `1w` or `1mo`. Without one it never does.
+             */
             budget_duration?: string | null;
-            /** Format: double */
+            /**
+             * Format: double
+             * @description The budget, in USD. `null` is none. For an end user, and for what the
+             *     gateway lets an organization use (`/v1/admin/orgs/{id}/limits`), say
+             *     which: while the gateway has a default budget for them, a request that
+             *     leaves this out is refused.
+             */
             max_budget_usd?: number | null;
-            /** Format: int32 */
+            /**
+             * Format: int32
+             * @description How many generations may run at once, at least 1. Without it, any number.
+             */
             max_parallel_requests?: number | null;
+            /** @description Your own notes on it, as a JSON object of at most 16 KiB. litegen keeps them and reads nothing in them. */
             metadata?: unknown;
-            /** Format: int32 */
+            /**
+             * Format: int32
+             * @description Requests a minute, at least 1. Without it, any number.
+             */
             rpm_limit?: number | null;
-            /** Format: double */
+            /**
+             * Format: double
+             * @description Say so once the spend passes this, in USD: in the audit log and through
+             *     the gateway's alert webhook, once a window. It stops nothing.
+             */
             soft_budget_usd?: number | null;
         };
-        /** @description Response for `GET /v1/limits`. */
+        /**
+         * @description Response for `GET /v1/limits` (a page, newest first) and `GET
+         *     /v1/limits/me` (every row that applies to the caller, on one page).
+         */
         LimitsListResponse: {
             data: components["schemas"]["EntityLimits"][];
+            /** Format: int32 */
+            page: number;
+            /** Format: int32 */
+            per_page: number;
+            /**
+             * Format: int64
+             * @description Rows on every page together.
+             */
+            total: number;
+            /** Format: int32 */
+            total_pages: number;
         };
         /**
          * @description What a revocation answers: litegen's links issued before `revoked_at` no
@@ -3631,6 +4622,14 @@ export interface components {
         LinksRevoked: {
             /** Format: date-time */
             revoked_at: string;
+        };
+        /** @description An application as a list has it. */
+        ListedApplication: components["schemas"]["Application"] & {
+            /**
+             * @description `name` or `slug`, where it has more than 256 characters: it is cut here,
+             *     and ends in `…`. Absent when neither is.
+             */
+            left_out?: string[];
         };
         /** @description Response for `GET /health/live`. */
         LivenessResponse: {
@@ -3659,6 +4658,13 @@ export interface components {
             id: string;
             name: string;
             /**
+             * @description The roles this person may act on here: change a member who has one,
+             *     give one, remove a member who has one, or invite to one. An Owner:
+             *     `admin`, `member` and `viewer`. An Admin: `member` and `viewer`.
+             *     Anyone else, none.
+             */
+            outranks: string[];
+            /**
              * @description The permissions this role holds acting in this organization, as the
              *     server checks them on every request (e.g. `org:write`,
              *     `generation:create`), for a client to offer only what will work. The
@@ -3674,6 +4680,12 @@ export interface components {
              *     `viewer`.
              */
             role: string;
+            /**
+             * @description Null unless the gateway's operator suspended this organization: then it
+             *     reads what it has, and what would make or change something is refused
+             *     (403 `org_suspended`), whatever `permissions` says.
+             */
+            suspended?: null | components["schemas"]["Suspension"];
         };
         /**
          * @description `GET /v1/auth/me`: the signed-in person, the organizations they belong to
@@ -3691,8 +4703,9 @@ export interface components {
              */
             active_org: string | null;
             /**
-             * @description The organizations the person belongs to. A sign-in through OAuth lists
-             *     only the one its grant is for.
+             * @description The organizations the person belongs to, the oldest first: 1,000 of them
+             *     at most, and `GET /v1/orgs` lists the others. A sign-in through OAuth
+             *     lists only the one its grant is for.
              */
             orgs: components["schemas"]["MeOrg"][];
             user: components["schemas"]["MeUser"];
@@ -3709,15 +4722,24 @@ export interface components {
         };
         /** @enum {string} */
         MediaType: "image" | "video" | "model3d";
+        /** @description A member's role was changed. */
+        MemberChanged: {
+            ok: boolean;
+        };
         MemberView: {
             created_at: string;
             email: string;
+            /**
+             * @description `email`, when it has more than 256 characters and is cut here. Absent
+             *     otherwise.
+             */
+            left_out?: string[];
             org_id: string;
             role: string;
             user_id: string;
         };
         /**
-         * @description The canonical animation presets (`animations[].preset`, 3D doc §3C). A
+         * @description The canonical animation presets (`animations[].preset`). A
          *     model maps the ones it plays onto its own preset ids; a request may name
          *     either.
          * @enum {string}
@@ -3764,6 +4786,11 @@ export interface components {
              *     derived carries its source's count — conversion keeps every triangle.
              */
             polycount?: number | null;
+            /**
+             * @description On meshes and packages: what litegen's own reader found in this very
+             *     file (a package's container read with its sidecars). Never the
+             *     vendor's claims.
+             */
             scene?: null | components["schemas"]["SceneManifest"];
             /** @description Lowercase hex SHA-256 of the stored file. */
             sha256?: string | null;
@@ -3802,7 +4829,8 @@ export interface components {
             formats: components["schemas"]["Model3dFormat"][];
             /**
              * Format: int64
-             * @description Largest request body accepted, in bytes. Larger bodies get `413`.
+             * @description Largest request body accepted, in bytes. Larger bodies get `413`. Less
+             *     than 128 MiB where litegen runs with little memory.
              */
             max_input_bytes: number;
         };
@@ -3819,6 +4847,12 @@ export interface components {
          * @enum {string}
          */
         Model3dFbxColorSpace: "srgb" | "linear";
+        /**
+         * @description How an `fbx` litegen writes is spelled (`fbx_encoding`). Either holds the
+         *     same scene.
+         * @enum {string}
+         */
+        Model3dFbxEncoding: "binary" | "ascii";
         /**
          * @description Every mesh container a 3D request may name in `output_formats`.
          *
@@ -3865,13 +4899,61 @@ export interface components {
              */
             animations?: components["schemas"]["AnimationRequest"][] | null;
             /**
-             * @description Centre the mesh's bounds on x and z (3D doc §3D). litegen applies it
+             * @description Centre the mesh's bounds on x and z. litegen applies it
              *     on delivery, to any model's mesh.
              */
             center?: boolean | null;
+            /**
+             * @description How the Collada (`dae`) litegen writes stores a mesh's morph targets,
+             *     when litegen writes one for this request (a vendor Collada delivered as
+             *     it is keeps the vendor's): `bake` (the default) applies the targets at
+             *     each node's weights and drops their weight animation, which every
+             *     Collada reader opens; `keep` writes them as `<morph>` controllers with
+             *     their weight animation, which SceneKit (and so Xcode) and Godot read,
+             *     while three.js's ColladaLoader and assimp refuse the whole file. A
+             *     request that keeps nothing (`keep_outputs: false`) can't ask for `keep`:
+             *     `option_needs_keeping`.
+             */
             dae_morphs?: null | components["schemas"]["Model3dDaeMorphs"];
+            /**
+             * @description How FBX material and light colours are stored, when litegen reads the
+             *     vendor's FBX or writes one for this request (a vendor FBX delivered as
+             *     it is keeps the vendor's): `srgb` (the default; three.js reads them so)
+             *     or `linear` (Blender, ufbx and assimp read both so, and Unity and Unreal
+             *     material colours). Vertex colours are sRGB either way.
+             */
             fbx_color_space?: null | components["schemas"]["Model3dFbxColorSpace"];
+            /**
+             * @description How the `fbx` litegen writes for this request is spelled (a vendor FBX
+             *     delivered as it is keeps the vendor's; `format_source: glb` has litegen
+             *     write it): `binary` (the default), which everything that reads FBX
+             *     reads, or `ascii`, its text form, for a person or a `diff` to read.
+             *     Either holds the same scene. The Autodesk SDK (Maya, 3ds Max,
+             *     MotionBuilder, Unity, Unreal), Godot, assimp, three.js and Blender's
+             *     importer since 4.5 read the text; Blender's older importer refuses it.
+             *     A request that keeps nothing (`keep_outputs: false`) can't ask for
+             *     `ascii`: `option_needs_keeping`.
+             */
+            fbx_encoding?: null | components["schemas"]["Model3dFbxEncoding"];
+            /**
+             * @description The units FBX light strengths are stored in, when litegen reads the
+             *     vendor's FBX or writes one for this request (a vendor FBX delivered as
+             *     it is keeps the vendor's units): `photometric` (the default; the
+             *     scene's own, as three.js's FBXLoader and ufbx read them: `Intensity` is
+             *     100 × the candela or lux) or `blender` (100 × the `energy` Blender's
+             *     own glTF importer gives the same scene's glTF light, so the lights open
+             *     in Blender as bright as the glTF does, and a vendor FBX that Blender
+             *     wrote reads as the glTF light whose import gives that `energy`).
+             *     Colours are in `fbx_color_space` either way.
+             */
             fbx_light_units?: null | components["schemas"]["Model3dLightUnits"];
+            /**
+             * @description Where a promised `fbx` or `usdz` comes from: `native` (the default)
+             *     asks the vendor for its own export when it offers one, and litegen
+             *     makes the other containers from that file; `glb` asks for the vendor's
+             *     GLB, which carries the most, and litegen makes them all from it. Either
+             *     way one vendor job is billed.
+             */
             format_source?: null | components["schemas"]["Model3dFormatSource"];
             /**
              * Format: int32
@@ -3879,21 +4961,39 @@ export interface components {
              */
             fps?: number | null;
             /**
-             * @description Put the mesh's lowest point at y = 0 (3D doc §3D). litegen applies it
+             * @description Put the mesh's lowest point at y = 0. litegen applies it
              *     on delivery, to any model's mesh.
              */
             ground?: boolean | null;
             /**
              * Format: double
-             * @description The delivered mesh's height in metres (3D doc §3D): litegen scales
+             * @description The delivered mesh's height in metres: litegen scales
              *     any mesh it delivers to it, and a rig model whose vendor takes a
              *     height gets it too. At most 10,000 m, or within a model's own
              *     `height_m` range.
              */
             height_m?: number | null;
+            /**
+             * @description The joint names to deliver the rig with. `vendor` (the default) keeps
+             *     the vendor's own.
+             */
             joint_naming?: null | components["schemas"]["Model3dJointNaming"];
             /** @description Paint the source's own UV layout rather than a new one. */
             keep_uvs?: boolean | null;
+            /**
+             * @description What delivery does with a KTX2 (Basis Universal) texture, such as the
+             *     images of a GLB that requires `KHR_texture_basisu`. `png` (the default)
+             *     re-encodes it as PNG in every container, as WebP is, so no delivered
+             *     file needs an extension to read; the vendor's own file is delivered
+             *     beside it as `original`. `keep` leaves it as the vendor made it in the
+             *     `glb` and `gltf` containers (byte for byte, through
+             *     `KHR_texture_basisu`, which those files then require: for viewers that
+             *     upload KTX2 to the GPU, such as three.js with KTX2Loader, Babylon.js
+             *     and Godot), and every other container still gets PNG. A request that
+             *     keeps nothing (`keep_outputs: false`) can't ask for `keep`:
+             *     `option_needs_keeping`. litegen applies it on delivery, to any model's
+             *     mesh.
+             */
             ktx2_textures?: null | components["schemas"]["Model3dKtx2Textures"];
             /**
              * @deprecated
@@ -3929,8 +5029,16 @@ export interface components {
             pbr?: boolean | null;
             /** @description Auto-rig: deliver the mesh with a skeleton. */
             rig?: boolean | null;
+            /** @description The skeleton to rig for, from the model's `skeleton` enum. */
             skeleton?: null | components["schemas"]["Model3dSkeleton"];
+            /**
+             * @description The mesh an operation (`rig`, `animate`, `texture`, `remesh`,
+             *     `segment`) works on, required by every model whose task is not
+             *     `generate`. A litegen generation id chains a step onto the last; a URL
+             *     or base64 bytes bring a mesh of your own and name its `format`.
+             */
             source_model?: null | components["schemas"]["SourceRef"];
+            /** @description Symmetry handling. */
             symmetry?: null | components["schemas"]["Model3dSymmetry"];
             /**
              * Format: int32
@@ -3946,9 +5054,46 @@ export interface components {
              *     `texture_resolutions`.
              */
             texture_resolution?: number | null;
+            /** @description Face topology of the output mesh. */
             topology?: null | components["schemas"]["Model3dTopology"];
+            /**
+             * @description Which animation clips the `usda`, `usdc` or `usdz` litegen writes for
+             *     this request holds (a vendor USD delivered as it is keeps the vendor's):
+             *     `all` keeps every clip as an alternative (a SkelAnimation prim for
+             *     each, chosen by a variant set `Animation`, as Apple's own tooling lays
+             *     them out), `first` keeps the first and names the rest in the losses.
+             *     Under `all` every clip's skeletal and blend-shape animation is kept;
+             *     rigid (node) motion is the first clip's only, the other clips' is
+             *     named in the losses, and a scene whose clips are all rigid writes as
+             *     `first`.
+             *     Unset is the container's default: `all` for `usda` and `usdc`, `first`
+             *     for `usdz` until AR Quick Look's behaviour with variants is checked on
+             *     a device. A request that keeps nothing (`keep_outputs: false`) can't
+             *     ask for `all`: `option_needs_keeping`.
+             */
             usd_clips?: null | components["schemas"]["Model3dUsdClips"];
+            /**
+             * @description The units USD light strengths are stored in, when litegen reads the
+             *     vendor's `usdz`, `usda` or `usdc` or writes one for this request (one delivered
+             *     as it is keeps the vendor's units): `photometric` (the default;
+             *     UsdLux's own, by the schema) or `blender` (the UsdLux values Blender's
+             *     USD exporter writes for the `energy` Blender's own
+             *     glTF importer gives the same scene's glTF light, so the lights open in
+             *     Blender as bright as the glTF does, and a vendor USD that Blender wrote
+             *     reads as the glTF light whose import gives that `energy`). A file
+             *     litegen wrote keeps its exact strengths in `customData`, which wins on
+             *     read under either choice.
+             */
             usd_light_units?: null | components["schemas"]["Model3dLightUnits"];
+            /**
+             * @description What the root layer of a `usdz` litegen writes for this request is (a
+             *     vendor USDZ delivered as it is keeps the vendor's): `usda` (the
+             *     default) is text, which `usdchecker --arkit` accepts and which
+             *     `<model-viewer>` hands to AR Quick Look; `usdc` is the binary crate,
+             *     as Apple's own packagers write it. Either way the root is the
+             *     package's first entry, 64-byte aligned. A request that keeps nothing
+             *     (`keep_outputs: false`) can't ask for `usdc`: `option_needs_keeping`.
+             */
             usdz_root?: null | components["schemas"]["Model3dUsdzRoot"];
         };
         /**
@@ -3990,10 +5135,14 @@ export interface components {
             progress: number;
             provider: string;
             status: components["schemas"]["GenerationStatus"];
+            /**
+             * @description The cost charged: quoted at submit, and 0 once a failed or cancelled
+             *     generation has been refunded.
+             */
             usage?: null | components["schemas"]["UsageInfo"];
         };
         /**
-         * @description The joint names a rig is delivered with (`joint_naming`, 3D doc §3B).
+         * @description The joint names a rig is delivered with (`joint_naming`).
          * @enum {string}
          */
         Model3dJointNaming: "vendor" | "vrm" | "mixamo" | "unity" | "unreal";
@@ -4012,7 +5161,7 @@ export interface components {
          */
         Model3dLightUnits: "photometric" | "blender";
         /**
-         * @description The skeleton a rig is built for (`skeleton`, 3D doc §3B): Tripo's
+         * @description The skeleton a rig is built for (`skeleton`): Tripo's
          *     `rig_type` values, with its `biped` named `humanoid`.
          * @enum {string}
          */
@@ -4049,12 +5198,21 @@ export interface components {
              *     takes its range.
              */
             duration_values?: number[];
+            /** @description An `extend` model's answer: the whole clip or only the added part. */
             extend_output?: null | components["schemas"]["ExtendOutput"];
+            /**
+             * @description `any`: each keyframe at its own time; `even`: evenly spaced over the
+             *     clip, start and end included.
+             */
             keyframe_timing?: null | components["schemas"]["KeyframeTiming"];
             /** @description What its layout boxes may hold; empty when it takes no layout. */
             layout_kinds?: components["schemas"]["LayoutKind"][];
             /** @description Returns only lossy containers (no PNG). */
             lossy_only?: boolean;
+            /**
+             * @description The mask convention a caller sends: `white_edits` on every model that
+             *     takes a mask, whatever its vendor reads — litegen converts.
+             */
             mask_convention?: null | components["schemas"]["MaskConvention"];
             /**
              * Format: double
@@ -4075,8 +5233,9 @@ export interface components {
             max_polycount?: number | null;
             /**
              * Format: int32
-             * @description The most reference images one request may carry. Kept under its old
-             *     name too: `max_images` is this same number (L14).
+             * @description The most reference images one request may carry: 0 on a model that
+             *     takes none, which refuses a request with one. Kept under its old name
+             *     too: `max_images` is this same number.
              */
             max_reference_images?: number;
             /**
@@ -4087,7 +5246,7 @@ export interface components {
              *     body is refused with 413 `body_too_large`. Always sent.
              */
             max_request_bytes: number;
-            /** @description Draws native pixel art (PixelGenie L16). */
+            /** @description Draws native pixel art. */
             native_pixel_art?: boolean;
             /**
              * @description Every mesh container a caller may request, including those litegen
@@ -4096,8 +5255,17 @@ export interface components {
              *     Empty for image and video models.
              */
             output_formats?: string[];
+            /** @description A native pixel-art model's output edge, in pixels. */
             pixel_size?: null | components["schemas"]["PixelSize"];
+            /**
+             * @description What the vendor promises about pixels outside the edit, in its own
+             *     words: `exact`, `similar` or `unspecified`.
+             */
             preserves_unmasked?: null | components["schemas"]["PreservesUnmasked"];
+            /**
+             * @description How the model receives a `region`: `box` (its own box) or `mask`
+             *     (drawn as its mask).
+             */
             region_input?: null | components["schemas"]["RegionInput"];
             /**
              * @description The prompt types it segments by: `point`, `box`, `text`. Empty when it
@@ -4106,22 +5274,22 @@ export interface components {
             segmentation_prompts?: components["schemas"]["SegmentationPromptType"][];
             supported_sizes?: string[];
             /**
-             * @description Takes `animations`: one clip per entry, whatever the task (3D doc
-             *     §3C) — a rig or generate model that returns clips in the same call
-             *     as well as an `animate` one.
+             * @description Takes `animations`: one clip per entry, whatever the task — a rig or
+             *     generate model that returns clips in the same call as well as an
+             *     `animate` one.
              */
             supports_animation?: boolean;
             /** @description Takes `audio: false` (or `true`) to leave audio out (or in). */
             supports_audio_toggle?: boolean;
             /**
              * @description Takes one `init` image and returns it as an RGBA PNG with its
-             *     background removed (PixelGenie L8).
+             *     background removed.
              */
             supports_background_removal?: boolean;
-            /** @description Takes `expand` (3D doc §4). */
+            /** @description Takes `expand`. */
             supports_expand?: boolean;
             supports_first_frame?: boolean;
-            /** @description Takes `camera: fixed` (PixelGenie L10). */
+            /** @description Takes `camera: fixed`. */
             supports_fixed_camera?: boolean;
             /** @description Every pixel of its output is one of the palette's colours. */
             supports_forced_palette?: boolean;
@@ -4130,23 +5298,23 @@ export interface components {
             supports_image_to_image: boolean;
             supports_image_to_video?: boolean;
             supports_inpainting?: boolean;
-            /** @description Takes `joint_naming` (3D doc §3B). */
+            /** @description Takes `joint_naming`. */
             supports_joint_naming?: boolean;
             /** @description Takes `keep_uvs`. */
             supports_keep_uvs?: boolean;
-            /** @description Takes `keyframe` references, each pinned at its `time_s` (3D doc §5). */
+            /** @description Takes `keyframe` references, each pinned at its `time_s`. */
             supports_keyframes?: boolean;
             supports_last_frame?: boolean;
-            /** @description Takes `layout` (3D doc §4). */
+            /** @description Takes `layout`. */
             supports_layout?: boolean;
             /** @description Takes `loop: true`. */
             supports_loop?: boolean;
             /**
              * @description Takes `mask_grow_px`: litegen widens the mask or region of any model
-             *     taking one, or asks a vendor that grows its own (3D doc §4).
+             *     taking one, or asks a vendor that grows its own.
              */
             supports_mask_grow?: boolean;
-            /** @description Takes `mask_prompt` (3D doc §4). */
+            /** @description Takes `mask_prompt`. */
             supports_mask_prompt?: boolean;
             /** @description Accepts several `view-*` reference images (multiview-to-3D). */
             supports_multiview_to_3d?: boolean;
@@ -4161,23 +5329,20 @@ export interface components {
             supports_placement?: boolean;
             /**
              * @description Takes `preserve_unmasked`, which litegen applies to any model taking a
-             *     mask or a region (3D doc §4).
+             *     mask or a region.
              */
             supports_preserve_unmasked?: boolean;
-            /** @description Takes `region` (3D doc §4). */
+            /** @description Takes `region`. */
             supports_region_edit?: boolean;
             /** @description Takes the `rig` param. */
             supports_rig?: boolean;
-            /** @description Serves `POST /v1/images/segmentations` (PixelGenie L7). */
+            /** @description Serves `POST /v1/images/segmentations`. */
             supports_segmentation?: boolean;
-            /**
-             * @description Takes `skeleton`; `params.skeleton.enum_values` lists what it rigs
-             *     (3D doc §3B).
-             */
+            /** @description Takes `skeleton`; `params.skeleton.enum_values` lists what it rigs. */
             supports_skeleton?: boolean;
             /** @description Takes `source_model`: an operation on an existing mesh. */
             supports_source_model?: boolean;
-            /** @description Works on a `source_video` (3D doc §5). */
+            /** @description Works on a `source_video`. */
             supports_source_video?: boolean;
             /** @description Accepts a prompt with no reference images (text-to-3D). */
             supports_text_to_3d?: boolean;
@@ -4187,7 +5352,7 @@ export interface components {
             supports_texture?: boolean;
             /** @description Takes `time_range`. */
             supports_time_range?: boolean;
-            /** @description Takes `background: transparent` (PixelGenie L9). */
+            /** @description Takes `background: transparent`. */
             supports_transparent_background?: boolean;
             /**
              * @description What the model does: `generate`, or an operation on an existing asset
@@ -4204,7 +5369,7 @@ export interface components {
         ModelCapabilityFlags: {
             /**
              * @description Takes one `init` image and returns it as an RGBA PNG with the
-             *     background made transparent (PixelGenie L8).
+             *     background made transparent.
              */
             background_removal?: boolean;
             image_to_3d?: boolean;
@@ -4214,7 +5379,7 @@ export interface components {
             multiview_to_3d?: boolean;
             /**
              * @description Draws native pixel art: its output is at native size, one image pixel
-             *     per art pixel, and needs no reducing (PixelGenie L16).
+             *     per art pixel, and needs no reducing.
              */
             native_pixel_art?: boolean;
             text_to_3d?: boolean;
@@ -4225,22 +5390,41 @@ export interface components {
         ModelInfo: {
             /** @description Model capabilities. */
             capabilities: components["schemas"]["ModelCapabilities"];
+            /**
+             * Format: int64
+             * @description Always 0: litegen doesn't know when a vendor made a model.
+             */
+            created: number;
             /** @description When the vendor deprecated it (`YYYY-MM-DD`). */
             deprecated_at?: string | null;
             /** @description Description. */
             description?: string;
-            /** @description Unique model ID (e.g. "openai/dall-e-3"). */
+            /** @description The model's id, as a request names it: `openai/gpt-image-2.6-flare`. */
             id: string;
             /**
              * @description Whether a generation with this model would reach a vendor for this
-             *     caller (L14): through a deployment of the model route that serves it,
-             *     when one does, else through the model's own provider.
+             *     caller: through a deployment of the model route that serves it,
+             *     when one does, else through the model's own provider. Not where the key
+             *     lacks what the model needs beside it (`needs_setting`), nor on the
+             *     gateway's key for an organization whose budget there is 0.
              */
             is_available: boolean;
             /** @description Media type this model produces. */
             media_type: components["schemas"]["MediaType"];
             /** @description Human-readable name. */
             name: string;
+            /**
+             * @description What the model needs beside its provider's key, by the name
+             *     `GET /v1/providers` lists it under (`settings`): a bucket
+             *     (`s3_output_uri`) or a workspace (`workspace_id`). Absent: the key is
+             *     enough.
+             */
+            needs_setting?: string | null;
+            /** @description Always `model`. OpenAI's clients read this and the next two fields. */
+            object: string;
+            /** @description The provider, by OpenAI's name for it: the same as `provider`. */
+            owned_by: string;
+            /** @description Pricing information. */
             pricing?: null | components["schemas"]["ModelPricing"];
             /** @description Provider name. */
             provider: string;
@@ -4251,14 +5435,14 @@ export interface components {
              *     day after.
              */
             retires_at?: string | null;
-            /** @description Where the model is in its vendor's lifecycle (L14). */
+            /** @description Where the model is in its vendor's lifecycle. */
             status: components["schemas"]["ModelStatus"];
             /** @description Tags for filtering. */
             tags?: string[];
         };
         /** @description Response for `GET /v1/models`. */
         ModelListResponse: {
-            /** @description Changes whenever any served model's field does (L14). */
+            /** @description Changes whenever any served model's field does. */
             catalog_version: string;
             data: components["schemas"]["ModelInfo"][];
             object: string;
@@ -4270,29 +5454,35 @@ export interface components {
              */
             base_cost_usd: number;
             /**
+             * Format: double
+             * @description How many seconds of video `base_cost_usd` is for: what a request that
+             *     names no length gets. Absent where every length costs the same, and on
+             *     an edit that is as long as its source.
+             */
+            default_seconds?: number | null;
+            /**
+             * Format: double
+             * @description A video model that costs so much a second: what a second costs, at the
+             *     model's defaults, so that `usd_per_second` times `default_seconds` is
+             *     `base_cost_usd`. On an edit that is as long as its source, a second of
+             *     the source. Absent where the price doesn't follow the length evenly, or
+             *     at all.
+             */
+            usd_per_second?: number | null;
+            /**
              * @description How the price follows the request: ordered rules over a running
              *     price that starts at `base_cost_usd` (see `PriceRule`).
              */
             variable_pricing?: components["schemas"]["PriceRule"][];
         };
-        /** @description Routing configuration for a model, with fallbacks and weights. */
-        ModelRoute: {
-            cache?: null | components["schemas"]["CacheConfig"];
-            /** @description Ordered list of provider deployments to try. */
-            deployments: components["schemas"]["Deployment"][];
-            /** @description The model ID pattern (e.g. "dall-e-3", "openai/*"). */
-            model: string;
-            /** @description Routing strategy. */
-            strategy?: components["schemas"]["RoutingStrategy"];
-        };
         ModelSchema: {
+            /** @description What it can do and take, as flags and numbers. */
             capabilities: components["schemas"]["ModelCapabilityFlags"];
-            /**
-             * @description When the vendor deprecated the model (`YYYY-MM-DD`); it still serves it
-             *     (L14).
-             */
+            /** @description When the vendor deprecated the model (`YYYY-MM-DD`); it still serves it. */
             deprecated_at?: string | null;
+            /** @description What it is good for, in a sentence or two. */
             description?: string;
+            /** @description Its name for people. */
             display_name: string;
             /**
              * @description The vendor's own API reference page for the endpoint this model calls —
@@ -4301,6 +5491,7 @@ export interface components {
              *     model carries one.
              */
             docs_url?: string | null;
+            /** @description The fields of a request's `extra` that go to its vendor as they are. */
             extra_allowlist?: string[];
             /**
              * @description The vendor's type for an `extra_allowlist` key, by key: `bool`,
@@ -4312,6 +5503,10 @@ export interface components {
             extra_params?: {
                 [key: string]: unknown;
             };
+            /**
+             * @description `<provider>/<name>`. The name is the vendor's own for the model, unless
+             *     the provider's `model_mapping` has another for it.
+             */
             id: string;
             /**
              * @description Request fields litegen applies to this model itself, beyond what its
@@ -4329,15 +5524,47 @@ export interface components {
             readonly litegen_params?: {
                 [key: string]: unknown;
             };
+            /** @description What it makes: `image`, `video` or `model3d`. */
             media_type: components["schemas"]["CapabilityMediaType"];
+            /**
+             * @description 3D only: the axes the vendor builds its meshes along, declared once a
+             *     run has shown them. Absent means unproven: the mesh is never turned and
+             *     its manifest says `front: "unverified"`.
+             */
             native_orientation?: null | components["schemas"]["NativeOrientation"];
+            /**
+             * @description What the model needs beside its provider's key, by the name
+             *     `GET /v1/providers` lists it under (`settings`): Luma Ray 2 on Bedrock a
+             *     bucket to write to (`s3_output_uri`), HappyWan the key's workspace
+             *     (`workspace_id`). On a key without it the model isn't available
+             *     (`is_available`), and a quote or a generation is a 400
+             *     `provider_not_configured`. Absent: the key is enough.
+             */
+            needs_setting?: string | null;
+            /**
+             * @description The parameters it takes, by name: the kind of each, its bounds or its
+             *     values, and its default.
+             */
             params?: {
                 [key: string]: unknown;
             };
+            /**
+             * @description Image edits: what the vendor promises about pixels outside the edit
+             *     area, in its own words.
+             */
             preserves_unmasked?: null | components["schemas"]["PreservesUnmasked"];
+            /**
+             * @description What it costs, in USD: the price of its default request, and what
+             *     changes that.
+             */
             pricing: components["schemas"]["CapabilityModelPricing"];
             prompt: components["schemas"]["PromptSpec"];
+            /** @description The provider that serves it, as `GET /v1/providers` names it. */
             provider: string;
+            /**
+             * @description The reference images it takes: how many, in which roles, and in which
+             *     form. Without it, none.
+             */
             ref_inputs?: null | components["schemas"]["RefInputSpec"];
             /** @description The catalog model to move to. */
             replaced_by?: string | null;
@@ -4352,6 +5579,7 @@ export interface components {
              *     so may yaml: it is read and ignored, never trusted.
              */
             status?: components["schemas"]["ModelStatus"];
+            /** @description Words to find it by. */
             tags?: string[];
             /**
              * @description What the model does: `generate`, or an operation on an existing asset
@@ -4367,7 +5595,7 @@ export interface components {
          */
         ModelSource: "catalog" | "runtime";
         /**
-         * @description Where a model is in its vendor's lifecycle (L14).
+         * @description Where a model is in its vendor's lifecycle.
          * @enum {string}
          */
         ModelStatus: "active" | "deprecated" | "retired";
@@ -4396,7 +5624,7 @@ export interface components {
             requests: number;
         };
         /**
-         * @description The axes a 3D model's vendor builds its meshes along (3D doc §2 rule 3).
+         * @description The axes a 3D model's vendor builds its meshes along.
          *     Where they differ from glTF's (+Y up, +Z front), litegen adds a root
          *     rotation and the manifest says `oriented_by: "litegen"`. An operation that
          *     hands back its source's own geometry says `source` for both: its output
@@ -4462,20 +5690,90 @@ export interface components {
             /** @description The endpoint the grant would be for: `ai` (`/mcp`) or `admin` (`/admin/mcp`). */
             surface: string;
         };
+        /**
+         * @description What is left alone for a while because it kept failing (its circuit breaker
+         *     is open), in `GET /health`.
+         */
+        OpenCircuit: {
+            /**
+             * Format: int64
+             * @description How long it stays so.
+             */
+            for_seconds: number;
+            /**
+             * @description The model that is sent nothing there. Null: every one, for requests on
+             *     the gateway's own key; an organization's own goes on being served.
+             */
+            model: string | null;
+            provider: string;
+        };
+        /** @description The models an organization allows: its pool. */
         OrgAllowedModels: {
+            /**
+             * @description `all`: every model, those added later included. `select`: only
+             *     `models`, so none at all while that is empty.
+             */
+            mode: string;
+            /** @description The ids of the models that `select` allows. */
             models: string[];
+        };
+        /**
+         * @description Response for `GET /v1/admin/orgs/limits`: a page of the gateway's
+         *     organizations, newest first.
+         */
+        OrgCapListResponse: {
+            data: components["schemas"]["OrgCapView"][];
+            /** Format: int32 */
+            page: number;
+            /** Format: int32 */
+            per_page: number;
+            /**
+             * Format: int64
+             * @description Organizations on every page together.
+             */
+            total: number;
+            /** Format: int32 */
+            total_pages: number;
+        };
+        /** @description An organization, and what the gateway's operator lets it use. */
+        OrgCapView: {
+            /**
+             * @description `name`, when it has more than 256 characters and is cut here. Absent
+             *     otherwise.
+             */
+            left_out?: string[];
+            /**
+             * @description The operator's limits for it: its own, or the gateway's default
+             *     (`follows_default`). Null when nothing holds it.
+             */
+            limits?: null | components["schemas"]["EntityLimits"];
+            name: string;
+            org_id: string;
+            /** @description Null unless you suspended it (`POST /v1/admin/orgs/{id}/suspend`). */
+            suspended?: null | components["schemas"]["Suspension"];
         };
         OrgSummary: {
             id: string;
+            /**
+             * @description `name` or `slug`, where it has more than 256 characters: it is cut here,
+             *     and `GET /v1/orgs/{id}` has it whole. Absent when neither is.
+             */
+            left_out?: string[];
             name: string;
             role: string;
             slug: string;
+            /** @description Null unless the gateway's operator suspended it (`GET /v1/orgs/{id}`). */
+            suspended?: null | components["schemas"]["Suspension"];
         };
         /**
          * @description Renamed in the OpenAPI schema to `OrgTransferOwnerRequest` to avoid a
          *     component name collision with `users::TransferOwnerRequest`.
          */
         OrgTransferOwnerRequest: {
+            /**
+             * @description The account that takes over. (`new_owner_id`, as `POST
+             *     /v1/users/transfer-owner` calls it, works too.)
+             */
             new_owner_user_id: string;
         };
         OrgView: {
@@ -4483,26 +5781,13 @@ export interface components {
             name: string;
             plan: string;
             slug: string;
+            /** @description `active`, or `suspended`. */
             status: string;
-        };
-        Organization: {
-            /** Format: date-time */
-            created_at: string;
-            id: string;
-            name: string;
-            plan: string;
-            slug: string;
-            status: string;
-            /** Format: date-time */
-            updated_at: string;
-        };
-        OrganizationMember: {
-            /** Format: date-time */
-            created_at: string;
-            email: string;
-            org_id: string;
-            role: components["schemas"]["Role"];
-            user_id: string;
+            /**
+             * @description Null unless the gateway's operator suspended it: then it reads what it
+             *     has, and makes and changes nothing (403 `org_suspended`).
+             */
+            suspended?: null | components["schemas"]["Suspension"];
         };
         /**
          * @description Which API keys pass the owner check for a stored file.
@@ -4527,6 +5812,13 @@ export interface components {
                  *     or `system`.
                  */
                 actor_label: string;
+                /**
+                 * @description The account behind it: the signed-in person, or the owner of the API key
+                 *     that acted. It stays the same when their address changes. Null for the
+                 *     master key, for a key of the organization's own and for litegen itself,
+                 *     and in an entry from before litegen wrote it down.
+                 */
+                actor_user_id?: string | null;
                 /** @description JSON snapshot of the entity state *after* the action (None on delete/revoke). */
                 after_json?: string | null;
                 /** @description JSON snapshot of the entity state *before* the action (None on create). */
@@ -4534,6 +5826,14 @@ export interface components {
                 /** Format: date-time */
                 created_at: string;
                 id: string;
+                /**
+                 * @description In a list, what isn't in this entry because it is over 16 KiB, or found
+                 *     no room on a page that brings 4 MiB of such texts: `before_json` or
+                 *     `after_json`. Or an `actor_label` or `target_id` of more than 256
+                 *     characters, which is cut. `GET /v1/audit/{id}` has it. Absent when nothing
+                 *     was left out.
+                 */
+                left_out?: string[];
                 /**
                  * @description The organization this entry is filed under: the one whose object the
                  *     action changed, else the one the caller acted in. Absent for an entry
@@ -4576,13 +5876,26 @@ export interface components {
                 error_message?: string | null;
                 /**
                  * Format: date-time
-                 * @description When litegen deleted this generation's kept files: after its app's
-                 *     `retention_days`, or on request. The record stays. Absent while they
+                 * @description When litegen deleted this generation's kept files:
+                 *     `files_deleted_reason` says why. The record stays. Absent while they
                  *     are kept.
                  */
                 files_deleted_at?: string | null;
-                /** @description Why they were deleted: `retention` or `deleted`. */
+                /**
+                 * @description Why they were deleted. `deleted`: on request. `retention`: after the
+                 *     `retention_days` somebody set, for the app, the gateway or in
+                 *     `litegen.yaml`. `local_store`: nobody set one, and litegen's own disk
+                 *     had kept them for its days (`local_store_days` in the app's access
+                 *     settings).
+                 */
                 files_deleted_reason?: string | null;
+                /**
+                 * Format: int32
+                 * @description How many of its kept files litegen couldn't delete with the rest,
+                 *     because no store it uses now holds them: they are in a bucket the app
+                 *     has given up, say, and stay there. Absent when there were none.
+                 */
+                files_left?: number | null;
                 /** @description Locally-minted ID (e.g. "litegen-vid-<uuid>"). */
                 id: string;
                 /**
@@ -4590,6 +5903,15 @@ export interface components {
                  * @description API key that submitted this generation; None when master key was used.
                  */
                 key_id?: string | null;
+                /**
+                 * @description In a list, what isn't in this row because it is large:
+                 *     `metadata.request` (what was asked for) over 16 KiB, all of `metadata`
+                 *     when the rest of it is over 32 KiB, or `error_message`, `result_url` or
+                 *     `provider_job_id` over 16 KiB. Or it found no room on a page, which
+                 *     brings 4 MiB of them. `GET /v1/generations/{id}` has it. Absent when
+                 *     nothing was left out.
+                 */
+                left_out?: string[];
                 media_type: string;
                 /** @description Arbitrary JSON metadata. */
                 metadata?: unknown;
@@ -4622,19 +5944,57 @@ export interface components {
                  *     charged. False on every other row, older rows included.
                  */
                 cache_hit: boolean;
-                /** Format: double */
+                /**
+                 * Format: double
+                 * @description What it was charged.
+                 */
                 cost_usd: number;
                 /** Format: date-time */
                 created_at: string;
+                /** @description The end user it was for (`X-Litegen-End-User`), if it named one. */
+                end_user: string | null;
+                /** @description Why it failed. */
                 error?: string | null;
                 id: string;
-                /** Format: int64 */
+                /**
+                 * @description The API key it was made with. Null when it was made signed in, or with
+                 *     the master key.
+                 */
+                key_id: string | null;
+                /**
+                 * @description That key's name. Null when there is no such key any more, or when the
+                 *     caller may not read it (`GET /v1/keys`).
+                 */
+                key_name: string | null;
+                /**
+                 * Format: int64
+                 * @description How long the caller waited for the result: for a video or a 3D model, until
+                 *     the job was done.
+                 */
                 latency_ms: number;
+                /**
+                 * @description In a list, what isn't in this row because it is over 16 KiB, or found no
+                 *     room on a page that brings 4 MiB of such texts: `error` or `metadata`.
+                 *     `GET /v1/logs/{id}` has it. Absent when nothing was left out.
+                 */
+                left_out?: string[];
                 media_type: components["schemas"]["MediaType"];
                 metadata?: unknown;
                 model: string;
                 provider: string;
                 status: components["schemas"]["GenerationStatus"];
+                /** @description Its tags (`X-Litegen-Tags`). */
+                tags: string[];
+                /**
+                 * @description That person's e-mail address. Null when they are no member any more, or
+                 *     when the caller may not read the members.
+                 */
+                user_email: string | null;
+                /**
+                 * @description The person who made it: signed in, or whose key it was. Null for the
+                 *     master key, and for a key that belongs to its organization.
+                 */
+                user_id: string | null;
             }[];
             /** Format: int32 */
             page: number;
@@ -4647,7 +6007,10 @@ export interface components {
         };
         PaginatedResponse_WebhookDelivery: {
             data: {
-                /** Format: int32 */
+                /**
+                 * Format: int32
+                 * @description Which attempt of its delivery it is, from 1.
+                 */
                 attempt_number: number;
                 /** Format: date-time */
                 created_at: string;
@@ -4658,17 +6021,31 @@ export interface components {
                  *     migration 029.
                  */
                 delivery_id?: string | null;
+                /** @description What went wrong. Null when nothing did. */
                 error_message?: string | null;
                 generation_id: string;
                 id: string;
+                /** @description The key whose webhook it is. */
                 key_id: string;
+                /**
+                 * @description In a list, what isn't in this row because it is over 16 KiB, or found no
+                 *     room on a page that brings 4 MiB of such texts: `payload_json` (then
+                 *     `""`), `response_body` or `error_message`. Or a `url` of more than 2,048
+                 *     characters, which is cut. `GET /v1/keys/{id}/webhook-deliveries/{attempt_id}`
+                 *     has it. Absent when nothing was left out.
+                 */
+                left_out?: string[];
+                /** @description The body that was sent. */
                 payload_json: string;
                 /**
                  * @description The first 16 KiB of the endpoint's reply, cut at a character boundary.
                  *     The rest is never read.
                  */
                 response_body?: string | null;
-                /** Format: int32 */
+                /**
+                 * Format: int32
+                 * @description What the endpoint answered. Null when no answer came.
+                 */
                 status_code?: number | null;
                 /** @description Whether this attempt was successful (HTTP 2xx). */
                 success: boolean;
@@ -4735,7 +6112,7 @@ export interface components {
             /** @enum {string} */
             kind: "palette";
         });
-        /** @description The clips an `animate` model makes (`animations`, 3D doc §3C). */
+        /** @description The clips an `animate` model makes (`animations`). */
         ParamSpecAnimationList: {
             description?: string | null;
             /**
@@ -4752,12 +6129,19 @@ export interface components {
              *     either.
              */
             presets?: components["schemas"]["AnimationPresetSpec"][];
+            /** @description Present when the model makes clips from a prompt (text-to-motion). */
             text_to_motion?: null | components["schemas"]["TextToMotionSpec"];
         };
         ParamSpecAspectRatio: {
             allowed: string[];
             default?: string | null;
             description?: string | null;
+            /**
+             * @description A video model whose frame image sets the clip's shape: with a
+             *     `first_frame`, `last_frame` or `init` image the vendor takes no ratio,
+             *     so `aspect_ratio` is refused (`param_unsupported`) when `strict` and
+             *     dropped and named otherwise. Absent: the ratio applies with any image.
+             */
             frames_set_shape?: null | components["schemas"]["FramesSetShape"];
             label?: string | null;
         };
@@ -4766,7 +6150,7 @@ export interface components {
             description?: string | null;
             label?: string | null;
         };
-        /** @description `expand` on a model (3D doc §4): how its vendor grows a canvas. */
+        /** @description `expand` on a model: how its vendor grows a canvas. */
         ParamSpecExpand: {
             /**
              * @description The vendor only centres the source: left must equal right, and top
@@ -4798,7 +6182,7 @@ export interface components {
             min?: number | null;
             /**
              * @description The only values the vendor takes, when it takes a list rather than a
-             *     range (`duration_seconds`, PixelGenie L10).
+             *     range (`duration_seconds`).
              */
             values?: number[];
         };
@@ -4813,11 +6197,11 @@ export interface components {
             min?: number | null;
             /**
              * @description The only values the vendor takes, when it takes a list rather than a
-             *     range (`duration_seconds`, PixelGenie L10).
+             *     range (`duration_seconds`).
              */
             values?: number[];
         };
-        /** @description `layout` on a text-to-image model (3D doc §4): the boxes it composes. */
+        /** @description `layout` on a text-to-image model: the boxes it composes. */
         ParamSpecLayout: {
             description?: string | null;
             /** @description What its boxes may hold, listed as `layout_kinds`. */
@@ -4828,7 +6212,7 @@ export interface components {
             /** @description Each text box holds one word (Recraft's `text_layout`). */
             single_word_text?: boolean;
         };
-        /** @description `palette` on an image model (PixelGenie L16): the colours it keeps to. */
+        /** @description `palette` on an image model: the colours it keeps to. */
         ParamSpecPalette: {
             description?: string | null;
             /**
@@ -4841,7 +6225,7 @@ export interface components {
             /** @description The most colours one palette may hold. */
             max_colors: number;
         };
-        /** @description `region` on a model (3D doc §4). */
+        /** @description `region` on a model. */
         ParamSpecRegion: {
             description?: string | null;
             input: components["schemas"]["RegionInput"];
@@ -4867,7 +6251,7 @@ export interface components {
             min: number;
         };
         /**
-         * @description `prompts` on a segmentation model (PixelGenie L7): what it can be asked
+         * @description `prompts` on a segmentation model: what it can be asked
          *     to select.
          */
         ParamSpecSegmentationPrompts: {
@@ -4884,10 +6268,10 @@ export interface components {
             types: components["schemas"]["SegmentationPromptType"][];
         };
         /**
-         * @description What an operation on an existing mesh takes as its `source_model` (3D doc
-         *     §3A). litegen reads the source with its own mesh reader and refuses one the
-         *     vendor would refuse — before the billed submit — then converts it to a
-         *     container in `formats` if it is not already one.
+         * @description What an operation on an existing mesh takes as its `source_model`. litegen
+         *     reads the source with its own mesh reader and refuses one the vendor would
+         *     refuse — before the billed submit — then converts it to a container in
+         *     `formats` if it is not already one.
          */
         ParamSpecSourceModel: {
             description?: string | null;
@@ -4900,7 +6284,8 @@ export interface components {
             label?: string | null;
             /**
              * Format: int64
-             * @description Largest file the vendor accepts, in bytes, as sent.
+             * @description Largest file the vendor accepts, in bytes, as sent. The model's schema
+             *     as served has what this server reads, where that is less.
              */
             max_bytes?: number | null;
             /**
@@ -4913,13 +6298,20 @@ export interface components {
             /** @description The source must be textured. */
             requires_texture?: boolean;
         };
-        /** @description `source_video` on a video operation (3D doc §5): the clips it works on. */
+        /** @description `source_video` on a video operation: the clips it works on. */
         ParamSpecSourceVideo: {
             description?: string | null;
+            /** @description An `extend` model's answer: the whole clip, or only the added part. */
             extend_output?: null | components["schemas"]["ExtendOutput"];
             /** @description Containers the vendor accepts: `mp4`, `mov`, `webm`, `gif`. */
             formats?: string[];
             label?: string | null;
+            /**
+             * Format: int64
+             * @description The largest source it takes, in bytes: a larger one is refused before
+             *     it is read.
+             */
+            max_bytes?: number | null;
             /**
              * Format: double
              * @description The longest source it takes, in seconds. One that runs a frame over
@@ -5017,10 +6409,15 @@ export interface components {
              */
             returned_together?: string[];
         };
-        /** @description `time_range` on a video operation (3D doc §5): the windows it takes. */
+        /** @description `time_range` on a video operation: the windows it takes. */
         ParamSpecTimeRange: {
             description?: string | null;
             label?: string | null;
+            /**
+             * Format: double
+             * @description The longest window, in seconds (LTX's 20 s).
+             */
+            max_window_s?: number | null;
             /**
              * Format: double
              * @description The shortest window, in seconds (LTX's 2 s).
@@ -5028,23 +6425,6 @@ export interface components {
             min_window_s?: number | null;
             /** @description Starts and ends fall on whole seconds (Runway). */
             whole_seconds?: boolean;
-        };
-        PasswordReset: {
-            /** Format: date-time */
-            created_at: string;
-            /** Format: date-time */
-            expires_at: string;
-            /**
-             * @description Who issued the link: a person's account id, or `None` for the master
-             *     key (and for the dev flag's self-service tokens, local tests only).
-             *     Confirming re-checks that this issuer may still issue it (review round
-             *     4, findings 4 and 5).
-             */
-            issued_by?: string | null;
-            token: string;
-            /** Format: date-time */
-            used_at?: string | null;
-            user_id: string;
         };
         PasswordResetConfirmBody: {
             new_password: string;
@@ -5076,11 +6456,18 @@ export interface components {
             email: string;
         };
         PatchAccountRequest: {
+            /** @description The password you have now, which either change needs. */
             current_password?: string | null;
+            /**
+             * @description The address you sign in with from now on. litegen sends no e-mail, so
+             *     nothing checks that you can read it.
+             */
+            email?: string | null;
             new_password?: string | null;
         };
         /** @description Request body for `PATCH /v1/admin/models/{id}`. */
         PatchModelStateRequest: {
+            /** @description `true` takes the model off the list and refuses it, `false` brings it back. */
             disabled: boolean;
         };
         /**
@@ -5091,8 +6478,17 @@ export interface components {
          *     applies again.
          */
         PatchProviderConfigRequest: {
+            /**
+             * @description Where the vendor's API is reached, when that isn't its own address: a
+             *     proxy, as an http(s) URL.
+             */
             api_base?: string | null;
+            /** @description The vendor's API key. It is stored encrypted and never shown back. */
             api_key?: string | null;
+            /**
+             * @description Several keys that share the requests by weight, in the place of
+             *     `api_key`: `key:weight,key:weight`.
+             */
             api_keys?: string | null;
             /**
              * @description What the vendor needs to know beside the key, by name: Alibaba's
@@ -5103,19 +6499,41 @@ export interface components {
             } | null;
             /** @description False takes the provider out of service until re-enabled. */
             enabled?: boolean | null;
+            /**
+             * @description Headers to send with every request to the vendor, by name. Their values
+             *     aren't shown back.
+             */
             extra_headers?: {
                 [key: string]: string;
             } | null;
+            /** @description The id of a key pair, for a vendor that has them (Bedrock, Tencent). */
             key_id?: string | null;
+            /** @description The secret of a key pair. It is stored encrypted and never shown back. */
             key_secret?: string | null;
+            /**
+             * @description The vendor's own name for a model, by the model's id, where it isn't the
+             *     part of the id after `<provider>/`.
+             */
             model_mapping?: {
                 [key: string]: string;
             } | null;
+            /** @description What the provider's adapter reads beside the key and the address, by name. At most 64 KiB as JSON. */
             options?: unknown;
+            /** @description The region its requests are signed for, such as `us-west-2` (Bedrock, Tencent). */
             region?: string | null;
         };
         PatchUserRequest: {
+            /**
+             * @description The address they sign in with from now on: another one signs the account
+             *     out everywhere. Not your own, which takes your password.
+             */
+            email?: string | null;
+            /**
+             * @description `false` deactivates the account: it is signed out everywhere, and can't
+             *     sign in until `true` activates it again.
+             */
             is_active?: boolean | null;
+            /** @description Their new role, which must be below your own. */
             role?: null | components["schemas"]["Role"];
         };
         /**
@@ -5130,10 +6548,15 @@ export interface components {
             id: string;
             /** @description The account that sent it; null when the master key did. */
             invited_by: string | null;
+            /**
+             * @description `email`, when it has more than 256 characters and is cut here. Absent
+             *     otherwise.
+             */
+            left_out?: string[];
             org_id: string;
             role: string;
         };
-        /** @description The smallest and largest output edge, in pixels (PixelGenie L16). */
+        /** @description The smallest and largest output edge, in pixels. */
         PixelSize: {
             /** Format: int32 */
             max: number;
@@ -5156,7 +6579,8 @@ export interface components {
             /**
              * Format: double
              * @description Added to the price so far, for a vendor that bills an input beside the
-             *     output: each second of the clip an edit is given, each reference image.
+             *     output: each second of the clip an edit is given, each reference image,
+             *     each token of a long prompt.
              */
             add_per_item_usd?: number | null;
             /** Format: double */
@@ -5172,7 +6596,12 @@ export interface components {
             multiply_per_megapixel_above?: number | null;
             /**
              * @description The derived fact `per_item_usd` and `add_per_item_usd` count
-             *     (`animations`, `references`, `source_seconds`).
+             *     (`animations`, `references`, `source_seconds`), or one role's images
+             *     (`references.init`). `prompt_tokens_over_1000` is how many tokens the
+             *     request's text has past its first 1,000, which are part of
+             *     `base_cost_usd`: an estimate, the UTF-8 bytes of the prompt, of the
+             *     negative prompt where the model takes one and of an
+             *     `extra.system_prompt`, over 4.
              */
             per_item?: string | null;
             /** Format: double */
@@ -5186,8 +6615,10 @@ export interface components {
             /**
              * @description Request facts the rule needs: a param (as sent, else its default), an
              *     `extra.<field>`, or a derived fact (the `views`, `added_views`,
-             *     `keyframes`, `animations` and `references` counts, `duration_seconds`,
-             *     `megapixels`, and for a video operation its source clip's
+             *     `keyframes`, `animations` and `references` counts, one role's own count
+             *     as `references.<role>`, `duration_seconds`,
+             *     `megapixels`, a long prompt's tokens as `prompt_tokens_over_1000`, and
+             *     for a video operation its source clip's
              *     `source_seconds`, `source_seconds_started` (rounded up) and
              *     `source_megapixels`), each mapped to the value it must have, `"*"` for any
              *     value present, or a range a number must fall in, such as
@@ -5232,7 +6663,7 @@ export interface components {
             auth_scheme: string;
             /** @description Fields to collect per pool entry, besides the universal `weight`/`label`. */
             fields: components["schemas"]["CredentialFieldSpec"][];
-            /** @description Which media this provider serves — any of "image", "video". */
+            /** @description Which media this provider serves: any of "image", "video", "model3d". */
             modalities: string[];
             /** @description Provider id (e.g. "openai", "bedrock"). */
             name: string;
@@ -5241,27 +6672,13 @@ export interface components {
              *     "credential_sets" (signing). Each array element is `{<fields…>, weight?, label?}`.
              */
             pool_field: string;
-        };
-        /** @description Configuration for a provider deployment. */
-        ProviderConfig: {
-            /** @description Base URL override. */
-            api_base?: string | null;
-            /** @description API key(s) with optional weights. */
-            api_keys: components["schemas"]["ApiKeyEntry"][];
-            /** @description Whether this provider config is enabled. */
-            enabled?: boolean;
-            /** @description Extra headers. */
-            extra_headers?: {
-                [key: string]: string;
-            };
-            /** @description Model ID mapping: internal ID → provider's model ID. */
-            model_mapping?: {
-                [key: string]: string;
-            };
-            /** @description Provider-specific options. */
-            options?: unknown;
-            /** @description Provider name (e.g. "openai", "recraft", "replicate"). */
-            provider: string;
+            /**
+             * @description What stands once beside the keys, none of it secret: a region, a
+             *     workspace, a bucket. It goes at the top of the `credentials` an
+             *     organization stores; in the gateway's own config it is `region`, or an
+             *     entry of `credentials_extra`.
+             */
+            settings: components["schemas"]["CredentialFieldSpec"][];
         };
         /** @description Response for `GET /v1/admin/providers`. */
         ProviderConfigListResponse: {
@@ -5284,11 +6701,16 @@ export interface components {
             enabled: boolean;
             /** @description Header names only; values can carry secrets. */
             extra_header_names: string[];
+            /** @description Whether it has a key, or whatever else signs its requests. */
             has_secret: boolean;
             /** @description Last 4 characters of the effective key, e.g. `…a1b2`. Never the secret. */
             key_hint?: string | null;
             /** @description Media this adapter can serve: image, video, model3d. */
             modalities: string[];
+            /**
+             * @description The vendor's own name for a model, by the model's id, where it isn't the
+             *     part of the id after `<provider>/`.
+             */
             model_mapping: {
                 [key: string]: string;
             };
@@ -5309,21 +6731,38 @@ export interface components {
         ProviderCredentialInfo: {
             /** Format: date-time */
             created_at: string;
+            /** @description The key's last 4 characters, e.g. `…a1b2`. Never the secret. */
             display_hint?: string | null;
             provider: string;
+            /**
+             * @description What is stored beside the keys, of the `settings` that
+             *     `GET /v1/providers` lists for the provider. Storing keys again replaces
+             *     these too: send along the ones to keep.
+             */
+            settings?: {
+                [key: string]: string;
+            };
         };
         ProviderHealth: {
-            /** @description Whether the vendor took the gateway's key (`key` is `accepted`). */
+            /**
+             * @description Whether the vendor takes a key of the gateway's, on an account that can
+             *     pay. It says nothing of any one model: see `circuits` and `recent`.
+             */
             healthy: boolean;
             /**
-             * @description What the vendor said about the key. `unknown`: it couldn't be asked, or
-             *     didn't say (an outage, a timeout, a proxy that doesn't route the
-             *     check), so the key may well be good.
+             * @description What the vendor said about the key, of several the best. `unknown`: it
+             *     couldn't be asked, or didn't say (an outage, a timeout, a proxy that
+             *     doesn't route the check), so the key may well be good.
              */
             key: components["schemas"]["KeyVerdict"];
+            /** @description Each of the gateway's keys at the provider. */
+            keys: components["schemas"]["KeyHealth"][];
             /** Format: date-time */
             last_checked?: string | null;
-            /** Format: int64 */
+            /**
+             * Format: int64
+             * @description How long the vendor took to answer the check.
+             */
             latency_ms?: number | null;
             message?: string | null;
             /**
@@ -5331,7 +6770,17 @@ export interface components {
              *     that serves several has one entry for each.
              */
             modality: components["schemas"]["MediaType"];
+            /**
+             * @description The vendor takes the key, and its account can't pay: nothing is made on
+             *     it until somebody tops it up.
+             */
+            no_credit: boolean;
             provider: string;
+            /**
+             * @description What came of the last minutes' requests that this provider was to serve
+             *     in this modality. Null when the request log can't be read.
+             */
+            recent: null | components["schemas"]["RecentRequests"];
         };
         /**
          * @description What an import did, or on a dry run would do, with one provider's key.
@@ -5345,6 +6794,10 @@ export interface components {
          *     only their names.
          */
         ProviderSettings: {
+            /**
+             * @description Where the vendor's API is reached, when that isn't its own address: a
+             *     proxy, as an http(s) URL.
+             */
             api_base?: string | null;
             /**
              * @description What the vendor needs to know beside the key, by name: Alibaba's
@@ -5355,13 +6808,23 @@ export interface components {
             } | null;
             /** @description False takes the provider out of service until re-enabled. */
             enabled?: boolean | null;
+            /**
+             * @description Headers to send with every request to the vendor, by name. Their values
+             *     aren't shown back.
+             */
             extra_headers?: {
                 [key: string]: string;
             } | null;
+            /**
+             * @description The vendor's own name for a model, by the model's id, where it isn't the
+             *     part of the id after `<provider>/`.
+             */
             model_mapping?: {
                 [key: string]: string;
             } | null;
+            /** @description What the provider's adapter reads beside the key and the address, by name. At most 64 KiB as JSON. */
             options?: unknown;
+            /** @description The region its requests are signed for, such as `us-west-2` (Bedrock, Tencent). */
             region?: string | null;
         };
         ProviderUsageStat: {
@@ -5382,10 +6845,20 @@ export interface components {
             /** Format: int64 */
             failed_requests: number;
             latency_percentiles: components["schemas"]["LatencyPercentiles"];
+            /** @description The models asked for most, the first the most. */
             models_used: components["schemas"]["ModelUsageStat"][];
+            /** @description The providers asked most, the first the most. */
             providers_used: components["schemas"]["ProviderUsageStat"][];
-            /** Format: double */
+            /**
+             * Format: double
+             * @description The last minute's requests.
+             */
             requests_per_minute: number;
+            /**
+             * Format: date-time
+             * @description The requests counted were made from this time on.
+             */
+            since: string;
             /** Format: int64 */
             successful_requests: number;
             /** Format: double */
@@ -5400,6 +6873,11 @@ export interface components {
             id: string;
             is_active: boolean;
             last_login_at?: string | null;
+            /**
+             * @description In a list, `email` when it has more than 256 characters and is cut here.
+             *     Absent otherwise.
+             */
+            left_out?: string[];
             role: string;
         };
         /**
@@ -5412,24 +6890,43 @@ export interface components {
              *     image itself.
              */
             keep_outputs?: boolean | null;
+            /**
+             * @description How a link to one of the app's files works: `public` is the file's own
+             *     address, `signed` a link that ends by itself, and `private` one that opens
+             *     for the keys of `owner_scope`.
+             */
             mode?: null | components["schemas"]["AccessMode"];
+            /**
+             * @description Which keys may open a file through litegen, cancel or delete it: the `key`
+             *     that made it, any key of its `app`, or any of its `org`.
+             */
             owner_scope?: null | components["schemas"]["OwnerScope"];
             /**
              * Format: int32
-             * @description 0 to 36500; 0 keeps files until they are deleted.
+             * @description Days after which kept files are deleted, 0 to 36500; 0 keeps them until
+             *     somebody deletes them.
              */
             retention_days?: number | null;
+            /**
+             * @description Who signs a signed link: the `store` that has the file, or `litegen`, whose
+             *     links can be revoked.
+             */
             signed_links?: null | components["schemas"]["SignedLinks"];
             /**
              * Format: int32
-             * @description 60 to 604800.
+             * @description How long a signed link works, 60 to 604800 seconds.
              */
             signed_url_ttl_seconds?: number | null;
         };
         PutAppStorageRequest: {
             /** @description Write-only. Provide WITH `secret_access_key` to set/rotate; omit BOTH to keep existing. */
             access_key_id?: string | null;
+            /**
+             * @description `s3`, the default and the only one: any store that speaks S3 (R2,
+             *     MinIO, Spaces) goes by its `endpoint_url`.
+             */
             backend?: string | null;
+            /** @description The bucket's name. */
             bucket_name: string;
             /**
              * @description `access_key` (default: the key pair above) or `assume_role` (a
@@ -5437,14 +6934,21 @@ export interface components {
              *     `external_id`).
              */
             credential_mode?: string | null;
+            /**
+             * @description An address that serves the bucket to the public, such as
+             *     `https://cdn.example.com`: the files' links begin with it.
+             */
             custom_public_url?: string | null;
+            /** @description The store's S3 address, when it isn't AWS's own. */
             endpoint_url?: string | null;
             /**
              * @description Whether litegen's own store keeps the app's files while its bucket
              *     can't be reached (default true). With false, they wait for the bucket.
              */
             fallback_to_litegen_store?: boolean | null;
+            /** @description A folder of the bucket to keep the files in. */
             path_prefix?: string | null;
+            /** @description The bucket's region. Left out, `us-east-1`. */
             region?: string | null;
             /** @description `arn:aws:iam::{account}:role/{name}`, with `credential_mode: assume_role`. */
             role_arn?: string | null;
@@ -5456,12 +6960,26 @@ export interface components {
          *     keep their stored (or env) value, so an api_base change needs no key.
          */
         PutProviderConfigRequest: components["schemas"]["ProviderSettings"] & {
+            /** @description The vendor's API key. It is stored encrypted and never shown back. */
             api_key?: string | null;
+            /**
+             * @description Several keys that share the requests by weight, in the place of
+             *     `api_key`: `key:weight,key:weight`.
+             */
             api_keys?: string | null;
+            /**
+             * @description Headers that keep the value they have, by name: a GET answers with the
+             *     names alone, so what it answered can be sent back. A header that is
+             *     named neither here nor in `extra_headers` goes.
+             */
+            extra_header_names?: string[] | null;
+            /** @description The id of a key pair, for a vendor that has them (Bedrock, Tencent). */
             key_id?: string | null;
+            /** @description The secret of a key pair. It is stored encrypted and never shown back. */
             key_secret?: string | null;
         };
         ReadinessChecks: {
+            /** @description Whether the database answers. */
             db: boolean;
             /**
              * @description The providers configured with the gateway's own keys, by name, each
@@ -5472,8 +6990,27 @@ export interface components {
         /** @description Response for `GET /health/ready`. */
         ReadinessResponse: {
             checks: components["schemas"]["ReadinessChecks"];
-            /** @description "ready" or "not_ready" */
+            /**
+             * @description "ready"; "not_ready" when the database doesn't answer; or "stopping"
+             *     once this replica was told to stop.
+             */
             status: string;
+        };
+        /**
+         * @description How many requests there were lately, and how many of them failed, for
+         *     whatever reason: a prompt the vendor refused is one too. Answers from the
+         *     cache don't count.
+         */
+        RecentRequests: {
+            /** Format: int64 */
+            failed: number;
+            /**
+             * Format: int32
+             * @description How many minutes back they were made.
+             */
+            minutes: number;
+            /** Format: int64 */
+            requests: number;
         };
         /** @enum {string} */
         RefImageKind: "base64" | "url" | "blob" | "generation" | "upload";
@@ -5481,21 +7018,26 @@ export interface components {
             /**
              * @description Whether the vendor takes a `data:` URI where it takes a URL (default
              *     yes). When it does not, litegen publishes an uploaded reference at an
-             *     unguessable URL of its own for the vendor to fetch (L4).
+             *     unguessable URL of its own for the vendor to fetch.
              */
             data_uri?: boolean;
+            /** @description The role of an image that names none. */
             default_role?: string | null;
-            /** Format: int32 */
+            /**
+             * Format: int32
+             * @description How many reference images a request may carry, of all roles together.
+             */
             max_total: number;
             provider_format: unknown;
+            /** @description The roles it takes, and how many images of each. */
             roles: {
                 [key: string]: components["schemas"]["RefRoleSpec"];
             };
             /**
-             * @description For a multiview-to-3D vendor that takes its views as ONE ordered list
-             *     (3D doc §3E): the views in that list's order. A view needs every view
-             *     before it, since the vendor reads them by position. Empty when the
-             *     vendor takes each view by name and any may be omitted.
+             * @description For a multiview-to-3D vendor that takes its views as ONE ordered list:
+             *     the views in that list's order. A view needs every view before it, since
+             *     the vendor reads them by position. Empty when the vendor takes each view
+             *     by name and any may be omitted.
              */
             view_order?: components["schemas"]["ImageView"][];
         };
@@ -5515,8 +7057,15 @@ export interface components {
             };
         };
         RefRoleSpec: {
+            /**
+             * @description The mask role's VENDOR convention: which pixels it edits. Callers
+             *     always send white-edits masks; litegen converts.
+             */
             convention?: null | components["schemas"]["MaskConvention"];
-            /** Format: int32 */
+            /**
+             * Format: int32
+             * @description The most images of this role.
+             */
             max_count: number;
             /**
              * Format: double
@@ -5524,7 +7073,10 @@ export interface components {
              *     to bound its clip: the longest clip it makes or prices.
              */
             max_time_s?: number | null;
-            /** Format: int32 */
+            /**
+             * Format: int32
+             * @description The fewest images of this role, where a request carries any.
+             */
             min_count: number;
             /**
              * @description The mask role's vendor grows masks itself (FLUX erase's `dilate_pixels`):
@@ -5551,6 +7103,7 @@ export interface components {
              *     together.
              */
             not_with?: string[];
+            /** @description Whether a request must carry one. */
             required?: boolean;
             /**
              * Format: double
@@ -5558,6 +7111,10 @@ export interface components {
              *     of it (PixVerse: whole seconds). A time off it is refused.
              */
             time_step_s?: number | null;
+            /**
+             * @description The `keyframe` role's timing: `any` time each, or `even`
+             *     spacing over the clip. Required on that role, refused on others.
+             */
             timing?: null | components["schemas"]["KeyframeTiming"];
         };
         ReferenceImage: {
@@ -5569,21 +7126,23 @@ export interface components {
             role?: string | null;
             /**
              * Format: double
-             * @description Seconds from the start of the clip, on a `keyframe` reference (3D doc
-             *     §5): the video shows this image at that time.
+             * @description Seconds from the start of the clip, on a `keyframe` reference: the video
+             *     shows this image at that time.
              */
             time_s?: number | null;
             /**
              * @description Where the image comes from. `generation`: a stored litegen image, by its
              *     generation id; this is how to edit or animate one litegen just made.
              *     `upload`: a file you sent to a `POST /v1/uploads` link, by the upload's
-             *     id. `url`: a public http(s) URL. `base64`: the image itself. `blob`: a
-             *     part of a multipart request.
+             *     id. `url`: a public http(s) URL; a `data:` URI is read as `base64`.
+             *     `base64`: the image itself, with or without a `data:` URI's head. `blob`: a
+             *     file sent in this same request, which is then `multipart/form-data`:
+             *     this JSON in a part named `request`, and each file in a part of its own.
              */
             type: components["schemas"]["RefImageKind"];
             /**
              * @description The generation id, upload id, URL, base64 data or part name that `type`
-             *     says it is.
+             *     says it is. All but the data have at most 8,192 characters.
              */
             value: string;
         };
@@ -5593,13 +7152,25 @@ export interface components {
          *     disagree on axis order.
          */
         Region: {
-            /** Format: int32 */
+            /**
+             * Format: int32
+             * @description Its height, at least 1.
+             */
             h: number;
-            /** Format: int32 */
+            /**
+             * Format: int32
+             * @description Its width, at least 1.
+             */
             w: number;
-            /** Format: int32 */
+            /**
+             * Format: int32
+             * @description Its left edge.
+             */
             x: number;
-            /** Format: int32 */
+            /**
+             * Format: int32
+             * @description Its top edge.
+             */
             y: number;
         };
         /**
@@ -5612,29 +7183,38 @@ export interface components {
             app_id?: string | null;
             /** Format: date-time */
             created_at: string;
+            /** @description Why the request failed. */
             error_message?: string | null;
             media_type: string;
             negative_prompt?: string | null;
             org_id?: string | null;
             /**
              * @description What `output_value` holds:
-             *     - `b64`: the image, base64 (at most 2 MiB; `output_truncated` says
-             *       when it was cut);
-             *     - `url`: a link to the output, when the request had one (a job's
+             *     - `url`: a link to the output, the file that litegen kept of it (a job's
              *       output is on its generation);
+             *     - `b64`: the image, base64, where no file of it could be kept, and of a
+             *       request that an older version logged (at most 2 MiB;
+             *       `output_truncated` says when it was cut);
              *     - `generation`: a cache hit's: the id of the generation whose answer
              *       it was served, which holds the image (no copy here);
              *     - `not_kept`: nothing: the request kept nothing (`keep_outputs: false`);
-             *     - `deleted`: nothing: the output's files were deleted (retention); the
-             *       prompt and params stay;
+             *     - `deleted`: nothing: the output's files were deleted; the prompt and
+             *       params stay;
              *     - `error`: nothing: the request failed (`error_message`).
              */
             output_kind: string;
+            /** @description The output's type, such as `image/png`. */
             output_mime?: string | null;
+            /** @description Whether `output_value` was cut. */
             output_truncated: boolean;
+            /** @description What `output_kind` says. Null where that holds nothing. */
             output_value?: string | null;
             params_json?: unknown;
             prompt?: string | null;
+            /**
+             * @description Its reference images: the `role`, the `kind` and a word on the source of
+             *     each, not the image.
+             */
             refs_meta_json?: unknown;
             request_id: string;
         };
@@ -5645,19 +7225,57 @@ export interface components {
              *     charged. False on every other row, older rows included.
              */
             cache_hit: boolean;
-            /** Format: double */
+            /**
+             * Format: double
+             * @description What it was charged.
+             */
             cost_usd: number;
             /** Format: date-time */
             created_at: string;
+            /** @description The end user it was for (`X-Litegen-End-User`), if it named one. */
+            end_user: string | null;
+            /** @description Why it failed. */
             error?: string | null;
             id: string;
-            /** Format: int64 */
+            /**
+             * @description The API key it was made with. Null when it was made signed in, or with
+             *     the master key.
+             */
+            key_id: string | null;
+            /**
+             * @description That key's name. Null when there is no such key any more, or when the
+             *     caller may not read it (`GET /v1/keys`).
+             */
+            key_name: string | null;
+            /**
+             * Format: int64
+             * @description How long the caller waited for the result: for a video or a 3D model, until
+             *     the job was done.
+             */
             latency_ms: number;
+            /**
+             * @description In a list, what isn't in this row because it is over 16 KiB, or found no
+             *     room on a page that brings 4 MiB of such texts: `error` or `metadata`.
+             *     `GET /v1/logs/{id}` has it. Absent when nothing was left out.
+             */
+            left_out?: string[];
             media_type: components["schemas"]["MediaType"];
             metadata?: unknown;
             model: string;
             provider: string;
             status: components["schemas"]["GenerationStatus"];
+            /** @description Its tags (`X-Litegen-Tags`). */
+            tags: string[];
+            /**
+             * @description That person's e-mail address. Null when they are no member any more, or
+             *     when the caller may not read the members.
+             */
+            user_email: string | null;
+            /**
+             * @description The person who made it: signed in, or whose key it was. Null for the
+             *     master key, and for a key that belongs to its organization.
+             */
+            user_id: string | null;
         };
         /** @description Response for `DELETE /v1/keys/{id}` and similar revocation endpoints. */
         RevokeKeyResponse: {
@@ -5680,34 +7298,68 @@ export interface components {
             /** @description The new secret, e.g. "sk_live_…". Shown only at rotation time. */
             key: string;
             name: string;
+            /** @description How the new secret begins, to tell the key by. */
             prefix: string;
             /** @description Public key id, e.g. "pk_live_…". */
             public_id: string;
-            /** Format: int32 */
+            /**
+             * Format: int32
+             * @description How many requests a minute it may make, as before. Null: no limit.
+             */
             rpm_limit?: number | null;
             /** @description CSV of scopes carried over from the rotated key. */
             scopes: string;
-            /** Format: double */
+            /**
+             * Format: double
+             * @description The most it may spend, in USD, as before. Null: no limit.
+             */
             token_quota?: number | null;
+            /** @description Where litegen reports its finished jobs, as before. Null: nowhere. */
             webhook_url?: string | null;
         };
-        /** @description One provider a route can dispatch to. */
+        /** @description One provider a route can send a request to. */
         RouteDeployment: {
-            /** Format: int32 */
+            /**
+             * Format: int32
+             * @description How many times it is asked again after a failure that may pass, 0 to 100.
+             */
             max_retries?: number;
+            /**
+             * @description The model it runs, one of this provider's (`fal/gpt-image-2.6-flare` for
+             *     a route of `openai/gpt-image-2.6-flare`): a request is held to that
+             *     model's params and costs its price. Left out, it runs the model that was asked for when
+             *     that is its own or in its `model_mapping`, else its model of the same
+             *     name.
+             */
+            model?: string | null;
             provider: string;
-            /** Format: int32 */
+            /**
+             * Format: int32
+             * @description Requests a minute it is sent, retries included, over every replica that
+             *     shares a Redis. Past it the next deployment serves. 0 is no limit.
+             */
             rpm_limit?: number;
-            /** Format: int64 */
+            /**
+             * Format: int64
+             * @description How long it has to answer, 1 to 86400 seconds.
+             */
             timeout_seconds?: number;
-            /** Format: int32 */
+            /**
+             * Format: int32
+             * @description Its share of the requests under `weighted_round_robin`, 1 to 10000.
+             */
             weight?: number;
         };
         /** @description A model route: which providers serve models matching `model`, and how. */
         RouteSpec: {
+            /** @description Whether answers for its models are cached. Left out, as the gateway's settings say. */
             cache_enabled?: boolean | null;
-            /** Format: int64 */
+            /**
+             * Format: int64
+             * @description How long those are kept. Left out, as the gateway's settings say.
+             */
             cache_ttl_seconds?: number | null;
+            /** @description The providers, in the order a `fallback` asks them. */
             deployments: components["schemas"]["RouteDeployment"][];
             /** @description Exact model id, `prefix/*` or `*`. */
             model: string;
@@ -5716,15 +7368,14 @@ export interface components {
         };
         /** @description Body and response for `GET`/`PUT /v1/admin/routes`. */
         RoutesDocument: {
+            /** @description Every route, in order: a model is served by the first whose pattern has it. */
             routes: components["schemas"]["RouteSpec"][];
             /** @description `config` while the routes come from litegen.yaml, `runtime` once replaced through the API. */
             source?: string | null;
         };
-        /** @enum {string} */
-        RoutingStrategy: "fallback" | "weighted_round_robin" | "lowest_cost" | "lowest_latency";
         SceneAnimation: {
             /**
-             * Format: float
+             * Format: double
              * @description Measured from the keys.
              */
             duration_s: number;
@@ -5746,12 +7397,13 @@ export interface components {
             min: number[];
         };
         /**
-         * @description What litegen measured in a delivered mesh (3D doc §3D). Every delivered
+         * @description What litegen measured in a delivered mesh. Every delivered
          *     mesh is in glTF's conventions: metres, +Y up, the subject facing +Z with
          *     its right side at −X.
          */
         SceneManifest: {
             animations: components["schemas"]["SceneAnimation"][];
+            /** @description World-space bounds at rest, in metres. */
             bounds?: null | components["schemas"]["SceneBounds"];
             /** @description glTF extensions the file uses (none is ever required). */
             extensions_used: string[];
@@ -5800,6 +7452,7 @@ export interface components {
         };
         /** @description One part of a segmented mesh, measured by litegen. */
         ScenePart: {
+            /** @description World-space bounds at rest, in metres. */
             bounds?: null | components["schemas"]["SceneBounds"];
             name: string;
             /**
@@ -5832,7 +7485,7 @@ export interface components {
             skeleton?: string | null;
         };
         /**
-         * @description Where a stretch of a finished clip came from (3D doc §5).
+         * @description Where a stretch of a finished clip came from.
          * @enum {string}
          */
         SegmentOrigin: "source" | "generated";
@@ -5857,46 +7510,57 @@ export interface components {
          *     instance of what it names and cannot be mixed with them.
          */
         SegmentationPrompt: {
-            /** Format: int32 */
+            /**
+             * Format: int32
+             * @description 1 for a spot on the object, 0 for one to leave out of it.
+             */
             label?: number;
             /** @enum {string} */
             type: "point";
-            /** Format: int32 */
+            /**
+             * Format: int32
+             * @description Pixels from the left.
+             */
             x: number;
-            /** Format: int32 */
+            /**
+             * Format: int32
+             * @description Pixels from the top.
+             */
             y: number;
         } | {
-            /** Format: int32 */
+            /**
+             * Format: int32
+             * @description Its height, at least 1.
+             */
             h: number;
             /** @enum {string} */
             type: "box";
-            /** Format: int32 */
+            /**
+             * Format: int32
+             * @description Its width, at least 1.
+             */
             w: number;
-            /** Format: int32 */
+            /**
+             * Format: int32
+             * @description Its left edge.
+             */
             x: number;
-            /** Format: int32 */
+            /**
+             * Format: int32
+             * @description Its top edge.
+             */
             y: number;
         } | {
+            /** @description Its name: `the red car`, say. */
             text: string;
             /** @enum {string} */
             type: "text";
         };
         /**
-         * @description The kinds of segmentation prompt (PixelGenie L7).
+         * @description The kinds of segmentation prompt.
          * @enum {string}
          */
         SegmentationPromptType: "point" | "box" | "text";
-        Session: {
-            /** Format: date-time */
-            created_at: string;
-            csrf_token: string;
-            /** Format: date-time */
-            expires_at: string;
-            id: string;
-            ip?: string | null;
-            user_agent?: string | null;
-            user_id: string;
-        };
         /**
          * @description Public session info. `id` is the SHA-256 hash of the session token, never
          *     the token: it is all the database keeps of the session, and sent as the
@@ -5906,19 +7570,31 @@ export interface components {
          */
         SessionInfo: {
             created_at: string;
+            /** @description Whether it is the one this request came with. Revoking it signs you out. */
+            current: boolean;
             expires_at: string;
             /** @description SHA-256 fingerprint of the session token (safe to expose; used for revoke). */
             id: string;
+            /** @description The address it was signed in from. */
             ip?: string | null;
+            /** @description The browser it was signed in with, as it described itself. */
             user_agent?: string | null;
         };
         SetAppModelAccessRequest: {
-            /** @description Must be "all" or "select". */
+            /** @description `all`: every model the organization allows. `select`: only `models`. */
             mode: string;
+            /** @description The models to allow, by id, with `select`. */
             models?: string[];
         };
         SetOrgAllowedModelsRequest: {
-            models: string[];
+            /**
+             * @description `all` allows every model; `select` allows only `models`, so none when
+             *     it is empty. Left out, an empty `models` allows every model and any
+             *     other allows only its own.
+             */
+            mode?: string | null;
+            /** @description The models to allow. Needed unless `mode` is `all`. */
+            models?: string[] | null;
         };
         /** @description The lowest and the highest value a setting takes, both allowed. */
         SettingRange: {
@@ -5937,6 +7613,12 @@ export interface components {
             /** @description Optional organization name (hosted mode). Defaults to the email local-part. */
             org_name?: string | null;
             password: string;
+        };
+        /** @description Who signed up, and the organization they own. */
+        SignupResponse: {
+            /** @description A new one in hosted mode, the deployment's own in single-tenant mode. */
+            org: components["schemas"]["OrgView"];
+            user: components["schemas"]["PublicUser"];
         };
         SizeSpec: (components["schemas"]["SizeSpecFreeform"] & {
             /** @enum {string} */
@@ -5968,7 +7650,7 @@ export interface components {
             min_height: number;
             /**
              * Format: int64
-             * @description The fewest and most pixels (width × height) the vendor makes (L13: a
+             * @description The fewest and most pixels (width × height) the vendor makes (a
              *     size it cannot make is refused, never snapped).
              */
             min_pixels?: number | null;
@@ -5993,11 +7675,18 @@ export interface components {
          *     file of your own (an upload, a URL or its bytes).
          */
         SourceRef: {
+            /**
+             * @description The container: a clip's (`mp4`) or a mesh's (`glb`). Required for
+             *     `upload`, `url` and `base64`; a generation's is known. A mesh of
+             *     several files (an OBJ with its `.mtl` and textures, a `.gltf` with its
+             *     `.bin`) comes as one zip of them, under the mesh's own container.
+             */
             format?: null | components["schemas"]["SourceFormat"];
+            /** @description How `value` is to be read. */
             type: components["schemas"]["SourceKind"];
             /**
              * @description The generation id, the upload id, the URL, or the base64 bytes (a
-             *     `data:` URI prefix is allowed).
+             *     `data:` URI prefix is allowed). A URL has at most 8,192 characters.
              */
             value: string;
         };
@@ -6005,31 +7694,65 @@ export interface components {
          * @description Dimension a spend report is grouped by.
          * @enum {string}
          */
-        SpendGroupBy: "day" | "model" | "provider" | "media_type" | "status" | "org" | "app" | "key" | "user" | "end_user" | "tag";
+        SpendGroupBy: "hour" | "day" | "model" | "provider" | "media_type" | "status" | "org" | "app" | "key" | "user" | "end_user" | "tag";
         /** @description One request in the spend log, with its attribution. */
         SpendLogEntry: {
             app_id?: string | null;
+            /** @description The application's name. Null when the caller may not read it. */
+            app_name: string | null;
             /**
              * @description Whether this request was answered from the cache (an image's
              *     `X-Litegen-Cache: hit`): the hit has a row of its own, at what it was
              *     charged. False on every other row, older rows included.
              */
             cache_hit: boolean;
-            /** Format: double */
+            /**
+             * Format: double
+             * @description What it was charged.
+             */
             cost_usd: number;
             /** Format: date-time */
             created_at: string;
+            /** @description The end user it was for (`X-Litegen-End-User`), if it named one. */
             end_user?: string | null;
+            /**
+             * @description Why it failed, at most 2 KB of it: `GET /v1/logs/{id}` has it all. Null
+             *     for a request that didn't, and for one whose log the caller may not read:
+             *     a Member and a Viewer read their own.
+             */
+            error: string | null;
             id: string;
+            /**
+             * @description The API key it was made with. Null when it was made signed in, or with the
+             *     master key.
+             */
             key_id?: string | null;
-            /** Format: int64 */
+            /**
+             * @description The key's name. Null when there is no such key any more, or when the
+             *     caller may not read it (`GET /v1/keys`).
+             */
+            key_name: string | null;
+            /**
+             * Format: int64
+             * @description How long the caller waited for the result: for a video or a 3D model, until
+             *     the job was done.
+             */
             latency_ms: number;
             media_type: string;
             model: string;
             org_id?: string | null;
+            /** @description The organization's name. */
+            org_name: string | null;
             provider: string;
             status: string;
+            /** @description Its tags (`X-Litegen-Tags`). */
             tags: string[];
+            /**
+             * @description The person's e-mail address. Null when they are no member any more, or
+             *     when the caller may not read the members.
+             */
+            user_email: string | null;
+            /** @description The person who made it: signed in, or whose key it was. */
             user_id?: string | null;
         };
         /** @description Response for `GET /v1/spend/logs`. */
@@ -6041,6 +7764,8 @@ export interface components {
             per_page: number;
             /** Format: int64 */
             total: number;
+            /** Format: int32 */
+            total_pages: number;
         };
         /** @description Response for `GET /v1/spend/report`. */
         SpendReportResponse: {
@@ -6050,10 +7775,21 @@ export interface components {
             group_by: components["schemas"]["SpendGroupBy"];
             /** Format: date-time */
             to?: string | null;
-            /** Format: double */
+            /**
+             * Format: double
+             * @description What those requests cost together.
+             */
             total_cost_usd: number;
-            /** Format: int64 */
+            /**
+             * Format: int64
+             * @description Every request the report covers, whether or not its group is in `data`.
+             */
             total_requests: number;
+            /**
+             * @description Whether there are more than the 1,000 groups `data` can hold. It then
+             *     has the latest 1,000 hours or days, or the 1,000 groups that cost most.
+             */
+            truncated: boolean;
         };
         /** @description One group of a spend report. */
         SpendReportRow: {
@@ -6062,12 +7798,52 @@ export interface components {
             /** Format: int64 */
             failed_requests: number;
             /**
-             * @description The group value (a day `YYYY-MM-DD`, model id, key id, …). Null when the
-             *     requests carried no value for the dimension (e.g. no end user).
+             * @description The group value: an hour's start (`2026-10-01T14:00:00Z`) or a day
+             *     (`2026-10-01`), both in UTC, a model id, a key id, and so on. Null for
+             *     the requests that have none: by `key`, those made signed in or with the
+             *     master key; by `user`, those of the master key and of keys that belong to
+             *     their organization; by `end_user`, those that named none.
              */
             group?: string | null;
+            /**
+             * @description What the group is called, where `group` is an id: a key's, an
+             *     application's or an organization's name, a person's e-mail address, or an
+             *     end user's alias. Null when it has none or is gone, when the caller may
+             *     not read it, and where `group` says it all.
+             */
+            name: string | null;
             /** Format: int64 */
             requests: number;
+        };
+        /**
+         * @description Response for a question about a stored key: `POST
+         *     /v1/orgs/{org_id}/provider-credentials/{provider}/check` and `POST
+         *     /v1/admin/providers/{name}/check`.
+         */
+        StoredKeyCheck: {
+            /** @description The vendor's word on the key; on a pool of them, on the worst. */
+            vendor: components["schemas"]["VendorKeyCheck"];
+        };
+        SuspendOrgRequest: {
+            /**
+             * @description Why. Its people read it wherever something is refused them, so write it
+             *     to them.
+             */
+            reason?: string | null;
+        };
+        /**
+         * @description That the gateway's operator suspended an organization. It goes on reading
+         *     and downloading what it has, and its running jobs finish; it makes and
+         *     changes nothing (403 `org_suspended`).
+         */
+        Suspension: {
+            /**
+             * Format: date-time
+             * @description Since when.
+             */
+            at: string;
+            /** @description Why, in the operator's words to its people. Null when they gave none. */
+            reason?: string | null;
         };
         TextToMotionSpec: {
             /** Format: double */
@@ -6075,14 +7851,24 @@ export interface components {
             /** Format: double */
             min_duration_s: number;
         };
-        /** @description A window of a clip, in seconds from its start (3D doc §5). */
+        /** @description A window of a clip, in seconds from its start. */
         TimeRange: {
-            /** Format: double */
+            /**
+             * Format: double
+             * @description Where it ends, after `start_s`.
+             */
             end_s: number;
-            /** Format: double */
+            /**
+             * Format: double
+             * @description Where it begins.
+             */
             start_s: number;
         };
         TransferOwnerRequest: {
+            /**
+             * @description The account that takes over. (`new_owner_user_id`, as `POST
+             *     /v1/orgs/{id}/transfer-owner` calls it, works too.)
+             */
             new_owner_id: string;
         };
         /**
@@ -6098,20 +7884,25 @@ export interface components {
              *     expires).
              */
             expires_at?: string | null;
+            /**
+             * @description `false` blocks the key, `true` unblocks it, as `POST
+             *     /v1/keys/{id}/block` and `POST /v1/keys/{id}/unblock` do: a revoked key stays off (`409
+             *     key_revoked`), and you can't lift a block somebody else made on your
+             *     own key (`403 blocked_by_another`), unless you are the organization's
+             *     Owner.
+             */
             is_active?: boolean | null;
+            /** @description A name to tell the key by. */
             name?: string | null;
             /**
              * Format: int32
              * @description Requests-per-minute cap, at least 1 (`400 invalid_limits` for 0: to
-             *     stop a key, block it); `null` removes it (no limit).
+             *     stop a key, block it); `null` removes it (no limit). Asking how a job is
+             *     doing doesn't count: a key may do that ten times as often.
              */
             rpm_limit?: number | null;
-            /**
-             * @description Replace the key's scopes: the same values and the same privilege check
-             *     as on create (an unknown scope is a 400, one the caller may not grant a
-             *     403).
-             */
-            scopes?: string | null;
+            /** @description Replace the key's scopes, as a list or as text, `generate,read`: the same values and the same check as on create (an unknown scope is a 400, one the caller may not grant a 403). */
+            scopes?: ("generate" | "read" | "admin")[] | string;
             /**
              * Format: double
              * @description USD budget cap; `null` removes it (no cap).
@@ -6124,18 +7915,28 @@ export interface components {
             webhook_url?: string | null;
         };
         UpdateAppRequest: {
+            /** @description The app's new name. */
             name: string;
         };
-        /** @description Request body for `PATCH /v1/end-users/{id}`. Omitted fields are unchanged. */
+        /**
+         * @description Request body for `PATCH /v1/end-users/{id}`: a field left out stays as it
+         *     is, `null` clears `alias` or `metadata`, and a `metadata` given replaces the
+         *     old one whole.
+         */
         UpdateEndUserRequest: {
+            /** @description A name to tell them by; `null` takes it off. */
             alias?: string | null;
+            /** @description `true` refuses their requests (403 `end_user_blocked`), `false` lets them through. */
             blocked?: boolean | null;
+            /** @description Your own notes on it, as a JSON object of at most 16 KiB. litegen keeps them and reads nothing in them. */
             metadata?: unknown;
         };
         UpdateMemberRequest: {
+            /** @description Their new role, which must be below your own. */
             role: components["schemas"]["Role"];
         };
         UpdateOrgRequest: {
+            /** @description The organization's new name. */
             name: string;
         };
         /** @description A file litegen received through an upload link. */
@@ -6171,7 +7972,8 @@ export interface components {
             size_bytes: number;
             /**
              * Format: int32
-             * @description An image's width in pixels.
+             * @description An image's width in pixels. Absent for one that says no size, and where
+             *     litegen was too busy to measure it: the upload is as good without.
              */
             width?: number | null;
         };
@@ -6208,6 +8010,7 @@ export interface components {
         };
         /** @description How to name an upload as an input. */
         UploadReference: {
+            /** @description A clip's or a mesh's container, which a source names. */
             format?: null | components["schemas"]["SourceFormat"];
             /** @description Always `upload`. */
             type: components["schemas"]["SourceKind"];
@@ -6216,11 +8019,12 @@ export interface components {
         };
         /** @description Cost / usage information for a generation. */
         UsageInfo: {
-            /** @description Cost source: "dynamic" (from API) or "estimated" (from pricing table). */
+            /** @description `estimated`: from the model's price rules, as every charge is. */
             cost_source: components["schemas"]["CostSource"];
             /**
              * Format: double
-             * @description Provider cost in USD.
+             * @description What the request was charged, in USD: the price of its model for what
+             *     it asked, and the gateway's markup. A quote's `total_cost_usd`.
              */
             cost_usd: number;
             /**
@@ -6229,22 +8033,8 @@ export interface components {
              */
             tokens: number;
         };
-        User: {
-            /** Format: date-time */
-            created_at: string;
-            email: string;
-            id: string;
-            is_active: boolean;
-            /** Format: date-time */
-            last_login_at?: string | null;
-            oauth_github_id?: string | null;
-            oauth_google_id?: string | null;
-            role: components["schemas"]["Role"];
-            /** Format: date-time */
-            updated_at: string;
-        };
         /**
-         * @description What a vendor said when it refused or failed a request (PixelGenie L15):
+         * @description What a vendor said when it refused or failed a request:
          *     its HTTP status (none when it never answered), its own error code and its
          *     message.
          */
@@ -6254,30 +8044,47 @@ export interface components {
             /** Format: int32 */
             status?: number | null;
         };
-        /**
-         * @description What a vendor said about a key in the file, asked with a request that
-         *     costs nothing.
-         */
+        /** @description What a vendor said about a key, asked with a request that costs nothing. */
         VendorKeyCheck: {
             /**
              * @description One sentence, with the vendor's own words where it gave any. Never a
              *     key.
              */
             message: string;
+            /**
+             * @description The vendor takes the key, and its account can't pay: nothing is made on
+             *     it until somebody tops it up.
+             */
+            no_credit: boolean;
             verdict: components["schemas"]["KeyVerdict"];
         };
+        /** @description A version of litegen, and what it was built from. */
+        VersionInfo: {
+            /**
+             * @description The commit, shortened, or "unknown" where the build wasn't told.
+             * @example b18f578
+             */
+            commit: string;
+            /** @example 0.1.0 */
+            version: string;
+        };
         /**
-         * @description A video's camera (PixelGenie L10): `fixed` holds the shot still.
+         * @description A video's camera: `fixed` holds the shot still.
          * @enum {string}
          */
         VideoCamera: "fixed" | "auto";
         VideoGenerationRequest: components["schemas"]["BaseGenerationRequest"] & {
+            /** @description Width to height, `16:9`: one of the model's `params.aspect_ratio` values. */
             aspect_ratio?: string | null;
             /**
              * @description `false` for a silent clip, where the model can leave audio out
              *     (`supports_audio_toggle`).
              */
             audio?: boolean | null;
+            /**
+             * @description `fixed` for a still camera, where the model takes one
+             *     (`supports_fixed_camera`).
+             */
             camera?: null | components["schemas"]["VideoCamera"];
             /** @description An `extend`: add before (`backward`) or after (`forward`) the source. */
             direction?: string | null;
@@ -6290,14 +8097,27 @@ export interface components {
              *     `duration_seconds` takes none: refused when `strict`, dropped otherwise.
              */
             duration_seconds?: number | null;
-            /** Format: int32 */
+            /**
+             * Format: int32
+             * @description Frames a second, as the model's `params.fps` allows.
+             */
             fps?: number | null;
             /** @description `true` for a clip whose last frame is its first (`supports_loop`). */
             loop?: boolean | null;
             /** @description A `retake`'s track: `video`, `audio` or `both`. */
             replace?: string | null;
+            /**
+             * @description The clip's size, `720p` or `1080p`: one of the model's
+             *     `params.resolution` values. The price often goes by it.
+             */
             resolution?: string | null;
+            /**
+             * @description The clip an operation (`extend`, `retake`, `video_edit`) works on: a
+             *     litegen generation id, an upload, a URL or base64, as `source_model`. A
+             *     model may price by it: see `POST /v1/videos/cost`.
+             */
             source_video?: null | components["schemas"]["SourceRef"];
+            /** @description A `retake`'s window, or a `video_edit`'s where the model takes one. */
             time_range?: null | components["schemas"]["TimeRange"];
         };
         /** @description Video generation can be async — this is the initial response. */
@@ -6311,6 +8131,7 @@ export interface components {
             error?: string | null;
             /** @description Unique generation ID for polling. */
             id: string;
+            /** @description What came back, read from the finished video. */
             media?: null | components["schemas"]["VideoMedia"];
             /** @description The request's `metadata`, as sent. */
             metadata?: {
@@ -6326,12 +8147,13 @@ export interface components {
             /** @description The provider. */
             provider: string;
             /**
-             * @description An operation's clip, stretch by stretch: from the source or generated
-             *     (3D doc §5). Absent on a plain generation.
+             * @description An operation's clip, stretch by stretch: from the source or generated.
+             *     Absent on a plain generation.
              */
             segments?: components["schemas"]["VideoSegment"][] | null;
             /** @description Current status. */
             status: components["schemas"]["GenerationStatus"];
+            /** @description Cost information. */
             usage?: null | components["schemas"]["UsageInfo"];
             /** @description Video URL when completed. */
             video_url?: string | null;
@@ -6342,7 +8164,7 @@ export interface components {
              */
             video_url_expires_at?: string | null;
         };
-        /** @description What a finished video is, read from its bytes (PixelGenie L10). */
+        /** @description What a finished video is, read from its bytes. */
         VideoMedia: {
             /** Format: double */
             duration_s?: number | null;
@@ -6364,7 +8186,10 @@ export interface components {
         };
         /** @description One row in the `webhook_deliveries` table. */
         WebhookDelivery: {
-            /** Format: int32 */
+            /**
+             * Format: int32
+             * @description Which attempt of its delivery it is, from 1.
+             */
             attempt_number: number;
             /** Format: date-time */
             created_at: string;
@@ -6375,17 +8200,31 @@ export interface components {
              *     migration 029.
              */
             delivery_id?: string | null;
+            /** @description What went wrong. Null when nothing did. */
             error_message?: string | null;
             generation_id: string;
             id: string;
+            /** @description The key whose webhook it is. */
             key_id: string;
+            /**
+             * @description In a list, what isn't in this row because it is over 16 KiB, or found no
+             *     room on a page that brings 4 MiB of such texts: `payload_json` (then
+             *     `""`), `response_body` or `error_message`. Or a `url` of more than 2,048
+             *     characters, which is cut. `GET /v1/keys/{id}/webhook-deliveries/{attempt_id}`
+             *     has it. Absent when nothing was left out.
+             */
+            left_out?: string[];
+            /** @description The body that was sent. */
             payload_json: string;
             /**
              * @description The first 16 KiB of the endpoint's reply, cut at a character boundary.
              *     The rest is never read.
              */
             response_body?: string | null;
-            /** Format: int32 */
+            /**
+             * Format: int32
+             * @description What the endpoint answered. Null when no answer came.
+             */
             status_code?: number | null;
             /** @description Whether this attempt was successful (HTTP 2xx). */
             success: boolean;
@@ -6444,6 +8283,12 @@ export interface components {
             /** Format: int32 */
             status_code?: number | null;
         };
+        /** @description An organization or an application, and what it is called. */
+        WhereItActs: {
+            id: string;
+            /** @description Null when it was deleted a moment ago. */
+            name: string | null;
+        };
     };
     responses: never;
     parameters: never;
@@ -6455,11 +8300,13 @@ export type $defs = Record<string, never>;
 export interface operations {
     oauth_redirect: {
         parameters: {
-            query: {
-                /** @description Authorization code from the provider */
-                code: string;
-                /** @description State for CSRF verification */
-                state: string;
+            query?: {
+                /** @description The provider's authorization code */
+                code?: string;
+                /** @description What the start sent the provider, checked against its cookie */
+                state?: string;
+                /** @description Why the provider gives no code: `access_denied` when the person said no */
+                error?: string;
             };
             header?: never;
             path?: never;
@@ -6467,30 +8314,12 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Redirect to app after successful auth */
+            /** @description To the page asked for, signed in. Otherwise to the page this started from, with a code for what went wrong: `/login?error=<code>` (with its `next`), `/invite/{token}?invite_error=<code>`, or `/account?connect_error=<code>`. The codes: `access_denied`, `sign_in_expired`, `oauth_not_configured`, `oauth_upstream_error`, `no_verified_email`, `account_not_invited`, `email_password_account` and `account_exists` (an account has this address already, with a password or the other provider: sign in with that, then connect this one on the account page), `account_inactive`, `invalid_email`, `server_error`; of an invitation also `email_mismatch`, `invitation_invalid` and `invitation_revoked`; of a connection also `email_mismatch` and `provider_in_use`. */
             302: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
-            };
-            /** @description Missing/invalid provider context or state */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-            /** @description Account not found or inactive */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
             };
         };
     };
@@ -6503,13 +8332,22 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Every provider answered healthy, or none is configured with the gateway's own keys: one entry per provider and modality, each checked with the gateway's own keys */
+            /** @description Every provider answered healthy and nothing is left alone, or none is configured with the gateway's own keys: one entry per provider and modality, each checked with the gateway's own keys */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["HealthResponse"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             /** @description Provider health covers the gateway's own vendor keys, so it is the deployment's: the master key, or, in single-tenant mode, the `read` scope in the deployment's org */
@@ -6521,7 +8359,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `status: degraded`: at least one provider answered unhealthy. The same report as the 200, with what each vendor answered */
+            /** @description `status: degraded`: at a provider no key of the gateway's can be used (it is refused, its account has no credit, or the vendor couldn't be asked), or something kept failing and is left alone (`circuits`). The same report as the 200, with what each vendor answered */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -6570,7 +8408,7 @@ export interface operations {
                     "application/json": components["schemas"]["ReadinessResponse"];
                 };
             };
-            /** @description Service is not ready */
+            /** @description Send requests elsewhere: the database didn't answer (`not_ready`), or this replica was told to stop (`stopping`) and still serves for `server.drain_delay_secs` */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -6608,6 +8446,24 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            /** @description `session_required`: an API key asked, and this answers a signed-in person. `forbidden_permission`: a role that may not (an account removed from its organization, in single-tenant mode) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `user_not_found`: the account is gone */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
         };
     };
     patch_account: {
@@ -6623,7 +8479,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Password changed: in the same step your other sessions end, your apps' OAuth sign-ins and their unredeemed codes are revoked, and the unused reset links you issued are deleted; the session that sent this stays signed in. The invitations you sent stay pending (a reset or a deactivation revokes them, a password change doesn't): `GET /v1/orgs/{id}/invitations` lists them, and `DELETE /v1/orgs/{id}/invitations/{invitation_id}` (or the Members page) revokes one you don't want. */
+            /** @description Changed: in the same step your other sessions end, your apps' OAuth sign-ins and their unredeemed codes are revoked, and the unused reset links you issued are deleted; the session that sent this stays signed in. The invitations you sent stay pending (a reset or a deactivation revokes them, this doesn't): `GET /v1/orgs/{id}/invitations` lists them, and `DELETE /v1/orgs/{id}/invitations/{invitation_id}` (or the Members page) revokes one you don't want. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -6632,7 +8488,7 @@ export interface operations {
                     "application/json": components["schemas"]["AccountUser"];
                 };
             };
-            /** @description Bad request (no changes or missing fields) */
+            /** @description `wrong_password`: the current password isn't right; `password_too_short`; `invalid_email`; `no_changes`, `current_password_required`, or `no_password_set` for an account that signs in with GitHub or Google only. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -6641,8 +8497,255 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Not authenticated, a wrong current password (`wrong_password`), or `sign_in_ended`: your sign-in ended while the change ran (a reset, a deactivation or another password change committed, or the session is gone), and nothing was written. */
+            /** @description Not authenticated, or `sign_in_ended`: your sign-in ended while the change ran (a reset, a deactivation or another password change committed, or the session is gone), and nothing was written. */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `session_required`: an API key asked, and this answers a signed-in person. `forbidden_permission`: a role that may not (an account removed from its organization, in single-tenant mode) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `user_not_found`: the account is gone */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body took too long to arrive (`body_timeout`) */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `email_taken`: another account has this address; nothing was changed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body is too large (`body_too_large`), or holds too many values (`too_many_values`) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body isn't sent as JSON (`unsupported_media_type`) */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description A field is missing or of the wrong kind (`malformed_request`, with `param`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `locked_out`: too many wrong passwords for this account; `Retry-After` says when to try again */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `sign_in_busy`: too many passwords are being checked at once; `Retry-After` says when to try again */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    connect_provider: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description `github` or `google` */
+                provider: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Send the browser that sent this to `authorize_url`: the answer sets the cookies it needs there, which last ten minutes */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectionStart"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `session_required`: only a person signed in to the dashboard connects one */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `oauth_not_configured`: this deployment has no sign-in with this provider */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    disconnect_provider: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description `github` or `google` */
+                provider: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Taken off, and your other sign-ins ended */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not authenticated, or `sign_in_ended`: your sign-in ended while this request ran, and nothing changed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `session_required`: only a person signed in to the dashboard takes one off */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `not_connected`: your account isn't connected to this provider */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `last_sign_in_method`: you have no other way to sign in here. Connect the other provider first, or ask an administrator for a password reset link, which gives you a password. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    accept_invitation_signed_in: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Invitation token */
+                token: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Joined: the organization and your role there, as `GET /v1/orgs` lists it */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrgSummary"];
+                };
+            };
+            /** @description `invitation_already_used`, `invitation_expired`, or `invitation_revoked`: whoever sent it may no longer invite to its role, so ask for a new one */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `email_mismatch`: the invitation is for another address than your account's. `session_required`: only a person signed in to the dashboard accepts one */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `invitation_not_found` */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6654,14 +8757,24 @@ export interface operations {
     };
     list_sessions: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Page number, from 1. */
+                page?: number;
+                /**
+                 * @description Rows on a page, at most 10,000. Left out, it is that many, so the first
+                 *     page is the whole list for nearly everybody. While there are later rows
+                 *     the answer says so, and how many there are in all: in the header
+                 *     `X-Litegen-Truncated: 10000 of 12345`, on MCP in a note.
+                 */
+                per_page?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
         };
         requestBody?: never;
         responses: {
-            /** @description List of active sessions */
+            /** @description The sessions that still work, newest first */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -6672,6 +8785,24 @@ export interface operations {
             };
             /** @description Not authenticated */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `session_required`: an API key asked, and this answers a signed-in person. `forbidden_permission`: a role that may not (an account removed from its organization, in single-tenant mode) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `server_at_capacity`: litegen is making as many lists as it makes at once, and had no turn for this one within 30 s, or has no room for it beside the ones that nobody has read yet; ask again shortly (`Retry-After` is set) */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6709,7 +8840,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Missing session:revoke:own permission */
+            /** @description `session_required`: an API key asked, and this answers a signed-in person. `forbidden_permission`: a role that may not (an account removed from its organization, in single-tenant mode) */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -6729,7 +8860,7 @@ export interface operations {
             };
         };
     };
-    admin_list_models: {
+    admin_test_alert: {
         parameters: {
             query?: never;
             header?: never;
@@ -6738,7 +8869,54 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description All models with management state */
+            /** @description What became of it: `delivered` is false when the receiver turned it down or didn't answer, and `error` says what it said */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebhookTestResult"];
+                };
+            };
+            /** @description `no_alert_webhook`: the gateway settings have no `alert_webhook_url` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    admin_list_models: {
+        parameters: {
+            query?: {
+                /** @description Only this provider's models, by its name in an id: `fal` for `fal/flux-2-pro`. */
+                provider?: string;
+                /** @description Only this medium. */
+                media_type?: "image" | "video" | "model3d";
+                /** @description `catalog`: those of the files in `models/`. `runtime`: those added through the API. */
+                source?: "catalog" | "runtime";
+                /** @description `true`: only those that are switched off. `false`: only those that aren't. */
+                disabled?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The models, with management state */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -6747,8 +8925,35 @@ export interface operations {
                     "application/json": components["schemas"]["AdminModelListResponse"];
                 };
             };
+            /** @description `unknown_provider`, `invalid_media_type`, `invalid_source`: there is none like that; the message lists those there are */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Gateway admin required */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `server_at_capacity`: litegen is making as many lists as it makes at once, and had no turn for this one within 30 s, or has no room for it beside the ones that nobody has read yet; ask again shortly (`Retry-After` is set) */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6789,8 +8994,62 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body took too long to arrive (`body_timeout`) */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Model id already exists */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body is too large (`body_too_large`), or holds too many values (`too_many_values`) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body isn't sent as JSON (`unsupported_media_type`) */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description A field is missing or of the wrong kind (`malformed_request`, with `param`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6819,6 +9078,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AdminModelView"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             /** @description Unknown model */
@@ -6866,6 +9134,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description No such runtime model */
             404: {
                 headers: {
@@ -6875,8 +9152,53 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            /** @description The body took too long to arrive (`body_timeout`) */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Catalog models are read-only */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body is too large (`body_too_large`), or holds too many values (`too_many_values`) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body isn't sent as JSON (`unsupported_media_type`) */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description A field is missing or of the wrong kind (`malformed_request`, with `param`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6905,6 +9227,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DeletedResponse"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             /** @description No such runtime model */
@@ -6952,8 +9283,548 @@ export interface operations {
                     "application/json": components["schemas"]["AdminModelView"];
                 };
             };
+            /** @description The body isn't valid JSON (`malformed_request`), or a string in it holds the character U+0000 (`nul_character`, with `param`) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Unknown model */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body took too long to arrive (`body_timeout`) */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body is too large (`body_too_large`), or holds too many values (`too_many_values`) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body isn't sent as JSON (`unsupported_media_type`) */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description A field is missing or of the wrong kind (`malformed_request`, with `param`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    admin_list_org_limits: {
+        parameters: {
+            query?: {
+                /** @description Page number (default 1). */
+                page?: number;
+                /** @description Organizations on a page: 500 unless you say otherwise, and at most. */
+                per_page?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of organizations with their limits */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrgCapListResponse"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Gateway admin required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `server_at_capacity`: litegen is making as many lists as it makes at once, and had no turn for this one within 30 s, or has no room for it beside the ones that nobody has read yet; ask again shortly (`Retry-After` is set) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    admin_get_org_limits: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The operator's limits for the organization */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EntityLimits"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Gateway admin required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `org_not_found`. `limits_not_found`: nothing holds it, no default either */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    admin_put_org_limits: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LimitsInput"];
+            };
+        };
+        responses: {
+            /** @description The limits as they are now */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EntityLimits"];
+                };
+            };
+            /** @description `invalid_limits`, for a request without `max_budget_usd` too while the gateway has a default budget for organizations. `unknown_model` in `allowed_models`. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Gateway admin required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `org_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body took too long to arrive (`body_timeout`) */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body is too large (`body_too_large`), or holds too many values (`too_many_values`) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body isn't sent as JSON (`unsupported_media_type`) */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description A field is missing or of the wrong kind (`malformed_request`, with `param`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    admin_delete_org_limits: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Limits removed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeletedResponse"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Gateway admin required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `org_not_found`. `limits_not_found`: none were set for it */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    admin_reset_org_limits: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The limits with nothing spent */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EntityLimits"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Gateway admin required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `org_not_found`. `limits_not_found`: nothing holds it, no default either */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    admin_resume_org: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The organization, no longer suspended (or it never was) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrgView"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Gateway admin required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `org_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    admin_suspend_org: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": null | components["schemas"]["SuspendOrgRequest"];
+            };
+        };
+        responses: {
+            /** @description The organization, with its suspension */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrgView"];
+                };
+            };
+            /** @description The body isn't valid JSON (`malformed_request`), or a string in it holds the character U+0000 (`nul_character`, with `param`). `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Gateway admin required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `org_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body took too long to arrive (`body_timeout`) */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `cannot_suspend_default_org`: the organization the deployment runs on can't be suspended */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body is too large (`body_too_large`), or holds too many values (`too_many_values`) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body isn't sent as JSON (`unsupported_media_type`) */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description A field is missing or of the wrong kind (`malformed_request`, with `param`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6979,6 +9850,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ProviderConfigListResponse"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             /** @description Gateway admin required */
@@ -7014,8 +9894,17 @@ export interface operations {
                     "application/json": components["schemas"]["ImportProviderKeysResponse"];
                 };
             };
-            /** @description Nothing was imported. `key_file_required`: several files are listed, so name one. `key_file_unreadable`: a directory, over 1 MiB, or not text, JSON or YAML as its name says. `unknown_provider`, `unknown_provider_field`, `variable_not_found`: `providers` or `variables` names something that isn't there. `variable_not_importable`: `variables` names a setting of litegen's own. `secrets_key_missing`: litegen has no key to encrypt with. */
+            /** @description Nothing was imported. `key_file_required`: several files are listed, so name one. `key_file_unreadable`: a directory, over 1 MiB, not text, or not in the format its name says. `unknown_provider`, `unknown_provider_field`, `variable_not_found`: `providers` or `variables` names something that isn't there. `variable_not_importable`: `variables` names a setting of litegen's own. `secrets_key_missing`: litegen has no key to encrypt with. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7025,6 +9914,51 @@ export interface operations {
             };
             /** @description `key_import_disabled`: the operator listed no file. `key_file_not_allowed`: not a file they listed. Also when the caller isn't the gateway's admin. */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body took too long to arrive (`body_timeout`) */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body is too large (`body_too_large`), or holds too many values (`too_many_values`) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body isn't sent as JSON (`unsupported_media_type`) */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description A field is missing or of the wrong kind (`malformed_request`, with `param`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7053,6 +9987,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ProviderConfigView"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             /** @description Unknown provider */
@@ -7091,8 +10034,17 @@ export interface operations {
                     "application/json": components["schemas"]["ProviderConfigView"];
                 };
             };
-            /** @description Invalid config */
+            /** @description `invalid_provider_config`: a URL, a header or a setting beside the key (a region, a workspace, a bucket) that can't work; the message says which. `secrets_key_missing`: litegen has no key to encrypt the provider's with. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7102,6 +10054,51 @@ export interface operations {
             };
             /** @description Unknown provider */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body took too long to arrive (`body_timeout`) */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body is too large (`body_too_large`), or holds too many values (`too_many_values`) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body isn't sent as JSON (`unsupported_media_type`) */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description A field is missing or of the wrong kind (`malformed_request`, with `param`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7130,6 +10127,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ProviderConfigView"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             /** @description Unknown provider or no runtime config */
@@ -7168,7 +10174,7 @@ export interface operations {
                     "application/json": components["schemas"]["ProviderConfigView"];
                 };
             };
-            /** @description Invalid config */
+            /** @description `invalid_provider_config`: a URL, a header or a setting beside the key (a region, a workspace, a bucket) that can't work; the message says which. `secrets_key_missing`: litegen has no key to encrypt the provider's with. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -7177,7 +10183,111 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Unknown provider */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body took too long to arrive (`body_timeout`) */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body is too large (`body_too_large`), or holds too many values (`too_many_values`) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body isn't sent as JSON (`unsupported_media_type`) */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description A field is missing or of the wrong kind (`malformed_request`, with `param`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    admin_check_provider: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Provider adapter name, e.g. openai */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description What the vendor said: `accepted`, `refused`, or `unknown` when nothing was learned about the key (no connection, no free way to ask) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StoredKeyCheck"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Gateway admin required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `provider_not_found`. `credential_not_found`: the gateway has no key of its own for this provider */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -7204,6 +10314,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["LinksRevoked"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             /** @description Forbidden */
@@ -7235,6 +10354,15 @@ export interface operations {
                     "application/json": components["schemas"]["RoutesDocument"];
                 };
             };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
         };
     };
     admin_put_routes: {
@@ -7259,8 +10387,62 @@ export interface operations {
                     "application/json": components["schemas"]["RoutesDocument"];
                 };
             };
-            /** @description Invalid routes */
+            /** @description `invalid_routes`: the message names the route and says why it can't work. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body took too long to arrive (`body_timeout`) */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body is too large (`body_too_large`), or holds too many values (`too_many_values`) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body isn't sent as JSON (`unsupported_media_type`) */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description A field is missing or of the wrong kind (`malformed_request`, with `param`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7288,6 +10470,15 @@ export interface operations {
                     "application/json": components["schemas"]["RoutesDocument"];
                 };
             };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
         };
     };
     admin_get_settings: {
@@ -7306,6 +10497,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["GatewaySettingsView"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
         };
@@ -7332,8 +10532,62 @@ export interface operations {
                     "application/json": components["schemas"]["GatewaySettingsView"];
                 };
             };
-            /** @description Invalid settings */
+            /** @description `invalid_settings`, for the window of a default budget without its amount too. `secrets_key_missing`. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body took too long to arrive (`body_timeout`) */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body is too large (`body_too_large`), or holds too many values (`too_many_values`) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body isn't sent as JSON (`unsupported_media_type`) */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description A field is missing or of the wrong kind (`malformed_request`, with `param`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7362,6 +10616,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Application"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             /** @description Forbidden */
@@ -7403,6 +10666,15 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Forbidden */
             403: {
                 headers: {
@@ -7414,6 +10686,15 @@ export interface operations {
             };
             /** @description Not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `cannot_delete_default_app`: in single-tenant mode, the application the deployment runs on */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7448,6 +10729,24 @@ export interface operations {
                     "application/json": components["schemas"]["Application"];
                 };
             };
+            /** @description `invalid_name`: the name is empty. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Forbidden */
             403: {
                 headers: {
@@ -7459,6 +10758,51 @@ export interface operations {
             };
             /** @description Not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body took too long to arrive (`body_timeout`) */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body is too large (`body_too_large`), or holds too many values (`too_many_values`) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body isn't sent as JSON (`unsupported_media_type`) */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description A field is missing or of the wrong kind (`malformed_request`, with `param`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7487,6 +10831,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AppAccessSettings"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             /** @description Forbidden */
@@ -7534,8 +10887,17 @@ export interface operations {
                     "application/json": components["schemas"]["AppAccessSettings"];
                 };
             };
-            /** @description invalid_mode, invalid_owner_scope or invalid_ttl */
+            /** @description `invalid_mode`, `invalid_owner_scope`, `invalid_ttl` (outside 60 seconds to 7 days), `invalid_keep_outputs`, `invalid_retention` or `invalid_signed_links`: the message says what the field takes. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7554,6 +10916,51 @@ export interface operations {
             };
             /** @description No such app */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body took too long to arrive (`body_timeout`) */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body is too large (`body_too_large`), or holds too many values (`too_many_values`) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body isn't sent as JSON (`unsupported_media_type`) */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description A field is missing or of the wrong kind (`malformed_request`, with `param`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7582,6 +10989,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["LinksRevoked"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             /** @description Forbidden */
@@ -7623,6 +11039,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AppModelAccess"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             /** @description Forbidden */
@@ -7670,8 +11095,17 @@ export interface operations {
                     "application/json": components["schemas"]["AppModelAccess"];
                 };
             };
-            /** @description Invalid mode or model not in org pool */
+            /** @description `invalid_mode`: `mode` is neither `all` nor `select`; `model_not_in_org_pool`: a model the organization doesn't allow; `unknown_model`: an id litegen has no model by, unless the app lists it already. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7690,6 +11124,51 @@ export interface operations {
             };
             /** @description App not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body took too long to arrive (`body_timeout`) */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body is too large (`body_too_large`), or holds too many values (`too_many_values`) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body isn't sent as JSON (`unsupported_media_type`) */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description A field is missing or of the wrong kind (`malformed_request`, with `param`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7718,6 +11197,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["EntityLimits"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             /** @description App or limits not found */
@@ -7756,8 +11244,17 @@ export interface operations {
                     "application/json": components["schemas"]["EntityLimits"];
                 };
             };
-            /** @description Invalid limits */
+            /** @description Invalid limits. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7767,6 +11264,51 @@ export interface operations {
             };
             /** @description App not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body took too long to arrive (`body_timeout`) */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body is too large (`body_too_large`), or holds too many values (`too_many_values`) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body isn't sent as JSON (`unsupported_media_type`) */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description A field is missing or of the wrong kind (`malformed_request`, with `param`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7795,6 +11337,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DeletedResponse"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             /** @description App or limits not found */
@@ -7829,6 +11380,15 @@ export interface operations {
                     "application/json": components["schemas"]["EntityLimits"];
                 };
             };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description App or limits not found */
             404: {
                 headers: {
@@ -7861,8 +11421,26 @@ export interface operations {
                     "application/json": components["schemas"]["AppStorageInfo"];
                 };
             };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Forbidden */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `app_not_found` */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7897,8 +11475,17 @@ export interface operations {
                     "application/json": components["schemas"]["AppStorageInfo"];
                 };
             };
-            /** @description Bad request / secrets key unavailable */
+            /** @description `secrets_key_missing`: the deployment has no secrets key to encrypt the credentials with. `invalid_backend`, `invalid_bucket`, `invalid_region`, `invalid_storage_endpoint`, `invalid_public_url`, `invalid_credential_mode`, `invalid_role_arn`. `credentials_required`, `credentials_incomplete`: the key pair, or half of it, is missing. `assume_role_failed`: litegen could not assume the role; the message says why. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7908,6 +11495,60 @@ export interface operations {
             };
             /** @description Forbidden */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `app_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body took too long to arrive (`body_timeout`) */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body is too large (`body_too_large`), or holds too many values (`too_many_values`) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body isn't sent as JSON (`unsupported_media_type`) */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description A field is missing or of the wrong kind (`malformed_request`, with `param`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7936,6 +11577,15 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Forbidden */
             403: {
                 headers: {
@@ -7959,21 +11609,34 @@ export interface operations {
     list_audit: {
         parameters: {
             query?: {
-                /** @description Filter by actor API key ID */
+                /** @description Page number, from 1. */
+                page?: number;
+                /**
+                 * @description Rows on a page, at most 500: a larger number gets 500, and the answer's
+                 *     `per_page` says how many it was.
+                 */
+                per_page?: number;
+                /**
+                 * @description Only what this one did: a person by their id, or by the e-mail address they had then; an API key by its id;
+                 *     `master-key`; or `system` for litegen itself
+                 */
+                actor?: string;
+                /** @description Only what this API key did, by its id */
                 actor_key_id?: string;
                 /** @description Filter by action, e.g. key.create */
                 action?: string;
-                /** @description ISO 8601 lower bound (inclusive) */
+                /** @description Only what was done to this one, by its id: a key, an account, an application… */
+                target_id?: string;
+                /** @description From when: an RFC 3339 time, or a day (`YYYY-MM-DD`, in UTC) from its start */
                 from?: string;
-                /** @description ISO 8601 upper bound (inclusive) */
+                /** @description Until when, included: an RFC 3339 time, or a day (`YYYY-MM-DD`, in UTC) to its end */
                 to?: string;
-                /** @description Page number (default 1) */
-                page?: number;
-                /** @description Items per page (default 50) */
-                per_page?: number;
-                /** @description Set to `csv` for a CSV export */
+                /** @description Set to `csv` for a CSV export of 10,000 rows a page */
                 format?: string;
-                /** @description The master key only: the organization whose entries to read. Omit for the org the caller acts in (the hosted master key: the entries filed under no org). Anyone else may name only their own. */
+                /**
+                 * @description The master key only: the organization whose entries to read. Omit for the org the caller acts in (the hosted
+                 *     master key: the entries filed under no org). Anyone else may name only their own.
+                 */
                 org_id?: string;
             };
             header?: never;
@@ -7982,7 +11645,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Paginated audit log entries (or a CSV attachment when format=csv) */
+            /** @description Paginated audit log entries (or a CSV attachment when format=csv; `X-Litegen-Truncated: 10000 of 12345` says that later entries match too, and `page` gets them; its column `left_out` names what an entry leaves out because it is large) */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -7991,8 +11654,91 @@ export interface operations {
                     "application/json": components["schemas"]["PaginatedResponse_AuditLogEntry"];
                 };
             };
+            /** @description `invalid_date`: `from` or `to` is neither a day nor an RFC 3339 time, or `from` is after `to` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Forbidden (audit:read required, or `org_id` names another organization) */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `server_at_capacity`: litegen is making as many lists as it makes at once, and had no turn for this one within 30 s, or has no room for it beside the ones that nobody has read yet; ask again shortly (`Retry-After` is set) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    get_audit_entry: {
+        parameters: {
+            query?: {
+                /**
+                 * @description The master key only: the organization the entry is filed under. Omit for the org the caller acts in (the hosted
+                 *     master key: an entry filed under no org).
+                 */
+                org_id?: string;
+            };
+            header?: never;
+            path: {
+                /** @description Audit log entry ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The entry, with what the change found and what it left, however large */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuditLogEntry"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden (audit:read required, or `org_id` names another organization) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `audit_entry_not_found`: no such entry in the caller's log */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8040,8 +11786,17 @@ export interface operations {
                     "application/json": components["schemas"]["CsrfResponse"];
                 };
             };
-            /** @description Not authenticated */
+            /** @description Not authenticated, or `sign_in_ended`: your sign-in ended while this request ran */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `session_required`: an API key asked, and this answers a signed-in person */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8108,15 +11863,35 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Account created and session set */
+            /** @description Joined, with a new account or your own, and signed in: the session's cookies are set */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["AcceptedInvitation"];
+                };
             };
-            /** @description Invalid, expired or already used; `invitation_revoked` when whoever sent it may no longer invite to its role (demoted, removed or deactivated since it was sent: ask for a new invitation); or (an invitation made before addresses were checked) `invalid_email` */
+            /** @description Invalid, expired or already used; `invitation_revoked` when whoever sent it may no longer invite to its role (demoted, removed or deactivated since it was sent: ask for a new invitation); `account_inactive` when the invited email's account is deactivated; or (an invitation made before addresses were checked) `invalid_email`. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The invited email has an account: `invalid_credentials`, the password isn't its own; `password_login_unavailable`, it has none, so accept with GitHub or Google, or signed in (`POST /v1/account/invitations/{token}/accept`) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `password_auth_disabled`: the invited email has an account and password sign-in is off, so accept with GitHub or Google */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8126,6 +11901,98 @@ export interface operations {
             };
             /** @description Invitation not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body took too long to arrive (`body_timeout`) */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body is too large (`body_too_large`), or holds too many values (`too_many_values`) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body isn't sent as JSON (`unsupported_media_type`) */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description A field is missing or of the wrong kind (`malformed_request`, with `param`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `locked_out`: too many wrong passwords for this account; `rate_limited`: too many sign-in requests from this address. `Retry-After` says when to try again */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `sign_in_busy`: too many passwords are being checked at once; `Retry-After` says when to try again */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    who_am_i: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The key that asked */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KeyIdentity"];
+                };
+            };
+            /** @description `authentication_error`: no key, or none that works */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `key_required`: a signed-in person asked, whom `GET /v1/auth/me` answers */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8157,6 +12024,15 @@ export interface operations {
                     "application/json": components["schemas"]["AuthResponse"];
                 };
             };
+            /** @description The body isn't valid JSON (`malformed_request`), or a string in it holds the character U+0000 (`nul_character`, with `param`). `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Invalid credentials */
             401: {
                 headers: {
@@ -8166,8 +12042,62 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Too many failed attempts (locked out) */
+            /** @description `password_auth_disabled`: password sign-in is off (`auth.allow_password: false`) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body took too long to arrive (`body_timeout`) */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body is too large (`body_too_large`), or holds too many values (`too_many_values`) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body isn't sent as JSON (`unsupported_media_type`) */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description A field is missing or of the wrong kind (`malformed_request`, with `param`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `locked_out`: five wrong passwords for this email from this address within 15 minutes, or a hundred from anywhere; `rate_limited`: too many sign-in requests from this address (`auth.rate_limit_per_minute`). `Retry-After` says when to try again */
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `sign_in_busy`: too many passwords are being checked at once; `Retry-After` says when to try again */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8231,31 +12161,8 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-        };
-    };
-    github_callback: {
-        parameters: {
-            query: {
-                /** @description Authorization code from GitHub */
-                code: string;
-                /** @description State for CSRF verification */
-                state: string;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Redirect to app after successful auth */
-            302: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description State mismatch or no verified email */
-            400: {
+            /** @description `session_required`: an API key asked, and this answers a signed-in person */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8263,8 +12170,8 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Account not found or inactive */
-            403: {
+            /** @description `server_at_capacity`: this person has asked many times at once, is answered two at a time, and this one had no turn within 30 s */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8276,38 +12183,11 @@ export interface operations {
     };
     github_start: {
         parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Redirect to GitHub authorize page */
-            302: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description GitHub OAuth not configured */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-        };
-    };
-    google_callback: {
-        parameters: {
-            query: {
-                /** @description Authorization code from Google */
-                code: string;
-                /** @description State for CSRF verification */
-                state: string;
+            query?: {
+                /** @description The page of the dashboard to open once signed in: a path on its own origin */
+                next?: string;
+                /** @description The token of an invitation to accept with this sign-in */
+                invite?: string;
             };
             header?: never;
             path?: never;
@@ -8315,57 +12195,35 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Redirect to app after successful auth */
+            /** @description To GitHub, or, where the deployment has no GitHub sign-in, back to `/login?error=oauth_not_configured` */
             302: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
-            };
-            /** @description State mismatch or unverified email */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-            /** @description Account not found or inactive */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
             };
         };
     };
     google_start: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description The page of the dashboard to open once signed in: a path on its own origin */
+                next?: string;
+                /** @description The token of an invitation to accept with this sign-in */
+                invite?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
         };
         requestBody?: never;
         responses: {
-            /** @description Redirect to Google authorize page */
+            /** @description To Google, or, where the deployment has no Google sign-in, back to `/login?error=oauth_not_configured` */
             302: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
-            };
-            /** @description Google OAuth not configured */
-            404: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
             };
         };
     };
@@ -8389,8 +12247,71 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Invalid, expired or already used token (`invalid_token`, `token_expired`), a link whose issuer may no longer issue it (`invalid_token`: no longer active, no longer above the account in every organization, or no longer allowed to reactivate it), or a short password (`password_too_short`). */
+            /** @description Invalid, expired or already used token (`invalid_token`, `token_expired`), a link whose issuer may no longer issue it (`invalid_token`: no longer active, no longer above the account in every organization, or no longer allowed to reactivate it), or a short password (`password_too_short`). `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `password_auth_disabled`: password sign-in is off (`auth.allow_password: false`) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body took too long to arrive (`body_timeout`) */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body is too large (`body_too_large`), or holds too many values (`too_many_values`) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body isn't sent as JSON (`unsupported_media_type`) */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description A field is missing or of the wrong kind (`malformed_request`, with `param`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limited`: too many sign-in requests from this address (`auth.rate_limit_per_minute`); `Retry-After` says when to try again */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `sign_in_busy`: too many passwords are being checked at once; `Retry-After` says when to try again */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8413,12 +12334,84 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Request received (no enumeration; always 200) */
+            /** @description Received, and nothing done: no link is made and no email is sent. The same for every address */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description The body isn't valid JSON (`malformed_request`), or a string in it holds the character U+0000 (`nul_character`, with `param`). `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `password_auth_disabled`: password sign-in is off (`auth.allow_password: false`) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body took too long to arrive (`body_timeout`) */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body is too large (`body_too_large`), or holds too many values (`too_many_values`) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body isn't sent as JSON (`unsupported_media_type`) */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description A field is missing or of the wrong kind (`malformed_request`, with `param`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limited`: too many sign-in requests from this address (`auth.rate_limit_per_minute`); `Retry-After` says when to try again */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
             };
         };
     };
@@ -8435,16 +12428,16 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Signed up and session created */
+            /** @description Signed up and signed in: the session's cookies are set */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["AuthResponse"];
+                    "application/json": components["schemas"]["SignupResponse"];
                 };
             };
-            /** @description Bad request (`password_too_short`, `invalid_email`) */
+            /** @description Bad request (`password_too_short`, `invalid_email`). `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -8453,8 +12446,17 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Owner email mismatch */
+            /** @description `owner_email_required`: single-tenant, and `LITEGEN__OWNER_EMAIL` names somebody else as the first Owner. `password_auth_disabled`: password sign-in is off (`auth.allow_password: false`) */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body took too long to arrive (`body_timeout`) */
+            408: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8464,6 +12466,51 @@ export interface operations {
             };
             /** @description Signup closed (users already exist) */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body is too large (`body_too_large`), or holds too many values (`too_many_values`) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body isn't sent as JSON (`unsupported_media_type`) */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description A field is missing or of the wrong kind (`malformed_request`, with `param`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limited`: too many sign-in requests from this address (`auth.rate_limit_per_minute`); `Retry-After` says when to try again */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `sign_in_busy`: too many passwords are being checked at once; `Retry-After` says when to try again */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8491,6 +12538,15 @@ export interface operations {
                     "application/json": components["schemas"]["CacheClearedResponse"];
                 };
             };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Forbidden (tenant principals cannot flush the global cache) */
             403: {
                 headers: {
@@ -8515,7 +12571,11 @@ export interface operations {
         parameters: {
             query?: {
                 /** @description Platform admin only: act on another org. */
-                org_id?: string | null;
+                org_id?: string;
+                /** @description Page number (default 1). */
+                page?: number;
+                /** @description End users on a page: 500 unless you say otherwise, and at most. */
+                per_page?: number;
             };
             header?: never;
             path?: never;
@@ -8523,7 +12583,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description End users */
+            /** @description A page of end users */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -8532,13 +12592,31 @@ export interface operations {
                     "application/json": components["schemas"]["EndUserListResponse"];
                 };
             };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `server_at_capacity`: litegen is making as many lists as it makes at once, and had no turn for this one within 30 s, or has no room for it beside the ones that nobody has read yet; ask again shortly (`Retry-After` is set) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
         };
     };
     create_end_user: {
         parameters: {
             query?: {
                 /** @description Platform admin only: act on another org. */
-                org_id?: string | null;
+                org_id?: string;
             };
             header?: never;
             path?: never;
@@ -8559,8 +12637,26 @@ export interface operations {
                     "application/json": components["schemas"]["EndUserView"];
                 };
             };
-            /** @description Invalid end user */
+            /** @description `invalid_end_user`. `invalid_limits`, for `limits` without `max_budget_usd` too while the gateway has a default budget for end users. `unknown_model` in `allowed_models`. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body took too long to arrive (`body_timeout`) */
+            408: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8577,13 +12673,49 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            /** @description The body is too large (`body_too_large`), or holds too many values (`too_many_values`) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body isn't sent as JSON (`unsupported_media_type`) */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description A field is missing or of the wrong kind (`malformed_request`, with `param`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
         };
     };
     get_end_user: {
         parameters: {
             query?: {
                 /** @description Platform admin only: act on another org. */
-                org_id?: string | null;
+                org_id?: string;
             };
             header?: never;
             path: {
@@ -8603,6 +12735,15 @@ export interface operations {
                     "application/json": components["schemas"]["EndUserView"];
                 };
             };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Not found */
             404: {
                 headers: {
@@ -8618,7 +12759,7 @@ export interface operations {
         parameters: {
             query?: {
                 /** @description Platform admin only: act on another org. */
-                org_id?: string | null;
+                org_id?: string;
             };
             header?: never;
             path: {
@@ -8638,6 +12779,15 @@ export interface operations {
                     "application/json": components["schemas"]["DeletedResponse"];
                 };
             };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Not found */
             404: {
                 headers: {
@@ -8653,7 +12803,7 @@ export interface operations {
         parameters: {
             query?: {
                 /** @description Platform admin only: act on another org. */
-                org_id?: string | null;
+                org_id?: string;
             };
             header?: never;
             path: {
@@ -8677,8 +12827,71 @@ export interface operations {
                     "application/json": components["schemas"]["EndUserView"];
                 };
             };
+            /** @description `invalid_end_user`: `metadata` is no JSON object. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body took too long to arrive (`body_timeout`) */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body is too large (`body_too_large`), or holds too many values (`too_many_values`) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body isn't sent as JSON (`unsupported_media_type`) */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description A field is missing or of the wrong kind (`malformed_request`, with `param`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8692,7 +12905,7 @@ export interface operations {
         parameters: {
             query?: {
                 /** @description Platform admin only: act on another org. */
-                org_id?: string | null;
+                org_id?: string;
             };
             header?: never;
             path: {
@@ -8712,13 +12925,22 @@ export interface operations {
                     "application/json": components["schemas"]["EndUserView"];
                 };
             };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
         };
     };
     get_end_user_limits: {
         parameters: {
             query?: {
                 /** @description Platform admin only: act on another org. */
-                org_id?: string | null;
+                org_id?: string;
             };
             header?: never;
             path: {
@@ -8738,6 +12960,15 @@ export interface operations {
                     "application/json": components["schemas"]["EntityLimits"];
                 };
             };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description No limits set */
             404: {
                 headers: {
@@ -8753,7 +12984,7 @@ export interface operations {
         parameters: {
             query?: {
                 /** @description Platform admin only: act on another org. */
-                org_id?: string | null;
+                org_id?: string;
             };
             header?: never;
             path: {
@@ -8777,8 +13008,62 @@ export interface operations {
                     "application/json": components["schemas"]["EntityLimits"];
                 };
             };
-            /** @description Invalid limits */
+            /** @description `invalid_limits`, for a request without `max_budget_usd` too while the gateway has a default budget for end users. `unknown_model` in `allowed_models`. `invalid_end_user`. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body took too long to arrive (`body_timeout`) */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body is too large (`body_too_large`), or holds too many values (`too_many_values`) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body isn't sent as JSON (`unsupported_media_type`) */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description A field is missing or of the wrong kind (`malformed_request`, with `param`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8792,7 +13077,7 @@ export interface operations {
         parameters: {
             query?: {
                 /** @description Platform admin only: act on another org. */
-                org_id?: string | null;
+                org_id?: string;
             };
             header?: never;
             path: {
@@ -8812,6 +13097,15 @@ export interface operations {
                     "application/json": components["schemas"]["DeletedResponse"];
                 };
             };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description No limits set */
             404: {
                 headers: {
@@ -8827,7 +13121,7 @@ export interface operations {
         parameters: {
             query?: {
                 /** @description Platform admin only: act on another org. */
-                org_id?: string | null;
+                org_id?: string;
             };
             header?: never;
             path: {
@@ -8847,6 +13141,15 @@ export interface operations {
                     "application/json": components["schemas"]["EntityLimits"];
                 };
             };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description No limits set */
             404: {
                 headers: {
@@ -8862,7 +13165,7 @@ export interface operations {
         parameters: {
             query?: {
                 /** @description Platform admin only: act on another org. */
-                org_id?: string | null;
+                org_id?: string;
             };
             header?: never;
             path: {
@@ -8882,15 +13185,43 @@ export interface operations {
                     "application/json": components["schemas"]["EndUserView"];
                 };
             };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
         };
     };
     list_generations: {
         parameters: {
             query?: {
-                /** @description Page number (default 1) */
+                /** @description Page number, from 1. */
                 page?: number;
-                /** @description Items per page (default 50) */
+                /**
+                 * @description Rows on a page, at most 500: a larger number gets 500, and the answer's
+                 *     `per_page` says how many it was.
+                 */
                 per_page?: number;
+                /** @description Only generations of this status */
+                status?: "pending" | "processing" | "completed" | "failed" | "cancelled";
+                /** @description Only this medium */
+                media_type?: "image" | "video" | "model3d";
+                /** @description Only this model's */
+                model?: string;
+                /** @description Only what was made with this API key, by the key's id */
+                key_id?: string;
+                /** @description Only what was made for this end user (`X-Litegen-End-User`), as far back as the request log goes */
+                end_user?: string;
+                /** @description From when: an RFC 3339 time, or a day (`YYYY-MM-DD`, in UTC) from its start */
+                from?: string;
+                /** @description Until when, included: an RFC 3339 time, or a day (`YYYY-MM-DD`, in UTC) to its end */
+                to?: string;
+                /** @description The master key only: the organization whose generations to read */
+                org_id?: string;
             };
             header?: never;
             path?: never;
@@ -8898,7 +13229,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Paginated generations */
+            /** @description Paginated generations. The master key reads another organization's without what was asked for and what came of it (`metadata`, `result_url`), and at most 2 KB of an `error_message` */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -8907,8 +13238,35 @@ export interface operations {
                     "application/json": components["schemas"]["PaginatedResponse_Generation"];
                 };
             };
-            /** @description Forbidden */
+            /** @description `invalid_status`, `invalid_media_type`: no generation can have that one; the message lists them. `unknown_model`: litegen has none by that name, and nothing was made with one. `invalid_key_id`: it is a public id, and not the id. `invalid_date`: `from` or `to` is neither a day nor an RFC 3339 time, or `from` is after `to` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `no_active_org`: the caller acts in no organization, and named none in `org_id`. `forbidden`: `org_id` names another organization than the caller's */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `server_at_capacity`: litegen is making as many lists as it makes at once, and had no turn for this one within 30 s, or has no room for it beside the ones that nobody has read yet; ask again shortly (`Retry-After` is set) */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8937,6 +13295,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Generation"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             /** @description Forbidden */
@@ -8971,13 +13338,22 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The generation as it now stands: its kept files deleted (`files_deleted_at`), its request (prompt and params) removed from it and from the request log, including the artifacts of the cache hits it answered, which carry the same request. The billing records stay, the hits' too. Files in an app's own bucket are deleted too; a vendor's own files (`kept: false`) are the vendor's. */
+            /** @description The generation as it now stands: its kept files deleted (`files_deleted_at`), its request (prompt and params) removed from it and from the request log, including the artifacts of the cache hits it answered, which carry the same request. The billing records stay, the hits' too. Files in an app's own bucket are deleted too; a vendor's own files (`kept: false`) are the vendor's. `files_left` says how many files were in none of the stores litegen uses now (in a bucket the app has given up, say) and stay where they are; absent when there were none. */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["Generation"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             /** @description Forbidden */
@@ -9043,6 +13419,24 @@ export interface operations {
                     "application/json": components["schemas"]["CancelledGeneration"];
                 };
             };
+            /** @description `invalid_status`: `status` is not `cancelled`. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Forbidden */
             403: {
                 headers: {
@@ -9061,8 +13455,53 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Not in a cancellable state */
+            /** @description The body took too long to arrive (`body_timeout`) */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `generation_finishing`: its vendor is done and litegen is storing the result, so read the generation again in a moment. `generation_finished`: it had ended already. */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body is too large (`body_too_large`), or holds too many values (`too_many_values`) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body isn't sent as JSON (`unsupported_media_type`) */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description A field is missing or of the wrong kind (`malformed_request`, with `param`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -9093,6 +13532,15 @@ export interface operations {
                     "application/json": components["schemas"]["GenerationAssetList"];
                 };
             };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Forbidden */
             403: {
                 headers: {
@@ -9115,7 +13563,14 @@ export interface operations {
     };
     get_generation_asset: {
         parameters: {
-            query?: never;
+            query?: {
+                /**
+                 * @description `true`: a picture small, for the row of a list: at most 96 pixels wide and high, a JPEG, or a PNG where part of
+                 *     it is transparent. What has none (a clip, a mesh, a picture that is as small already, one litegen didn't keep)
+                 *     comes as it is.
+                 */
+                thumbnail?: boolean;
+            };
             header?: never;
             path: {
                 /** @description Generation ID */
@@ -9148,7 +13603,16 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description `forbidden_scope`: the key or sign-in holds neither the `generate` nor the `read` scope; `forbidden`: no active organization, or no permission to read the generation; `not_file_owner`: the file belongs to a key, app or org outside the app's owner scope; `refused_by_hook`: an operator's hook refused (403 unless the hook names another status from 400 to 599) */
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `forbidden_scope`: the key or sign-in holds neither the `generate` nor the `read` scope; `no_active_org`: the caller acts in no organization; `forbidden_permission`: no permission to read the generation; `not_file_owner`: the file belongs to a key, app or org outside the app's owner scope; `refused_by_hook`: an operator's hook refused (403 unless the hook names another status from 400 to 599) */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -9166,7 +13630,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `files_deleted`: the generation's files were deleted, on request or after its app's retention (`files_deleted_at`); `vendor_file_gone`: the vendor no longer has a file litegen didn't keep (`keep_outputs: false`) */
+            /** @description `files_deleted`: the generation's files were deleted, on request or after their retention (`files_deleted_at`); `vendor_file_gone`: the vendor no longer has a file litegen didn't keep (`keep_outputs: false`) */
             410: {
                 headers: {
                     [name: string]: unknown;
@@ -9193,7 +13657,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description litegen could not read the file from its store or the app's bucket, or a store answered a range outside the file (`provider_error`); `vendor_file_unreachable`: a file litegen didn't keep could not be fetched from the vendor (not a public address, a network error, a status other than 200, 403, 404 or 410, or over 1 GiB) */
+            /** @description litegen could not read the file from its store or the app's bucket, or a store answered a range outside the file (`storage_unreadable`); `vendor_file_unreachable`: a file litegen didn't keep could not be fetched from the vendor (not a public address, a network error, a status other than 200, 403, 404 or 410, or over 1 GiB) */
             502: {
                 headers: {
                     [name: string]: unknown;
@@ -9218,7 +13682,7 @@ export interface operations {
             query: {
                 /** @description When the link stops working (unix seconds) */
                 expires: number;
-                /** @description When litegen issued the link (unix seconds) */
+                /** @description When litegen issued the link (unix milliseconds) */
                 issued: number;
                 /** @description litegen's signature over the file, `issued` and `expires` */
                 signature: string;
@@ -9273,7 +13737,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `files_deleted`: the generation's files were deleted, on request or after its app's retention (`files_deleted_at`); `vendor_file_gone`: the vendor no longer has a file litegen didn't keep (`keep_outputs: false`) */
+            /** @description `files_deleted`: the generation's files were deleted, on request or after their retention (`files_deleted_at`); `vendor_file_gone`: the vendor no longer has a file litegen didn't keep (`keep_outputs: false`) */
             410: {
                 headers: {
                     [name: string]: unknown;
@@ -9300,7 +13764,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description litegen could not read the file from its store or the app's bucket, or a store answered a range outside the file (`provider_error`); `vendor_file_unreachable`: a file litegen didn't keep could not be fetched from the vendor (not a public address, a network error, a status other than 200, 403, 404 or 410, or over 1 GiB) */
+            /** @description litegen could not read the file from its store or the app's bucket, or a store answered a range outside the file (`storage_unreadable`); `vendor_file_unreachable`: a file litegen didn't keep could not be fetched from the vendor (not a public address, a network error, a status other than 200, 403, 404 or 410, or over 1 GiB) */
             502: {
                 headers: {
                     [name: string]: unknown;
@@ -9332,6 +13796,15 @@ export interface operations {
                     "application/json": components["schemas"]["LinksRevoked"];
                 };
             };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Forbidden */
             403: {
                 headers: {
@@ -9359,13 +13832,19 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
+        /** @description As JSON, or as `multipart/form-data` with that JSON in a part named `request` and each file in a part a `blob` reference names (docs/uploads.md). */
         requestBody: {
             content: {
                 "application/json": components["schemas"]["ImageGenerationRequest"];
+                "multipart/form-data": {
+                    request: components["schemas"]["ImageGenerationRequest"];
+                } & {
+                    [key: string]: string;
+                };
             };
         };
         responses: {
-            /** @description Cost estimate */
+            /** @description Cost estimate. On a model route, the price of the deployment a request would go to first: `breakdown.model` is the model that one runs, and a fallback costs what its own does. */
             200: {
                 headers: {
                     /** @description Comma-separated names of the fields and params this request sent that the route or model does not take, dropped instead of refused because `strict` was false; a field inside an object is named by its path (`reference_images[0].weight`). At most 32 names: any further name, and any name that is not 1–64 visible ASCII characters without a comma, is counted in a last `+N more`. Absent when nothing was dropped. */
@@ -9376,8 +13855,35 @@ export interface operations {
                     "application/json": components["schemas"]["CostEstimate"];
                 };
             };
-            /** @description Bad request (validation failed) */
+            /** @description Bad request (validation failed). `provider_not_configured`: neither the organization nor the gateway has a key for the model's vendor, or the key lacks what the model needs beside it (its `needs_setting`); the message says which, and where it goes. */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `model_not_allowed`: the key, app or organization doesn't allow this model, or the gateway doesn't allow it to the organization. `forbidden_scope`, `no_active_org`: the credential may not do this, or acts in no organization. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `model_not_found`: litegen has no model by this id. */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -9394,7 +13900,16 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `body_too_large`: the request body is over 25 MiB, as declared or as sent. */
+            /** @description `model_retired`: the model is past its retirement; `replaced_by` names its successor */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `body_too_large`: the request body is over 25 MiB, as declared or as sent. `too_many_values`: its JSON holds more than 50,000 values. */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -9403,7 +13918,16 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `server_at_capacity`: litegen is running as many requests as it may (`backpressure.max_in_flight`), or holds as many request bodies as it may; retry shortly (`Retry-After` is set). */
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again). */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `server_at_capacity`: litegen is running as many requests as it may (`backpressure.max_in_flight`), or holds as many request bodies as it may; retry shortly (`Retry-After` is set). `rate_limit_unverifiable`: a limit is counted in Redis, which doesn't answer, and the gateway refuses what it can't count; retry shortly (`Retry-After` is set). */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -9414,11 +13938,15 @@ export interface operations {
             };
         };
     };
-    generate_image: {
+    edit_image: {
         parameters: {
             query?: never;
             header?: {
-                /** @description 1–255 visible ASCII characters. The same key and the same request within 24 hours replay the first response (`Idempotent-Replayed: true`) and bill nothing; the same key with a different request is a 409. A request refused before any vendor was called does not spend the key. */
+                /** @description Your own customer the request is for: 1 to 256 characters, in UTF-8. Its block, budget and file rules apply, and its spend is reported (docs/management-api.md). */
+                "X-Litegen-End-User"?: string | null;
+                /** @description Comma-separated tags for spend reports: at most 20, each at most 64 characters, in UTF-8. */
+                "X-Litegen-Tags"?: string | null;
+                /** @description 1–255 visible ASCII characters. The same key and the same request within 24 hours replay the first response (`Idempotent-Replayed: true`) and bill nothing; the same key with a different request is a 409. A request refused before any vendor was called does not spend the key, and neither does a failure that may pass and of which the vendor made nothing (`retryable` is true): send that again with the same key. */
                 "Idempotency-Key"?: string | null;
                 /** @description `false` keeps nothing for this request: no copy of the output is stored anywhere, and the answer carries the image itself or the vendor's own link (docs/storage-access.md). A request can keep less than its app does, never more; any other value is a 400 `invalid_keep_outputs_header`. */
                 "X-Litegen-Keep-Outputs"?: string | null;
@@ -9430,7 +13958,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["ImageGenerationRequest"];
+                "multipart/form-data": components["schemas"]["ImageEditForm"];
             };
         };
         responses: {
@@ -9452,7 +13980,7 @@ export interface operations {
             /** @description The vendor has the job and litegen delivers its image later (`Prefer: respond-async`, or a `wait` it outlasted): poll `GET /v1/generations/{id}` or wait for the key's webhook. */
             202: {
                 headers: {
-                    /** @description `/v1/generations/{id}`. */
+                    /** @description `../generations/{id}`: the generation, relative to this request's own URL. */
                     Location?: string;
                     /** @description The preference honoured: `respond-async`, `wait=N`, or both. */
                     "Preference-Applied"?: string;
@@ -9464,7 +13992,7 @@ export interface operations {
                     "application/json": components["schemas"]["ImageGenerationAccepted"];
                 };
             };
-            /** @description Bad request */
+            /** @description Bad request. `provider_not_configured`: neither the organization nor the gateway has a key for the model's vendor, or the key lacks what the model needs beside it (its `needs_setting`); the message says which, and where it goes. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -9473,7 +14001,34 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `model_not_found` */
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `quota_exceeded` / `budget_exceeded`: the key's quota, or a budget the request counts against, doesn't cover it. */
+            402: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `model_not_allowed`: the org, the app or a limit doesn't allow the model. `end_user_blocked`: the end user is blocked. Both before anything the request names is read. `forbidden_scope`, `no_active_org`: the credential may not do this, or acts in no organization. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `model_not_found`. `source_not_found`: a generation or upload named as an input isn't there, or isn't one you can read. */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -9491,7 +14046,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `idempotency_key_reused`: the Idempotency-Key was used for a different request. `idempotency_request_in_progress`: a request with this key is still running (`Retry-After` is set). */
+            /** @description `idempotency_key_reused`: the Idempotency-Key was used for a different request. `idempotency_request_in_progress`: a request with this key is still running (`Retry-After` is set). `source_not_ready`: a generation named as an input hasn't finished yet. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -9509,7 +14064,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `body_too_large`: the request body is over 25 MiB, as declared or as sent. */
+            /** @description `body_too_large`: the request body is over 25 MiB, as declared or as sent. `too_many_values`: its JSON holds more than 50,000 values. */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -9518,7 +14073,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `region_too_small`: an edit region smaller than the vendor takes. A reference that names a generation litegen can't use (`reference_images`: unreadable, too large, a format the model doesn't take). */
+            /** @description `region_too_small`: an edit region smaller than the vendor takes. A reference that names a generation litegen can't use (`reference_images`: unreadable, too large, a format the model doesn't take). Or the files the request names are together more than litegen holds for one request (`source_too_large`; docs/gateway-settings.md). */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -9527,7 +14082,25 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Provider error */
+            /** @description `vendor_rejected`: the vendor refused the account that the request went out on: its key is wrong, it can't pay, or it may not use the model. Only the gateway's operator can mend that, or the organization's admin for a key of its own. Nothing was made, and the `Idempotency-Key` isn't spent. */
+            424: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` is set). `parallel_limit_exceeded`: as many requests in flight as a limit allows. Or the vendor's own rate limit, retryable. `vendor_error`: the vendor takes no more on the account it was called on for now, with `Retry-After` where it said for how long. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Provider error. `vendor_error`: the vendor failed (its 5xx, or no answer at all); the body's provider_error holds the vendor's own status, code and message, `vendor_job_id` the job it had taken, and `retryable` says whether the same request may work later (never once the vendor took the job). `provider_error`: on a model route, no deployment's vendor was called, since some were left alone for now (a circuit breaker open, a file that can't be read just now) and the others refused the request or aren't set up; the message names why each did not serve it, and `retryable` is true. */
             502: {
                 headers: {
                     [name: string]: unknown;
@@ -9536,7 +14109,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `server_at_capacity`: litegen is running as many requests as it may (`backpressure.max_in_flight`), or holds as many request bodies as it may; retry shortly (`Retry-After` is set). `circuit_open`: on a model route, every deployment's circuit breaker is open, so no vendor was called; retry once the first one closes (`Retry-After` says when). */
+            /** @description `source_unavailable`: a file the request names, a generation's or an upload, can't be read from its storage just now, or an image can't be stored for a vendor that takes only links; try again (`Retry-After` is set). `server_at_capacity`: litegen is running as many requests as it may (`backpressure.max_in_flight`), or holds as many request bodies, and files that requests name, as it may; retry shortly (`Retry-After` is set). `circuit_open`: the model keeps failing at every vendor the request may go to, so none was called; retry once the first one's circuit breaker closes (`Retry-After` says when). `route_rate_limited`: every deployment of the model's route has been sent as many requests as it may this minute (`rpm_limit`); `Retry-After` says when to retry. `rate_limit_unverifiable`: a limit is counted in Redis, which doesn't answer, and the gateway refuses what it can't count; retry shortly (`Retry-After` is set). */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -9545,7 +14118,204 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `vendor_timeout`: the vendor did not answer in time. Never re-sent, since the vendor may still run and bill the job; `vendor_job_id` names it when the vendor had accepted one. When that job can still be delivered, `generation_id` names the generation it goes to and `status` is `processing`. */
+            /** @description `vendor_timeout`: the vendor did not answer in time. Never re-sent, since the vendor may still run and bill the job; `vendor_job_id` names it when the vendor had accepted one. Nor is it to be sent again: `retryable` is false, and so is the header `x-should-retry`, which OpenAI's SDKs obey. When that job can still be delivered, `generation_id` names the generation it goes to and `status` is `processing`. */
+            504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    generate_image: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Your own customer the request is for: 1 to 256 characters, in UTF-8. Its block, budget and file rules apply, and its spend is reported (docs/management-api.md). */
+                "X-Litegen-End-User"?: string | null;
+                /** @description Comma-separated tags for spend reports: at most 20, each at most 64 characters, in UTF-8. */
+                "X-Litegen-Tags"?: string | null;
+                /** @description 1–255 visible ASCII characters. The same key and the same request within 24 hours replay the first response (`Idempotent-Replayed: true`) and bill nothing; the same key with a different request is a 409. A request refused before any vendor was called does not spend the key, and neither does a failure that may pass and of which the vendor made nothing (`retryable` is true): send that again with the same key. */
+                "Idempotency-Key"?: string | null;
+                /** @description `false` keeps nothing for this request: no copy of the output is stored anywhere, and the answer carries the image itself or the vendor's own link (docs/storage-access.md). A request can keep less than its app does, never more; any other value is a 400 `invalid_keep_outputs_header`. */
+                "X-Litegen-Keep-Outputs"?: string | null;
+                /** @description RFC 7240. `respond-async` answers 202 as soon as the vendor has the job; `wait=N` waits up to N seconds (at most the vendor timeout; on a model route, the deployment's `timeout_seconds`) and answers 202 if the job is still running then. Honoured only for a model whose vendor runs jobs (on a model route, every deployment's vendor), a request that keeps its output and isn't an edit litegen finishes itself; otherwise the call is synchronous (`Preference-Applied` absent). See docs/async-images.md. */
+                Prefer?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        /** @description As JSON, or as `multipart/form-data` with that JSON in a part named `request` and each file in a part a `blob` reference names (docs/uploads.md). */
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ImageGenerationRequest"];
+                "multipart/form-data": {
+                    request: components["schemas"]["ImageGenerationRequest"];
+                } & {
+                    [key: string]: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Image generated successfully */
+            200: {
+                headers: {
+                    /** @description `true` when this is the stored response of an earlier request with the same `Idempotency-Key`; nothing ran and nothing was billed. Absent otherwise. */
+                    "Idempotent-Replayed"?: string;
+                    /** @description What the cache did: `hit` (answered from it), `miss` (looked up, not found) or `bypass` (off for this model, or the request sent `Cache-Control: no-cache`). See docs/gateway-settings.md. */
+                    "X-Litegen-Cache"?: string;
+                    /** @description Comma-separated names of the fields and params this request sent that the route or model does not take, dropped instead of refused because `strict` was false; a field inside an object is named by its path (`reference_images[0].weight`). At most 32 names: any further name, and any name that is not 1–64 visible ASCII characters without a comma, is counted in a last `+N more`. Absent when nothing was dropped. */
+                    "X-Litegen-Dropped-Params"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImageGenerationResponse"];
+                };
+            };
+            /** @description The vendor has the job and litegen delivers its image later (`Prefer: respond-async`, or a `wait` it outlasted): poll `GET /v1/generations/{id}` or wait for the key's webhook. */
+            202: {
+                headers: {
+                    /** @description `../generations/{id}`: the generation, relative to this request's own URL. */
+                    Location?: string;
+                    /** @description The preference honoured: `respond-async`, `wait=N`, or both. */
+                    "Preference-Applied"?: string;
+                    /** @description Comma-separated names of the fields and params this request sent that the route or model does not take, dropped instead of refused because `strict` was false; a field inside an object is named by its path (`reference_images[0].weight`). At most 32 names: any further name, and any name that is not 1–64 visible ASCII characters without a comma, is counted in a last `+N more`. Absent when nothing was dropped. */
+                    "X-Litegen-Dropped-Params"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImageGenerationAccepted"];
+                };
+            };
+            /** @description Bad request. `provider_not_configured`: neither the organization nor the gateway has a key for the model's vendor, or the key lacks what the model needs beside it (its `needs_setting`); the message says which, and where it goes. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `quota_exceeded` / `budget_exceeded`: the key's quota, or a budget the request counts against, doesn't cover it. */
+            402: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `model_not_allowed`: the org, the app or a limit doesn't allow the model. `end_user_blocked`: the end user is blocked. Both before anything the request names is read. `forbidden_scope`, `no_active_org`: the credential may not do this, or acts in no organization. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `model_not_found`. `source_not_found`: a generation or upload named as an input isn't there, or isn't one you can read. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `body_timeout`: the request body did not arrive within `server.request_body_timeout_secs` (default 300 s). */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `idempotency_key_reused`: the Idempotency-Key was used for a different request. `idempotency_request_in_progress`: a request with this key is still running (`Retry-After` is set). `source_not_ready`: a generation named as an input hasn't finished yet. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `model_retired`: the model is past its retirement; `replaced_by` names its successor */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `body_too_large`: the request body is over 25 MiB, as declared or as sent. `too_many_values`: its JSON holds more than 50,000 values. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `region_too_small`: an edit region smaller than the vendor takes. A reference that names a generation litegen can't use (`reference_images`: unreadable, too large, a format the model doesn't take). Or the files the request names are together more than litegen holds for one request (`source_too_large`; docs/gateway-settings.md). */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `vendor_rejected`: the vendor refused the account that the request went out on: its key is wrong, it can't pay, or it may not use the model. Only the gateway's operator can mend that, or the organization's admin for a key of its own. Nothing was made, and the `Idempotency-Key` isn't spent. */
+            424: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` is set). `parallel_limit_exceeded`: as many requests in flight as a limit allows. Or the vendor's own rate limit, retryable. `vendor_error`: the vendor takes no more on the account it was called on for now, with `Retry-After` where it said for how long. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Provider error. `vendor_error`: the vendor failed (its 5xx, or no answer at all); the body's provider_error holds the vendor's own status, code and message, `vendor_job_id` the job it had taken, and `retryable` says whether the same request may work later (never once the vendor took the job). `provider_error`: on a model route, no deployment's vendor was called, since some were left alone for now (a circuit breaker open, a file that can't be read just now) and the others refused the request or aren't set up; the message names why each did not serve it, and `retryable` is true. */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `source_unavailable`: a file the request names, a generation's or an upload, can't be read from its storage just now, or an image can't be stored for a vendor that takes only links; try again (`Retry-After` is set). `server_at_capacity`: litegen is running as many requests as it may (`backpressure.max_in_flight`), or holds as many request bodies, and files that requests name, as it may; retry shortly (`Retry-After` is set). `circuit_open`: the model keeps failing at every vendor the request may go to, so none was called; retry once the first one's circuit breaker closes (`Retry-After` says when). `route_rate_limited`: every deployment of the model's route has been sent as many requests as it may this minute (`rpm_limit`); `Retry-After` says when to retry. `rate_limit_unverifiable`: a limit is counted in Redis, which doesn't answer, and the gateway refuses what it can't count; retry shortly (`Retry-After` is set). */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `vendor_timeout`: the vendor did not answer in time. Never re-sent, since the vendor may still run and bill the job; `vendor_job_id` names it when the vendor had accepted one. Nor is it to be sent again: `retryable` is false, and so is the header `x-should-retry`, which OpenAI's SDKs obey. When that job can still be delivered, `generation_id` names the generation it goes to and `status` is `processing`. */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -9560,7 +14330,11 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description 1–255 visible ASCII characters. The same key and the same request within 24 hours replay the first response (`Idempotent-Replayed: true`) and bill nothing; the same key with a different request is a 409. A request refused before any vendor was called does not spend the key. */
+                /** @description Your own customer the request is for: 1 to 256 characters, in UTF-8. Its block, budget and file rules apply, and its spend is reported (docs/management-api.md). */
+                "X-Litegen-End-User"?: string | null;
+                /** @description Comma-separated tags for spend reports: at most 20, each at most 64 characters, in UTF-8. */
+                "X-Litegen-Tags"?: string | null;
+                /** @description 1–255 visible ASCII characters. The same key and the same request within 24 hours replay the first response (`Idempotent-Replayed: true`) and bill nothing; the same key with a different request is a 409. A request refused before any vendor was called does not spend the key, and neither does a failure that may pass and of which the vendor made nothing (`retryable` is true): send that again with the same key. */
                 "Idempotency-Key"?: string | null;
             };
             path?: never;
@@ -9585,8 +14359,17 @@ export interface operations {
                     "application/json": components["schemas"]["ImageSegmentationResponse"];
                 };
             };
-            /** @description Refused before anything is billed. `param_unsupported`: a field the request has no such name for (`prompt` for `prompts`, say), when `strict` is true (the default). `param_required`: no prompts, or an empty text prompt. `capability_unsupported`: a prompt type the model does not take (its `segmentation_prompts`). `param_out_of_range`: more prompts than the model takes, more than one text prompt, a point label other than 0 or 1, or a box with no area. `param_conflict`: a text prompt mixed with point or box prompts, or only label-0 points. `prompt_out_of_bounds`: a point or box outside the image. `image_unreadable`: not base64 of a PNG, JPEG, WebP or GIF. `model_task_mismatch`: not a segmentation model. `model_media_type_mismatch`: not an image model. */
+            /** @description Refused before anything is billed. `param_unsupported`: a field the request has no such name for (`prompt` for `prompts`, say), when `strict` is true (the default). `param_required`: no prompts, or an empty text prompt. `param_too_long`: a text prompt over 4,000 characters. `capability_unsupported`: a prompt type the model does not take (its `segmentation_prompts`). `param_out_of_range`: more prompts than the model takes, more than one text prompt, a point label other than 0 or 1, or a box with no area. `param_conflict`: a text prompt mixed with point or box prompts, or only label-0 points. `prompt_out_of_bounds`: a point or box outside the image. `image_unreadable`: not base64 of a PNG, JPEG, WebP or GIF. `model_task_mismatch`: not a segmentation model. `model_media_type_mismatch`: not an image model. `provider_not_configured`: neither the organization nor the gateway has a key for the model's vendor, or the key lacks what the model needs beside it (its `needs_setting`); the message says which, and where it goes. */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -9596,6 +14379,15 @@ export interface operations {
             };
             /** @description `quota_exceeded` / `budget_exceeded`: the key's quota or a budget it counts against is spent. */
             402: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `model_not_allowed`: the key, app or organization doesn't allow this model, or the gateway doesn't allow it to the organization. `end_user_blocked`: the end user named is blocked. `forbidden_scope`, `no_active_org`: the credential may not do this, or acts in no organization. */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -9639,7 +14431,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `body_too_large`: the request body is over 25 MiB, as declared or as sent. */
+            /** @description `body_too_large`: the request body is over 25 MiB, as declared or as sent. `too_many_values`: its JSON holds more than 50,000 values. */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -9648,7 +14440,16 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `rate_limit_exceeded`: the key's requests per minute (`Retry-After` is set); or the vendor's own rate limit, retryable. */
+            /** @description `vendor_rejected`: the vendor refused the account that the request went out on: its key is wrong, it can't pay, or it may not use the model. Only the gateway's operator can mend that, or the organization's admin for a key of its own. Nothing was made, and the `Idempotency-Key` isn't spent. */
+            424: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limit_exceeded`: the key's requests per minute (`Retry-After` is set); or the vendor's own rate limit, retryable. `parallel_limit_exceeded`: as many requests as a limit allows are running. `vendor_error`: the vendor takes no more on the account it was called on for now, with `Retry-After` where it said for how long. */
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -9657,7 +14458,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Provider error */
+            /** @description Provider error. `vendor_error`: the vendor failed (its 5xx, or no answer at all); the body's provider_error holds the vendor's own status, code and message, `vendor_job_id` the job it had taken, and `retryable` says whether the same request may work later (never once the vendor took the job). `provider_error`: on a model route, no deployment's vendor was called, since some were left alone for now (a circuit breaker open, a file that can't be read just now) and the others refused the request or aren't set up; the message names why each did not serve it, and `retryable` is true. */
             502: {
                 headers: {
                     [name: string]: unknown;
@@ -9666,7 +14467,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description litegen is at capacity (`server_at_capacity`: as many requests running as `backpressure.max_in_flight` allows, or as many request bodies held as it may; `Retry-After` is set), or the app's bucket can't be reached; retry shortly. */
+            /** @description litegen is at capacity (`server_at_capacity`: as many requests running as `backpressure.max_in_flight` allows, or as many request bodies held as it may; `Retry-After` is set). `circuit_open`: the model keeps failing at every vendor the request may go to, so none was called; retry once the first one's circuit breaker closes (`Retry-After` says when). `rate_limit_unverifiable`: a limit is counted in Redis, which doesn't answer, and the gateway refuses what it can't count; retry shortly (`Retry-After` is set). */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -9686,22 +14487,122 @@ export interface operations {
             };
         };
     };
-    list_api_keys: {
+    get_image_status: {
         parameters: {
             query?: never;
+            header?: never;
+            path: {
+                /** @description Image generation ID (`litegen-img-…`) */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The generation as it stands */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImageGenerationState"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `no_active_org`: the caller acts in no organization. `forbidden_permission`: somebody else made it, and the caller may read only their own */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `generation_not_found`: no such generation, or it isn't an image */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    list_api_keys: {
+        parameters: {
+            query?: {
+                /** @description Page number, from 1. */
+                page?: number;
+                /**
+                 * @description Rows on a page, at most 10,000. Left out, it is that many, so the first
+                 *     page is the whole list for nearly everybody. While there are later rows
+                 *     the answer says so, and how many there are in all: in the header
+                 *     `X-Litegen-Truncated: 10000 of 12345`, on MCP in a note.
+                 */
+                per_page?: number;
+                /** @description Only keys with this in their name, their public id or what is shown of their secret (`prefix`), in any case */
+                q?: string;
+                /** @description Only keys of this status, of which the `active` ones work */
+                status?: "active" | "blocked" | "expired" | "revoked";
+            };
             header?: never;
             path?: never;
             cookie?: never;
         };
         requestBody?: never;
         responses: {
-            /** @description API keys */
+            /** @description API keys, the newest first */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["ApiKeyListResponse"];
+                };
+            };
+            /** @description `invalid_status`: no key has that status; the message lists them */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `forbidden_permission`: a role that reads no keys. `no_active_org`: the caller acts in no organization */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `server_at_capacity`: litegen is making as many lists as it makes at once, and had no turn for this one within 30 s, or has no room for it beside the ones that nobody has read yet; ask again shortly (`Retry-After` is set) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
         };
@@ -9728,8 +14629,71 @@ export interface operations {
                     "application/json": components["schemas"]["ApiKeyCreatedResponse"];
                 };
             };
-            /** @description An unknown scope; `invalid_limits` for an `rpm_limit` of 0 (to stop a key, block it); or `invalid_webhook_url`: a `webhook_url` this key may not use. It must be a public address unless, in single-tenant mode, the key is the deployment's own (made with the master key, or by an Owner or Admin of its org; `webhooks.internal_targets`) */
+            /** @description An unknown scope; `invalid_limits` for an `rpm_limit` of 0 (to stop a key, block it), a `token_quota` below 0, or `limits` that can't be; `unknown_model` in their `allowed_models`; `invalid_expires_at`: an `expires_at` that has passed; or `invalid_webhook_url`: a `webhook_url` that is no http or https address, or one this key may not use. It must be a public address unless, in single-tenant mode, the key is the deployment's own (made with the master key, or by an Owner or Admin of its org; `webhooks.internal_targets`). `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `forbidden`: a scope the caller may not grant. An Owner, an Admin, the master key and a key with the `admin` scope grant every scope; a Member, `generate` and `read`. `forbidden_permission`: a Viewer makes no keys. `no_active_org`: the caller acts in no organization */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body took too long to arrive (`body_timeout`) */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body is too large (`body_too_large`), or holds too many values (`too_many_values`) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body isn't sent as JSON (`unsupported_media_type`) */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description A field is missing or of the wrong kind (`malformed_request`, with `param`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -9760,6 +14724,24 @@ export interface operations {
                     "application/json": components["schemas"]["ApiKeyDetail"];
                 };
             };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `forbidden_permission`: not a key the caller may read */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Key not found */
             404: {
                 headers: {
@@ -9783,13 +14765,31 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Key revoked */
+            /** @description Key revoked: it never works again, and nothing switches it back on (`409 key_revoked`) */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["RevokeKeyResponse"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `forbidden_permission`: not a key the caller may revoke */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             /** @description Key not found */
@@ -9828,7 +14828,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiKeyDetail"];
                 };
             };
-            /** @description An unknown scope; `invalid_limits` for an `rpm_limit` of 0 (to stop a key, block it); or `invalid_webhook_url`: a `webhook_url` the key may not use (a public address unless, in single-tenant mode, the key's owner is an Owner or Admin of the deployment's org, or it has none) */
+            /** @description An unknown scope; `invalid_limits` for an `rpm_limit` of 0 (to stop a key, block it) or a `token_quota` below 0; `invalid_expires_at`: a new `expires_at` that has passed; or `invalid_webhook_url`: a new `webhook_url` that is no http or https address, or one the key may not use (a public address unless, in single-tenant mode, the key's owner is an Owner or Admin of the deployment's org, or it has none). `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -9837,7 +14837,16 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `forbidden`: the caller may not edit this key, or grant a scope it lists; or the key's owner can't hold one (`admin` unless their role can grant it, `generate` for a Viewer), since a key acts for its owner. The key is unchanged. */
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `forbidden_permission`: not a key the caller may edit; `forbidden`: they may not grant a scope it lists, or the key's owner can't hold one (`admin` unless their role can grant it, `generate` for a Viewer), since a key acts for its owner; `blocked_by_another`: `is_active: true` for a key of the caller's own that somebody else blocked, unless the caller is the organization's Owner. The key is unchanged. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -9848,6 +14857,60 @@ export interface operations {
             };
             /** @description Key not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body took too long to arrive (`body_timeout`) */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `key_revoked`: `is_active: true` for a key that was revoked, which nothing undoes. The key is unchanged. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body is too large (`body_too_large`), or holds too many values (`too_many_values`) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body isn't sent as JSON (`unsupported_media_type`) */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description A field is missing or of the wrong kind (`malformed_request`, with `param`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -9876,6 +14939,24 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["KeyActiveResponse"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `forbidden_permission`: not a key the caller may write */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             /** @description Key not found */
@@ -9908,6 +14989,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["EntityLimits"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             /** @description Key or limits not found */
@@ -9946,8 +15036,17 @@ export interface operations {
                     "application/json": components["schemas"]["EntityLimits"];
                 };
             };
-            /** @description Invalid limits */
+            /** @description Invalid limits. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -9957,6 +15056,51 @@ export interface operations {
             };
             /** @description Key not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body took too long to arrive (`body_timeout`) */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body is too large (`body_too_large`), or holds too many values (`too_many_values`) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body isn't sent as JSON (`unsupported_media_type`) */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description A field is missing or of the wrong kind (`malformed_request`, with `param`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -9985,6 +15129,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DeletedResponse"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             /** @description Key or limits not found */
@@ -10019,6 +15172,15 @@ export interface operations {
                     "application/json": components["schemas"]["EntityLimits"];
                 };
             };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Key or limits not found */
             404: {
                 headers: {
@@ -10051,8 +15213,35 @@ export interface operations {
                     "application/json": components["schemas"]["RotatedKeyResponse"];
                 };
             };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `forbidden_permission`: not a key the caller may rotate */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Key not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `key_revoked`: the key was revoked, so it gets no new secret */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10092,7 +15281,25 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Key not found */
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `forbidden_permission`: not a key the caller may test. `no_active_org`: the caller acts in no organization */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `key_not_found` */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -10124,8 +15331,35 @@ export interface operations {
                     "application/json": components["schemas"]["KeyActiveResponse"];
                 };
             };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `blocked_by_another`: the key is the caller's own and somebody else blocked it, so its organization's Owner or another Admin unblocks it. (The Owner unblocks their own, whoever blocked it.) `forbidden_permission`: not a key the caller may write */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Key not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `key_revoked`: the key was revoked, which nothing undoes: make a new one */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10138,9 +15372,12 @@ export interface operations {
     list_webhook_deliveries: {
         parameters: {
             query?: {
-                /** @description Page number (default 1) */
+                /** @description Page number, from 1. */
                 page?: number;
-                /** @description Items per page (default 50) */
+                /**
+                 * @description Rows on a page, at most 500: a larger number gets 500, and the answer's
+                 *     `per_page` says how many it was.
+                 */
                 per_page?: number;
             };
             header?: never;
@@ -10152,7 +15389,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Paginated webhook delivery attempts, newest first; `delivery_id` names each attempt's delivery. The payload is kept once per delivery, so every attempt of one delivery shows the payload of its latest attempt (each attempt is built when it is sent, its signed links fresh). That `payload_json` is the webhook as sent when the reader is inside the app's owner scope for its generation (or the app's files are `public`); for any other reader it is the generation as stored now, presented for that reader, or `{}` once it is gone. */
+            /** @description Paginated webhook delivery attempts, newest first; `delivery_id` names each attempt's delivery. The payload is kept once per delivery, so every attempt of one delivery shows the payload of its latest attempt (each attempt is built when it is sent, its signed links fresh). That `payload_json` is the webhook as sent when the reader is inside the app's owner scope for its generation (or the app's files are `public`); for any other reader it is the generation as stored now, presented for that reader, or `{}` once it is gone. A text over 16 KiB isn't in the list: its row says so in `left_out`, and `GET /v1/keys/{id}/webhook-deliveries/{attempt_id}` has it. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -10161,8 +15398,96 @@ export interface operations {
                     "application/json": components["schemas"]["PaginatedResponse_WebhookDelivery"];
                 };
             };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `forbidden_permission`: not a key the caller may read. `no_active_org`: the caller acts in no organization */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Key not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `server_at_capacity`: litegen is making as many lists as it makes at once, and had no turn for this one within 30 s, or has no room for it beside the ones that nobody has read yet; ask again shortly (`Retry-After` is set) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    get_webhook_delivery: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description API key ID */
+                id: string;
+                /** @description The attempt's own id, `wh-` and a UUID: `id` in the list of the key's webhook deliveries */
+                attempt_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The attempt, with what was sent and what came back, however large. `payload_json` is as in the list: the webhook as sent for a reader inside the app's owner scope for its generation (or where the app's files are `public`); for any other, the generation as stored now, presented for that reader, or `{}` once it is gone. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebhookDelivery"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `forbidden_permission`: not a key the caller may read. `no_active_org`: the caller acts in no organization */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `key_not_found`. `delivery_not_found`: the key has no attempt with that id (they are kept for good, or `webhooks.log_retention_days` once that is set) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `server_at_capacity`: litegen is making as many lists as it makes at once, and had no turn for this one within 30 s, or has no room for it beside the ones that nobody has read yet; ask again shortly (`Retry-After` is set) */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10204,7 +15529,16 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `forbidden`: the caller may not read this key's deliveries or send its webhook (`key:test_webhook:own` for one's own key, `key:test_webhook:any`) */
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `forbidden_permission`: the caller may not read this key's deliveries or send its webhook (`key:test_webhook:own` for one's own key, `key:test_webhook:any`) */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -10245,10 +15579,17 @@ export interface operations {
     list_limits: {
         parameters: {
             query?: {
-                /** @description key | org | app | member | end_user */
-                entity_type?: string | null;
+                /**
+                 * @description Only the limits of this kind: `key`, `org`, `org_cap` (what the gateway lets
+                 *     the organization use), `app`, `member` or `end_user`.
+                 */
+                entity_type?: string;
                 /** @description Platform admin only: list another org's limits. */
-                org_id?: string | null;
+                org_id?: string;
+                /** @description Page number (default 1). */
+                page?: number;
+                /** @description Rows on a page: 500 unless you say otherwise, and at most. */
+                per_page?: number;
             };
             header?: never;
             path?: never;
@@ -10256,7 +15597,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Limits rows */
+            /** @description A page of limits rows */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -10274,8 +15615,26 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Forbidden */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `server_at_capacity`: litegen is making as many lists as it makes at once, and had no turn for this one within 30 s, or has no room for it beside the ones that nobody has read yet; ask again shortly (`Retry-After` is set) */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10303,15 +15662,60 @@ export interface operations {
                     "application/json": components["schemas"]["LimitsListResponse"];
                 };
             };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
         };
     };
     get_logs_filtered: {
         parameters: {
             query?: {
-                /** @description Page number */
+                /** @description Page number, from 1. */
                 page?: number;
-                /** @description Items per page */
+                /**
+                 * @description Rows on a page, at most 500: a larger number gets 500, and the answer's
+                 *     `per_page` says how many it was.
+                 */
                 per_page?: number;
+                /** @description One request, by its id: a generation's id is its request's */
+                id?: string;
+                /** @description Only this model's requests */
+                model?: string;
+                /** @description Only this provider's requests */
+                provider?: string;
+                /** @description Only requests of this status */
+                status?: "pending" | "completed" | "failed" | "cancelled";
+                /** @description Only this medium */
+                media_type?: "image" | "video" | "model3d";
+                /** @description Only what was asked for with this API key, by the key's id */
+                key_id?: string;
+                /** @description Only what this person asked for, signed in or with a key that was theirs, by the account's id */
+                user_id?: string;
+                /** @description Only what was asked for this end user (`X-Litegen-End-User`) */
+                end_user?: string;
+                /** @description Only what carries this tag (`X-Litegen-Tags`) */
+                tag?: string;
+                /** @description From when: an RFC 3339 time, or a day (`YYYY-MM-DD`, in UTC) from its start */
+                from?: string;
+                /** @description Until when, included: an RFC 3339 time, or a day (`YYYY-MM-DD`, in UTC) to its end */
+                to?: string;
+                /** @description Set to `csv` for a CSV export of 10,000 rows a page */
+                format?: string;
+                /** @description The master key only: the organization whose requests to read */
+                org_id?: string;
+                /**
+                 * @description Only the requests whose `metadata` holds every pair given:
+                 *     `metadata[project]=castle`. `metadata.project=castle` is the same.
+                 */
+                metadata?: {
+                    [key: string]: string;
+                };
             };
             header?: never;
             path?: never;
@@ -10319,7 +15723,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Request logs */
+            /** @description Request logs (or a CSV attachment when format=csv; `X-Litegen-Truncated: 10000 of 12345` says that later rows match too, and `page` gets them; its column `left_out` names what a row leaves out because it is large). The master key reads another organization's rows without their `metadata`, and at most 2 KB of an `error` */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -10328,8 +15732,88 @@ export interface operations {
                     "application/json": components["schemas"]["PaginatedResponse_RequestLog"];
                 };
             };
-            /** @description A `metadata.<key>` filter names a key metadata cannot hold */
+            /** @description `invalid_status`, `invalid_media_type`: no request can have that one; the message lists them. `unknown_provider`, `unknown_model`: litegen has none by that name, and no request was for it. `invalid_key_id`, `invalid_user_id`: it is a public id or an e-mail address, and not the id. `invalid_date`: `from` or `to` is neither a day nor an RFC 3339 time, or `from` is after `to`. Or a `metadata[<key>]` filter names a key metadata cannot hold */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `no_active_org`: the caller acts in no organization, and named none in `org_id`. `forbidden`: `org_id` names another organization than the caller's */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `server_at_capacity`: litegen is making as many lists as it makes at once, and had no turn for this one within 30 s, or has no room for it beside the ones that nobody has read yet; ask again shortly (`Retry-After` is set) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    get_log: {
+        parameters: {
+            query?: {
+                /** @description The master key only: the organization whose request it is (`GET /v1/spend/logs` says that) */
+                org_id?: string;
+            };
+            header?: never;
+            path: {
+                /** @description Request log ID, which is the generation's when the request made one */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The row, as `GET /v1/logs` lists it, but with all of its `error` and `metadata`, however large (to the master key, in another organization, as the list has it) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RequestLog"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `no_active_org`: the caller acts in no organization, and named none in `org_id`. `forbidden`: `org_id` names another organization than the caller's */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No such request, or not one of the caller's list */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10360,8 +15844,35 @@ export interface operations {
                     "application/json": components["schemas"]["RequestArtifact"];
                 };
             };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `forbidden_permission`: not a request the caller may read. `no_active_org`: the caller acts in no organization */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Artifact not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `server_at_capacity`: litegen is making as many lists as it makes at once, and had no turn for this one within 30 s, or has no room for it beside the ones that nobody has read yet; ask again shortly (`Retry-After` is set) */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10378,9 +15889,13 @@ export interface operations {
                 media_type?: string;
                 /** @description Only this provider's models, by its name in an id: `fal` for `fal/flux-2-pro`. */
                 provider?: string;
+                /** @description Only the models that can do all of these, with commas between them: `transparent_background,image_to_image`. The names are those of a model's `capabilities`, without their `supports_`: `text_to_image`, `image_to_image`, `inpainting` (takes a mask), `region_edit`, `mask_prompt`, `mask_grow`, `preserve_unmasked`, `expand`, `layout`, `transparent_background`, `background_removal`, `segmentation`, `palette`, `forced_palette`, `native_pixel_art`; `text_to_video`, `image_to_video`, `first_frame`, `last_frame`, `keyframes`, `loop`, `audio_toggle`, `fixed_camera`, `source_video`, `time_range`; `text_to_3d`, `image_to_3d`, `multiview_to_3d`, `source_model`, `texture`, `pbr`, `keep_uvs`, `rig`, `skeleton`, `joint_naming`, `animation`, `placement`. */
+                supports?: string;
+                /** @description Only the models that do this: `generate`, or an operation on what is there already, such as `extend`, `video_edit`, `rig` or `background_swap`. */
+                task?: components["schemas"]["ModelTask"];
                 /** @description true: every model the gateway serves, including those the caller's org pool, app access or limits leave out, which generations still enforce. Default: only the models the caller may use. */
                 all?: boolean;
-                /** @description true: only the models whose provider is set up for the caller (`is_available`), so a generation would reach a vendor. Default: those whose provider isn't set up too. */
+                /** @description true: only the models whose provider is set up for the caller (`is_available`), with what the model needs beside the key (`needs_setting`), so a generation would reach a vendor. Default: those whose provider isn't set up too. */
                 available?: boolean;
             };
             header?: never;
@@ -10398,8 +15913,26 @@ export interface operations {
                     "application/json": components["schemas"]["ModelListResponse"];
                 };
             };
-            /** @description `invalid_media_type`: `media_type` names no medium. `unknown_provider`: litegen has no provider by that name; the message lists them */
+            /** @description `invalid_media_type`: `media_type` names no medium. `unknown_provider`: litegen has no provider by that name. `unknown_capability`: `supports` names something that is no capability. `invalid_task`: `task` names no task. Each message lists what there is */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `server_at_capacity`: litegen is making as many lists as it makes at once, and had no turn for this one within 30 s, or has no room for it beside the ones that nobody has read yet; ask again shortly (`Retry-After` is set) */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10414,7 +15947,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description Model ID (may contain slashes, e.g. 'openai/dall-e-3') */
+                /** @description Model ID (may contain slashes, e.g. 'openai/gpt-image-2.6-flare') */
                 id: string;
             };
             cookie?: never;
@@ -10430,7 +15963,16 @@ export interface operations {
                     "application/json": components["schemas"]["ModelSchema"];
                 };
             };
-            /** @description Not found */
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `model_not_found` */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -10457,9 +15999,15 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
+        /** @description As JSON, or as `multipart/form-data` with that JSON in a part named `request` and each file in a part a `blob` reference names (docs/uploads.md). */
         requestBody: {
             content: {
                 "application/json": components["schemas"]["Model3dGenerationRequest"];
+                "multipart/form-data": {
+                    request: components["schemas"]["Model3dGenerationRequest"];
+                } & {
+                    [key: string]: string;
+                };
             };
         };
         responses: {
@@ -10474,7 +16022,7 @@ export interface operations {
                     "application/json": components["schemas"]["CostEstimate"];
                 };
             };
-            /** @description Bad request */
+            /** @description Bad request. `provider_not_configured`: neither the organization nor the gateway has a key for the model's vendor, or the key lacks what the model needs beside it (its `needs_setting`); the message says which, and where it goes. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -10483,8 +16031,8 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `body_timeout`: the request body did not arrive within `server.request_body_timeout_secs` (default 300 s). */
-            408: {
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10492,8 +16040,8 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `body_too_large`: the request body is over 25 MiB, as declared or as sent. */
-            413: {
+            /** @description `model_not_allowed`: the key, app or organization doesn't allow this model, or the gateway doesn't allow it to the organization. `forbidden_scope`, `no_active_org`: the credential may not do this, or acts in no organization. */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10501,58 +16049,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `server_at_capacity`: litegen is running as many requests as it may (`backpressure.max_in_flight`), or holds as many request bodies as it may; retry shortly (`Retry-After` is set). */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-        };
-    };
-    generate_3d: {
-        parameters: {
-            query?: never;
-            header?: {
-                /** @description 1–255 visible ASCII characters. The same key and the same request within 24 hours replay the first response (`Idempotent-Replayed: true`) and bill nothing; the same key with a different request is a 409. A request refused before any vendor was called does not spend the key. */
-                "Idempotency-Key"?: string | null;
-                /** @description `false` keeps nothing for this request: no copy of the output is stored anywhere, and the answer carries the image itself or the vendor's own link (docs/storage-access.md). A request can keep less than its app does, never more; any other value is a 400 `invalid_keep_outputs_header`. */
-                "X-Litegen-Keep-Outputs"?: string | null;
-            };
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["Model3dGenerationRequest"];
-            };
-        };
-        responses: {
-            /** @description 3D generation started */
-            200: {
-                headers: {
-                    /** @description `true` when this is the stored response of an earlier request with the same `Idempotency-Key`; nothing ran and nothing was billed. Absent otherwise. */
-                    "Idempotent-Replayed"?: string;
-                    /** @description Comma-separated names of the fields and params this request sent that the route or model does not take, dropped instead of refused because `strict` was false; a field inside an object is named by its path (`reference_images[0].weight`). At most 32 names: any further name, and any name that is not 1–64 visible ASCII characters without a comma, is counted in a last `+N more`. Absent when nothing was dropped. */
-                    "X-Litegen-Dropped-Params"?: string;
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Model3dGenerationResponse"];
-                };
-            };
-            /** @description Bad request: a request that fails validation (`param_*`, with `param`), or one that keeps nothing (`X-Litegen-Keep-Outputs: false`) yet asks litegen for something it makes from a file it keeps: a container it converts (`format_needs_keeping`) or an output option it applies (`option_needs_keeping`, naming the option in `param`, e.g. `output_packages`, `ktx2_textures`, `dae_morphs`, `usdz_root`, `usd_clips`) */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
-                };
-            };
-            /** @description `model_not_found` */
+            /** @description `model_not_found`: litegen has no model by this id. */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -10570,7 +16067,140 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `idempotency_key_reused`: the Idempotency-Key was used for a different request. `idempotency_request_in_progress`: a request with this key is still running (`Retry-After` is set). */
+            /** @description `model_retired`: the model is past its retirement; `replaced_by` names its successor */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `body_too_large`: the request body is over 25 MiB, as declared or as sent. `too_many_values`: its JSON holds more than 50,000 values. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again). */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `server_at_capacity`: litegen is running as many requests as it may (`backpressure.max_in_flight`), or holds as many request bodies as it may; retry shortly (`Retry-After` is set). `rate_limit_unverifiable`: a limit is counted in Redis, which doesn't answer, and the gateway refuses what it can't count; retry shortly (`Retry-After` is set). */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    generate_3d: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Your own customer the request is for: 1 to 256 characters, in UTF-8. Its block, budget and file rules apply, and its spend is reported (docs/management-api.md). */
+                "X-Litegen-End-User"?: string | null;
+                /** @description Comma-separated tags for spend reports: at most 20, each at most 64 characters, in UTF-8. */
+                "X-Litegen-Tags"?: string | null;
+                /** @description 1–255 visible ASCII characters. The same key and the same request within 24 hours replay the first response (`Idempotent-Replayed: true`) and bill nothing; the same key with a different request is a 409. A request refused before any vendor was called does not spend the key, and neither does a failure that may pass and of which the vendor made nothing (`retryable` is true): send that again with the same key. */
+                "Idempotency-Key"?: string | null;
+                /** @description `false` keeps nothing for this request: no copy of the output is stored anywhere, and the answer carries the image itself or the vendor's own link (docs/storage-access.md). A request can keep less than its app does, never more; any other value is a 400 `invalid_keep_outputs_header`. */
+                "X-Litegen-Keep-Outputs"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        /** @description As JSON, or as `multipart/form-data` with that JSON in a part named `request` and each file in a part a `blob` reference names (docs/uploads.md). */
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Model3dGenerationRequest"];
+                "multipart/form-data": {
+                    request: components["schemas"]["Model3dGenerationRequest"];
+                } & {
+                    [key: string]: string;
+                };
+            };
+        };
+        responses: {
+            /** @description 3D generation started */
+            200: {
+                headers: {
+                    /** @description `true` when this is the stored response of an earlier request with the same `Idempotency-Key`; nothing ran and nothing was billed. Absent otherwise. */
+                    "Idempotent-Replayed"?: string;
+                    /** @description Comma-separated names of the fields and params this request sent that the route or model does not take, dropped instead of refused because `strict` was false; a field inside an object is named by its path (`reference_images[0].weight`). At most 32 names: any further name, and any name that is not 1–64 visible ASCII characters without a comma, is counted in a last `+N more`. Absent when nothing was dropped. */
+                    "X-Litegen-Dropped-Params"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Model3dGenerationResponse"];
+                };
+            };
+            /** @description Bad request: a request that fails validation (`param_*`, with `param`), or one that keeps nothing (`X-Litegen-Keep-Outputs: false`) yet asks litegen for something it makes from a file it keeps: a container it converts (`format_needs_keeping`) or an output option it applies (`option_needs_keeping`, naming the option in `param`, e.g. `output_packages`, `ktx2_textures`, `fbx_encoding`, `dae_morphs`, `usdz_root`, `usd_clips`). `provider_not_configured`: neither the organization nor the gateway has a key for the model's vendor, or the key lacks what the model needs beside it (its `needs_setting`); the message says which, and where it goes. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `quota_exceeded` / `budget_exceeded`: the key's quota, or a budget the request counts against, doesn't cover it. */
+            402: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `model_not_allowed`: the org, the app or a limit doesn't allow the model. `end_user_blocked`: the end user is blocked. Both before anything the request names is read. `forbidden_scope`, `no_active_org`: the credential may not do this, or acts in no organization. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `model_not_found`. `source_not_found`: a generation or upload named as an input isn't there, or isn't one you can read. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `body_timeout`: the request body did not arrive within `server.request_body_timeout_secs` (default 300 s). */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `idempotency_key_reused`: the Idempotency-Key was used for a different request. `idempotency_request_in_progress`: a request with this key is still running (`Retry-After` is set). `source_not_ready`: a generation named as an input hasn't finished yet. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -10588,7 +16218,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `body_too_large`: the request body is over 25 MiB, as declared or as sent. */
+            /** @description `body_too_large`: the request body is over 25 MiB, as declared or as sent. `too_many_values`: its JSON holds more than 50,000 values. */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -10597,8 +16227,26 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description A `source_model` litegen can't use (unreadable, too large, too many triangles, no skin to animate), or the vendor's free preflight refused it (its own code). */
+            /** @description A `source_model` litegen can't use (unreadable, too large, too many triangles, no skin to animate), or the vendor's free preflight refused it (its own code). Or the files the request names are together more than litegen holds for one request (`source_too_large`; docs/gateway-settings.md). */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `vendor_rejected`: the vendor refused the account that the request went out on: its key is wrong, it can't pay, or it may not use the model. Only the gateway's operator can mend that, or the organization's admin for a key of its own. Nothing was made, and the `Idempotency-Key` isn't spent. */
+            424: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` is set). `parallel_limit_exceeded`: as many requests in flight as a limit allows. Or the vendor's own rate limit, retryable. `vendor_error`: the vendor takes no more on the account it was called on for now, with `Retry-After` where it said for how long. */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10615,7 +16263,16 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `server_at_capacity`: litegen is running as many requests as it may (`backpressure.max_in_flight`), or holds as many request bodies as it may; retry shortly (`Retry-After` is set). */
+            /** @description `vendor_error`: the vendor failed (its 5xx, or no answer at all); the body's provider_error holds the vendor's own status, code and message, `vendor_job_id` the job it had taken, and `retryable` says whether the same request may work later (never once the vendor took the job). `provider_error`: on a model route, no deployment's vendor was called, since some were left alone for now (a circuit breaker open, a file that can't be read just now) and the others refused the request or aren't set up; the message names why each did not serve it, and `retryable` is true. */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `source_unavailable`: a file the request names, a generation's or an upload, can't be read from its storage just now, or an image can't be stored for a vendor that takes only links; try again (`Retry-After` is set). `server_at_capacity`: litegen is running as many requests as it may (`backpressure.max_in_flight`), holds as many request bodies, and files that requests name, as it may, or is reading as many source meshes as it can at once (one per core, 2 to 8, and fewer where there is little memory); retry shortly (`Retry-After` is set). `circuit_open`: the model keeps failing at every vendor the request may go to, so none was called; retry once the first one's circuit breaker closes (`Retry-After` says when). `rate_limit_unverifiable`: a limit is counted in Redis, which doesn't answer, and the gateway refuses what it can't count; retry shortly (`Retry-After` is set). */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -10624,7 +16281,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `vendor_timeout`: the vendor did not answer in time. Never re-sent, since the vendor may still run and bill the job; `vendor_job_id` names it when the vendor had accepted one. */
+            /** @description `vendor_timeout`: the vendor did not answer in time. Never re-sent, since the vendor may still run and bill the job; `vendor_job_id` names it when the vendor had accepted one. Nor is it to be sent again: `retryable` is false, and so is the header `x-should-retry`, which OpenAI's SDKs obey. */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -10656,6 +16313,15 @@ export interface operations {
                     "application/json": components["schemas"]["Model3dGenerationResponse"];
                 };
             };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Forbidden */
             403: {
                 headers: {
@@ -10680,7 +16346,16 @@ export interface operations {
         parameters: {
             query?: {
                 /** @description Platform admin only: whose connected apps to list. */
-                user_id?: string | null;
+                user_id?: string;
+                /** @description Page number, from 1. */
+                page?: number;
+                /**
+                 * @description Rows on a page, at most 10,000. Left out, it is that many, so the first
+                 *     page is the whole list for nearly everybody. While there are later rows
+                 *     the answer says so, and how many there are in all: in the header
+                 *     `X-Litegen-Truncated: 10000 of 12345`, on MCP in a note.
+                 */
+                per_page?: number;
             };
             header?: never;
             path?: never;
@@ -10706,8 +16381,26 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Not a person (an API key), or `user_id` from anyone but the platform admin */
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `session_required`: an API key asked, and connected apps belong to people. `forbidden`: `user_id` from anyone but the platform admin */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `server_at_capacity`: litegen is making as many lists as it makes at once, and had no turn for this one within 30 s, or has no room for it beside the ones that nobody has read yet; ask again shortly (`Retry-After` is set) */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10736,6 +16429,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RevokedGrant"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             /** @description No such connected app of yours */
@@ -10770,8 +16472,17 @@ export interface operations {
                     "application/json": components["schemas"]["OAuthRequestView"];
                 };
             };
-            /** @description No dashboard session */
+            /** @description Not signed in */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `session_required`: an API key or an app's token asked, and only a person signed in to the dashboard decides */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10790,6 +16501,15 @@ export interface operations {
             };
             /** @description Already approved or denied */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `server_at_capacity`: litegen is making as many lists as it makes at once, and had no turn for this one within 30 s, or has no room for it beside the ones that nobody has read yet; ask again shortly (`Retry-After` is set) */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10824,7 +16544,7 @@ export interface operations {
                     "application/json": components["schemas"]["OAuthRedirect"];
                 };
             };
-            /** @description No scopes, or an app outside the org */
+            /** @description No scopes, or an app outside the org. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -10833,7 +16553,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description No dashboard session */
+            /** @description Not signed in, or `sign_in_ended`: your sign-in ended while this ran, and nothing was approved */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -10842,7 +16562,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `not_a_member` of the org, or `scope_not_grantable` by the person's role there */
+            /** @description `session_required`: an API key or an app's token asked, and only a person signed in to the dashboard decides. `not_a_member` of the org, or `scope_not_grantable` by the person's role there */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -10860,8 +16580,53 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            /** @description The body took too long to arrive (`body_timeout`) */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Already approved or denied */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body is too large (`body_too_large`), or holds too many values (`too_many_values`) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body isn't sent as JSON (`unsupported_media_type`) */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description A field is missing or of the wrong kind (`malformed_request`, with `param`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10892,8 +16657,17 @@ export interface operations {
                     "application/json": components["schemas"]["OAuthRedirect"];
                 };
             };
-            /** @description No dashboard session */
+            /** @description Not signed in */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `session_required`: an API key or an app's token asked, and only a person signed in to the dashboard decides */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10923,14 +16697,24 @@ export interface operations {
     };
     list_orgs: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Page number, from 1. */
+                page?: number;
+                /**
+                 * @description Rows on a page, at most 10,000. Left out, it is that many, so the first
+                 *     page is the whole list for nearly everybody. While there are later rows
+                 *     the answer says so, and how many there are in all: in the header
+                 *     `X-Litegen-Truncated: 10000 of 12345`, on MCP in a note.
+                 */
+                per_page?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
         };
         requestBody?: never;
         responses: {
-            /** @description Organizations the caller belongs to */
+            /** @description Organizations the caller belongs to, the oldest first */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -10939,8 +16723,26 @@ export interface operations {
                     "application/json": components["schemas"]["OrgSummary"][];
                 };
             };
-            /** @description Session required */
+            /** @description Not authenticated */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `session_required`: an API key asked, and this answers a signed-in person */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `server_at_capacity`: litegen is making as many lists as it makes at once, and had no turn for this one within 30 s, or has no room for it beside the ones that nobody has read yet; ask again shortly (`Retry-After` is set) */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10963,7 +16765,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Organization created */
+            /** @description Organization created. On a hosted gateway whose operator gives organizations a default budget on its vendor keys, only the one that a sign-up makes has it: this one starts with a budget of 0 there, and runs on vendor keys of its own until the operator gives it another. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -10972,7 +16774,16 @@ export interface operations {
                     "application/json": components["schemas"]["OrgView"];
                 };
             };
-            /** @description Session required */
+            /** @description `invalid_name`: the name is empty. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Not authenticated */
             401: {
                 headers: {
                     [name: string]: unknown;
@@ -10981,8 +16792,53 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description DB error */
-            500: {
+            /** @description `session_required`: an API key asked. In single-tenant mode, only the deployment's Owner or an Admin makes organizations */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body took too long to arrive (`body_timeout`) */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body is too large (`body_too_large`), or holds too many values (`too_many_values`) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body isn't sent as JSON (`unsupported_media_type`) */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description A field is missing or of the wrong kind (`malformed_request`, with `param`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -11011,6 +16867,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OrgView"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             /** @description Forbidden */
@@ -11052,6 +16917,15 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Forbidden */
             403: {
                 headers: {
@@ -11063,6 +16937,15 @@ export interface operations {
             };
             /** @description Not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `cannot_delete_default_org`: in single-tenant mode, the organization the deployment runs on */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -11097,6 +16980,24 @@ export interface operations {
                     "application/json": components["schemas"]["OrgView"];
                 };
             };
+            /** @description `invalid_name`: the name is empty. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Forbidden */
             403: {
                 headers: {
@@ -11108,6 +17009,51 @@ export interface operations {
             };
             /** @description Not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body took too long to arrive (`body_timeout`) */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body is too large (`body_too_large`), or holds too many values (`too_many_values`) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body isn't sent as JSON (`unsupported_media_type`) */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description A field is missing or of the wrong kind (`malformed_request`, with `param`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -11138,8 +17084,26 @@ export interface operations {
                     "application/json": components["schemas"]["OrgAllowedModels"];
                 };
             };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Forbidden */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `org_not_found`: with the master key; anyone else is told `not a member` (403) */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -11174,8 +17138,80 @@ export interface operations {
                     "application/json": components["schemas"]["OrgAllowedModels"];
                 };
             };
+            /** @description `invalid_mode`: `mode` is neither `all` nor `select`; `models_required`: no `models`, where only `mode: all` goes without; `unknown_model`: an id litegen has no model by, unless the pool holds it already. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Forbidden */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `org_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body took too long to arrive (`body_timeout`) */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body is too large (`body_too_large`), or holds too many values (`too_many_values`) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body isn't sent as JSON (`unsupported_media_type`) */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description A field is missing or of the wrong kind (`malformed_request`, with `param`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -11187,7 +17223,17 @@ export interface operations {
     };
     list_apps: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Page number, from 1. */
+                page?: number;
+                /**
+                 * @description Rows on a page, at most 10,000. Left out, it is that many, so the first
+                 *     page is the whole list for nearly everybody. While there are later rows
+                 *     the answer says so, and how many there are in all: in the header
+                 *     `X-Litegen-Truncated: 10000 of 12345`, on MCP in a note.
+                 */
+                per_page?: number;
+            };
             header?: never;
             path: {
                 /** @description Organization ID */
@@ -11197,17 +17243,44 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Applications */
+            /** @description Applications, the oldest first */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Application"][];
+                    "application/json": components["schemas"]["ListedApplication"][];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             /** @description Forbidden */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `org_not_found`: with the master key; anyone else is told `not a member` (403) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `server_at_capacity`: litegen is making as many lists as it makes at once, and had no turn for this one within 30 s, or has no room for it beside the ones that nobody has read yet; ask again shortly (`Retry-After` is set) */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -11242,8 +17315,80 @@ export interface operations {
                     "application/json": components["schemas"]["Application"];
                 };
             };
+            /** @description `invalid_name`: the name is empty. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Forbidden */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `org_not_found`: with the master key; anyone else is told `not a member` (403) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body took too long to arrive (`body_timeout`) */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body is too large (`body_too_large`), or holds too many values (`too_many_values`) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body isn't sent as JSON (`unsupported_media_type`) */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description A field is missing or of the wrong kind (`malformed_request`, with `param`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -11255,7 +17400,17 @@ export interface operations {
     };
     list_invitations: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Page number, from 1. */
+                page?: number;
+                /**
+                 * @description Rows on a page, at most 10,000. Left out, it is that many, so the first
+                 *     page is the whole list for nearly everybody. While there are later rows
+                 *     the answer says so, and how many there are in all: in the header
+                 *     `X-Litegen-Truncated: 10000 of 12345`, on MCP in a note.
+                 */
+                per_page?: number;
+            };
             header?: never;
             path: {
                 /** @description Organization ID */
@@ -11274,8 +17429,35 @@ export interface operations {
                     "application/json": components["schemas"]["PendingInvitation"][];
                 };
             };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Forbidden */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `org_not_found`: with the master key; anyone else is told `not a member` (403) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `server_at_capacity`: litegen is making as many lists as it makes at once, and had no turn for this one within 30 s, or has no room for it beside the ones that nobody has read yet; ask again shortly (`Retry-After` is set) */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -11305,6 +17487,15 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
             };
             /** @description Forbidden */
             403: {
@@ -11356,6 +17547,15 @@ export interface operations {
                     "application/json": components["schemas"]["EntityLimits"];
                 };
             };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description No limits set */
             404: {
                 headers: {
@@ -11392,8 +17592,17 @@ export interface operations {
                     "application/json": components["schemas"]["EntityLimits"];
                 };
             };
-            /** @description Invalid limits */
+            /** @description Invalid limits. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -11403,6 +17612,51 @@ export interface operations {
             };
             /** @description Org not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body took too long to arrive (`body_timeout`) */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body is too large (`body_too_large`), or holds too many values (`too_many_values`) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body isn't sent as JSON (`unsupported_media_type`) */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description A field is missing or of the wrong kind (`malformed_request`, with `param`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -11431,6 +17685,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DeletedResponse"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             /** @description No limits set */
@@ -11465,6 +17728,15 @@ export interface operations {
                     "application/json": components["schemas"]["EntityLimits"];
                 };
             };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description No limits set */
             404: {
                 headers: {
@@ -11478,7 +17750,17 @@ export interface operations {
     };
     list_members: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Page number, from 1. */
+                page?: number;
+                /**
+                 * @description Rows on a page, at most 10,000. Left out, it is that many, so the first
+                 *     page is the whole list for nearly everybody. While there are later rows
+                 *     the answer says so, and how many there are in all: in the header
+                 *     `X-Litegen-Truncated: 10000 of 12345`, on MCP in a note.
+                 */
+                per_page?: number;
+            };
             header?: never;
             path: {
                 /** @description Organization ID */
@@ -11488,7 +17770,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Members */
+            /** @description Members, the newest last */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -11497,8 +17779,35 @@ export interface operations {
                     "application/json": components["schemas"]["MemberView"][];
                 };
             };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Forbidden */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `org_not_found`: with the master key; anyone else is told `not a member` (403) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `server_at_capacity`: litegen is making as many lists as it makes at once, and had no turn for this one within 30 s, or has no room for it beside the ones that nobody has read yet; ask again shortly (`Retry-After` is set) */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -11533,7 +17842,7 @@ export interface operations {
                     "application/json": components["schemas"]["InviteResponse"];
                 };
             };
-            /** @description Bad request (`cannot_invite_owner`, `invalid_email`) */
+            /** @description Bad request (`cannot_invite_owner`, `invalid_email`). `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -11553,6 +17862,60 @@ export interface operations {
             };
             /** @description Forbidden: the invited role must be below your own in the organization (an Admin invites Members and Viewers, an Owner Admins too). */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `org_not_found`: with the master key; anyone else is told `not a member` (403) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body took too long to arrive (`body_timeout`) */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body is too large (`body_too_large`), or holds too many values (`too_many_values`) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body isn't sent as JSON (`unsupported_media_type`) */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description A field is missing or of the wrong kind (`malformed_request`, with `param`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -11592,7 +17955,16 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Forbidden: you must outrank the member to remove them, unless you remove yourself (leave). */
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden: removing someone else takes `member:remove` and a role above theirs. Anyone but the Owner may remove themselves (leave). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -11603,6 +17975,15 @@ export interface operations {
             };
             /** @description Member not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `changed_meanwhile`: somebody else keeps changing the member at the same moment */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -11635,10 +18016,21 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["MemberChanged"];
+                };
             };
-            /** @description Cannot change owner via this endpoint */
+            /** @description Cannot change owner via this endpoint. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -11657,6 +18049,60 @@ export interface operations {
             };
             /** @description Member not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body took too long to arrive (`body_timeout`) */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `changed_meanwhile`: somebody else keeps changing the member at the same moment */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body is too large (`body_too_large`), or holds too many values (`too_many_values`) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body isn't sent as JSON (`unsupported_media_type`) */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description A field is missing or of the wrong kind (`malformed_request`, with `param`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -11687,6 +18133,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["EntityLimits"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             /** @description No limits set */
@@ -11727,8 +18182,17 @@ export interface operations {
                     "application/json": components["schemas"]["EntityLimits"];
                 };
             };
-            /** @description Invalid limits */
+            /** @description Invalid limits. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -11738,6 +18202,51 @@ export interface operations {
             };
             /** @description Member not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body took too long to arrive (`body_timeout`) */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body is too large (`body_too_large`), or holds too many values (`too_many_values`) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body isn't sent as JSON (`unsupported_media_type`) */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description A field is missing or of the wrong kind (`malformed_request`, with `param`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -11768,6 +18277,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DeletedResponse"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             /** @description No limits set */
@@ -11804,6 +18322,15 @@ export interface operations {
                     "application/json": components["schemas"]["EntityLimits"];
                 };
             };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description No limits set */
             404: {
                 headers: {
@@ -11815,7 +18342,7 @@ export interface operations {
             };
         };
     };
-    transfer_owner: {
+    transfer_org_owner: {
         parameters: {
             query?: never;
             header?: never;
@@ -11838,6 +18365,24 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description `user_inactive`: the new Owner's account is deactivated. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Forbidden */
             403: {
                 headers: {
@@ -11849,6 +18394,51 @@ export interface operations {
             };
             /** @description Target not a member */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body took too long to arrive (`body_timeout`) */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body is too large (`body_too_large`), or holds too many values (`too_many_values`) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body isn't sent as JSON (`unsupported_media_type`) */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description A field is missing or of the wrong kind (`malformed_request`, with `param`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -11879,8 +18469,26 @@ export interface operations {
                     "application/json": components["schemas"]["ProviderCredentialInfo"][];
                 };
             };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Forbidden */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `org_not_found`: with the master key; anyone else is told `not a member` (403) */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -11915,8 +18523,17 @@ export interface operations {
                     "application/json": components["schemas"]["ProviderCredentialInfo"];
                 };
             };
-            /** @description Secrets key not configured */
+            /** @description `secrets_key_missing`: the deployment has no secrets key to encrypt it with. `credentials_incomplete`: the provider can't be called with these; the message shows the shape it takes, or says what stands beside the key that can't work (a region, a workspace, a bucket). `invalid_provider`: no provider named. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -11926,6 +18543,60 @@ export interface operations {
             };
             /** @description Forbidden */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `provider_not_found`: litegen has no provider by this name; the message lists the ones it has. `org_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body took too long to arrive (`body_timeout`) */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body is too large (`body_too_large`), or holds too many values (`too_many_values`) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body isn't sent as JSON (`unsupported_media_type`) */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description A field is missing or of the wrong kind (`malformed_request`, with `param`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -11956,6 +18627,15 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Forbidden */
             403: {
                 headers: {
@@ -11967,6 +18647,76 @@ export interface operations {
             };
             /** @description Not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    check_org_provider_credential: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Organization ID */
+                org_id: string;
+                /** @description Provider name */
+                provider: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description What the vendor said: `accepted`, `refused`, or `unknown` when nothing was learned about the key (no connection, no free way to ask) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StoredKeyCheck"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `credential_not_found`: the organization has no key of its own for this provider. `org_not_found`: with the master key; anyone else is told `not a member` (403) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limit_exceeded`: an organization asks 10 times a minute; `Retry-After` says when to ask again */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limit_unverifiable`: Redis, which counts the questions, didn't answer; ask again */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -11994,30 +18744,51 @@ export interface operations {
                     "application/json": components["schemas"]["ProviderCatalogEntry"][];
                 };
             };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
         };
     };
     spend_logs: {
         parameters: {
             query?: {
-                /** @description day | model | provider | media_type | status | org | app | key | user | end_user | tag (report only; default day) */
-                group_by?: string | null;
+                /** @description One request, by its id: a generation's id is its request's. */
+                id?: string;
                 /** @description Inclusive lower bound: RFC 3339 timestamp or `YYYY-MM-DD`. */
-                from?: string | null;
+                from?: string;
                 /** @description Inclusive upper bound: RFC 3339 timestamp or `YYYY-MM-DD` (the whole day). */
-                to?: string | null;
+                to?: string;
                 /** @description Platform admin only: another org. Omit for the caller's org (or every org, for a hosted platform admin). */
-                org_id?: string | null;
-                app_id?: string | null;
-                key_id?: string | null;
-                user_id?: string | null;
-                end_user?: string | null;
-                model?: string | null;
-                provider?: string | null;
-                tag?: string | null;
-                /** @description Spend logs only (default 1). */
-                page?: number | null;
-                /** @description Spend logs only (default 50, max 500). */
-                per_page?: number | null;
+                org_id?: string;
+                /** @description Only this application's requests. */
+                app_id?: string;
+                /** @description Only what was asked for with this API key, by the key's id. */
+                key_id?: string;
+                /** @description Only what this person asked for, signed in or with a key that was theirs, by the account's id. */
+                user_id?: string;
+                /** @description Only what was asked for this end user (`X-Litegen-End-User`). */
+                end_user?: string;
+                /** @description Only this model's requests. */
+                model?: string;
+                /** @description Only this provider's requests. */
+                provider?: string;
+                /** @description Only what carries this tag (`X-Litegen-Tags`). */
+                tag?: string;
+                /** @description Only requests of this status. */
+                status?: "pending" | "completed" | "failed" | "cancelled";
+                /** @description Page number, from 1. */
+                page?: number;
+                /**
+                 * @description Rows on a page, at most 500: a larger number gets 500, and the answer's
+                 *     `per_page` says how many it was.
+                 */
+                per_page?: number;
             };
             header?: never;
             path?: never;
@@ -12034,8 +18805,17 @@ export interface operations {
                     "application/json": components["schemas"]["SpendLogsResponse"];
                 };
             };
-            /** @description Bad date */
+            /** @description `invalid_date`, `invalid_status`: the value can't be used, and the message says which can. `unknown_provider`, `unknown_model`: litegen has none by that name, and no request was for it. `invalid_key_id`, `invalid_user_id`: it is a public id or an e-mail address, and not the id */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -12052,30 +18832,44 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            /** @description `server_at_capacity`: litegen is making as many lists as it makes at once, and had no turn for this one within 30 s, or has no room for it beside the ones that nobody has read yet; ask again shortly (`Retry-After` is set) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
         };
     };
     spend_report: {
         parameters: {
             query?: {
-                /** @description day | model | provider | media_type | status | org | app | key | user | end_user | tag (report only; default day) */
-                group_by?: string | null;
+                /** @description What a row stands for: a `day`, unless you say otherwise. */
+                group_by?: "hour" | "day" | "model" | "provider" | "media_type" | "status" | "org" | "app" | "key" | "user" | "end_user" | "tag";
                 /** @description Inclusive lower bound: RFC 3339 timestamp or `YYYY-MM-DD`. */
-                from?: string | null;
+                from?: string;
                 /** @description Inclusive upper bound: RFC 3339 timestamp or `YYYY-MM-DD` (the whole day). */
-                to?: string | null;
+                to?: string;
                 /** @description Platform admin only: another org. Omit for the caller's org (or every org, for a hosted platform admin). */
-                org_id?: string | null;
-                app_id?: string | null;
-                key_id?: string | null;
-                user_id?: string | null;
-                end_user?: string | null;
-                model?: string | null;
-                provider?: string | null;
-                tag?: string | null;
-                /** @description Spend logs only (default 1). */
-                page?: number | null;
-                /** @description Spend logs only (default 50, max 500). */
-                per_page?: number | null;
+                org_id?: string;
+                /** @description Only this application's requests. */
+                app_id?: string;
+                /** @description Only what was asked for with this API key, by the key's id. */
+                key_id?: string;
+                /** @description Only what this person asked for, signed in or with a key that was theirs, by the account's id. */
+                user_id?: string;
+                /** @description Only what was asked for this end user (`X-Litegen-End-User`). */
+                end_user?: string;
+                /** @description Only this model's requests. */
+                model?: string;
+                /** @description Only this provider's requests. */
+                provider?: string;
+                /** @description Only what carries this tag (`X-Litegen-Tags`). */
+                tag?: string;
+                /** @description Only requests of this status. */
+                status?: "pending" | "completed" | "failed" | "cancelled";
             };
             header?: never;
             path?: never;
@@ -12092,8 +18886,17 @@ export interface operations {
                     "application/json": components["schemas"]["SpendReportResponse"];
                 };
             };
-            /** @description Bad group_by or date */
+            /** @description `invalid_group_by`, `invalid_date`, `invalid_status`: the value can't be used, and the message says which can. `unknown_provider`, `unknown_model`: litegen has none by that name, and no request was for it. `invalid_key_id`, `invalid_user_id`: it is a public id or an e-mail address, and not the id */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -12114,7 +18917,19 @@ export interface operations {
     };
     get_stats: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description How many days back to count, 1 to 365 (default 30) */
+                days?: number;
+                /** @description The master key only: the organization whose requests to count */
+                org_id?: string;
+                /**
+                 * @description Only the requests whose `metadata` holds every pair given:
+                 *     `metadata[project]=castle`. `metadata.project=castle` is the same.
+                 */
+                metadata?: {
+                    [key: string]: string;
+                };
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -12130,8 +18945,26 @@ export interface operations {
                     "application/json": components["schemas"]["ProxyStats"];
                 };
             };
-            /** @description A `metadata.<key>` filter names a key metadata cannot hold */
+            /** @description `invalid_days`: `days` is not from 1 to 365. Or a `metadata[<key>]` filter names a key metadata cannot hold */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `no_active_org`: the caller acts in no organization, and named none in `org_id`. `forbidden`: `org_id` names another organization than the caller's */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -12306,14 +19139,24 @@ export interface operations {
     };
     list_users: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Page number, from 1. */
+                page?: number;
+                /**
+                 * @description Rows on a page, at most 10,000. Left out, it is that many, so the first
+                 *     page is the whole list for nearly everybody. While there are later rows
+                 *     the answer says so, and how many there are in all: in the header
+                 *     `X-Litegen-Truncated: 10000 of 12345`, on MCP in a note.
+                 */
+                per_page?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
         };
         requestBody?: never;
         responses: {
-            /** @description List of users */
+            /** @description The accounts, the newest first */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -12322,8 +19165,26 @@ export interface operations {
                     "application/json": components["schemas"]["PublicUser"][];
                 };
             };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Forbidden */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `server_at_capacity`: litegen is making as many lists as it makes at once, and had no turn for this one within 30 s, or has no room for it beside the ones that nobody has read yet; ask again shortly (`Retry-After` is set) */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -12355,7 +19216,7 @@ export interface operations {
                     "application/json": components["schemas"]["InviteResponse"];
                 };
             };
-            /** @description Bad request (`cannot_invite_owner`, `invalid_email`) */
+            /** @description Bad request (`cannot_invite_owner`, `invalid_email`). `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -12375,6 +19236,51 @@ export interface operations {
             };
             /** @description Forbidden: the invited role must be below your own in the organization (an Admin invites Members and Viewers, an Owner Admins too). */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body took too long to arrive (`body_timeout`) */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body is too large (`body_too_large`), or holds too many values (`too_many_values`) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body isn't sent as JSON (`unsupported_media_type`) */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description A field is missing or of the wrong kind (`malformed_request`, with `param`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -12404,8 +19310,17 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description `transfer_owner_per_org`: in hosted mode each organization has its own Owner; transfer one with `POST /v1/orgs/{id}/transfer-owner`. */
+            /** @description `transfer_owner_per_org`: in hosted mode each organization has its own Owner; transfer one with `POST /v1/orgs/{id}/transfer-owner`. `user_inactive`: the new Owner's account is deactivated. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -12424,6 +19339,51 @@ export interface operations {
             };
             /** @description Target user not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body took too long to arrive (`body_timeout`) */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body is too large (`body_too_large`), or holds too many values (`too_many_values`) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body isn't sent as JSON (`unsupported_media_type`) */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description A field is missing or of the wrong kind (`malformed_request`, with `param`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -12461,6 +19421,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Forbidden (deactivating needs a role above the user's own, so never your own) */
             403: {
                 headers: {
@@ -12472,6 +19441,15 @@ export interface operations {
             };
             /** @description User not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `changed_meanwhile`: somebody else keeps changing the user's role at the same moment */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -12506,7 +19484,7 @@ export interface operations {
                     "application/json": components["schemas"]["PublicUser"];
                 };
             };
-            /** @description Bad request */
+            /** @description Bad request. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -12515,7 +19493,16 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Forbidden (a role change needs a role above the user's own, and never grants one at or above yours; deactivating or reactivating needs a role above the user's own, so never your own) */
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden (a role change needs a role above the user's own, and never grants one at or above yours; deactivating or reactivating, and changing the address, need a role above the user's own, so never your own) */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -12526,6 +19513,60 @@ export interface operations {
             };
             /** @description User not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body took too long to arrive (`body_timeout`) */
+            408: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `email_taken`: another account has this address. `changed_meanwhile`: somebody else keeps changing the user's role at the same moment */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body is too large (`body_too_large`), or holds too many values (`too_many_values`) */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body isn't sent as JSON (`unsupported_media_type`) */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description A field is missing or of the wrong kind (`malformed_request`, with `param`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -12588,7 +19629,7 @@ export interface operations {
     convert_model3d: {
         parameters: {
             query: {
-                /** @description Container the request body is in. Must be one of `GET /v1/utils/models3d/formats`. `usda` and `usdc` each read either USD encoding, text or a binary crate (`.usdc`, or a `.usd` holding either). */
+                /** @description Container the request body is in, or the model's when the body is a zip of a model and the files it names. Must be one of `GET /v1/utils/models3d/formats`. `usda` and `usdc` each read either USD encoding, text or a binary crate (`.usdc`, or a `.usd` holding either). */
                 from: components["schemas"]["Model3dFormat"];
                 /** @description Container to convert to. Must be one of `GET /v1/utils/models3d/formats`. */
                 to: components["schemas"]["Model3dFormat"];
@@ -12608,6 +19649,8 @@ export interface operations {
                 ktx2_textures?: "png" | "keep";
                 /** @description Only when `from` or `to` is `fbx`: the units FBX light strengths are stored in, at that end. `photometric` (the default) is the scene's own, glTF's: `Intensity` is 100 × the candela (point and spot lights) or lux (directional lights), which three.js's FBXLoader and ufbx read back. `blender` stores 100 × the `energy` Blender's own glTF importer gives the same scene's glTF light (a point or spot light's candela × 4π / 683 W, a directional light's lux / 683 W/m²), so the light opens in Blender as bright as the glTF does, and reads a light Blender wrote as the glTF light whose Blender glTF import gives that `energy`. Colour, cones and range are the same either way. The option applies at whichever end is fbx, so `from=fbx&to=fbx` with `blender` reads Blender's units and writes them back, a no-op: to move a Blender file to `photometric`, convert twice (fbx to glb with `blender`, then glb to fbx). */
                 fbx_light_units?: string;
+                /** @description Only when `to` is `fbx`: whether the FBX is `binary` (the default), which everything that reads FBX reads, or `ascii`, its text form, for a person or a `diff` to read. Both are FBX 7.4 and hold the same scene, textures included. The Autodesk SDK (Maya, 3ds Max, MotionBuilder, Unity, Unreal), Godot, assimp, three.js and Blender's importer since 4.5 read the text; Blender's older importer refuses it. It is mostly one and a half to three times as large. An FBX that is read may be either. */
+                fbx_encoding?: string;
                 /** @description Only when `from` or `to` is `usdz`, `usda` or `usdc`: the units USD light strengths are stored in, at that end. `photometric` (the default) is UsdLux's own, by the schema: a point or spot light is a normalised `SphereLight` of 4 × the candela, a directional light a normalised `DistantLight` of the lux (Storm, usdview's renderer, agrees on the sun and draws such a sphere 4× brighter). `blender` writes the UsdLux values Blender's USD exporter writes for the `energy` Blender's own glTF importer gives the same scene's glTF light (a point or spot light's candela × 4π / 683 W, a directional light's lux / 683 W/m²), so the light opens in Blender as bright as the glTF does, and reads a light prim without litegen's `customData` (every one Blender wrote) as the glTF light whose Blender glTF import gives that `energy`. A file litegen wrote also carries its exact strengths in `customData`, which litegen reads in preference to the UsdLux values under either choice. The option applies at whichever end is usdz, usda or usdc: `from=usdz&to=usdz` with `blender` keeps the strengths of a file in Blender's units, and rewrites those of a file litegen wrote in Blender's units, its `customData` keeping the exact values. To move a Blender file to `photometric`, convert twice (usdz to glb with `blender`, then glb to usdz). */
                 usd_light_units?: string;
                 /** @description Only when `to` is `dae`: how Collada's morph targets (blend shapes) are written. `bake` (the default) applies the targets at each node's weights and drops their weight animation, which every Collada reader opens. `keep` writes them as `<morph>` controllers with their weight animation, which SceneKit (and so Xcode) and Godot read, while three.js's ColladaLoader and assimp refuse the whole file, so choose it only for a reader that opens controllers. */
@@ -12621,7 +19664,7 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        /** @description The mesh file, raw. Any Content-Type is accepted; `from` decides how it is read. */
+        /** @description The mesh file, raw, or a zip of it and the files it names (materials, buffers, textures). Any Content-Type is accepted; `from` decides how it is read. In a zip the model is the file of the `from` container, the one nearest to the top where there are several. The others are found by the paths the model has for them, from its own folder or the top of the zip, in either case, and else by file name alone where one file has that name. What the model names may come to 128 MiB unpacked, itself included; what it doesn't name isn't read. */
         requestBody: {
             content: {
                 "application/octet-stream": string;
@@ -12633,7 +19676,7 @@ export interface operations {
                 headers: {
                     /** @description Comma-separated kinds of content in the input that the target container could not hold, in alphabetical order and deduplicated: animation, skins, morph_targets, normals, uvs, vertex_colors, textures, image_formats, materials, alpha, hierarchy, meshes, texture_sampling, texture_transforms, geometry, lights, cameras, points, lines. Judged from what the input actually contains: a mesh with no normals, materials or UVs loses nothing to STL, while one that has them names them. `points` and `lines` name point and line primitives (a point cloud, a wireframe) in a container that has none: STL, 3MF and FBX hold neither, Collada holds no points, and PLY holds points only in a file with no faces or edges. Absent when nothing was lost. */
                     "X-Litegen-Conversion-Losses"?: string;
-                    /** @description What reading the input itself dropped or approximated, in prose, joined by `; `: a material library or texture the upload could not include, a glTF extension litegen does not carry (material variants, animation pointers, …), cubic and NURBS curves, a Gaussian splat's extra attributes, an FBX animation layer. Non-ASCII characters are replaced by `?`. Absent when the reader had nothing to say. */
+                    /** @description What reading the input itself dropped or approximated, in prose, joined by `; `: a material library or texture that didn't come with it (send a zip of the model and its files), a glTF extension litegen does not carry (material variants, animation pointers, …), cubic and NURBS curves, a Gaussian splat's extra attributes, an FBX animation layer's Mute or Solo. Non-ASCII characters are replaced by `?`. Absent when the reader had nothing to say. */
                     "X-Litegen-Conversion-Warnings"?: string;
                     [name: string]: unknown;
                 };
@@ -12642,8 +19685,17 @@ export interface operations {
                     "application/zip": string;
                 };
             };
-            /** @description `from` or `to` missing, repeated or not convertible, an unknown parameter, or `units`/`up`/`from_units`/`from_up` for a container that declares its own, or `fbx_color_space` or `fbx_light_units` with no fbx end, or `usd_light_units` with no usdz, usda or usdc end, or `dae_morphs` when `to` is not dae, or `usdz_root` when `to` is not usdz, or `usd_clips` when `to` is not usda, usdc or usdz (`param_required`, `param_repeated`, `param_unsupported`, `format_unsupported`); a `units`, `up`, `fbx_color_space`, `fbx_light_units`, `usd_light_units`, `dae_morphs`, `usdz_root`, `usd_clips`, `package` or `ktx2_textures` value the converter does not take (`param_invalid`); the body is not a `from` file (`format_mismatch`); or the upload broke off (`body_unreadable`) */
+            /** @description `from` or `to` missing, repeated or not convertible, an unknown parameter, or `units`/`up`/`from_units`/`from_up` for a container that declares its own, or `fbx_color_space` or `fbx_light_units` with no fbx end, or `usd_light_units` with no usdz, usda or usdc end, or `fbx_encoding` when `to` is not fbx, or `dae_morphs` when `to` is not dae, or `usdz_root` when `to` is not usdz, or `usd_clips` when `to` is not usda, usdc or usdz (`param_required`, `param_repeated`, `param_unsupported`, `format_unsupported`); a `units`, `up`, `fbx_color_space`, `fbx_light_units`, `fbx_encoding`, `usd_light_units`, `dae_morphs`, `usdz_root`, `usd_clips`, `package` or `ktx2_textures` value the converter does not take (`param_invalid`); the body is not a `from` file, or a zip with none in it (`format_mismatch`); or the upload broke off (`body_unreadable`) */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -12669,7 +19721,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description The file is `from` but unreadable or past a converter limit (`mesh_malformed`, `mesh_unsupported`, `mesh_empty`) */
+            /** @description The file is `from` but unreadable, past a converter limit, names a buffer that didn't come with it, is a zip in which nothing says which of several is the model, or takes more memory to convert than litegen has for it (`mesh_malformed`, `mesh_unsupported`, `mesh_empty`) */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -12687,7 +19739,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description All conversion slots are busy, or too many uploads are arriving at once; retry shortly (`server_at_capacity`, with `Retry-After`). Conversions have slots of their own and never take a generation's; a slot is taken once the upload has arrived */
+            /** @description All conversion slots are busy, too many uploads are arriving at once, or there is no memory just now for another conversion or for the file it made; retry shortly (`server_at_capacity`, with `Retry-After`). Conversions have slots of their own and never take a generation's; one is taken once the upload has arrived, and is free again once the file is converted */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -12716,6 +19768,15 @@ export interface operations {
                     "application/json": components["schemas"]["Model3dConvertFormats"];
                 };
             };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
         };
     };
     estimate_video_cost: {
@@ -12725,13 +19786,19 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
+        /** @description As JSON, or as `multipart/form-data` with that JSON in a part named `request` and each file in a part a `blob` reference names (docs/uploads.md). */
         requestBody: {
             content: {
                 "application/json": components["schemas"]["VideoGenerationRequest"];
+                "multipart/form-data": {
+                    request: components["schemas"]["VideoGenerationRequest"];
+                } & {
+                    [key: string]: string;
+                };
             };
         };
         responses: {
-            /** @description Cost estimate */
+            /** @description Cost estimate. On a model route, the price of the deployment a request would go to first: `breakdown.model` is the model that one runs, and a fallback costs what its own does. */
             200: {
                 headers: {
                     /** @description Comma-separated names of the fields and params this request sent that the route or model does not take, dropped instead of refused because `strict` was false; a field inside an object is named by its path (`reference_images[0].weight`). At most 32 names: any further name, and any name that is not 1–64 visible ASCII characters without a comma, is counted in a last `+N more`. Absent when nothing was dropped. */
@@ -12742,7 +19809,7 @@ export interface operations {
                     "application/json": components["schemas"]["CostEstimate"];
                 };
             };
-            /** @description Bad request (validation failed) */
+            /** @description Bad request (validation failed). `provider_not_configured`: neither the organization nor the gateway has a key for the model's vendor, or the key lacks what the model needs beside it (its `needs_setting`); the message says which, and where it goes. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -12751,7 +19818,25 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `source_not_found`: the `source_video` this price follows isn't one the caller can read. */
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `model_not_allowed`: the key, app or organization doesn't allow this model, or the gateway doesn't allow it to the organization. `forbidden_scope`, `no_active_org`: the credential may not do this, or acts in no organization. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `source_not_found`: the `source_video` this price follows isn't one the caller can read. `model_not_found`: litegen has no model by this id. */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -12778,7 +19863,16 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `body_too_large`: the request body is over 25 MiB, as declared or as sent. */
+            /** @description `model_retired`: the model is past its retirement; `replaced_by` names its successor */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `body_too_large`: the request body is over 25 MiB, as declared or as sent. `too_many_values`: its JSON holds more than 50,000 values. */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -12787,7 +19881,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `source_format_unsupported`: the `source_video` this price follows can't be measured, or is of a length the model doesn't take. */
+            /** @description The `source_video` this price follows is no use to the model. `source_format_unsupported`: it can't be measured, or is of a length the model doesn't take. `source_too_large`: it is over the size the model takes. `source_unreachable`: nothing can be read from its URL. */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -12796,7 +19890,16 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `server_at_capacity`: litegen is running as many requests as it may (`backpressure.max_in_flight`), or holds as many request bodies as it may; retry shortly (`Retry-After` is set). */
+            /** @description `parallel_limit_exceeded`: as many requests as a limit allows are in flight, and a quote that reads its clip is one of them. `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again). */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `source_unavailable`: the `source_video` this price follows can't be read from its storage just now; try again (`Retry-After` is set). `server_at_capacity`: litegen is running as many requests as it may (`backpressure.max_in_flight`), or holds as many request bodies, and files that requests name, as it may; retry shortly (`Retry-After` is set). `rate_limit_unverifiable`: a limit is counted in Redis, which doesn't answer, and the gateway refuses what it can't count; retry shortly (`Retry-After` is set). */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -12811,7 +19914,11 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description 1–255 visible ASCII characters. The same key and the same request within 24 hours replay the first response (`Idempotent-Replayed: true`) and bill nothing; the same key with a different request is a 409. A request refused before any vendor was called does not spend the key. */
+                /** @description Your own customer the request is for: 1 to 256 characters, in UTF-8. Its block, budget and file rules apply, and its spend is reported (docs/management-api.md). */
+                "X-Litegen-End-User"?: string | null;
+                /** @description Comma-separated tags for spend reports: at most 20, each at most 64 characters, in UTF-8. */
+                "X-Litegen-Tags"?: string | null;
+                /** @description 1–255 visible ASCII characters. The same key and the same request within 24 hours replay the first response (`Idempotent-Replayed: true`) and bill nothing; the same key with a different request is a 409. A request refused before any vendor was called does not spend the key, and neither does a failure that may pass and of which the vendor made nothing (`retryable` is true): send that again with the same key. */
                 "Idempotency-Key"?: string | null;
                 /** @description `false` keeps nothing for this request: no copy of the output is stored anywhere, and the answer carries the image itself or the vendor's own link (docs/storage-access.md). A request can keep less than its app does, never more; any other value is a 400 `invalid_keep_outputs_header`. */
                 "X-Litegen-Keep-Outputs"?: string | null;
@@ -12819,9 +19926,15 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
+        /** @description As JSON, or as `multipart/form-data` with that JSON in a part named `request` and each file in a part a `blob` reference names (docs/uploads.md). */
         requestBody: {
             content: {
                 "application/json": components["schemas"]["VideoGenerationRequest"];
+                "multipart/form-data": {
+                    request: components["schemas"]["VideoGenerationRequest"];
+                } & {
+                    [key: string]: string;
+                };
             };
         };
         responses: {
@@ -12838,7 +19951,7 @@ export interface operations {
                     "application/json": components["schemas"]["VideoGenerationResponse"];
                 };
             };
-            /** @description Bad request */
+            /** @description Bad request. `provider_not_configured`: neither the organization nor the gateway has a key for the model's vendor, or the key lacks what the model needs beside it (its `needs_setting`); the message says which, and where it goes. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -12847,7 +19960,34 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `model_not_found` */
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `quota_exceeded` / `budget_exceeded`: the key's quota, or a budget the request counts against, doesn't cover it. */
+            402: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `model_not_allowed`: the org, the app or a limit doesn't allow the model. `end_user_blocked`: the end user is blocked. Both before anything the request names is read. `forbidden_scope`, `no_active_org`: the credential may not do this, or acts in no organization. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `model_not_found`. `source_not_found`: a generation or upload named as an input isn't there, or isn't one you can read. */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -12865,7 +20005,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `idempotency_key_reused`: the Idempotency-Key was used for a different request. `idempotency_request_in_progress`: a request with this key is still running (`Retry-After` is set). */
+            /** @description `idempotency_key_reused`: the Idempotency-Key was used for a different request. `idempotency_request_in_progress`: a request with this key is still running (`Retry-After` is set). `source_not_ready`: a generation named as an input hasn't finished yet. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -12883,7 +20023,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `body_too_large`: the request body is over 25 MiB, as declared or as sent. */
+            /** @description `body_too_large`: the request body is over 25 MiB, as declared or as sent. `too_many_values`: its JSON holds more than 50,000 values. */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -12892,8 +20032,26 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description A `source_video` or reference generation litegen can't use: unreadable, too large, or a format the model doesn't take. */
+            /** @description A `source_video` or reference generation litegen can't use: unreadable, too large, or a format the model doesn't take. Or the files the request names are together more than litegen holds for one request (`source_too_large`; docs/gateway-settings.md). */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `vendor_rejected`: the vendor refused the account that the request went out on: its key is wrong, it can't pay, or it may not use the model. Only the gateway's operator can mend that, or the organization's admin for a key of its own. Nothing was made, and the `Idempotency-Key` isn't spent. */
+            424: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` is set). `parallel_limit_exceeded`: as many requests in flight as a limit allows. Or the vendor's own rate limit, retryable. `vendor_error`: the vendor takes no more on the account it was called on for now, with `Retry-After` where it said for how long. */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -12910,7 +20068,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Provider error. `vendor_error`: the vendor failed (its 5xx, or no answer at all); the body's `provider_error` holds the vendor's own status, code and message, `vendor_job_id` the job it had taken, and `retryable` says whether the same request may work later (never once the vendor took the job). `provider_error`: on a model route, no deployment's vendor was called, since some were skipped (a circuit breaker open, a provider not configured) and the rest refused the request; the message names why each did not serve it, and `retryable` is true. */
+            /** @description Provider error. `vendor_error`: the vendor failed (its 5xx, or no answer at all); the body's provider_error holds the vendor's own status, code and message, `vendor_job_id` the job it had taken, and `retryable` says whether the same request may work later (never once the vendor took the job). `provider_error`: on a model route, no deployment's vendor was called, since some were left alone for now (a circuit breaker open, a file that can't be read just now) and the others refused the request or aren't set up; the message names why each did not serve it, and `retryable` is true. */
             502: {
                 headers: {
                     [name: string]: unknown;
@@ -12919,7 +20077,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `server_at_capacity`: litegen is running as many requests as it may (`backpressure.max_in_flight`), or holds as many request bodies as it may; retry shortly (`Retry-After` is set). `circuit_open`: on a model route, every deployment's circuit breaker is open, so no vendor was called; retry once the first one closes (`Retry-After` says when). */
+            /** @description `source_unavailable`: a file the request names, a generation's or an upload, can't be read from its storage just now, or an image can't be stored for a vendor that takes only links; try again (`Retry-After` is set). `server_at_capacity`: litegen is running as many requests as it may (`backpressure.max_in_flight`), or holds as many request bodies, and files that requests name, as it may; retry shortly (`Retry-After` is set). `circuit_open`: the model keeps failing at every vendor the request may go to, so none was called; retry once the first one's circuit breaker closes (`Retry-After` says when). `route_rate_limited`: every deployment of the model's route has been sent as many requests as it may this minute (`rpm_limit`); `Retry-After` says when to retry. `rate_limit_unverifiable`: a limit is counted in Redis, which doesn't answer, and the gateway refuses what it can't count; retry shortly (`Retry-After` is set). */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -12928,7 +20086,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `vendor_timeout`: the vendor did not answer in time. Never re-sent, since the vendor may still run and bill the job; `vendor_job_id` names it when the vendor had accepted one. */
+            /** @description `vendor_timeout`: the vendor did not answer in time. Never re-sent, since the vendor may still run and bill the job; `vendor_job_id` names it when the vendor had accepted one. Nor is it to be sent again: `retryable` is false, and so is the header `x-should-retry`, which OpenAI's SDKs obey. */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -12958,6 +20116,24 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["VideoGenerationResponse"];
+                };
+            };
+            /** @description `provider_not_configured`: the provider this job runs on has no key here any more */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             /** @description Forbidden (no active org, or read:own boundary) */

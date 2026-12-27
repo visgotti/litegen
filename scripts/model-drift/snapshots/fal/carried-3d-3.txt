@@ -186,7 +186,8 @@
           {
             "type": "null"
           }
-        ]
+        ],
+        "deprecated": true
       },
       "skeleton_template": {
         "anyOf": [
@@ -446,7 +447,8 @@
           {
             "type": "null"
           }
-        ]
+        ],
+        "deprecated": true
       },
       "skeleton_template": {
         "anyOf": [

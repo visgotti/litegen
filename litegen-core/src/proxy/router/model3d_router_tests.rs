@@ -86,7 +86,6 @@ async fn tripo_job_planned(
         registry.clone(),
         Arc::new(crate::proxy::cache::GenerationCache::new(&crate::config::CacheGlobalConfig::default())),
         Arc::new(crate::config::AppConfig::default()),
-        Arc::new(crate::proxy::storage::LocalStore),
     );
     router.model3d_jobs.write().await.insert(id.to_string(), Model3dJob {
         handle: Model3dGenerationHandle {
@@ -98,6 +97,7 @@ async fn tripo_job_planned(
         usage: None,
         delivery,
         provider,
+        key: Default::default(),
         created: chrono::Utc::now().timestamp(),
     });
     db.insert_generation(id, None, "tripo/rig", "mock", "model3d", Some("rig-1"), 0.0, None, None).await.unwrap();
@@ -135,10 +135,10 @@ async fn a_finished_job_is_downloaded_once_by_the_observer_that_delivers_it() {
     let store = local_store();
 
     let (client, _) = tokio::join!(
-        router.get_model3d_status_claimed("g-tripo", Some(store.clone()), None, &db),
+        router.get_model3d_status_claimed(crate::proxy::delivery_lease::Delivery { db: &db, id: "g-tripo", org_id: None }, Some(store.clone()), None),
         crate::proxy::poller::poll_once(&db, &registry, None, crate::config::Mode::SingleTenant, &store),
     );
-    let (client, claim) = client.expect("the client's poll answers");
+    let Polled3d { resp: client, claim, .. } = client.expect("the client's poll answers");
     if client.status == GenerationStatus::Completed {
         // The client won: its handler writes the outcome while it holds
         // the claim, as here.
@@ -167,7 +167,8 @@ async fn a_client_poll_of_a_job_that_keeps_nothing_checks_its_links_and_download
     let plan = crate::proxy::model3d_deliver::DeliveryPlan { requested_formats: vec!["glb".into()], keep_nothing: true, ..Default::default() };
     let (_registry, router) = tripo_job_planned(&db, tripo, "g-tripo-kn", plan).await;
 
-    let (resp, claim) = router.get_model3d_status_claimed("g-tripo-kn", Some(local_store()), None, &db).await.unwrap();
+    let Polled3d { resp, claim, stored, .. } = router.get_model3d_status_claimed(crate::proxy::delivery_lease::Delivery { db: &db, id: "g-tripo-kn", org_id: None }, Some(local_store()), None).await.unwrap();
+    assert!(stored.is_empty(), "the vendor's own file is not litegen's to delete: {stored:?}");
     assert_eq!(resp.status, GenerationStatus::Completed, "{:?}", resp.error);
     let mesh = resp.mesh().expect("the mesh");
     assert_eq!(mesh.url, format!("{}/files/rigged.glb", server.uri()), "Tripo's own link");
@@ -179,24 +180,40 @@ async fn a_client_poll_of_a_job_that_keeps_nothing_checks_its_links_and_download
     assert_eq!(ranges, [Some("bytes=0-0".to_string())], "one one-byte GET, and no download");
 }
 
+/// Timing, run alone: a mesh, up to 128 MiB, is hashed off the
+/// async workers as it is stored.
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn hashing_a_stored_mesh_leaves_the_runtime_free() {
+    let mesh = crate::providers::Model3dFile { bytes: vec![7u8; 32 * 1024 * 1024], ..mesh_file() };
+    let started = std::time::Instant::now();
+    let sha256 = sha256_hex(&mesh.bytes);
+    let alone = started.elapsed();
+    assert!(alone >= std::time::Duration::from_millis(200), "too light to show a stall: {alone:?}");
+    let store = local_store();
+    let (assets, stall) =
+        crate::util::blocking::longest_stall_while(async move { rehost_model3d_files(&store, &crate::store::FileNames::tagged_t("litegen/3d/litegen-3d-big"), vec![mesh]).await.unwrap() }).await;
+    assert_eq!(assets[0].sha256.as_deref(), Some(sha256.as_str()));
+    assert!(stall < alone / 4, "the runtime stalled {stall:?} while storing it (the hash alone takes {alone:?})");
+}
+
 #[tokio::test]
-async fn rehost_writes_each_file_under_a_predictable_key_and_returns_absolute_urls() {
+async fn rehost_writes_each_file_under_its_name_and_returns_absolute_urls() {
     let store: Arc<dyn crate::proxy::storage::ImageStorage> =
         Arc::new(LocalModel3dStorage::new(tempfile::tempdir().unwrap().keep(), "https://cdn.example.com".into()));
 
-    let assets = rehost_model3d_files(&store, None, "litegen-3d-42", vec![mesh_file(), preview_file()])
+    let assets = rehost_model3d_files(&store, &crate::store::FileNames::tagged_t("litegen/3d/litegen-3d-42"), vec![mesh_file(), preview_file()])
         .await
         .unwrap();
 
     assert_eq!(assets.len(), 2);
     let mesh = assets.iter().find(|a| a.kind == Model3dAssetKind::Mesh).unwrap();
-    assert_eq!(mesh.url, "https://cdn.example.com/v1/models3d/assets/litegen/3d/litegen-3d-42/model.glb");
+    assert_eq!(mesh.url, "https://cdn.example.com/v1/models3d/assets/litegen/3d/litegen-3d-42/model-t.glb");
     assert_eq!(mesh.format, "glb");
     assert_eq!(mesh.polycount, Some(12));
     assert_eq!(mesh.size_bytes, Some(mesh_file().bytes.len() as u64));
 
     let preview = assets.iter().find(|a| a.kind == Model3dAssetKind::Preview).unwrap();
-    assert!(preview.url.ends_with("/litegen-3d-42/preview.png"), "got {}", preview.url);
+    assert!(preview.url.ends_with("/litegen-3d-42/preview-t.png"), "got {}", preview.url);
     assert_eq!(preview.width, Some(512));
     assert_eq!(preview.polycount, None);
 
@@ -212,7 +229,7 @@ async fn rehost_numbers_multiple_files_of_the_same_kind() {
     let mut a = preview_file();
     a.format = "png".into();
     let b = preview_file();
-    let assets = rehost_model3d_files(&store, None, "litegen-3d-7", vec![mesh_file(), a, b]).await.unwrap();
+    let assets = rehost_model3d_files(&store, &crate::store::FileNames::tagged_t("litegen/3d/litegen-3d-7"), vec![mesh_file(), a, b]).await.unwrap();
     let urls: Vec<&str> = assets.iter().map(|x| x.url.as_str()).collect();
     assert_eq!(urls.len(), 3);
     assert_eq!(
@@ -226,8 +243,10 @@ async fn rehost_numbers_multiple_files_of_the_same_kind() {
 async fn rehost_honours_a_per_app_path_prefix() {
     let store: Arc<dyn crate::proxy::storage::ImageStorage> =
         Arc::new(LocalModel3dStorage::new(tempfile::tempdir().unwrap().keep(), "https://cdn.example.com".into()));
-    let assets = rehost_model3d_files(&store, Some("tenant-9/meshes"), "g1", vec![mesh_file()]).await.unwrap();
-    assert!(assets[0].url.contains("/tenant-9/meshes/g1/model.glb"), "got {}", assets[0].url);
+    let signer = crate::access::signing::LinkSigner::from_secrets_key(None);
+    let names = crate::store::FileNames::of("g1", crate::store::MODEL3D_PATH_PREFIX, Some("/tenant-9/meshes/"), &signer);
+    let assets = rehost_model3d_files(&store, &names, vec![mesh_file()]).await.unwrap();
+    assert!(assets[0].url.contains("/tenant-9/meshes/g1/model-"), "got {}", assets[0].url);
 }
 
 /// A package is stored as `package_<container>.zip`, beside the mesh of
@@ -245,11 +264,11 @@ async fn rehost_stores_a_package_as_a_zip_named_for_its_container() {
         bytes: b"PK\x03\x04 a zip".to_vec(),
         ..mesh_file()
     };
-    let assets = rehost_model3d_files(&store, None, "g3", vec![obj, package("obj"), package("dae")]).await.unwrap();
+    let assets = rehost_model3d_files(&store, &crate::store::FileNames::tagged_t("litegen/3d/g3"), vec![obj, package("obj"), package("dae")]).await.unwrap();
     let urls: Vec<&str> = assets.iter().map(|a| a.url.as_str()).collect();
-    assert!(urls[0].ends_with("/g3/model.obj"), "{urls:?}");
-    assert!(urls[1].ends_with("/g3/package_obj.zip"), "{urls:?}");
-    assert!(urls[2].ends_with("/g3/package_dae.zip"), "{urls:?}");
+    assert!(urls[0].ends_with("/g3/model-t.obj"), "{urls:?}");
+    assert!(urls[1].ends_with("/g3/package_obj-t.zip"), "{urls:?}");
+    assert!(urls[2].ends_with("/g3/package_dae-t.zip"), "{urls:?}");
     assert_eq!((assets[1].kind, assets[1].format.as_str()), (Model3dAssetKind::Package, "obj"));
     assert_eq!(assets[1].sha256.as_deref(), Some(sha256_hex(b"PK\x03\x04 a zip").as_str()));
 }
@@ -272,15 +291,11 @@ async fn router_with_operator_fal(server: &wiremock::MockServer) -> ProxyRouter 
         registry,
         Arc::new(crate::proxy::cache::GenerationCache::new(&crate::config::CacheGlobalConfig::default())),
         Arc::new(config),
-        Arc::new(crate::proxy::storage::LocalStore),
     )
 }
 
 fn trellis() -> crate::capabilities::ModelSchema {
-    let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    p.pop();
-    p.push("models");
-    crate::capabilities::CapabilityRegistry::from_dir(&p).unwrap().get("fal/trellis").unwrap().clone()
+    crate::capabilities::CapabilityRegistry::shipped().get("fal/trellis").unwrap().clone()
 }
 
 fn org_key() -> crate::providers::ProviderCredentials {
@@ -305,7 +320,7 @@ async fn submit_byo(router: &ProxyRouter) -> Model3dGenerationResponse {
         symmetry: None, topology: None, rig: None, extra: None,
         source: None,
         animations: Vec::new(), fps: None,
-        skeleton: None, joint_naming: None, height_m: None, preflight: None, fbx_color_space: None, fbx_light_units: None, usd_light_units: None, dae_morphs: None, usdz_root: None, usd_clips: None, format_source: None,output_packages: None, ktx2_textures: None,
+        skeleton: None, joint_naming: None, height_m: None, preflight: None, fbx_color_space: None, fbx_light_units: None, fbx_encoding: None, usd_light_units: None, dae_morphs: None, usdz_root: None, usd_clips: None, format_source: None,output_packages: None, ktx2_textures: None,
         texture_resolution: None, keep_uvs: None,
         ground: None, center: None,
     };
@@ -315,7 +330,6 @@ async fn submit_byo(router: &ProxyRouter) -> Model3dGenerationResponse {
             form: crate::proxy::materializer::MaterializedRefForm::Url("https://example.com/robot.png".into()),
             time_s: None,
         }],
-        cleanup: crate::proxy::materializer::Cleanup::empty(),
     };
     router.generate_model3d(&trellis(), &base, &extras, &refs, Some(org_key())).await.expect("submit")
 }
@@ -397,13 +411,6 @@ impl crate::providers::Model3dProvider for NeverAnswers {
     ) -> Result<crate::providers::Model3dGenerationPollResult, crate::providers::ProviderError> {
         unreachable!()
     }
-    async fn estimate_cost(
-        &self,
-        _m: &crate::capabilities::ModelSchema,
-        _r: &crate::types::Model3dGenerationRequest,
-    ) -> Result<crate::types::CostEstimate, crate::providers::ProviderError> {
-        unreachable!()
-    }
     async fn check_key(&self) -> crate::providers::KeyCheck {
         unreachable!()
     }
@@ -420,14 +427,13 @@ async fn a_timed_out_3d_submit_is_not_resubmitted() {
         registry,
         Arc::new(crate::proxy::cache::GenerationCache::new(&crate::config::CacheGlobalConfig::default())),
         Arc::new(crate::config::AppConfig::default()),
-        Arc::new(crate::proxy::storage::LocalStore),
     );
     let schema = crate::capabilities::ModelSchema {
         id: "mock/slow-3d".into(), provider: "mock".into(), media_type: crate::capabilities::MediaType::Model3d,
         task: Default::default(),
         native_orientation: None,
         preserves_unmasked: None,
-        display_name: "slow".into(), description: String::new(), docs_url: None,
+        display_name: "slow".into(), description: String::new(), docs_url: None, needs_setting: None,
         pricing: crate::capabilities::ModelPricing { base_cost_usd: 0.0, variable_pricing: Vec::new() },
         capabilities: crate::capabilities::ModelCapabilityFlags { text_to_3d: true, ..Default::default() },
         prompt: crate::capabilities::PromptSpec { required: true, min_length: None, max_length: None, required_for_text_to_video: false },
@@ -444,13 +450,12 @@ async fn a_timed_out_3d_submit_is_not_resubmitted() {
         symmetry: None, topology: None, rig: None, extra: None,
         source: None,
         animations: Vec::new(), fps: None,
-        skeleton: None, joint_naming: None, height_m: None, preflight: None, fbx_color_space: None, fbx_light_units: None, usd_light_units: None, dae_morphs: None, usdz_root: None, usd_clips: None, format_source: None,output_packages: None, ktx2_textures: None,
+        skeleton: None, joint_naming: None, height_m: None, preflight: None, fbx_color_space: None, fbx_light_units: None, fbx_encoding: None, usd_light_units: None, dae_morphs: None, usdz_root: None, usd_clips: None, format_source: None,output_packages: None, ktx2_textures: None,
         texture_resolution: None, keep_uvs: None,
         ground: None, center: None,
     };
     let refs = crate::proxy::materializer::MaterializedRequest {
         refs: vec![],
-        cleanup: crate::proxy::materializer::Cleanup::empty(),
     };
 
     let out = router.generate_model3d(&schema, &base, &extras, &refs, None).await;
@@ -490,13 +495,6 @@ impl crate::providers::Model3dProvider for PreflightOutage {
     ) -> Result<crate::providers::Model3dGenerationPollResult, crate::providers::ProviderError> {
         unreachable!()
     }
-    async fn estimate_cost(
-        &self,
-        _m: &crate::capabilities::ModelSchema,
-        _r: &crate::types::Model3dGenerationRequest,
-    ) -> Result<crate::types::CostEstimate, crate::providers::ProviderError> {
-        unreachable!()
-    }
     async fn check_key(&self) -> crate::providers::KeyCheck {
         unreachable!()
     }
@@ -515,12 +513,11 @@ async fn a_failed_preflight_or_an_unattempted_request_never_reached_a_billed_cal
         registry,
         Arc::new(crate::proxy::cache::GenerationCache::new(&crate::config::CacheGlobalConfig::default())),
         Arc::new(crate::config::AppConfig::default()),
-        Arc::new(crate::proxy::storage::LocalStore),
     );
     let schema = crate::capabilities::ModelSchema {
         id: "mock/rig-3d".into(), provider: "mock".into(), media_type: crate::capabilities::MediaType::Model3d,
         task: Default::default(), native_orientation: None, preserves_unmasked: None,
-        display_name: "rig".into(), description: String::new(), docs_url: None,
+        display_name: "rig".into(), description: String::new(), docs_url: None, needs_setting: None,
         pricing: crate::capabilities::ModelPricing { base_cost_usd: 0.0, variable_pricing: Vec::new() },
         capabilities: Default::default(),
         prompt: crate::capabilities::PromptSpec { required: false, min_length: None, max_length: None, required_for_text_to_video: false },
@@ -533,7 +530,7 @@ async fn a_failed_preflight_or_an_unattempted_request_never_reached_a_billed_cal
         symmetry: None, topology: None, rig: None, extra: None,
         source: None,
         animations: Vec::new(), fps: None,
-        skeleton: None, joint_naming: None, height_m: None, preflight: None, fbx_color_space: None, fbx_light_units: None, usd_light_units: None, dae_morphs: None, usdz_root: None, usd_clips: None, format_source: None,output_packages: None, ktx2_textures: None,
+        skeleton: None, joint_naming: None, height_m: None, preflight: None, fbx_color_space: None, fbx_light_units: None, fbx_encoding: None, usd_light_units: None, dae_morphs: None, usdz_root: None, usd_clips: None, format_source: None,output_packages: None, ktx2_textures: None,
         texture_resolution: None, keep_uvs: None,
         ground: None, center: None,
     };

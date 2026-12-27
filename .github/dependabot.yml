@@ -1,6 +1,21 @@
-# CI's actions are pinned to commit SHAs (.github/workflows/ci.yml). Each week
-# this proposes moving them to their newest releases, in one grouped pull
-# request whose CI run checks the new versions.
+# Updates arrive as few pull requests, each checked by the whole of CI:
+#
+#   the actions   each week: ci.yml and its like pin them to commit SHAs
+#   the crates    each month: one pull request for both Cargo workspaces, since
+#                 the crates of the 3D library must be at one version in both
+#                 (packages/3d-converter/core/tests/mesh_crate.rs)
+#   npm           each month: one pull request for all the folders
+#
+# Minor and patch versions that have been out for a week. A major one is a
+# change somebody decides on, and so are these, which no pull request proposes:
+#
+#   three.js      its minor versions change what a model looks like
+#   draco-core,   they read strangers' files, and are pinned to the version that
+#   ruzstd        was read (.claude/rules/mesh-standalone.md)
+#   Rust          rust-toolchain.toml, its copy in packages/3d-converter and the
+#                 Dockerfile move together
+#
+# A known vulnerability doesn't wait for the month: audit.yml looks each day.
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -9,4 +24,50 @@ updates:
       interval: weekly
     groups:
       github-actions:
+        patterns: ['*']
+
+  - package-ecosystem: cargo
+    directories: [/litegen-core, /packages/3d-converter]
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    # The indirect ones too: hyper, h2 and rustls are among them.
+    allow:
+      - dependency-type: all
+    ignore:
+      - dependency-name: '*'
+        update-types: ['version-update:semver-major']
+      - dependency-name: draco-core
+        update-types: ['version-update:semver-minor', 'version-update:semver-patch']
+      - dependency-name: ruzstd
+        update-types: ['version-update:semver-minor', 'version-update:semver-patch']
+    groups:
+      crates:
+        patterns: ['*']
+
+  - package-ecosystem: npm
+    directories:
+      - /
+      - /apps/3d-converter
+      - /apps/landing
+      - /dashboard
+      - /packages/3d-converter/js
+      - /packages/3d-viewer
+      - /scripts/mcp-smoke
+      - /scripts/mesh-verify
+      - /sdks/typescript
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    ignore:
+      - dependency-name: '*'
+        update-types: ['version-update:semver-major']
+      - dependency-name: three
+        update-types: ['version-update:semver-minor', 'version-update:semver-patch']
+      - dependency-name: '@types/three'
+        update-types: ['version-update:semver-minor', 'version-update:semver-patch']
+    groups:
+      npm:
         patterns: ['*']

@@ -19,7 +19,7 @@ pub use input::{check_input_size, FileRole, Input, InputFile, InputFileInfo};
 pub use loss::{Loss, LossKind};
 pub use model::{convert, Conversion, Model, OutputFile};
 pub use options::{
-    DaeMorphs, FbxColorSpace, LightUnits, OptionName, Packaging, ReadOptions, Unit, UpAxis, UsdClips, UsdzRoot, WriteOptions,
+    DaeMorphs, FbxColorSpace, FbxEncoding, LightUnits, OptionName, Packaging, ReadOptions, Unit, UpAxis, UsdClips, UsdzRoot, WriteOptions,
 };
 
 /// Largest input the converter reads, in bytes: mesh's own cap.

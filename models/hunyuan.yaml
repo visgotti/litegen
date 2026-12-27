@@ -38,13 +38,14 @@ models:
     # @see https://cloud.tencent.com/document/product/1616/118994 (2026-12-23)
     deprecated_at: 2026-06-10
     replaced_by: tokenhub/hy-video-v1.5
-    # 混元生视频, 5 s 720p from text or an image: 1.5 credits (积分) per job;
-    # pay-as-you-go credits are 1.2 CNY each, so 1.8 CNY, converted at the ECB
+    # From text or an image: "生成一段5s，720p 的视频 | 一次消耗1.5积分", 1.5 credits
+    # a job; pay-as-you-go credits are 1.2 CNY each ("视频特效 | 1.2 | 日结", the
+    # same for every model of the table), so 1.8 CNY, converted at the ECB
     # reference rate for 2026-09-11 (1 CNY = 0.14907 USD, via
     # https://api.frankfurter.dev/v1/latest?base=CNY&symbols=USD): $0.268.
     # (Prepaid credit packs are 1 CNY per credit. The page's second worked
     # example multiplies by 2.0, which contradicts its own 1.2 rate table.)
-    # @see https://cloud.tencent.com/document/product/1616/118994 (2026-09-11)
+    # @see https://cloud.tencent.com/document/product/1616/118994 (2026-12-23)
     pricing: { base_cost_usd: 0.268 }
     capabilities: { text_to_video: true, image_to_video: true }
     prompt: { required: true, max_length: 200 }
@@ -95,12 +96,13 @@ models:
     # @see https://cloud.tencent.com/document/product/1616/118994 (2026-12-23)
     deprecated_at: 2026-06-10
     replaced_by: tokenhub/hy-video-v1.5
-    # 图生视频, 5 s: 2 credits (积分) at 480p, 5 credits at 720p/1080p;
-    # pay-as-you-go credits are 1.2 CNY each, so the default 720p job is 6 CNY
+    # "生成一段5s，480p 的视频 | 一次消耗2积分" and "生成一段5s，720p/1080p 的视频 |
+    # 一次消耗5积分", so 2 credits at 480p, else 5; pay-as-you-go credits are
+    # 1.2 CNY each ("视频特效 | 1.2 | 日结"), so the default 720p job is 6 CNY
     # (480p: 2.4 CNY, $0.358), converted at the ECB reference rate for
     # 2026-09-11 (1 CNY = 0.14907 USD, via
     # https://api.frankfurter.dev/v1/latest?base=CNY&symbols=USD): $0.894.
-    # @see https://cloud.tencent.com/document/product/1616/118994 (2026-09-11)
+    # @see https://cloud.tencent.com/document/product/1616/118994 (2026-12-23)
     pricing:
       base_cost_usd: 0.894
       variable_pricing:

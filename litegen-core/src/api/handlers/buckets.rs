@@ -1,37 +1,5 @@
 use super::*;
 
-/// Resolve the calling app's BYO image store, if configured & usable. Returns
-/// `None` (→ caller uses the global store) on any miss or, for a configured-but-
-/// broken row, after logging a warning (fail-open — never breaks a generation).
-pub(super) async fn resolve_app_image_store(
-    state: &AppState,
-    key_ctx: &Option<KeyContext>,
-) -> Option<std::sync::Arc<dyn crate::proxy::storage::ImageStore>> {
-    let app_id = key_ctx.as_ref().and_then(|c| c.app_id.as_deref())?;
-    let inline = || Some(std::sync::Arc::new(crate::proxy::storage::LocalStore) as std::sync::Arc<dyn crate::proxy::storage::ImageStore>);
-    let tenant = tenant_bucket_of(state);
-    match app_bucket(&state.db, state.secrets_key, &state.router.config.aws, tenant, app_id).await {
-        AppBucket::None => None,
-        AppBucket::Ready { config, fallback, .. } => match bucket_image_store(&config, tenant) {
-            Ok(store) => Some(std::sync::Arc::new(store) as std::sync::Arc<dyn crate::proxy::storage::ImageStore>),
-            Err(e) => {
-                tracing::warn!(app_id, error = %e, "byo storage: build failed");
-                if fallback { None } else { inline() }
-            }
-        },
-        // litegen's own S3 image store may stand in...
-        AppBucket::Unavailable { reason, fallback: true } => {
-            tracing::warn!(app_id, reason = %reason, "byo storage unavailable, using the global store");
-            None
-        }
-        // ...or not: the image goes back inline and nothing is uploaded.
-        AppBucket::Unavailable { reason, fallback: false } => {
-            tracing::warn!(app_id, reason = %reason, "byo storage unavailable, and the app keeps nothing in litegen's store");
-            inline()
-        }
-    }
-}
-
 /// What an app's own bucket is right now.
 // Built once per request and matched at once, so the large `Ready` variant
 // costs a move, not memory; boxing it would add an allocation.
@@ -54,7 +22,7 @@ pub(crate) enum TenantBucket {
     Operator,
     /// Hosted: a tenant names it (`PUT /v1/apps/{app_id}/storage`) and litegen
     /// sends it signed requests from inside the deployment (SSRF). Its host
-    /// must be public (checked at every use), and its requests go out
+    /// must be public (checked before each of them), and they go out
     /// presigned through the guarded client (`S3Storage::guarded`), so a name
     /// that rebinds after the check still reaches nothing inside.
     Hosted,
@@ -65,7 +33,7 @@ pub(crate) enum TenantBucket {
 }
 
 impl TenantBucket {
-    /// Whether the bucket's host is checked before each use.
+    /// Whether the bucket's host is checked before a request goes there.
     pub(crate) fn checks_hosts(self) -> bool {
         self == Self::Hosted
     }
@@ -98,9 +66,14 @@ fn bucket_storage(config: &crate::config::ImageStorageConfig, tenant: TenantBuck
     crate::proxy::storage::S3Storage::from_config(config).map(|s| if tenant.guarded() { s.guarded() } else { s })
 }
 
-/// The app's bucket as an image store: guarded when it's a tenant's.
-fn bucket_image_store(config: &crate::config::ImageStorageConfig, tenant: TenantBucket) -> Result<crate::proxy::storage::S3Store, crate::proxy::storage::ImageStoreError> {
-    crate::proxy::storage::S3Store::from_config(config).map(|s| if tenant.guarded() { s.guarded() } else { s })
+/// What an app's own bucket is opened for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OpenedFor {
+    /// Requests to it: its files are read, written or deleted.
+    Requests,
+    /// Links to its files. Signing one sends nothing, so nobody is asked where
+    /// the bucket is, and AWS not again for a role it has just refused.
+    Links,
 }
 
 /// The app's own bucket, as its storage row says: its key pair decrypted, or
@@ -113,6 +86,17 @@ pub(crate) async fn app_bucket(
     aws: &crate::config::AwsConfig,
     tenant: TenantBucket,
     app_id: &str,
+) -> AppBucket {
+    open_bucket(db, secrets_key, aws, tenant, app_id, OpenedFor::Requests).await
+}
+
+async fn open_bucket(
+    db: &std::sync::Arc<dyn crate::db::DatabaseStore>,
+    secrets_key: Option<[u8; 32]>,
+    aws: &crate::config::AwsConfig,
+    tenant: TenantBucket,
+    app_id: &str,
+    opened: OpenedFor,
 ) -> AppBucket {
     let row = match db.get_app_storage(app_id).await {
         Ok(Some(r)) => r,
@@ -127,11 +111,16 @@ pub(crate) async fn app_bucket(
     };
     let fallback = row.fallback_to_litegen_store.unwrap_or(true);
     let unavailable = |reason: String| AppBucket::Unavailable { reason, fallback };
-    // Checked at every use, before a secret is decrypted or a role assumed,
-    // so a row saved before the save-time check existed, or a host whose
-    // answer has since moved inside the deployment, gets no request.
+    // Checked before each request, before a secret is decrypted or a role
+    // assumed, so a row saved before the save-time check existed, or a host
+    // whose answer has since moved inside the deployment, gets none.
     if tenant.checks_hosts() {
-        match crate::proxy::storage::check_tenant_bucket(&row.bucket_name, &row.region, row.endpoint_url.as_deref()).await {
+        let (name, region, endpoint) = (&row.bucket_name, &row.region, row.endpoint_url.as_deref());
+        let checked = match opened {
+            OpenedFor::Requests => crate::proxy::storage::check_tenant_bucket(name, region, endpoint).await,
+            OpenedFor::Links => crate::proxy::storage::check_tenant_bucket_itself(name, region, endpoint),
+        };
+        match checked {
             // A name that didn't resolve just now isn't a verdict: the guarded
             // client judges every address it connects to anyway, and the
             // request fails on its own if the name stays bad.
@@ -144,8 +133,12 @@ pub(crate) async fn app_bucket(
     };
     let (access_key_id, secret_access_key, session_token, credentials_expire_at) = if row.credential_mode.as_deref() == Some("assume_role") {
         let Some(role) = row.role_arn.as_deref() else { return unavailable("the app's storage names no role".into()) };
-        let external = crate::proxy::aws_sts::external_id(&secrets_key, app_id);
-        match crate::proxy::aws_sts::assumed_credentials(aws, role, &external, &crate::proxy::aws_sts::session_name(app_id)).await {
+        let (external, session) = (crate::proxy::aws_sts::external_id(&secrets_key, app_id), crate::proxy::aws_sts::session_name(app_id));
+        let assumed = match opened {
+            OpenedFor::Requests => crate::proxy::aws_sts::assumed_credentials(aws, role, &external, &session).await,
+            OpenedFor::Links => crate::proxy::aws_sts::assumed_credentials_for_links(aws, role, &external, &session).await,
+        };
+        match assumed {
             Ok(c) => (c.access_key_id, c.secret_access_key, Some(c.session_token), Some(c.expiration)),
             Err(e) => return unavailable(format!("could not assume {role}: {e}")),
         }
@@ -185,32 +178,6 @@ pub(crate) async fn app_bucket(
     }
 }
 
-/// The app's own bucket for reading its files and presenting their links,
-/// with its path prefix: `None` when it has none or it can't be reached now
-/// (litegen's store is then read). Never fails a request.
-pub(crate) async fn resolve_app_model3d_store(
-    db: &std::sync::Arc<dyn crate::db::DatabaseStore>,
-    secrets_key: Option<[u8; 32]>,
-    aws: &crate::config::AwsConfig,
-    tenant: TenantBucket,
-    app_id: &str,
-) -> Option<(std::sync::Arc<dyn crate::proxy::storage::ImageStorage>, Option<String>)> {
-    match app_bucket(db, secrets_key, aws, tenant, app_id).await {
-        AppBucket::None => None,
-        AppBucket::Ready { config, prefix, .. } => match bucket_storage(&config, tenant) {
-            Ok(store) => Some((std::sync::Arc::new(store), prefix)),
-            Err(e) => {
-                tracing::warn!(app_id, error = %e, "byo 3d storage: build failed, using global store");
-                None
-            }
-        },
-        AppBucket::Unavailable { reason, .. } => {
-            tracing::warn!(app_id, reason = %reason, "byo 3d storage unavailable, reading the global store");
-            None
-        }
-    }
-}
-
 /// The app's own bucket for reading or deleting its files: `Ok(None)` when it
 /// has none, `Err` when it has one that can't be used now, whatever
 /// `fallback_to_litegen_store` says. A delete that passed over the bucket
@@ -223,7 +190,25 @@ pub(crate) async fn app_store_for_files(
     tenant: TenantBucket,
     app_id: &str,
 ) -> Result<Option<std::sync::Arc<dyn crate::proxy::storage::ImageStorage>>, String> {
-    match app_bucket(db, secrets_key, aws, tenant, app_id).await {
+    store_of(app_bucket(db, secrets_key, aws, tenant, app_id).await, tenant)
+}
+
+/// The app's own bucket for signing links to its files, as
+/// [`app_store_for_files`] answers. It is to be sent nothing: nobody has looked
+/// up where it is.
+pub(crate) async fn app_store_for_links(
+    db: &std::sync::Arc<dyn crate::db::DatabaseStore>,
+    secrets_key: Option<[u8; 32]>,
+    aws: &crate::config::AwsConfig,
+    tenant: TenantBucket,
+    app_id: &str,
+) -> Result<Option<std::sync::Arc<dyn crate::proxy::storage::ImageStorage>>, String> {
+    store_of(open_bucket(db, secrets_key, aws, tenant, app_id, OpenedFor::Links).await, tenant)
+}
+
+/// `bucket` as a store; `Ok(None)` for an app that has none.
+fn store_of(bucket: AppBucket, tenant: TenantBucket) -> Result<Option<std::sync::Arc<dyn crate::proxy::storage::ImageStorage>>, String> {
+    match bucket {
         AppBucket::None => Ok(None),
         AppBucket::Ready { config, .. } => bucket_storage(&config, tenant)
             .map(|store| Some(std::sync::Arc::new(store) as std::sync::Arc<dyn crate::proxy::storage::ImageStorage>))

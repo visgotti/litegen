@@ -25,6 +25,8 @@ pub const ASSERTION_TYPE: &str = "urn:ietf:params:oauth:client-assertion-type:jw
 pub const SIGNING_ALGS: [&str; 4] = ["RS256", "PS256", "ES256", "EdDSA"];
 /// How far apart LiteGen's clock and the client's may be.
 const LEEWAY: Duration = Duration::seconds(60);
+/// How far ahead an assertion may expire. Clients send minutes. Its `jti` is kept until then, so that it works once.
+const MAX_LIFETIME: Duration = Duration::days(1);
 /// How long a key set fetched from a `jwks_uri` is used.
 const KEYS_TTL: Duration = Duration::minutes(10);
 /// A key set is fetched again for a key it lacks at most this often.
@@ -126,8 +128,12 @@ fn check_claims(claims: &Map<String, Value>, client_id: &str, audiences: &[Strin
         return Err(invalid(format!("the client assertion's aud must be LiteGen's issuer ({}) or its token endpoint", audiences[0])));
     }
     let expires_at = numeric_date(claims, "exp").ok_or_else(|| invalid("the client assertion needs an exp"))?;
-    if now > expires_at + LEEWAY {
+    // Nothing is added to the client's own number before it is known to be near: the sum could be past what a date can hold.
+    if now - LEEWAY > expires_at {
         return Err(invalid("the client assertion expired"));
+    }
+    if expires_at > now + MAX_LIFETIME {
+        return Err(invalid("the client assertion expires more than a day ahead"));
     }
     if numeric_date(claims, "nbf").is_some_and(|nbf| now + LEEWAY < nbf) {
         return Err(invalid("the client assertion is not valid yet"));
@@ -237,5 +243,28 @@ fn verify_signature(key: &Value, alg: &str, message: &[u8], signature: &[u8]) ->
             UnparsedPublicKey::new(&signature::ED25519, x).verify(message, signature).is_ok()
         }
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// The expiry is the client's own word, read before its signature is checked, so none of its values may
+    /// panic, and none may keep a used assertion's row for years.
+    #[test]
+    fn an_expiry_far_ahead_is_refused() {
+        let now = Utc::now();
+        let judged = |exp: i64| {
+            let claims = json!({ "iss": "client", "sub": "client", "aud": "https://litegen.example", "exp": exp });
+            check_claims(claims.as_object().unwrap(), "client", &["https://litegen.example".to_string()], now)
+        };
+        for exp in [DateTime::<Utc>::MAX_UTC.timestamp(), i64::MAX, now.timestamp() + 7 * 86_400] {
+            assert!(matches!(judged(exp), Err(AssertionError::Invalid(_))), "exp {exp}");
+        }
+        assert!(judged(now.timestamp() + 300).is_ok(), "five minutes ahead, as clients send");
+        assert!(judged(now.timestamp() - 30).is_ok(), "just past, within the clocks' leeway");
+        assert!(judged(now.timestamp() - 120).is_err(), "expired");
     }
 }

@@ -10,17 +10,19 @@ T = TypeVar("T", bound="ParamSpecTimeRange")
 
 @_attrs_define
 class ParamSpecTimeRange:
-    """`time_range` on a video operation (3D doc §5): the windows it takes.
+    """`time_range` on a video operation: the windows it takes.
 
     Attributes:
         description (Union[None, Unset, str]):
         label (Union[None, Unset, str]):
+        max_window_s (Union[None, Unset, float]): The longest window, in seconds (LTX's 20 s).
         min_window_s (Union[None, Unset, float]): The shortest window, in seconds (LTX's 2 s).
         whole_seconds (Union[Unset, bool]): Starts and ends fall on whole seconds (Runway).
     """
 
     description: Union[None, Unset, str] = UNSET
     label: Union[None, Unset, str] = UNSET
+    max_window_s: Union[None, Unset, float] = UNSET
     min_window_s: Union[None, Unset, float] = UNSET
     whole_seconds: Union[Unset, bool] = UNSET
     additional_properties: Dict[str, Any] = _attrs_field(init=False, factory=dict)
@@ -38,6 +40,12 @@ class ParamSpecTimeRange:
         else:
             label = self.label
 
+        max_window_s: Union[None, Unset, float]
+        if isinstance(self.max_window_s, Unset):
+            max_window_s = UNSET
+        else:
+            max_window_s = self.max_window_s
+
         min_window_s: Union[None, Unset, float]
         if isinstance(self.min_window_s, Unset):
             min_window_s = UNSET
@@ -53,6 +61,8 @@ class ParamSpecTimeRange:
             field_dict["description"] = description
         if label is not UNSET:
             field_dict["label"] = label
+        if max_window_s is not UNSET:
+            field_dict["max_window_s"] = max_window_s
         if min_window_s is not UNSET:
             field_dict["min_window_s"] = min_window_s
         if whole_seconds is not UNSET:
@@ -82,6 +92,15 @@ class ParamSpecTimeRange:
 
         label = _parse_label(d.pop("label", UNSET))
 
+        def _parse_max_window_s(data: object) -> Union[None, Unset, float]:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            return cast(Union[None, Unset, float], data)
+
+        max_window_s = _parse_max_window_s(d.pop("max_window_s", UNSET))
+
         def _parse_min_window_s(data: object) -> Union[None, Unset, float]:
             if data is None:
                 return data
@@ -96,6 +115,7 @@ class ParamSpecTimeRange:
         param_spec_time_range = cls(
             description=description,
             label=label,
+            max_window_s=max_window_s,
             min_window_s=min_window_s,
             whole_seconds=whole_seconds,
         )

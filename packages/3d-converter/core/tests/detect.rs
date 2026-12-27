@@ -16,10 +16,12 @@ fn written(scene: &litegen_mesh::Scene, f: Format, self_contained: bool) -> Pack
         fps: None,
         fbx_color_space: litegen_mesh::FbxColorSpace::Srgb,
         fbx_light_units: litegen_mesh::LightUnits::Photometric,
+        fbx_encoding: litegen_mesh::FbxEncoding::Binary,
         usd_light_units: litegen_mesh::LightUnits::Photometric,
         dae_morphs: litegen_mesh::DaeMorphs::Bake,
         usdz_root: litegen_mesh::UsdzRoot::Usda,
         usd_clips: None,
+        memory: None,
     };
     write_scene(scene, MeshFormat::parse(f.as_str()).unwrap(), opts).unwrap().package
 }

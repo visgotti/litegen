@@ -1,4 +1,5 @@
-//! Scene → binary FBX 7400.
+//! Scene → FBX 7400, binary or, on request, text ([`FbxEncoding`]): one tree of
+//! records, spelled either way.
 //!
 //! # What the file looks like, and why
 //!
@@ -43,11 +44,13 @@
 //! camera, so the name comes back.
 
 use super::fbx::{encode_color, srgb_encode, unsupported, TICKS_PER_SECOND, WRITE_VERSION};
-use super::{FbxColorSpace, LightUnits};
-use super::fbx_dom::{write_records, WProp, WRec, BINARY_MAGIC};
+use super::{FbxColorSpace, FbxEncoding, LightUnits};
+use super::fbx_dom::{write_records, write_records_ascii, WProp, WRec, BINARY_MAGIC};
 use super::math::{self, EulerOrder, Mat4};
-use super::scene::{blender_energy, AnimPath, Interpolation, LightKind, Primitive, Projection, Scene, Wrap};
-use super::{pose, MeshError};
+use super::names::FreeNames;
+use super::pose::Moved;
+use super::scene::{blender_energy, AnimPath, Interpolation, LightKind, Primitive, Projection, Scene, Transform, Wrap};
+use super::{memory, pose, MeshError, WriteOptions};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// IDs start well above zero (the scene root) and stay far below 2^53, where
@@ -87,11 +90,19 @@ const KEY_LINEAR: i32 = 0x0000_0004;
 /// point 1/3 values packed into one float's bits).
 const DEFAULT_KEY_WEIGHTS: u32 = 0x0D05_0D05;
 
-/// Pose evaluations (sample times × (nodes + channels)) one animation may
-/// cost to resample. A rig keyed every frame for minutes needs millions; the
-/// cap is what keeps a scene with millions of keys on thousands of nodes
-/// (possible from a hostile source file) from stalling the writer.
+/// Sample times × (nodes + channels) one animation may be resampled at. A rig
+/// keyed every frame for minutes needs millions; the cap is what keeps a scene
+/// with millions of keys on thousands of nodes (possible from a hostile source
+/// file) from stalling the writer. It counts every node, though only the ones
+/// a clip moves are sampled ([`Moved`]): how many times it allows is how finely
+/// [`refine_euler_times`] keys a long clip, and so the file's bytes.
 const MAX_RESAMPLE_WORK: usize = 200_000_000;
+
+/// How many times as many keys as they are sampled at the clips of a file may
+/// have, one with another, once [`refine_euler_times`] has added its own. What a
+/// writer takes is counted before it begins (`memory.rs`), by this and by
+/// [`memory::keys_beside`].
+pub(super) const REFINED: usize = 4;
 
 /// Most sample times one clip is written with, given the curves keyed at
 /// each time and the pose evaluations (nodes + channels) each time costs.
@@ -204,30 +215,18 @@ fn three_js_key(name: &str) -> String {
 
 /// Hands out object names that are unique under [`three_js_key`] and contain
 /// no control characters (a NUL would be read as the name/class separator).
-#[derive(Default)]
-struct Names {
-    used: HashSet<String>,
-    /// Where each base's numbering resumes, so repeats cost one probe each
-    /// rather than a count up from `_1`.
-    next: HashMap<String, usize>,
+struct Names(FreeNames);
+
+impl Default for Names {
+    fn default() -> Names {
+        Names(FreeNames::keyed(three_js_key))
+    }
 }
 
 impl Names {
     fn unique(&mut self, raw: Option<&str>, fallback: &str) -> String {
         let clean: String = raw.unwrap_or("").chars().map(|c| if c.is_control() { '_' } else { c }).collect();
-        let base = if clean.trim().is_empty() { fallback.to_string() } else { clean };
-        let mut name = base.clone();
-        let mut n = self.next.get(&base).copied().unwrap_or(1);
-        loop {
-            let key = three_js_key(&name);
-            if !key.is_empty() && !self.used.contains(&key) {
-                self.used.insert(key);
-                self.next.insert(base, n);
-                return name;
-            }
-            name = format!("{base}_{n}");
-            n += 1;
-        }
+        self.0.numbered(if clean.trim().is_empty() { fallback } else { &clean })
     }
 }
 
@@ -338,16 +337,23 @@ struct Writer<'s> {
     default_material: Option<i64>,
     texture_ids: HashMap<(usize, u32), i64>,
     video_ids: HashMap<usize, (i64, String)>,
-    video_names: HashSet<String>,
+    video_names: FreeNames,
     /// BindPose entries: (model id, global matrix), first wins.
     bind_pose: Vec<(i64, Mat4)>,
     /// Model ids already in `bind_pose`, so each is added once rather than
     /// once per joint below it (2,000 joints under 2,000 nulls were 4M
     /// entries before the final dedup).
     bind_pose_listed: HashSet<i64>,
-    /// Every node's global matrix, computed once: per skinned node it made
-    /// writing quadratic in the node count.
+    /// Every node's global matrix and parent, computed once: per skinned node
+    /// they made writing quadratic in the node count.
     world: Vec<Mat4>,
+    parents: Vec<Option<usize>>,
+    /// Of each joint, the node its skeleton hangs from: the parent of the
+    /// topmost joint above it, or of itself. `None`: it hangs from the root.
+    armature: Vec<Option<usize>>,
+    /// Skins whose joints' ancestors are in `bind_pose`, for the first node
+    /// that draws through each.
+    ancestors_listed: HashSet<usize>,
 }
 
 impl<'s> Writer<'s> {
@@ -667,16 +673,13 @@ impl<'s> Writer<'s> {
         // order; a primitive without one gets glTF's default material (white,
         // fully metallic and rough) rather than three.js's grey.
         let mut slots: Vec<Option<usize>> = Vec::new();
+        let mut slot_at: HashMap<Option<usize>, i32> = HashMap::new();
         let mut slot_of: Vec<i32> = Vec::with_capacity(mesh.primitives.len());
         for prim in &mesh.primitives {
-            let k = match slots.iter().position(|m| *m == prim.material) {
-                Some(k) => k,
-                None => {
-                    slots.push(prim.material);
-                    slots.len() - 1
-                }
-            };
-            slot_of.push(k as i32);
+            slot_of.push(*slot_at.entry(prim.material).or_insert_with(|| {
+                slots.push(prim.material);
+                slots.len() as i32 - 1
+            }));
         }
 
         let any_normals = mesh.primitives.iter().any(|p| p.normals.is_some());
@@ -960,7 +963,9 @@ impl Writer<'_> {
 
     /// A Phong material in Blender's encoding of metallic-roughness —
     /// `ShininessExponent = (10·(1 − roughness))²`, `ReflectionFactor =
-    /// metallic`, which Assimp, Unity and ufbx decode — plus the same factors
+    /// metallic`, which Assimp, Unity and Blender's legacy importer decode, and
+    /// ufbx (so Blender's current importer) only in a file whose `Creator` is
+    /// Blender's (`fbx::losses_in_blender`) — plus the same factors
     /// as Stingray `Maya|…` properties, which Assimp reads as real PBR and
     /// which give this module's reader an exact round trip. Colours are sRGB
     /// (see `fbx::srgb_encode`), except the Stingray ones, which are linear
@@ -1078,21 +1083,15 @@ impl Writer<'_> {
 
     /// The Video (embedded image) for an image, one per image. Its file name
     /// carries the real extension because three.js picks the decoder from it,
-    /// and is unique because three.js keys embedded blobs by it.
+    /// and is unique because three.js keys embedded blobs by it, whatever the
+    /// case of its letters because Blender and others unpack it to a file.
     fn video(&mut self, image: usize, texture_name: Option<&str>) -> (i64, String) {
         if let Some(v) = self.video_ids.get(&image) {
             return v.clone();
         }
         let img = &self.s.images[image];
         let stem = super::package::safe_file_stem(img.name.as_deref().or(texture_name).unwrap_or(""), &format!("image_{image}"));
-        let ext = img.format.extension();
-        let mut file = format!("{stem}.{ext}");
-        let mut n = 1;
-        while self.video_names.contains(&file) {
-            file = format!("{stem}_{n}.{ext}");
-            n += 1;
-        }
-        self.video_names.insert(file.clone());
+        let file = self.video_names.file(&stem, img.format.extension());
         let id = self.id();
         let name = img.name.clone().unwrap_or_else(|| stem.clone()).replace(|c: char| c.is_control(), "_");
         let mut r = rec("Video", vec![WProp::I64(id), obj_name(&name, "Video"), ws("Clip")])
@@ -1128,9 +1127,8 @@ impl Writer<'_> {
         let skin = &s.skins[si];
         let world = std::mem::take(&mut self.world);
         let mesh = &s.meshes[mi];
-        // M: the mesh model's global matrix at bind time. Skinned meshes are
-        // hoisted to identity roots, so this is the identity in practice; the
-        // general form costs nothing.
+        // M: the mesh model's global matrix at bind time, which is where
+        // [`in_one_bind_space`] has put it.
         let m = world[ni];
         let skin_id = self.id();
         let name = self.holder_name[ni].clone();
@@ -1157,7 +1155,11 @@ impl Writer<'_> {
             let joint = skin.joints[ji];
             let ibm = skin.inverse_bind_matrices[ji];
             // Transform = the inverse bind matrix (mesh space → bone space);
-            // TransformLink = the bone's world matrix at bind time.
+            // TransformLink = the bone's world matrix at bind time;
+            // TransformAssociateModel = the armature's. That one is for a link
+            // mode nobody uses, and other readers skip it, but Blender writes
+            // it always, and its importer before 4.5 (the legacy one since)
+            // places the mesh wrongly under a scaled armature without it.
             let link = math::invert(&ibm).map(|inv| math::mat_mul(&m, &inv)).unwrap_or(world[joint]);
             let cid = self.id();
             let jname = self.s.nodes[joint].name.clone().unwrap_or_default().replace(|c: char| c.is_control(), "_");
@@ -1169,7 +1171,8 @@ impl Writer<'_> {
             }
             r = r
                 .child(rec("Transform", vec![WProp::ArrF64(ibm.to_vec())]))
-                .child(rec("TransformLink", vec![WProp::ArrF64(link.to_vec())]));
+                .child(rec("TransformLink", vec![WProp::ArrF64(link.to_vec())]))
+                .child(rec("TransformAssociateModel", vec![WProp::ArrF64(self.armature[joint].map_or(math::IDENTITY, |a| world[a]).to_vec())]));
             self.object("Deformer", r);
             self.oo(cid, skin_id);
             let jm = self.model[joint];
@@ -1178,7 +1181,11 @@ impl Writer<'_> {
         }
         // Maya also lists every non-joint ancestor of a joint: each once, and
         // a walk stops where an earlier one already went.
-        let parents = s.parents();
+        if !self.ancestors_listed.insert(si) {
+            self.world = world;
+            return Ok(());
+        }
+        let parents = std::mem::take(&mut self.parents);
         let joint_set: HashSet<usize> = skin.joints.iter().copied().collect();
         let mut walked: HashSet<usize> = HashSet::new();
         for &j in &skin.joints {
@@ -1193,6 +1200,7 @@ impl Writer<'_> {
                 cur = parents[a];
             }
         }
+        self.parents = parents;
         self.world = world;
         Ok(())
     }
@@ -1229,63 +1237,14 @@ impl Writer<'_> {
         let s = self.s;
         let mut stacks = Vec::new();
         let mut stack_names = Names::default();
-        for (ai, anim) in s.animations.iter().enumerate() {
-            let Some((lo, hi)) = anim.time_range() else { continue };
-            // Every source key, 30 fps between, and for STEP channels a key
-            // just before each step, so readers that ignore the constant flag
-            // (three.js) still see a step and not a ramp.
-            let mut times = pose::resample_times(s, ai, self.fps);
-            for ch in &anim.channels {
-                if ch.interpolation == Interpolation::Step {
-                    for k in 1..ch.times.len() {
-                        let t = ch.times[k] - STEP_EPSILON;
-                        if t > ch.times[k - 1] {
-                            times.push(t);
-                        }
-                    }
-                }
-            }
-            times.sort_by(|a, b| a.total_cmp(b));
-            times.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
-            // What each node animates, and whether every channel of a path
-            // steps (only then is the curve constant-interpolated).
-            let mut paths: BTreeMap<usize, [Option<bool>; 4]> = BTreeMap::new();
-            for ch in &anim.channels {
-                let slot = match ch.path {
-                    AnimPath::Translation => 0,
-                    AnimPath::Rotation => 1,
-                    AnimPath::Scale => 2,
-                    AnimPath::Weights => 3,
-                };
-                let step = ch.interpolation == Interpolation::Step;
-                let e = paths.entry(ch.node).or_insert([None; 4]);
-                e[slot] = Some(e[slot].map_or(step, |prev| prev && step));
-            }
-            // Three curves per animated T, R or S, one per morph target.
-            let curves: usize = paths
-                .iter()
-                .map(|(&node, p)| {
-                    3 * p[..3].iter().filter(|x| x.is_some()).count()
-                        + p[3].map_or(0, |_| s.nodes.get(node).and_then(|n| n.mesh).map_or(0, |m| s.meshes[m].target_count()))
-                })
-                .sum();
-            let per_time = s.nodes.len() + anim.channels.len();
-            let budget = time_budget(curves, per_time);
-            if times.len() > budget {
-                return Err(unsupported(format!(
-                    "animation {ai} would resample to {} keys on each of {curves} curves, more than this converter writes",
-                    times.len(),
-                )));
-            }
-            let interpolated: Vec<usize> = paths.iter().filter(|(_, p)| p[1] == Some(false)).map(|(n, _)| *n).collect();
-            refine_euler_times(s, ai, &interpolated, &mut times, budget);
+        for Keyed { ai, range: (lo, hi), times, paths, moves, .. } in keyed_clips(s, self.fps)? {
+            let anim = &s.animations[ai];
             // Sample once per time; keep only the animated values.
             let mut tracks: BTreeMap<(usize, usize), Vec<f64>> = BTreeMap::new();
             let mut prev_euler: HashMap<usize, [f64; 3]> = HashMap::new();
             for &t in &times {
-                let pose = pose::sample_pose(s, ai, t);
                 for (&node, slots) in &paths {
-                    let (tr, rot, sc) = pose.trs[node].unwrap_or(([0.0; 3], math::QUAT_IDENTITY, [1.0; 3]));
+                    let (tr, rot, sc) = moves.trs(node, t).unwrap_or(([0.0; 3], math::QUAT_IDENTITY, [1.0; 3]));
                     if slots[0].is_some() {
                         tracks.entry((node, 0)).or_default().extend(tr);
                     }
@@ -1302,8 +1261,7 @@ impl Writer<'_> {
                         tracks.entry((node, 2)).or_default().extend(sc);
                     }
                     if slots[3].is_some() {
-                        let w = pose.weights.get(node).cloned().unwrap_or_default();
-                        tracks.entry((node, 3)).or_default().extend(w.iter().map(|x| *x as f64 * 100.0));
+                        tracks.entry((node, 3)).or_default().extend(moves.weights(node, t).iter().map(|x| *x as f64 * 100.0));
                     }
                 }
             }
@@ -1385,8 +1343,117 @@ impl Writer<'_> {
     }
 }
 
+/// A clip, and when its curves have their keys.
+struct Keyed<'s> {
+    /// Which it is.
+    ai: usize,
+    /// Its first and last source key.
+    range: (f32, f32),
+    times: Vec<f32>,
+    /// What each node animates, and whether every channel of a path
+    /// steps (only then is the curve constant-interpolated).
+    paths: BTreeMap<usize, [Option<bool>; 4]>,
+    moves: Moved<'s>,
+    /// How many times it may have, whatever memory there is.
+    most: usize,
+    /// The memory that each of them takes, as it was counted.
+    each: usize,
+    /// What was counted for it beside those it has.
+    own: usize,
+}
+
+impl Keyed<'_> {
+    /// Gives it the keys that it needs, for which `there` is memory: less by what
+    /// they take. Whether there was enough.
+    fn refine(&mut self, there: &mut usize) -> bool {
+        let turning: Vec<usize> = self.paths.iter().filter(|(_, p)| p[1] == Some(false)).map(|(n, _)| *n).collect();
+        let had = self.times.len();
+        let exact = refine_euler_times(&self.moves, &turning, &mut self.times, self.most.min(had + *there / self.each));
+        *there -= (self.times.len() - had) * self.each;
+        exact
+    }
+}
+
+/// When the curves of each clip have their keys. Each has a share of its own in
+/// the memory that was counted for more of them than it is sampled at. What the
+/// others leave of theirs is for those that need more, wherever they stand in
+/// the file: a character's blow turns far in no time, its walk doesn't.
+fn keyed_clips(s: &Scene, fps: f32) -> Result<Vec<Keyed<'_>>, MeshError> {
+    let mut clips = Vec::new();
+    for ai in 0..s.animations.len() {
+        clips.extend(keyed(s, ai, fps)?);
+    }
+    let mut left = memory::keys_beside(s);
+    let mut short = Vec::new();
+    for (i, clip) in clips.iter_mut().enumerate() {
+        let mut own = clip.own;
+        if !clip.refine(&mut own) {
+            short.push(i);
+        }
+        left = left.saturating_add(own);
+    }
+    for i in short {
+        clips[i].refine(&mut left);
+    }
+    Ok(clips)
+}
+
+/// Clip `ai` as it is sampled; `None` where it has no keys.
+fn keyed(s: &Scene, ai: usize, fps: f32) -> Result<Option<Keyed<'_>>, MeshError> {
+    let anim = &s.animations[ai];
+    let Some(range) = anim.time_range() else { return Ok(None) };
+    // Every source key, 30 fps between, and for STEP channels a key
+    // just before each step, so readers that ignore the constant flag
+    // (three.js) still see a step and not a ramp.
+    let mut times = pose::resample_times(s, ai, fps);
+    let counted = times.len();
+    for ch in &anim.channels {
+        if ch.interpolation == Interpolation::Step {
+            for k in 1..ch.times.len() {
+                let t = ch.times[k] - STEP_EPSILON;
+                if t > ch.times[k - 1] {
+                    times.push(t);
+                }
+            }
+        }
+    }
+    times.sort_by(|a, b| a.total_cmp(b));
+    times.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+    let mut paths: BTreeMap<usize, [Option<bool>; 4]> = BTreeMap::new();
+    for ch in &anim.channels {
+        let slot = match ch.path {
+            AnimPath::Translation => 0,
+            AnimPath::Rotation => 1,
+            AnimPath::Scale => 2,
+            AnimPath::Weights => 3,
+        };
+        let step = ch.interpolation == Interpolation::Step;
+        let e = paths.entry(ch.node).or_insert([None; 4]);
+        e[slot] = Some(e[slot].map_or(step, |prev| prev && step));
+    }
+    // Three curves per animated T, R or S, one per morph target.
+    let curves: usize = paths
+        .iter()
+        .map(|(&node, p)| {
+            3 * p[..3].iter().filter(|x| x.is_some()).count()
+                + p[3].map_or(0, |_| s.nodes.get(node).and_then(|n| n.mesh).map_or(0, |m| s.meshes[m].target_count()))
+        })
+        .sum();
+    let most = time_budget(curves, s.nodes.len() + anim.channels.len());
+    if times.len() > most {
+        return Err(unsupported(format!(
+            "animation {ai} would resample to {} keys on each of {curves} curves, more than this converter writes",
+            times.len(),
+        )));
+    }
+    let each = (memory::keyed_anew(s, anim) / REFINED).max(1);
+    let own = each.saturating_mul((counted * REFINED).saturating_sub(times.len()));
+    Ok(Some(Keyed { ai, range, times, paths, moves: Moved::by(s, &anim.channels), most, each, own }))
+}
+
 /// Add key times until every interpolated rotation curve stays within
-/// [`EULER_TOLERANCE_DEG`] of the scene's rotation between its keys.
+/// [`EULER_TOLERANCE_DEG`] of the scene's rotation between its keys. Whether
+/// there was room for all it takes.
 ///
 /// FBX readers that evaluate curves (the SDK and so Maya, 3ds Max, Unity and
 /// Unreal; Blender; this module's reader) interpolate each Euler angle on its
@@ -1401,70 +1468,82 @@ impl Writer<'_> {
 /// (sequentially unwrapped), keying the midpoint of each segment that strays
 /// and repeating until none does or [`EULER_MAX_ROUNDS`] or `budget` (sample
 /// times this animation may have) runs out.
-fn refine_euler_times(s: &Scene, ai: usize, nodes: &[usize], times: &mut Vec<f32>, budget: usize) {
-    if nodes.is_empty() || times.len() < 2 {
-        return;
+fn refine_euler_times(moves: &Moved, nodes: &[usize], times: &mut Vec<f32>, budget: usize) -> bool {
+    let n = nodes.len();
+    if n == 0 || times.len() < 2 {
+        return true;
     }
-    let rotations = |t: f32| -> Vec<[f64; 4]> {
-        let pose = pose::sample_pose(s, ai, t);
-        nodes.iter().map(|&n| pose.trs[n].map_or(math::QUAT_IDENTITY, |x| x.1)).collect()
-    };
+    let rotations = |t: f32| nodes.iter().map(move |&node| moves.trs(node, t).map_or(math::QUAT_IDENTITY, |x| x.1));
     let angle = |a: [f64; 4], b: [f64; 4]| 2.0 * math::quat_dot(a, b).abs().min(1.0).acos().to_degrees();
-    let mut at_key: HashMap<u32, Vec<[f64; 4]>> = HashMap::new();
-    // Segments that passed, by their end times and a hash of the Euler
-    // values at both ends: a new key can change how later keys unwrap, and a
-    // segment spelled differently is checked again.
-    let mut settled: HashMap<(u32, u32), u64> = HashMap::new();
     let spelling = |ea: &[[f64; 3]], eb: &[[f64; 3]]| {
         ea.iter().chain(eb).flatten().fold(0xcbf2_9ce4_8422_2325u64, |h, v| (h ^ v.to_bits()).wrapping_mul(0x0100_0000_01b3))
     };
+    // One list each, however many times there are: every node's rotation at the
+    // first time, then at the second, and so on.
+    let mut turns: Vec<[f64; 4]> = times.iter().flat_map(|t| rotations(*t)).collect();
+    // For each segment that passed, a hash of the Euler values at both ends: a
+    // new key can change how later keys unwrap, and a segment spelled differently
+    // is checked again.
+    let mut settled: Vec<Option<u64>> = vec![None; times.len() - 1];
     for _ in 0..EULER_MAX_ROUNDS {
-        let mut chain: Vec<Vec<[f64; 3]>> = Vec::with_capacity(times.len());
-        for (k, t) in times.iter().enumerate() {
-            let rots = at_key.entry(t.to_bits()).or_insert_with(|| rotations(*t));
-            let row: Vec<[f64; 3]> = rots
-                .iter()
-                .enumerate()
-                .map(|(i, q)| {
-                    let e = math::quat_to_euler(*q, EulerOrder::Xyz);
-                    match k.checked_sub(1) {
-                        Some(prev) => math::euler_unwrap(e, chain[prev][i], EulerOrder::Xyz),
-                        None => e,
-                    }
-                })
-                .collect();
-            chain.push(row);
+        let mut chain: Vec<[f64; 3]> = Vec::with_capacity(turns.len());
+        for (i, q) in turns.iter().enumerate() {
+            let e = math::quat_to_euler(*q, EulerOrder::Xyz);
+            chain.push(i.checked_sub(n).map_or(e, |before| math::euler_unwrap(e, chain[before], EulerOrder::Xyz)));
         }
-        let mut extra = Vec::new();
-        for k in 0..times.len() - 1 {
+        // The segments whose midpoint is keyed.
+        let mut halved = Vec::new();
+        for (k, settled) in settled.iter_mut().enumerate() {
             let (a, b) = (times[k], times[k + 1]);
-            let spelt = spelling(&chain[k], &chain[k + 1]);
-            if b - a < EULER_MIN_GAP || settled.get(&(a.to_bits(), b.to_bits())) == Some(&spelt) {
+            let (ea, eb) = chain[k * n..(k + 2) * n].split_at(n);
+            let spelt = spelling(ea, eb);
+            if b - a < EULER_MIN_GAP || *settled == Some(spelt) {
                 continue;
             }
             let strays = [0.25f32, 0.5, 0.75].iter().any(|&u| {
                 let t = a + (b - a) * u;
                 let f = ((t - a) / (b - a)) as f64;
-                let want = rotations(t);
-                (0..nodes.len()).any(|i| {
-                    let (ea, eb) = (chain[k][i], chain[k + 1][i]);
+                rotations(t).zip(ea.iter().zip(eb)).any(|(want, (ea, eb))| {
                     let e = [ea[0] + (eb[0] - ea[0]) * f, ea[1] + (eb[1] - ea[1]) * f, ea[2] + (eb[2] - ea[2]) * f];
-                    angle(math::euler_to_quat(e, EulerOrder::Xyz), want[i]) > EULER_TOLERANCE_DEG
+                    angle(math::euler_to_quat(e, EulerOrder::Xyz), want) > EULER_TOLERANCE_DEG
                 })
             });
             if strays {
-                extra.push(a + (b - a) * 0.5);
+                halved.push(k);
             } else {
-                settled.insert((a.to_bits(), b.to_bits()), spelt);
+                *settled = Some(spelt);
             }
         }
-        if extra.is_empty() || times.len() + extra.len() > budget {
-            return;
+        if halved.is_empty() {
+            return true;
         }
-        times.extend(extra);
-        times.sort_by(|a, b| a.total_cmp(b));
-        times.dedup();
+        if times.len() + halved.len() > budget {
+            return false;
+        }
+        drop(chain);
+        let more = times.len() + halved.len();
+        let (mut all, mut all_turns, mut all_settled) = (Vec::with_capacity(more), Vec::with_capacity(more * n), Vec::with_capacity(more - 1));
+        let mut halved = halved.into_iter().peekable();
+        for (k, a) in times.iter().copied().enumerate() {
+            all.push(a);
+            all_turns.extend_from_slice(&turns[k * n..(k + 1) * n]);
+            let Some(b) = times.get(k + 1).copied() else { break };
+            if halved.next_if_eq(&k).is_none() {
+                all_settled.push(settled[k]);
+                continue;
+            }
+            all_settled.push(None);
+            // Far from 0 there may be no time between the two.
+            let half = a + (b - a) * 0.5;
+            if half != a && half != b {
+                all.push(half);
+                all_turns.extend(rotations(half));
+                all_settled.push(None);
+            }
+        }
+        (*times, turns, settled) = (all, all_turns, all_settled);
     }
+    true
 }
 
 impl Writer<'_> {
@@ -1491,7 +1570,21 @@ struct Built {
     fps: f32,
 }
 
+/// [`Writer::armature`] for every node of `scene`.
+fn armatures(scene: &Scene, parents: &[Option<usize>]) -> Vec<Option<usize>> {
+    let mut on_bones = scene.joint_nodes();
+    let mut out = parents.to_vec();
+    for n in scene.topological_order() {
+        if let Some(p) = parents[n].filter(|&p| on_bones[p]) {
+            on_bones[n] = true;
+            out[n] = out[p];
+        }
+    }
+    out
+}
+
 fn build(scene: &Scene, embed: bool, fps: f32, colors: FbxColorSpace, light_units: LightUnits) -> Result<Built, MeshError> {
+    let parents = scene.parents();
     let mut w = Writer {
         s: scene,
         embed,
@@ -1513,10 +1606,13 @@ fn build(scene: &Scene, embed: bool, fps: f32, colors: FbxColorSpace, light_unit
         default_material: None,
         texture_ids: HashMap::new(),
         video_ids: HashMap::new(),
-        video_names: HashSet::new(),
+        video_names: FreeNames::files(),
         bind_pose: Vec::new(),
         bind_pose_listed: HashSet::new(),
         world: scene.world_matrices(),
+        armature: armatures(scene, &parents),
+        parents,
+        ancestors_listed: HashSet::new(),
     };
     // Which TRS paths each node animates, for the "A+" flags.
     let mut animated = vec![[false; 3]; scene.nodes.len()];
@@ -1856,7 +1952,7 @@ fn takes(stacks: &[(String, i64, i64)]) -> WRec {
     t
 }
 
-fn serialize(b: Built) -> Result<Vec<u8>, MeshError> {
+fn serialize(b: Built, encoding: FbxEncoding) -> Result<Vec<u8>, MeshError> {
     let span = b.stacks.iter().fold(None, |acc: Option<(i64, i64)>, (_, t0, t1)| {
         Some(acc.map_or((*t0, *t1), |(a, z)| (a.min(*t0), z.max(*t1))))
     });
@@ -1880,6 +1976,14 @@ fn serialize(b: Built) -> Result<Vec<u8>, MeshError> {
         connections,
         takes(&b.stacks),
     ];
+    if encoding == FbxEncoding::Ascii {
+        // The id, the date and the footer that goes with them are the binary
+        // form's; the header names the creator here.
+        let mut out = b"; FBX 7.4.0 project file\n; ----------------------------------------------------\n\n".to_vec();
+        write_records_ascii(&top[..1], &mut out);
+        write_records_ascii(&top[4..], &mut out);
+        return Ok(out);
+    }
     let mut out = BINARY_MAGIC.to_vec();
     out.extend_from_slice(&[0x1A, 0x00]);
     out.extend_from_slice(&WRITE_VERSION.to_le_bytes());
@@ -1896,12 +2000,73 @@ fn serialize(b: Built) -> Result<Vec<u8>, MeshError> {
     Ok(out)
 }
 
-/// Write a scene as binary FBX 7400.
-pub(super) fn write(scene: &Scene, fps: f32, colors: FbxColorSpace, light_units: LightUnits) -> Result<Vec<u8>, MeshError> {
-    write_with(scene, true, fps, colors, light_units)
+/// Write a scene as FBX 7400, as `opts` has its rate, colours, light units and
+/// encoding.
+pub(super) fn write(scene: &Scene, opts: WriteOptions) -> Result<Vec<u8>, MeshError> {
+    write_with(scene, true, opts)
 }
 
-fn write_with(scene: &Scene, embed: bool, fps: f32, colors: FbxColorSpace, light_units: LightUnits) -> Result<Vec<u8>, MeshError> {
+/// The scene with each skinned mesh on a root that nothing hangs from and no
+/// clip moves. Where its joints are is all that places it, and Blender hangs it
+/// from its armature, which takes the node away from whatever else needs it: the
+/// mesh's own bones, or a hat.
+pub(super) fn skinned_meshes_apart(scene: &Scene) -> Scene {
+    let mut busy: Vec<bool> = scene.nodes.iter().map(|n| !n.children.is_empty()).collect();
+    for c in scene.animations.iter().flat_map(|a| &a.channels).filter(|c| c.path != AnimPath::Weights) {
+        busy[c.node] = true;
+    }
+    super::glb::hoist_skinned_meshes_but(scene, |n| !busy[n])
+}
+
+/// The scene with each skinned mesh on a root of its own, standing where its
+/// skin's bind pose is in the world.
+///
+/// A bind pose holds the mesh, its bones and everything they hang from, all in
+/// one space, the world (the SDK's `FbxPose`: its matrices are "assumed to be
+/// defined in the global space"). glTF's inverse bind matrices are in a space of
+/// the skin's own, which leaves out an armature's scale as often as not. What
+/// takes that space to the world is where the topmost joint is, against where
+/// its inverse bind matrix has it: with the mesh standing there, each bone's
+/// bind matrix is in the world ([`Writer::skin`]) as the nodes above it are,
+/// and what a skin draws does not depend on it. Blender places a mesh by its
+/// bind pose, and drew one under a scaled armature out of size and place.
+///
+/// Where that is no translation, rotation and scale, the mesh stays at the
+/// origin, bound in its skin's space.
+fn in_one_bind_space(scene: &Scene) -> Scene {
+    let world = scene.world_matrices();
+    let tree = super::ancestry::Ancestry::new(&scene.parents());
+    let place = |skin: &super::scene::Skin| -> Option<Transform> {
+        let top = *tree.outermost(&skin.joints).first()?;
+        let at = skin.joints.iter().position(|j| *j == top)?;
+        let m = math::mat_mul(&world[top], &skin.inverse_bind_matrices[at]);
+        // Inverse bind matrices are 32-bit numbers: one off by their rounding
+        // is the world.
+        let size = world[top][12..15].iter().fold(1.0f64, |a, v| a.max(v.abs()));
+        let off = |(k, (a, b)): (usize, (&f64, &f64))| (a - b).abs() > if k >= 12 { 1e-4 * size } else { 1e-4 };
+        if !m.iter().zip(&math::IDENTITY).enumerate().any(off) {
+            return None;
+        }
+        let (translation, rotation, scale) = math::decompose(&m)?;
+        (scale.iter().all(|s| s.abs() > 1e-9)).then_some(Transform::Trs { translation, rotation, scale })
+    };
+    let places: Vec<Option<Transform>> = scene.skins.iter().map(place).collect();
+    let of = |node: &super::scene::Node| node.skin.and_then(|s| places.get(s)).and_then(Option::as_ref);
+    let mut s = skinned_meshes_apart(scene);
+    let mut turned = Vec::new();
+    for (n, node) in s.nodes.iter_mut().enumerate().filter(|(_, node)| node.mesh.is_some()) {
+        if let Some(place) = of(node) {
+            node.transform = place.clone();
+            if math::is_mirroring(&place.matrix()) {
+                turned.push(n);
+            }
+        }
+    }
+    super::glb::turn_round(&mut s, turned);
+    s
+}
+
+fn write_with(scene: &Scene, embed: bool, opts: WriteOptions) -> Result<Vec<u8>, MeshError> {
     scene.validate()?;
     // `fbx::prepare` strips the points and lines FBX does not write, so a
     // scene that still has one was not prepared: a debug build says so.
@@ -1909,7 +2074,7 @@ fn write_with(scene: &Scene, embed: bool, fps: f32, colors: FbxColorSpace, light
     if scene.triangle_count() == 0 {
         return Err(MeshError::Empty);
     }
-    let mut hoisted = super::glb::hoist_skinned_meshes(scene);
+    let mut hoisted = in_one_bind_space(scene);
     // `fbx::prepare` has already done this for `write_scene`; a direct caller
     // gets the same file.
     super::pose::bake_shear(&mut hoisted);
@@ -1923,7 +2088,7 @@ fn write_with(scene: &Scene, embed: bool, fps: f32, colors: FbxColorSpace, light
     // import_fbx.py L2379-L2380, L2476-L2478).
     let turns: Vec<Option<super::fbx::Turn>> = hoisted.nodes.iter().map(super::fbx::turn_of).collect();
     super::fbx::reframe(&mut hoisted, &turns);
-    serialize(build(&hoisted, embed, fps, colors, light_units)?)
+    serialize(build(&hoisted, embed, opts.key_rate(), opts.fbx_color_space, opts.fbx_light_units)?, opts.fbx_encoding)
 }
 
 #[cfg(test)]
@@ -1934,7 +2099,7 @@ pub(super) mod tests_support {
     /// file that references its textures.
     pub(in super::super) fn strip_video_content(scene: &Scene) -> Result<Vec<u8>, MeshError> {
         let p = super::super::fbx::prepare(scene, super::super::WriteOptions::default())?;
-        write_with(&p, false, super::super::WriteOptions::default().key_rate(), FbxColorSpace::default(), LightUnits::default())
+        write_with(&p, false, WriteOptions::default())
     }
 
     /// A one-triangle ASCII FBX for hostile-input tests.

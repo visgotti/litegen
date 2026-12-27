@@ -17,10 +17,11 @@ class RouteSpec:
     """A model route: which providers serve models matching `model`, and how.
 
     Attributes:
-        deployments (List['RouteDeployment']):
+        deployments (List['RouteDeployment']): The providers, in the order a `fallback` asks them.
         model (str): Exact model id, `prefix/*` or `*`.
-        cache_enabled (Union[None, Unset, bool]):
-        cache_ttl_seconds (Union[None, Unset, int]):
+        cache_enabled (Union[None, Unset, bool]): Whether answers for its models are cached. Left out, as the gateway's
+            settings say.
+        cache_ttl_seconds (Union[None, Unset, int]): How long those are kept. Left out, as the gateway's settings say.
         strategy (Union[None, Unset, str]): `fallback` (default), `weighted_round_robin`, `lowest_cost` or
             `lowest_latency`.
     """

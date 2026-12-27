@@ -3,6 +3,7 @@
 // tool shows, filled from the API's assets and the delivered mesh's scene
 // manifest. Loaded on first use by ModelPreview, so three.js stays out of the
 // dashboard's first chunk.
+import { useCallback } from 'react';
 import type { Model3dAsset } from '@litegen/sdk';
 import { Download, ExternalLink } from 'lucide-react';
 import {
@@ -11,7 +12,10 @@ import {
 import {
   clipRows, isBrowserImage, meshOf, originalOf, previewOf, sceneDimensions, sceneFacts, sceneNotes, sceneTriangles, texturesOf, validAssets,
 } from './model3d-assets';
-import { fetchStoredFile, useFileSrc } from '../file-src';
+import { isFileRoute } from '../file-route';
+import { fetchStoredFile, useFileSrc, useFirstLinks } from '../file-src';
+import FileLink from './FileLink';
+import ViewerLink from './ViewerLink';
 
 const NO_MESH = 'This generation completed without a mesh asset. Every completed 3D generation must carry exactly one mesh, so this is a provider contract violation — there is nothing to render.';
 
@@ -33,23 +37,23 @@ function AssetTable({ assets, testId }: { assets: Model3dAsset[]; testId: string
       testId={`${testId}-assets`}
       columns={[{ label: 'Kind' }, { label: 'Format' }, { label: 'Size', numeric: true }, { label: 'Detail', numeric: true }, { label: 'Links', hidden: true }]}
       rows={assets.map((a, i) => ({
-        key: `${i}:${a.url}`,
+        key: String(i),
         testId: `${testId}-asset-${i}`,
         cells: [
           <Chip kind={a.kind}>{a.kind}</Chip>,
           upper(a.format),
           formatBytes(a.size_bytes),
           assetDetail(a),
-          // Asset URLs are absolute and usually cross-origin, where browsers
-          // ignore `download`; target=_blank keeps that case from navigating
-          // the dashboard away.
           <>
-            <a href={a.url} target="_blank" rel="noreferrer" data-testid={`${testId}-asset-${i}-open`} aria-label={`Open ${a.kind} ${upper(a.format)} in a new tab`}>
-              <ExternalLink size={12} aria-hidden="true" />Open
-            </a>
-            <a href={a.url} download target="_blank" rel="noreferrer" data-testid={`${testId}-asset-${i}-download`} aria-label={`Download ${a.kind} ${upper(a.format)}`}>
+            {/* A private file's address opens for nobody by itself. */}
+            {!isFileRoute(a.url) && (
+              <a href={a.url} target="_blank" rel="noreferrer" data-testid={`${testId}-asset-${i}-open`} aria-label={`Open ${a.kind} ${upper(a.format)} in a new tab`}>
+                <ExternalLink size={12} aria-hidden="true" />Open
+              </a>
+            )}
+            <FileLink url={a.url} name={`${a.kind}.${a.format.toLowerCase()}`} testid={`${testId}-asset-${i}-download`} label={`Download ${a.kind} ${upper(a.format)}`}>
               <Download size={12} aria-hidden="true" />Download
-            </a>
+            </FileLink>
           </>,
         ],
       }))}
@@ -76,8 +80,18 @@ export default function ModelPreviewBody({ assets: rawAssets, error, testId = 'm
   // not throw in render (there is no error boundary above this).
   const assets = validAssets(rawAssets);
   const mesh = meshOf(assets);
-  const preview = previewOf(assets);
+  // What is drawn stays by its first link (a thumbnail's picture too, in
+  // `FileImg`). A link to press or to copy is the newest.
+  const { links, renew } = useFirstLinks(assets.map(a => a.url));
+  const drawn = assets.map((a, i) => ({ ...a, url: links[i] }));
+  const preview = previewOf(drawn);
   const poster = useFileSrc(preview?.url);
+  // By the time of a Retry the first link may have expired.
+  const fetchMesh = useCallback<typeof fetch>(async (link, init) => {
+    const answer = await fetchStoredFile(link, init);
+    if (!answer.ok) renew();
+    return answer;
+  }, [renew]);
 
   if (error || !mesh) {
     return (
@@ -90,14 +104,14 @@ export default function ModelPreviewBody({ assets: rawAssets, error, testId = 'm
 
   const scene = mesh.scene;
   const original = originalOf(assets);
-  const thumbs = [preview, ...texturesOf(assets)]
+  const thumbs = [previewOf(assets), ...texturesOf(assets)]
     .filter((a): a is Model3dAsset => a != null && isBrowserImage(a.format))
-    .map((a) => ({ url: a.url, label: a.kind, alt: `${a.kind} (${upper(a.format)})` }));
+    .map((a) => ({ url: a.url, label: a.kind, alt: `${a.kind} (${upper(a.format)})`, fileName: `${a.kind}.${a.format.toLowerCase()}` }));
 
   return (
     <ModelInspector
       testId={testId}
-      source={{ url: mesh.url, poster: preview ? (poster ?? null) : null, fetch: fetchStoredFile }}
+      source={{ url: meshOf(drawn)!.url, poster: preview ? (poster ?? null) : null, fetch: fetchMesh, link: ViewerLink }}
       // An unlabelled mesh (a row older than assets[]) is tried as glTF
       // Binary, as <model-viewer> tried it.
       format={mesh.format.toLowerCase() || 'glb'}
@@ -115,11 +129,11 @@ export default function ModelPreviewBody({ assets: rawAssets, error, testId = 'm
       {original && (
         <p className="mp-original" data-testid={`${testId}-original`}>
           The vendor’s own file, kept beside litegen’s normalised mesh:{' '}
-          <a href={original.url} target="_blank" rel="noreferrer">{upper(original.format)}</a>
+          <FileLink url={original.url} name={`original.${original.format.toLowerCase()}`} testid={`${testId}-original-link`}>{upper(original.format)}</FileLink>
           {original.size_bytes != null && ` (${formatBytes(original.size_bytes)})`}
         </p>
       )}
-      <Thumbnails items={thumbs} testId={testId} image={FileImg} />
+      <Thumbnails items={thumbs} testId={testId} image={FileImg} link={ViewerLink} />
       <AssetTable assets={assets} testId={testId} />
     </ModelInspector>
   );

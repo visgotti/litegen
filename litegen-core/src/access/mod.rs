@@ -11,7 +11,7 @@ pub mod signing;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
-use crate::config::StorageAccessConfig;
+use crate::config::{ImageStorageConfig, StorageAccessConfig};
 use crate::db::DatabaseStore;
 use crate::management::types::GatewaySettings;
 use crate::types::AppFileAccessRow;
@@ -150,7 +150,9 @@ pub struct AccessPolicy {
     /// carry the vendor's own link, or the image itself.
     pub keep_outputs: bool,
     /// Days after which kept files are deleted; 0 keeps them until deleted.
-    pub retention_days: u32,
+    /// `None`: nobody set a time, so each store keeps them as long as it does
+    /// ([`ImageStorageConfig::local_store_days`]).
+    pub retention_days: Option<u32>,
     /// Who signs a signed link.
     pub signed_links: SignedLinks,
 }
@@ -171,7 +173,7 @@ pub fn effective(defaults: &StorageAccessConfig, gateway: &GatewaySettings, app:
         owner_scope: app_scope.or(gateway.storage_access_owner_scope).unwrap_or(defaults.owner_scope),
         ttl: Duration::from_secs(u64::from(app_ttl.or(gateway_ttl).unwrap_or(defaults.signed_url_ttl_seconds))),
         keep_outputs: app.and_then(|r| r.keep_outputs).or(gateway.storage_access_keep_outputs).unwrap_or(defaults.keep_outputs),
-        retention_days: app_retention.or(gateway_retention).unwrap_or(defaults.retention_days),
+        retention_days: app_retention.or(gateway_retention).or(defaults.retention_days),
         signed_links: app_links.or(gateway.storage_access_signed_links).unwrap_or(defaults.signed_links),
     }
 }
@@ -236,20 +238,29 @@ pub struct AccessSettings {
     /// written.
     pub keep_outputs: bool,
     /// Days after which kept files are deleted; 0 keeps them until deleted.
+    /// 0 too where nobody set a time: then `local_store_days` says what
+    /// litegen's own disk does.
     pub retention_days: u32,
+    /// How many days litegen's own disk keeps a file while nobody set a
+    /// `retention_days`: for the app, for the gateway or in `litegen.yaml`.
+    /// Null once somebody did, which holds there as it does anywhere, and
+    /// where litegen keeps files in a bucket.
+    pub local_store_days: Option<u32>,
     /// Who signs a signed link: `store` (the bucket, or litegen's local
     /// store) or `litegen` (revocable).
     pub signed_links: SignedLinks,
 }
 
-impl From<AccessPolicy> for AccessSettings {
-    fn from(p: AccessPolicy) -> Self {
+impl AccessSettings {
+    /// `p` as an answer shows it, where litegen keeps files as `storage` says.
+    pub fn of(p: AccessPolicy, storage: &ImageStorageConfig) -> Self {
         Self {
             mode: p.mode,
             owner_scope: p.owner_scope,
             signed_url_ttl_seconds: p.ttl.as_secs() as u32,
             keep_outputs: p.keep_outputs,
-            retention_days: p.retention_days,
+            retention_days: p.retention_days.unwrap_or(0),
+            local_store_days: storage.local_store_days().filter(|_| p.retention_days.is_none()),
             signed_links: p.signed_links,
         }
     }
@@ -260,8 +271,13 @@ impl From<AccessPolicy> for AccessSettings {
 pub struct AppAccessOverrides {
     pub mode: Option<AccessMode>,
     pub owner_scope: Option<OwnerScope>,
+    /// How long a signed link works, in seconds.
     pub signed_url_ttl_seconds: Option<u32>,
+    /// `false` keeps nothing: answers carry the vendor's own link, or the image
+    /// itself.
     pub keep_outputs: Option<bool>,
+    /// Days after which kept files are deleted; 0 keeps them until somebody deletes
+    /// them.
     pub retention_days: Option<u32>,
     pub signed_links: Option<SignedLinks>,
 }
@@ -269,17 +285,19 @@ pub struct AppAccessOverrides {
 /// `PUT /v1/apps/{app_id}/access`: the app's settings, every one replaced.
 /// An omitted or `null` field uses the gateway's value; `{}` clears them all.
 #[derive(Debug, Clone, Default, Deserialize, utoipa::ToSchema)]
-#[serde(deny_unknown_fields)]
 pub struct PutAppAccessRequest {
-    /// `public`, `signed` or `private`.
+    /// How a link to one of the app's files works: `public` is the file's own
+    /// address, `signed` a link that ends by itself, and `private` one that opens
+    /// for the keys of `owner_scope`.
     #[serde(default)]
     #[schema(value_type = Option<AccessMode>)]
     pub mode: Option<String>,
-    /// `key`, `app` or `org`.
+    /// Which keys may open a file through litegen, cancel or delete it: the `key`
+    /// that made it, any key of its `app`, or any of its `org`.
     #[serde(default)]
     #[schema(value_type = Option<OwnerScope>)]
     pub owner_scope: Option<String>,
-    /// 60 to 604800.
+    /// How long a signed link works, 60 to 604800 seconds.
     #[serde(default)]
     #[schema(value_type = Option<u32>)]
     pub signed_url_ttl_seconds: Option<i64>,
@@ -288,11 +306,13 @@ pub struct PutAppAccessRequest {
     #[serde(default)]
     #[schema(value_type = Option<bool>)]
     pub keep_outputs: Option<serde_json::Value>,
-    /// 0 to 36500; 0 keeps files until they are deleted.
+    /// Days after which kept files are deleted, 0 to 36500; 0 keeps them until
+    /// somebody deletes them.
     #[serde(default)]
     #[schema(value_type = Option<u32>)]
     pub retention_days: Option<i64>,
-    /// `store` or `litegen`.
+    /// Who signs a signed link: the `store` that has the file, or `litegen`, whose
+    /// links can be revoked.
     #[serde(default)]
     #[schema(value_type = Option<SignedLinks>)]
     pub signed_links: Option<String>,
@@ -338,11 +358,15 @@ pub struct LinksRevoked {
     pub revoked_at: chrono::DateTime<chrono::Utc>,
 }
 
-/// Now, to the millisecond: what a revocation records and what a link's
-/// `issued` is compared with.
-pub fn revocation_time() -> chrono::DateTime<chrono::Utc> {
+/// End every link litegen signed until now to the files of `scope`: the
+/// `gateway`'s (its id is `""`), an `app`'s or one `generation`'s. Now is the
+/// database's, to the millisecond, as a link's `issued` is
+/// ([`signing::LinkSigner::now`]).
+pub async fn revoke_links(db: &dyn DatabaseStore, scope: &str, scope_id: &str) -> Result<LinksRevoked, sqlx::Error> {
     use chrono::SubsecRound;
-    chrono::Utc::now().trunc_subsecs(3)
+    let revoked_at = db.clock_now().await?.trunc_subsecs(3);
+    db.revoke_links(scope, scope_id, revoked_at).await?;
+    Ok(LinksRevoked { revoked_at })
 }
 
 /// Whether a link issued at `issued` (unix ms; `None` for a link minted before
@@ -449,7 +473,7 @@ mod tests {
         owner_scope: OwnerScope::Key,
         ttl: Duration::from_secs(3600),
         keep_outputs: true,
-        retention_days: 0,
+        retention_days: None,
         signed_links: SignedLinks::Store,
     };
 
@@ -498,7 +522,7 @@ mod tests {
         };
         let p = effective(&defaults, &gateway, None);
         assert!(!p.keep_outputs, "the gateway's false over the yaml's true");
-        assert_eq!(p.retention_days, 30);
+        assert_eq!(p.retention_days, Some(30));
         assert_eq!(p.signed_links, SignedLinks::Store, "the yaml's");
         let mut own = row(None, None, None);
         own.keep_outputs = Some(true);
@@ -506,10 +530,29 @@ mod tests {
         own.signed_links = Some("litegen".into());
         let p = effective(&defaults, &gateway, Some(&own));
         assert!(p.keep_outputs, "the app's own true");
-        assert_eq!(p.retention_days, 7);
+        assert_eq!(p.retention_days, Some(7));
         assert_eq!(p.signed_links, SignedLinks::Litegen);
         own.retention_days = Some(0);
-        assert_eq!(effective(&defaults, &gateway, Some(&own)).retention_days, 0, "an app can keep forever under a gateway limit");
+        assert_eq!(effective(&defaults, &gateway, Some(&own)).retention_days, Some(0), "an app can keep forever under a gateway limit");
+    }
+
+    /// What nobody set a time for is kept as long as its store keeps it: a
+    /// bucket until it is deleted, litegen's own disk for its days. An answer
+    /// that says 0 alone would call that "until deleted".
+    #[test]
+    fn an_answer_says_how_long_litegens_own_disk_keeps_what_nobody_set_a_time_for() {
+        let policy = |days: Option<u32>| effective(&StorageAccessConfig { retention_days: days, ..Default::default() }, &GatewaySettings::default(), None);
+        let on = |backend: &str, days: Option<u32>| ImageStorageConfig { backend: backend.into(), retention_days: days, ..Default::default() };
+        for (set, storage, want) in [
+            (None, on("local", None), (0, Some(7))),
+            (None, on("local", Some(90)), (0, Some(90))),
+            (Some(0), on("local", Some(90)), (0, None)),
+            (Some(365), on("local", None), (365, None)),
+            (None, on("s3", None), (0, None)),
+        ] {
+            let shown = AccessSettings::of(policy(set), &storage);
+            assert_eq!((shown.retention_days, shown.local_store_days), want, "{set:?} set, on {}", storage.backend);
+        }
     }
 
     #[test]

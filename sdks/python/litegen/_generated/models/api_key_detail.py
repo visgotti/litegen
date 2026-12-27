@@ -1,19 +1,12 @@
 import datetime
-from typing import (
-    Any,
-    Dict,
-    List,
-    Type,
-    TypeVar,
-    Union,
-    cast,
-)
+from typing import Any, Dict, List, Type, TypeVar, Union, cast
 from uuid import UUID
 
 from attrs import define as _attrs_define
 from attrs import field as _attrs_field
 from dateutil.parser import isoparse
 
+from ..models.key_status import KeyStatus
 from ..types import UNSET, Unset
 
 T = TypeVar("T", bound="ApiKeyDetail")
@@ -26,15 +19,19 @@ class ApiKeyDetail:
     Attributes:
         created_at (datetime.datetime):
         id (UUID):
-        is_active (bool):
-        key_prefix (str):
+        is_active (bool): False once it is blocked or revoked. `status` says which, and whether it has
+            expired.
+        key_prefix (str): How its secret begins, to tell it by.
         name (str):
-        scopes (str):
-        tokens_used (float):
+        scopes (str): What it may do, separated by commas, such as `generate,read`.
+        status (KeyStatus): Whether an API key works, and why not.
+        tokens_used (float): What it has spent since it was made, in USD.
         expires_at (Union[None, Unset, datetime.datetime]):
-        rpm_limit (Union[None, Unset, int]):
-        token_quota (Union[None, Unset, float]):
-        webhook_url (Union[None, Unset, str]):
+        revoked_at (Union[None, Unset, datetime.datetime]): When the key was revoked, which nothing undoes; `null` while
+            it isn't.
+        rpm_limit (Union[None, Unset, int]): How many requests a minute it may make. Null: no limit.
+        token_quota (Union[None, Unset, float]): The most it may spend, in USD. Null: no limit.
+        webhook_url (Union[None, Unset, str]): Where litegen reports its finished jobs. Null: nowhere.
     """
 
     created_at: datetime.datetime
@@ -43,8 +40,10 @@ class ApiKeyDetail:
     key_prefix: str
     name: str
     scopes: str
+    status: KeyStatus
     tokens_used: float
     expires_at: Union[None, Unset, datetime.datetime] = UNSET
+    revoked_at: Union[None, Unset, datetime.datetime] = UNSET
     rpm_limit: Union[None, Unset, int] = UNSET
     token_quota: Union[None, Unset, float] = UNSET
     webhook_url: Union[None, Unset, str] = UNSET
@@ -63,6 +62,8 @@ class ApiKeyDetail:
 
         scopes = self.scopes
 
+        status = self.status.value
+
         tokens_used = self.tokens_used
 
         expires_at: Union[None, Unset, str]
@@ -72,6 +73,14 @@ class ApiKeyDetail:
             expires_at = self.expires_at.isoformat()
         else:
             expires_at = self.expires_at
+
+        revoked_at: Union[None, Unset, str]
+        if isinstance(self.revoked_at, Unset):
+            revoked_at = UNSET
+        elif isinstance(self.revoked_at, datetime.datetime):
+            revoked_at = self.revoked_at.isoformat()
+        else:
+            revoked_at = self.revoked_at
 
         rpm_limit: Union[None, Unset, int]
         if isinstance(self.rpm_limit, Unset):
@@ -101,11 +110,14 @@ class ApiKeyDetail:
                 "key_prefix": key_prefix,
                 "name": name,
                 "scopes": scopes,
+                "status": status,
                 "tokens_used": tokens_used,
             }
         )
         if expires_at is not UNSET:
             field_dict["expires_at"] = expires_at
+        if revoked_at is not UNSET:
+            field_dict["revoked_at"] = revoked_at
         if rpm_limit is not UNSET:
             field_dict["rpm_limit"] = rpm_limit
         if token_quota is not UNSET:
@@ -130,6 +142,8 @@ class ApiKeyDetail:
 
         scopes = d.pop("scopes")
 
+        status = KeyStatus(d.pop("status"))
+
         tokens_used = d.pop("tokens_used")
 
         def _parse_expires_at(data: object) -> Union[None, Unset, datetime.datetime]:
@@ -148,6 +162,23 @@ class ApiKeyDetail:
             return cast(Union[None, Unset, datetime.datetime], data)
 
         expires_at = _parse_expires_at(d.pop("expires_at", UNSET))
+
+        def _parse_revoked_at(data: object) -> Union[None, Unset, datetime.datetime]:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            try:
+                if not isinstance(data, str):
+                    raise TypeError()
+                revoked_at_type_0 = isoparse(data)
+
+                return revoked_at_type_0
+            except:  # noqa: E722
+                pass
+            return cast(Union[None, Unset, datetime.datetime], data)
+
+        revoked_at = _parse_revoked_at(d.pop("revoked_at", UNSET))
 
         def _parse_rpm_limit(data: object) -> Union[None, Unset, int]:
             if data is None:
@@ -183,8 +214,10 @@ class ApiKeyDetail:
             key_prefix=key_prefix,
             name=name,
             scopes=scopes,
+            status=status,
             tokens_used=tokens_used,
             expires_at=expires_at,
+            revoked_at=revoked_at,
             rpm_limit=rpm_limit,
             token_quota=token_quota,
             webhook_url=webhook_url,

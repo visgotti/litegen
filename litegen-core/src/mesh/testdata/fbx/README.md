@@ -1,8 +1,9 @@
 # FBX test vectors written by an independent tool
 
-These files are read by the tests in `../../fbx.rs` (`include_bytes!`). They
-exist so the FBX reader is tested on bytes our own writer never produced: they
-were written by **Assimp 6.0** (`assimp export`, BSD-3-Clause), from
+These files are read by the tests in `../../fbx.rs` (`include_bytes!`), and
+those in `layers/`, which Maya saved, by `../../fbx_layers_tests.rs`. They
+exist so the FBX reader is tested on bytes our own writer never produced: the
+ones in this folder were written by **Assimp 6.0** (`assimp export`, BSD-3-Clause), from
 litegen's own fixtures (`../../fixtures.rs`). No third-party content is
 involved; the files carry no licence beyond litegen's own.
 
@@ -52,6 +53,28 @@ Assimp exporter defect so that the FBX carries the fixture faithfully:
 (`cargo run --example fbx_testdata -- <fixture> out.glb`, or
 `-- skinned_small out.glb`). On 2026-10-12 it reproduced the committed
 `skinned_small_source.glb` byte for byte.
+
+## `layers/`: files with several animation layers
+
+These are ufbx's own test files, saved by Maya 2019 and 2020, unchanged, from
+`data/` at ufbx v0.23.1
+(https://github.com/ufbx/ufbx/tree/26a482ae66871d7de36eb722aa060bce95bce274/data).
+ufbx is under the MIT licence or in the public domain, whichever one prefers.
+`fbx_layers_tests.rs` reads them.
+
+| file | what its last layer does |
+|------|--------------------------|
+| `maya_anim_layers_7500_ascii.fbx` | adds, angles and scales added, with a weight that fades in |
+| `maya_anim_layers_acc_7500_ascii.fbx` | adds, rotations turned and scales multiplied |
+| `maya_anim_layers_over_7500_ascii.fbx` | mixes (override passthrough), angles and scales added |
+| `maya_anim_layers_over_acc_7500_ascii.fbx` | mixes, rotations turned and scales multiplied |
+| `maya_anim_layers_over_acc_orders_7500_ascii.fbx` | the same on six boxes, one in each rotation order |
+| `maya_anim_layer_anim_7700_ascii.fbx` | adds, with a weight that fades in and out again |
+| `maya_anim_layer_quat_to_euler_7700_ascii.fbx` | adds a turned rotation by a weight of 31.9% |
+
+`ufbx.txt` is what ufbx makes of them at ten times each between the first key
+and the last: `./ufbx_eval 10 layers/*.fbx`, with
+`docs/superpowers/research/fbx/scripts/ufbx_eval.c` built beside ufbx.
 
 ## What Assimp does differently from our writer (and the tests cover)
 

@@ -13,10 +13,9 @@ mod tests {
     use crate::proxy::materializer::MaterializedRequest;
     use crate::proxy::registry::ProviderRegistry;
     use crate::proxy::router::{OrgCredentials, ProxyRouter};
-    use crate::proxy::storage::{ImageStore, ImageStoreError, LocalStore};
     use crate::providers::{
         GenerationOutput, ImageExtras, ImageProvider, KeyCheck,
-        ProviderError, ProviderInstanceConfig, build_cost_estimate,
+        ProviderError, ProviderInstanceConfig,
     };
     use crate::types::*;
 
@@ -29,17 +28,13 @@ mod tests {
     // ─── Helpers ──────────────────────────────────────────────────────────────
 
     fn shipped_schema(id: &str) -> ModelSchema {
-        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        p.pop();
-        p.push("models");
-        let r = CapabilityRegistry::from_dir(&p).expect("load shipped models");
+        let r = CapabilityRegistry::shipped();
         r.get(id).expect("model not found in shipped models").clone()
     }
 
     fn empty_materialized() -> MaterializedRequest {
         MaterializedRequest {
             refs: vec![],
-            cleanup: crate::proxy::materializer::Cleanup::empty(),
         }
     }
 
@@ -121,19 +116,6 @@ mod tests {
             })
         }
 
-        async fn estimate_cost(
-            &self,
-            model: &ModelSchema,
-            _request: &ImageGenerationRequest,
-        ) -> Result<CostEstimate, ProviderError> {
-            Ok(build_cost_estimate(
-                model.pricing.base_cost_usd,
-                0.0,
-                CostSource::Estimated,
-                None,
-            ))
-        }
-
         async fn check_key(&self) -> KeyCheck {
             KeyCheck::unknown("Always failing provider")
         }
@@ -175,14 +157,6 @@ mod tests {
                 metadata: HashMap::new(),
                 more: Vec::new(),
             })
-        }
-
-        async fn estimate_cost(
-            &self,
-            model: &ModelSchema,
-            _request: &ImageGenerationRequest,
-        ) -> Result<CostEstimate, ProviderError> {
-            Ok(build_cost_estimate(model.pricing.base_cost_usd, 0.0, CostSource::Estimated, None))
         }
 
         async fn check_key(&self) -> KeyCheck {
@@ -238,43 +212,8 @@ mod tests {
             }
         }
 
-        async fn estimate_cost(
-            &self,
-            model: &ModelSchema,
-            _request: &ImageGenerationRequest,
-        ) -> Result<CostEstimate, ProviderError> {
-            Ok(build_cost_estimate(model.pricing.base_cost_usd, 0.0, CostSource::Estimated, None))
-        }
-
         async fn check_key(&self) -> KeyCheck {
             KeyCheck::accepted("ok")
-        }
-    }
-
-    // ─── SpyStore: records writes ─────────────────────────────────────────────
-
-    #[derive(Default)]
-    struct SpyStore {
-        write_count: Arc<AtomicUsize>,
-    }
-
-    impl SpyStore {
-        fn new() -> (Self, Arc<AtomicUsize>) {
-            let counter = Arc::new(AtomicUsize::new(0));
-            (Self { write_count: counter.clone() }, counter)
-        }
-    }
-
-    #[async_trait::async_trait]
-    impl ImageStore for SpyStore {
-        async fn store(
-            &self,
-            _data: &[u8],
-            _content_type: &str,
-            _generation_id: &str,
-        ) -> Result<String, ImageStoreError> {
-            self.write_count.fetch_add(1, Ordering::SeqCst);
-            Ok("https://spy-store/fake-url".to_string())
         }
     }
 
@@ -288,6 +227,7 @@ mod tests {
                 deployments: vec![
                     DeploymentConfig {
                         provider: "always-failing".to_string(),
+                        model: None,
                         weight: 1,
                         max_retries: 0,
                         timeout_seconds: 30,
@@ -295,6 +235,7 @@ mod tests {
                     },
                     DeploymentConfig {
                         provider: "mock".to_string(),
+                        model: None,
                         weight: 1,
                         max_retries: 2,
                         timeout_seconds: 30,
@@ -320,8 +261,7 @@ mod tests {
         }
 
         let cache = Arc::new(GenerationCache::new(&CacheGlobalConfig::default()));
-        let image_store = Arc::new(LocalStore);
-        let router = ProxyRouter::new(registry, cache, config, image_store);
+        let router = ProxyRouter::new(registry, cache, config);
 
         let schema = shipped_schema("mock/image-gen");
         let base = make_base("a beautiful landscape", "mock/image-gen");
@@ -329,7 +269,7 @@ mod tests {
         let materialized = empty_materialized();
 
         let result = router
-            .generate_image(&schema, &base, &extras, &materialized, OrgCredentials::default(), None, None)
+            .generate_image(&schema, &base, &extras, &materialized, OrgCredentials::default(), None)
             .await;
 
         assert!(
@@ -360,10 +300,9 @@ mod tests {
             registry.register_mock_image(Arc::new(mp)).await;
         }
         let cache = Arc::new(GenerationCache::new(&CacheGlobalConfig::default()));
-        let image_store = Arc::new(LocalStore);
         // Default config => no routes (direct dispatch) and 0% markup.
         let config = Arc::new(AppConfig::default());
-        let router = ProxyRouter::new(registry, cache, config, image_store);
+        let router = ProxyRouter::new(registry, cache, config);
 
         let mut schema = shipped_schema("mock/image-gen");
         schema.pricing.base_cost_usd = 0.10; // non-zero so delivered vs n differ
@@ -375,7 +314,7 @@ mod tests {
         let materialized = empty_materialized();
 
         let response = router
-            .generate_image(&schema, &base, &extras, &materialized, OrgCredentials::default(), None, None)
+            .generate_image(&schema, &base, &extras, &materialized, OrgCredentials::default(), None)
             .await
             .expect("generate_image should succeed");
 
@@ -408,10 +347,9 @@ mod tests {
             registry.register_mock_video(Arc::new(mp)).await;
         }
         let cache = Arc::new(GenerationCache::new(&CacheGlobalConfig::default()));
-        let image_store = Arc::new(LocalStore);
         // Default config => direct dispatch and 0% markup.
         let config = Arc::new(AppConfig::default());
-        let router = ProxyRouter::new(registry, cache, config, image_store);
+        let router = ProxyRouter::new(registry, cache, config);
 
         let mut schema = shipped_schema("mock/video-gen");
         schema.pricing.base_cost_usd = 1.00; // non-zero so 1 vs n differ
@@ -458,7 +396,7 @@ mod tests {
             registry.register_mock_video(Arc::new(mp)).await;
         }
         let cache = Arc::new(GenerationCache::new(&CacheGlobalConfig::default()));
-        let router = ProxyRouter::new(registry, cache, Arc::new(AppConfig::default()), Arc::new(LocalStore));
+        let router = ProxyRouter::new(registry, cache, Arc::new(AppConfig::default()));
         let schema = shipped_schema("mock/video-gen");
         let extras = || crate::providers::VideoExtras {
             duration_seconds: 5.0,
@@ -494,6 +432,7 @@ mod tests {
                 deployments: vec![
                     DeploymentConfig {
                         provider: "mock_a".to_string(),
+                        model: None,
                         weight: 1,
                         max_retries: 0,
                         timeout_seconds: 30,
@@ -501,6 +440,7 @@ mod tests {
                     },
                     DeploymentConfig {
                         provider: "mock_b".to_string(),
+                        model: None,
                         weight: 1,
                         max_retries: 0,
                         timeout_seconds: 30,
@@ -522,12 +462,12 @@ mod tests {
         registry.register_image_provider_named("mock_b", Arc::new(provider_b)).await;
 
         let cache = Arc::new(GenerationCache::new(&CacheGlobalConfig::default()));
-        let image_store = Arc::new(LocalStore);
-        let router = ProxyRouter::new(registry, cache, config, image_store);
+        let router = ProxyRouter::new(registry, cache, config);
 
         // Seed latency history: mock_a is slow (avg 550ms), mock_b is fast (avg 150ms)
-        router.set_latency_history("mock_a", vec![500, 600]).await;
-        router.set_latency_history("mock_b", vec![100, 200]).await;
+        for (provider, answers) in [("mock_a", [500, 600]), ("mock_b", [100, 200])] {
+            answers.into_iter().for_each(|ms| router.record_latency(provider, "mock/image-gen", ms));
+        }
 
         let schema = shipped_schema("mock/image-gen");
         let base = make_base("latency test prompt", "mock/image-gen");
@@ -535,7 +475,7 @@ mod tests {
         let materialized = empty_materialized();
 
         let result = router
-            .generate_image(&schema, &base, &extras, &materialized, OrgCredentials::default(), None, None)
+            .generate_image(&schema, &base, &extras, &materialized, OrgCredentials::default(), None)
             .await;
 
         assert!(result.is_ok(), "Expected success, got: {:?}", result.err());
@@ -560,6 +500,7 @@ mod tests {
                 deployments: vec![
                     DeploymentConfig {
                         provider: "flaky".to_string(),
+                        model: None,
                         weight: 1,
                         max_retries: 3,
                         timeout_seconds: 30,
@@ -576,15 +517,14 @@ mod tests {
         registry.register_image_provider_named("flaky", Arc::new(flaky)).await;
 
         let cache = Arc::new(GenerationCache::new(&CacheGlobalConfig::default()));
-        let image_store = Arc::new(LocalStore);
-        let router = ProxyRouter::new(registry, cache, config, image_store);
+        let router = ProxyRouter::new(registry, cache, config);
 
         let schema = shipped_schema("mock/image-gen");
         let base = make_base("retry test", "mock/image-gen");
         let extras = make_image_extras();
         let materialized = empty_materialized();
 
-        let result = router.generate_image(&schema, &base, &extras, &materialized, OrgCredentials::default(), None, None).await;
+        let result = router.generate_image(&schema, &base, &extras, &materialized, OrgCredentials::default(), None).await;
         assert!(result.is_ok(), "Expected success after retries, got: {:?}", result.err());
 
         let attempts = counter.load(Ordering::SeqCst);
@@ -610,22 +550,21 @@ mod tests {
             ..CacheGlobalConfig::default()
         };
         let cache = Arc::new(GenerationCache::new(&cache_config));
-        let image_store = Arc::new(LocalStore);
 
         // Build a schema that uses "mock" provider directly (no route)
         let schema = shipped_schema("mock/image-gen");
-        let router = ProxyRouter::new(registry, cache, config, image_store);
+        let router = ProxyRouter::new(registry, cache, config);
 
         let base = make_base("cache test prompt", "mock/image-gen");
         let extras = make_image_extras();
         let materialized = empty_materialized();
 
         // First call — provider is invoked
-        let r1 = router.generate_image(&schema, &base, &extras, &materialized, OrgCredentials::default(), None, None).await;
+        let r1 = router.generate_image(&schema, &base, &extras, &materialized, OrgCredentials::default(), None).await;
         assert!(r1.is_ok(), "First call failed: {:?}", r1.err());
 
         // Second call with same prompt — should hit cache
-        let r2 = router.generate_image(&schema, &base, &extras, &materialized, OrgCredentials::default(), None, None).await;
+        let r2 = router.generate_image(&schema, &base, &extras, &materialized, OrgCredentials::default(), None).await;
         assert!(r2.is_ok(), "Second call failed: {:?}", r2.err());
 
         let count = call_counter.load(Ordering::SeqCst);
@@ -663,14 +602,6 @@ mod tests {
             })
         }
 
-        async fn estimate_cost(
-            &self,
-            model: &ModelSchema,
-            _request: &ImageGenerationRequest,
-        ) -> Result<CostEstimate, ProviderError> {
-            Ok(build_cost_estimate(model.pricing.base_cost_usd, 0.0, CostSource::Estimated, None))
-        }
-
         async fn check_key(&self) -> KeyCheck {
             KeyCheck::accepted("ok")
         }
@@ -690,13 +621,13 @@ mod tests {
             max_items: 100,
             ..CacheGlobalConfig::default()
         }));
-        let router = Arc::new(ProxyRouter::new(registry, cache.clone(), Arc::new(cache_on()), Arc::new(LocalStore)));
+        let router = Arc::new(ProxyRouter::new(registry, cache.clone(), Arc::new(cache_on())));
         let generating = tokio::spawn({
             let router = router.clone();
             async move {
                 let (schema, base) = (shipped_schema("mock/image-gen"), make_base("in flight", "mock/image-gen"));
                 let (extras, materialized) = (make_image_extras(), empty_materialized());
-                router.generate_image(&schema, &base, &extras, &materialized, OrgCredentials::default(), None, None).await
+                router.generate_image(&schema, &base, &extras, &materialized, OrgCredentials::default(), None).await
             }
         });
         tokio::time::timeout(std::time::Duration::from_secs(5), reached.notified()).await.expect("the vendor has the request");
@@ -717,7 +648,7 @@ mod tests {
         registry.register_mock_image(Arc::new(counting_provider)).await;
         let cache_config = CacheGlobalConfig { enabled: true, default_ttl_seconds: 3600, max_items: 100, ..CacheGlobalConfig::default() };
         let cache = Arc::new(GenerationCache::new(&cache_config));
-        let router = ProxyRouter::new(registry, cache, config, Arc::new(LocalStore));
+        let router = ProxyRouter::new(registry, cache, config);
 
         let schema = shipped_schema("mock/image-gen");
         let base = make_base("same prompt across tenants", "mock/image-gen");
@@ -725,45 +656,30 @@ mod tests {
         let materialized = empty_materialized();
 
         // Tenant A: provider invoked, result cached under app-a's key.
-        assert!(router.generate_image(&schema, &base, &extras, &materialized, OrgCredentials::default(), None, Some("app-a")).await.is_ok());
+        assert!(router.generate_image(&schema, &base, &extras, &materialized, OrgCredentials::default(), Some("app-a")).await.is_ok());
         // Tenant B, identical request: MUST NOT receive A's cached result.
-        assert!(router.generate_image(&schema, &base, &extras, &materialized, OrgCredentials::default(), None, Some("app-b")).await.is_ok());
+        assert!(router.generate_image(&schema, &base, &extras, &materialized, OrgCredentials::default(), Some("app-b")).await.is_ok());
         // Tenant A again: hits A's own cache entry (no new provider call).
-        assert!(router.generate_image(&schema, &base, &extras, &materialized, OrgCredentials::default(), None, Some("app-a")).await.is_ok());
+        assert!(router.generate_image(&schema, &base, &extras, &materialized, OrgCredentials::default(), Some("app-a")).await.is_ok());
 
         let count = call_counter.load(Ordering::SeqCst);
         assert_eq!(count, 2, "one provider call per distinct tenant (A,B); A's 2nd is a cache hit; got {}", count);
     }
 
-    // ─── G2.3: Storage write of generated output bytes ────────────────────────
-
+    /// The images are the caller's to keep: the answer says what each is, and holds none.
     #[tokio::test]
-    async fn storage_receives_write_on_successful_generation() {
-        let (spy_store, write_counter) = SpyStore::new();
-
-        let config = Arc::new(AppConfig::default());
+    async fn a_fresh_answer_hands_its_images_over() {
         let registry = Arc::new(ProviderRegistry::new());
-
-        {
-            use crate::providers::image::mock::MockProvider;
-            let mut mp = MockProvider::new();
-            mp.configure(default_instance_config());
-            registry.register_mock_image(Arc::new(mp)).await;
-        }
-
-        let cache = Arc::new(GenerationCache::new(&CacheGlobalConfig::default()));
-        let router = ProxyRouter::new(registry, cache, config, Arc::new(spy_store));
-
-        let schema = shipped_schema("mock/image-gen");
-        let base = make_base("storage write test", "mock/image-gen");
-        let extras = make_image_extras();
-        let materialized = empty_materialized();
-
-        let result = router.generate_image(&schema, &base, &extras, &materialized, OrgCredentials::default(), None, None).await;
-        assert!(result.is_ok(), "Expected success, got: {:?}", result.err());
-
-        let writes = write_counter.load(Ordering::SeqCst);
-        assert_eq!(writes, 1, "Expected 1 storage write, got {}", writes);
+        let mut mock = crate::providers::image::mock::MockProvider::new();
+        mock.configure(default_instance_config());
+        registry.register_mock_image(Arc::new(mock)).await;
+        let router = ProxyRouter::new(registry, Arc::new(GenerationCache::new(&CacheGlobalConfig::default())), Arc::new(AppConfig::default()));
+        let (schema, base, extras, materialized) = (shipped_schema("mock/image-gen"), make_base("a crane", "mock/image-gen"), make_image_extras(), empty_materialized());
+        let answer = router.answer_to(&schema, &base, &extras, &materialized, &OrgCredentials::default(), None).await.unwrap();
+        let ([shown], [image]) = (&answer.response.data[..], &answer.images[..]) else { panic!("one image: {:?}", answer.response) };
+        assert!(shown.url.is_none() && shown.b64_json.is_none(), "{shown:?}");
+        assert_eq!(shown.width.zip(shown.height), crate::util::content::image_size(image));
+        assert_eq!(shown.content_type, "image/png");
     }
 
     /// Regression test: two requests with same prompt but different size MUST
@@ -778,9 +694,8 @@ mod tests {
         let cache = Arc::new(GenerationCache::new(&CacheGlobalConfig {
             enabled: true, default_ttl_seconds: 3600, max_items: 100, ..CacheGlobalConfig::default()
         }));
-        let image_store = Arc::new(LocalStore);
         let schema = shipped_schema("mock/image-gen");
-        let router = ProxyRouter::new(registry, cache, config, image_store);
+        let router = ProxyRouter::new(registry, cache, config);
 
         let base = make_base("same prompt", "mock/image-gen");
         let mut extras_a = make_image_extras();
@@ -789,8 +704,8 @@ mod tests {
         extras_b.size = Some("1024x1024".into());
         let materialized = empty_materialized();
 
-        let _ = router.generate_image(&schema, &base, &extras_a, &materialized, OrgCredentials::default(), None, None).await.unwrap();
-        let _ = router.generate_image(&schema, &base, &extras_b, &materialized, OrgCredentials::default(), None, None).await.unwrap();
+        let _ = router.generate_image(&schema, &base, &extras_a, &materialized, OrgCredentials::default(), None).await.unwrap();
+        let _ = router.generate_image(&schema, &base, &extras_b, &materialized, OrgCredentials::default(), None).await.unwrap();
         // Different size → cache miss → provider called twice.
         assert_eq!(call_counter.load(Ordering::SeqCst), 2,
             "Different size must NOT share a cache entry");
@@ -801,8 +716,7 @@ mod tests {
         let config = Arc::new(AppConfig::default());
         let registry = Arc::new(ProviderRegistry::new());
         let cache = Arc::new(GenerationCache::new(&CacheGlobalConfig::default()));
-        let image_store = Arc::new(LocalStore);
-        let router = ProxyRouter::new(registry, cache, config, image_store);
+        let router = ProxyRouter::new(registry, cache, config);
 
         let result = router.get_video_status("does-not-exist", None, None, true, &test_db().await).await;
         assert!(result.is_err());
@@ -825,6 +739,7 @@ mod tests {
                 deployments: vec![
                     DeploymentConfig {
                         provider: "always-failing".to_string(),
+                        model: None,
                         weight: 1,
                         max_retries: 0, // no retries per attempt so each call = 1 failure recorded
                         timeout_seconds: 30,
@@ -832,6 +747,7 @@ mod tests {
                     },
                     DeploymentConfig {
                         provider: "mock".to_string(),
+                        model: None,
                         weight: 1,
                         max_retries: 0,
                         timeout_seconds: 30,
@@ -860,8 +776,7 @@ mod tests {
         }
 
         let cache = Arc::new(GenerationCache::new(&CacheGlobalConfig::default()));
-        let image_store = Arc::new(LocalStore);
-        let router = ProxyRouter::new(registry, cache, config, image_store);
+        let router = ProxyRouter::new(registry, cache, config);
 
         let schema = shipped_schema("mock/image-gen");
         let base = make_base("circuit breaker test", "mock/image-gen");
@@ -871,18 +786,18 @@ mod tests {
         // First two calls: "always-failing" is tried (and fails), "mock" picks up.
         // Each call records one failure on "always-failing".
         for i in 0..2 {
-            let r = router.generate_image(&schema, &base, &extras, &materialized, OrgCredentials::default(), None, None).await;
+            let r = router.generate_image(&schema, &base, &extras, &materialized, OrgCredentials::default(), None).await;
             assert!(r.is_ok(), "Call {} should succeed via fallback to mock: {:?}", i, r.err());
         }
 
         // At this point the breaker for "always-failing" has 2 failures and is open (threshold=2).
         assert!(
-            router.circuit_breaker.is_open("always-failing").await,
+            router.let_be("always-failing", "mock/image-gen", true).await.is_some(),
             "Breaker for always-failing should be open after 2 failures"
         );
 
         // Third call: breaker is open, "always-failing" is skipped, "mock" serves directly.
-        let r = router.generate_image(&schema, &base, &extras, &materialized, OrgCredentials::default(), None, None).await;
+        let r = router.generate_image(&schema, &base, &extras, &materialized, OrgCredentials::default(), None).await;
         assert!(r.is_ok(), "Third call should succeed immediately via fallback (breaker open): {:?}", r.err());
         let resp = r.unwrap();
         assert_eq!(resp.provider, "mock", "Should route to mock (always-failing breaker is open)");
@@ -909,9 +824,6 @@ mod tests {
         async fn generate(&self, _m: &ModelSchema, _b: &BaseGenerationRequest, _e: &ImageExtras, _r: &MaterializedRequest) -> Result<GenerationOutput, ProviderError> {
             Err((self.fail)())
         }
-        async fn estimate_cost(&self, model: &ModelSchema, _request: &ImageGenerationRequest) -> Result<CostEstimate, ProviderError> {
-            Ok(build_cost_estimate(model.pricing.base_cost_usd, 0.0, CostSource::Estimated, None))
-        }
         async fn check_key(&self) -> KeyCheck {
             KeyCheck::accepted("")
         }
@@ -937,7 +849,7 @@ mod tests {
                 model: "mock/image-gen".to_string(),
                 deployments: deployments
                     .iter()
-                    .map(|p| DeploymentConfig { provider: p.to_string(), weight: 1, max_retries: 0, timeout_seconds: 30, rpm_limit: 0 })
+                    .map(|p| DeploymentConfig { provider: p.to_string(), model: None, weight: 1, max_retries: 0, timeout_seconds: 30, rpm_limit: 0 })
                     .collect(),
                 strategy: Some("fallback".to_string()),
                 cache: None,
@@ -956,13 +868,13 @@ mod tests {
             mp.configure(default_instance_config());
             registry.register_mock_image(Arc::new(mp)).await;
         }
-        ProxyRouter::new(registry, Arc::new(GenerationCache::new(&CacheGlobalConfig::default())), config, Arc::new(LocalStore))
+        ProxyRouter::new(registry, Arc::new(GenerationCache::new(&CacheGlobalConfig::default())), config)
     }
 
     async fn generate(router: &ProxyRouter) -> Result<ImageGenerationResponse, crate::proxy::router::ProxyError> {
         let schema = shipped_schema("mock/image-gen");
         router
-            .generate_image(&schema, &make_base("e9", "mock/image-gen"), &make_image_extras(), &empty_materialized(), OrgCredentials::default(), None, None)
+            .generate_image(&schema, &make_base("e9", "mock/image-gen"), &make_image_extras(), &empty_materialized(), OrgCredentials::default(), None)
             .await
     }
 
@@ -976,7 +888,7 @@ mod tests {
             let r = generate(&router).await;
             assert!(r.is_ok(), "call {i} fails over to mock: {:?}", r.err());
         }
-        assert!(!router.circuit_breaker.is_open("refuses").await, "two refusals of the caller's request opened the breaker");
+        assert!(router.let_be("refuses", "mock/image-gen", true).await.is_none(), "two refusals of the caller's request opened the breaker");
     }
 
     /// E9 (finding 2): a vendor's refusal of one request (a 4xx such as a
@@ -988,7 +900,7 @@ mod tests {
             let r = generate(&router).await;
             assert!(r.is_ok(), "call {i} fails over to mock: {:?}", r.err());
         }
-        assert!(!router.circuit_breaker.is_open("refuses").await, "two vendor 422s opened the breaker");
+        assert!(router.let_be("refuses", "mock/image-gen", true).await.is_none(), "two vendor 422s opened the breaker");
     }
 
     /// E9b, then handlers review #5: a route that asked no deployment because
@@ -1077,9 +989,6 @@ mod tests {
                 retryable: true,
             })
         }
-        async fn estimate_cost(&self, model: &ModelSchema, _r: &ImageGenerationRequest) -> Result<CostEstimate, ProviderError> {
-            Ok(build_cost_estimate(model.pricing.base_cost_usd, 0.0, CostSource::Estimated, None))
-        }
         async fn check_key(&self) -> KeyCheck {
             KeyCheck::accepted("ok")
         }
@@ -1108,9 +1017,6 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_secs(30)).await;
             unreachable!("the router gives up first")
         }
-        async fn estimate_cost(&self, model: &ModelSchema, _r: &ImageGenerationRequest) -> Result<CostEstimate, ProviderError> {
-            Ok(build_cost_estimate(model.pricing.base_cost_usd, 0.0, CostSource::Estimated, None))
-        }
         async fn check_key(&self) -> KeyCheck {
             KeyCheck::accepted("ok")
         }
@@ -1131,10 +1037,9 @@ mod tests {
             registry,
             Arc::new(GenerationCache::new(&CacheGlobalConfig::default())),
             Arc::new(AppConfig::default()),
-            Arc::new(LocalStore),
         );
         let err = router
-            .generate_image(&shipped_schema("mock/image-gen"), &make_base("x", "mock/image-gen"), &make_image_extras(), &empty_materialized(), OrgCredentials::default(), None, None)
+            .generate_image(&shipped_schema("mock/image-gen"), &make_base("x", "mock/image-gen"), &make_image_extras(), &empty_materialized(), OrgCredentials::default(), None)
             .await
             .expect_err("the poll failed");
         assert_eq!(counter.load(Ordering::SeqCst), 1, "retryable, but the vendor already took the job");
@@ -1150,10 +1055,9 @@ mod tests {
             registry,
             Arc::new(GenerationCache::new(&CacheGlobalConfig::default())),
             one_second_timeout(),
-            Arc::new(LocalStore),
         );
         let err = router
-            .generate_image(&shipped_schema("mock/image-gen"), &make_base("x", "mock/image-gen"), &make_image_extras(), &empty_materialized(), OrgCredentials::default(), None, None)
+            .generate_image(&shipped_schema("mock/image-gen"), &make_base("x", "mock/image-gen"), &make_image_extras(), &empty_materialized(), OrgCredentials::default(), None)
             .await
             .expect_err("timed out");
         assert_eq!(counter.load(Ordering::SeqCst), 1);
@@ -1169,8 +1073,8 @@ mod tests {
             model_routes: vec![ModelRouteConfig {
                 model: "mock/image-gen".to_string(),
                 deployments: vec![
-                    DeploymentConfig { provider: "slow".into(), weight: 1, max_retries: 2, timeout_seconds: 1, rpm_limit: 0 },
-                    DeploymentConfig { provider: "fast".into(), weight: 1, max_retries: 0, timeout_seconds: 30, rpm_limit: 0 },
+                    DeploymentConfig { provider: "slow".into(), model: None, weight: 1, max_retries: 2, timeout_seconds: 1, rpm_limit: 0 },
+                    DeploymentConfig { provider: "fast".into(), model: None, weight: 1, max_retries: 0, timeout_seconds: 30, rpm_limit: 0 },
                 ],
                 strategy: Some("fallback".to_string()),
                 cache: None,
@@ -1180,9 +1084,9 @@ mod tests {
         let registry = Arc::new(ProviderRegistry::new());
         registry.register_image_provider_named("slow", Arc::new(NeverAnswers { name: "slow", counter: slow.clone() })).await;
         registry.register_image_provider_named("fast", Arc::new(fast)).await;
-        let router = ProxyRouter::new(registry, Arc::new(GenerationCache::new(&CacheGlobalConfig::default())), config, Arc::new(LocalStore));
+        let router = ProxyRouter::new(registry, Arc::new(GenerationCache::new(&CacheGlobalConfig::default())), config);
         let err = router
-            .generate_image(&shipped_schema("mock/image-gen"), &make_base("x", "mock/image-gen"), &make_image_extras(), &empty_materialized(), OrgCredentials::default(), None, None)
+            .generate_image(&shipped_schema("mock/image-gen"), &make_base("x", "mock/image-gen"), &make_image_extras(), &empty_materialized(), OrgCredentials::default(), None)
             .await
             .expect_err("the first deployment may still bill its job");
         assert_eq!(err.status_code(), 504, "{err}");
@@ -1190,8 +1094,112 @@ mod tests {
         assert_eq!(fast_count.load(Ordering::SeqCst), 0, "nor sent to the next");
     }
 
+    /// Takes a job, works on it for as long as it `takes` or litegen waits, and
+    /// says how it `ends`.
+    struct TakesThenEnds {
+        name: &'static str,
+        takes: std::time::Duration,
+        ends: fn() -> ProviderError,
+    }
+
+    #[async_trait]
+    impl ImageProvider for TakesThenEnds {
+        fn name(&self) -> &str { self.name }
+        fn configure(&mut self, _config: ProviderInstanceConfig) {}
+        fn is_configured(&self) -> bool { true }
+        async fn generate(&self, _m: &ModelSchema, _b: &BaseGenerationRequest, extras: &ImageExtras, _r: &MaterializedRequest) -> Result<GenerationOutput, ProviderError> {
+            extras.vendor_job.record(format!("{}-job", self.name));
+            let done = std::time::Instant::now() + self.takes;
+            let mut budget = crate::providers::PollBudget::new(std::time::Duration::from_secs(30), std::time::Duration::from_millis(5));
+            while budget.next().await {
+                if std::time::Instant::now() >= done {
+                    return Err((self.ends)());
+                }
+            }
+            Err(ProviderError::Timeout { timeout_ms: 0 })
+        }
+        fn resumable(&self, _model: &ModelSchema) -> bool { true }
+        async fn check_key(&self) -> KeyCheck { KeyCheck::accepted("") }
+    }
+
+    /// The vendor's own word on a job it had taken: it came to nothing.
+    fn came_to_nothing() -> ProviderError {
+        ProviderError::Verdict { message: "the model crashed".into(), status_code: None, provider_error: None }
+    }
+
+    /// The image is gone: its vendor made it, and bills it.
+    fn its_image_is_gone() -> ProviderError {
+        ProviderError::Lost { message: "404".into(), provider_error: None, unwell: false }
+    }
+
+    /// A question about the job was turned down, which says nothing of the job.
+    fn a_question_is_refused() -> ProviderError {
+        ProviderError::RequestFailed { message: "not found".into(), status_code: Some(404), provider_error: None, retryable: false }
+    }
+
+    /// A router whose `mock/image-gen` goes to these, in this order, for 30 s
+    /// each.
+    async fn routed_over(providers: Vec<(&'static str, Arc<dyn ImageProvider>)>) -> ProxyRouter {
+        let deployments = providers.iter().map(|(name, _)| DeploymentConfig { provider: name.to_string(), model: None, weight: 1, max_retries: 0, timeout_seconds: 30, rpm_limit: 0 }).collect();
+        let route = ModelRouteConfig { model: "mock/image-gen".to_string(), deployments, strategy: Some("fallback".to_string()), cache: None };
+        let registry = Arc::new(ProviderRegistry::new());
+        for (name, provider) in providers {
+            registry.register_image_provider_named(name, provider).await;
+        }
+        ProxyRouter::new(registry, Arc::new(GenerationCache::new(&CacheGlobalConfig::default())), Arc::new(AppConfig { model_routes: vec![route], ..AppConfig::default() }))
+    }
+
+    /// A route goes on to its next deployment when a job's vendor says itself
+    /// that it came to nothing, as after a refusal. One that the vendor may have
+    /// made, and bills, ends the request.
+    #[tokio::test]
+    async fn a_route_goes_on_after_a_job_only_on_its_vendors_word_that_it_came_to_nothing() {
+        for (what, ends, goes_on) in [
+            ("it failed", came_to_nothing as fn() -> ProviderError, true),
+            ("its image is gone", its_image_is_gone, false),
+            ("nobody says", a_question_is_refused, false),
+        ] {
+            let (next, asked) = CountingProvider::new("next");
+            let first = TakesThenEnds { name: "first", takes: std::time::Duration::ZERO, ends };
+            let router = routed_over(vec![("first", Arc::new(first)), ("next", Arc::new(next))]).await;
+            let got = generate(&router).await;
+            assert_eq!((got.is_ok(), asked.load(Ordering::SeqCst)), (goes_on, usize::from(goes_on)), "{what}: {:?}", got.err());
+        }
+    }
+
+    /// When nobody else makes it, the answer is that vendor's, and names the
+    /// job: that is what its support is asked about.
+    #[tokio::test]
+    async fn a_failed_job_is_named_when_no_other_vendor_makes_it() {
+        let first = TakesThenEnds { name: "first", takes: std::time::Duration::ZERO, ends: came_to_nothing };
+        let refuses = FailsWith { name: "refuses", fail: refuses_before_calling };
+        let router = routed_over(vec![("first", Arc::new(first)), ("refuses", Arc::new(refuses))]).await;
+        let err = generate(&router).await.expect_err("nobody makes it");
+        match &err {
+            crate::proxy::router::ProxyError::VendorFailed { provider, vendor_job_id, retryable, made, .. } => {
+                assert_eq!((provider.as_str(), vendor_job_id.as_deref(), *retryable), ("first", Some("first-job"), false), "{err:?}");
+                assert_eq!(*made, crate::providers::Made::Nothing, "{err:?}");
+            }
+            _ => panic!("{err:?}"),
+        }
+    }
+
+    /// The caller waits once, whoever is asked: what the first vendor used of
+    /// that is gone, and the next one's job goes on without them.
+    #[tokio::test]
+    async fn a_callers_wait_is_not_begun_again_for_the_next_deployment() {
+        let seconds = std::time::Duration::from_secs_f32;
+        let first = TakesThenEnds { name: "first", takes: seconds(2.5), ends: came_to_nothing };
+        let next = TakesThenEnds { name: "next", takes: seconds(20.0), ends: came_to_nothing };
+        let router = routed_over(vec![("first", Arc::new(first)), ("next", Arc::new(next))]).await;
+        let asked = std::time::Instant::now();
+        let err = crate::providers::with_wait(seconds(3.0), generate(&router)).await.expect_err("it is not done");
+        assert!(matches!(&err, crate::proxy::router::ProxyError::VendorTimeout { vendor_job_id: Some(job), .. } if job == "next-job"), "{err:?}");
+        assert!(asked.elapsed() < seconds(4.5), "a wait of 3 s took {:?}", asked.elapsed());
+    }
+
     // ─── A caller's wait on a route (routed-prefer, 2026-11-15) ──────────────
-    // tests/late_images_api.rs covers the mock vendor end to end; these use
+    // tests/api/late_images_api.rs covers the mock vendor end to end; these use
     // vendors no shipped adapter is.
 
     /// Takes job `job` and asks about it until litegen stops waiting, with
@@ -1230,9 +1238,6 @@ mod tests {
         fn resumable(&self, _model: &ModelSchema) -> bool {
             self.resumable
         }
-        async fn estimate_cost(&self, model: &ModelSchema, _request: &ImageGenerationRequest) -> Result<CostEstimate, ProviderError> {
-            Ok(build_cost_estimate(model.pricing.base_cost_usd, 0.0, CostSource::Estimated, None))
-        }
         async fn check_key(&self) -> KeyCheck {
             KeyCheck::accepted("")
         }
@@ -1245,7 +1250,7 @@ mod tests {
         let config = Arc::new(AppConfig {
             model_routes: vec![ModelRouteConfig {
                 model: "mock/image-gen".to_string(),
-                deployments: vec![DeploymentConfig { provider: "polls".into(), weight: 1, max_retries: 0, timeout_seconds: 30, rpm_limit: 0 }],
+                deployments: vec![DeploymentConfig { provider: "polls".into(), model: None, weight: 1, max_retries: 0, timeout_seconds: 30, rpm_limit: 0 }],
                 strategy: Some("fallback".to_string()),
                 cache: None,
             }],
@@ -1254,7 +1259,7 @@ mod tests {
         });
         let registry = Arc::new(ProviderRegistry::new());
         registry.register_image_provider_named("polls", Arc::new(polls)).await;
-        ProxyRouter::new(registry, Arc::new(GenerationCache::new(&CacheGlobalConfig::default())), config, Arc::new(LocalStore))
+        ProxyRouter::new(registry, Arc::new(GenerationCache::new(&CacheGlobalConfig::default())), config)
     }
 
     /// The call, from a caller who waits for nothing (`Prefer: respond-async`).
@@ -1267,7 +1272,7 @@ mod tests {
         let router = routed_to_polls(PollsForItsJob { job: None, resumable: true }).await;
         let err = waiting_for_nothing(&router).await.expect_err("timed out");
         assert!(matches!(&err, crate::proxy::router::ProxyError::VendorTimeout { vendor_job_id: None, .. }), "{err:?}");
-        assert!(router.circuit_breaker.is_open("polls").await, "no job runs on: the vendor didn't take it");
+        assert!(router.let_be("polls", "mock/image-gen", true).await.is_some(), "no job runs on: the vendor didn't take it");
     }
 
     #[tokio::test]
@@ -1284,7 +1289,7 @@ mod tests {
     async fn direct_to_polls(polls: PollsForItsJob) -> ProxyRouter {
         let registry = Arc::new(ProviderRegistry::new());
         registry.register_image_provider_named("mock", Arc::new(polls)).await;
-        ProxyRouter::new(registry, Arc::new(GenerationCache::new(&CacheGlobalConfig::default())), Arc::new(AppConfig::default()), Arc::new(LocalStore))
+        ProxyRouter::new(registry, Arc::new(GenerationCache::new(&CacheGlobalConfig::default())), Arc::new(AppConfig::default()))
     }
 
     /// The handler asks for a short wait only when the provider can deliver
@@ -1342,9 +1347,6 @@ mod tests {
         async fn poll_status(&self, _h: &crate::providers::VideoGenerationHandle) -> Result<crate::providers::VideoGenerationPollResult, ProviderError> {
             Err(ProviderError::RequestFailed { message: "the platform key knows no such job".into(), status_code: Some(404), provider_error: None, retryable: false })
         }
-        async fn estimate_cost(&self, _m: &ModelSchema, _r: &crate::types::VideoGenerationRequest) -> Result<CostEstimate, ProviderError> {
-            unreachable!()
-        }
         async fn check_key(&self) -> crate::providers::KeyCheck {
             unreachable!()
         }
@@ -1360,7 +1362,6 @@ mod tests {
             registry,
             Arc::new(GenerationCache::new(&CacheGlobalConfig::default())),
             Arc::new(AppConfig::default()),
-            Arc::new(LocalStore),
         );
         let schema = shipped_schema("mock/video-gen");
         let base = make_base("byo polling", "mock/video-gen");
@@ -1387,13 +1388,12 @@ mod tests {
             Arc::new(AppConfig {
                 model_routes: vec![ModelRouteConfig {
                     model: "mock/video-gen".to_string(),
-                    deployments: vec![DeploymentConfig { provider: "mock".to_string(), weight: 1, max_retries: 0, timeout_seconds: 30, rpm_limit: 0 }],
+                    deployments: vec![DeploymentConfig { provider: "mock".to_string(), model: None, weight: 1, max_retries: 0, timeout_seconds: 30, rpm_limit: 0 }],
                     strategy: None,
                     cache: None,
                 }],
                 ..AppConfig::default()
             }),
-            Arc::new(LocalStore),
         );
         let submitted = routed.generate_video(&schema, &base, &extras, &empty_materialized(), OrgCredentials::of("mock", Some(byo))).await.expect("routed, with the org's key");
         let polled = routed.get_video_status(&submitted.id, None, None, true, &test_db().await).await;
@@ -1442,11 +1442,11 @@ mod tests {
             Arc::new(ProviderRegistry::new()),
             Arc::new(GenerationCache::new(&CacheGlobalConfig::default())),
             Arc::new(AppConfig::default()),
-            Arc::new(LocalStore),
         );
         let db = test_db().await;
-        assert!(router.get_video_status_claimed("p8-video-job", None, None, true, &db).await.is_err(), "no such job");
-        assert!(router.get_model3d_status_claimed("p8-3d-job", None, None, &db).await.is_err(), "no such job");
+        let job = |id| crate::proxy::delivery_lease::Delivery { db: &db, id, org_id: None };
+        assert!(router.get_video_status_claimed(job("p8-video-job"), None, None, true).await.is_err(), "no such job");
+        assert!(router.get_model3d_status_claimed(job("p8-3d-job"), None, None).await.is_err(), "no such job");
         let text = String::from_utf8_lossy(&logs.0.lock().unwrap()).into_owned();
         // A span's line names it, then its fields: `name{... id=<job> ...}`.
         let opened = |name: &str, id: &str| text.lines().any(|l| l.contains(&format!("{name}{{")) && l.contains(&format!("id={id}")));

@@ -5,6 +5,7 @@ from attrs import field as _attrs_field
 
 from ..models.image_background import ImageBackground
 from ..models.image_output_format import ImageOutputFormat
+from ..models.image_response_format import ImageResponseFormat
 from ..models.image_view import ImageView
 from ..types import UNSET, Unset
 
@@ -25,7 +26,7 @@ T = TypeVar("T", bound="ImageGenerationRequest")
 class ImageGenerationRequest:
     """
     Attributes:
-        model (str):
+        model (str): The model's id, as `GET /v1/models` lists it: `openai/gpt-image-2.6-flare`.
         extra (Union[Unset, Any]): Vendor fields with no canonical param, sent to the vendor as given:
             only the keys in the model's `extra_allowlist` (`GET /v1/models/{id}`),
             each of the type its `extra_params` entry gives, when it has one (a
@@ -33,23 +34,29 @@ class ImageGenerationRequest:
             Strict mode refuses any other key (`extra_key_unsupported`); `strict:
             false` drops it and names it in `X-Litegen-Dropped-Params`. Where a
             job's result is sent or stored, and whether the vendor publishes it,
-            are litegen's: it polls every job and fires your key's webhook.
-        metadata (Union['BaseGenerationRequestMetadataType0', None, Unset]): Your own labels for the job (PixelGenie
-            L17): a map of string values,
-            keys of letters, digits, `_`, `.` and `-`, at most 1 KB as JSON. Kept on
-            the generation, echoed on every answer and webhook, and filters
+            are litegen's: it polls every job and fires your key's webhook. At most
+            64 KiB as JSON.
+        metadata (Union['BaseGenerationRequestMetadataType0', None, Unset]): Your own labels for the job: a map of
+            string values,
+            keys of letters, digits, `_`, `.` and `-`, at most 1 KB as JSON. Sent
+            back as `metadata` on the answers to this request and its polls, kept on
+            the generation as `metadata.request.metadata` (in `GET
+            /v1/generations/{id}` and in the key's webhook), and filters
             `GET /v1/logs` and `GET /v1/stats` as `metadata.<key>=<value>`.
         n (Union[Unset, int]): One image, video or mesh per request: more than 1 is refused
             (`param_out_of_range`); send several requests for several. 0 is the
             same as 1.
-        negative_prompt (Union[None, Unset, str]):
-        prompt (Union[Unset, str]): Whether a prompt is required is decided per model, by its
-            `prompt.required` in `GET /v1/models/{id}` — never by the wire format.
-            Omitting it is the same as sending `""`, which an image-to-3D model
-            with no prompt field (TRELLIS, Hunyuan3D v2) accepts and a text model
-            answers with `prompt_required`.
-        reference_images (Union[Unset, List['ReferenceImage']]):
-        seed (Union[None, Unset, int]):
+        negative_prompt (Union[None, Unset, str]): What to keep out of the result, in words, on a model that takes it.
+        prompt (Union[Unset, str]): What to make, in words. Whether a model needs a prompt is its
+            `prompt.required` in `GET /v1/models/{id}`: one left out is the same as
+            `""`, which an image-to-3D model with no prompt field (TRELLIS, Hunyuan3D
+            v2) accepts and a text model answers with `prompt_required`.
+        reference_images (Union[Unset, List['ReferenceImage']]): Images the model works from: one to edit, a mask, a
+            style, the first
+            frame of a clip. How many it takes, and in which roles, is its
+            `ref_inputs` in `GET /v1/models/{id}`.
+        seed (Union[None, Unset, int]): A number to start from, on a model that takes one: the same request with
+            the same seed gives a like result.
         strict (Union[Unset, bool]): `true` (the default) refuses a field the request has no such name for,
             and a param the model does not take, with `param_unsupported`; `false`
             drops both and names them in `X-Litegen-Dropped-Params`. A field inside
@@ -58,40 +65,50 @@ class ImageGenerationRequest:
             take is refused either way. A top-level field the model passes through
             (its `extra_allowlist` in `GET /v1/models/{id}`, such as OpenAI's
             `user`) is sent on as if it were in `extra`, in both modes.
-        aspect_ratio (Union[None, Unset, str]):
-        background (Union[ImageBackground, None, Unset]):
-        directions (Union[None, Unset, int]): A character in 4 or 8 facings, one labelled image each (PixelGenie L16).
-        expand (Union['Expand', None, Unset]):
+        aspect_ratio (Union[None, Unset, str]): Width to height, `16:9`: one of the model's `params.aspect_ratio`
+            values.
+        background (Union[ImageBackground, None, Unset]): `transparent` for a real alpha channel where the model
+            supports it
+            (`supports_transparent_background`); needs `png` or `webp`.
+        directions (Union[None, Unset, int]): A character in 4 or 8 facings, one labelled image each.
+        expand (Union['Expand', None, Unset]): Grow the init image's canvas by this many pixels a side;
+            the model's `expand` spec says how much and whether it only centres.
         feather_px (Union[None, Unset, int]): With `preserve_unmasked`: blend from the init at the edit area's edge
             to the vendor's pixels this many pixels inside it (0, a hard edge, by
             default; at most 256).
-        guidance_scale (Union[None, Unset, float]):
-        layout (Union[List['LayoutItem'], None, Unset]): Boxes for a text-to-image canvas (3D doc §4): objects and words
+        guidance_scale (Union[None, Unset, float]): How closely to follow the prompt, within the model's range: higher
+            is closer.
+        layout (Union[List['LayoutItem'], None, Unset]): Boxes for a text-to-image canvas: objects and words
             placed by fractions of the canvas.
         mask_grow_px (Union[None, Unset, int]): Grow the edit area outward by this many pixels: the vendor's own
             setting where it has one (sent explicitly, even as 0), else litegen
             dilates the mask itself. Default 0.
-        mask_prompt (Union[None, Unset, str]): The area an edit replaces, named in text rather than drawn as a mask
-            (3D doc §4).
-        output_format (Union[ImageOutputFormat, None, Unset]):
-        palette (Union[List[str], None, Unset]): Colours as `#rrggbb` (PixelGenie L16): every pixel one of them on a
+        mask_prompt (Union[None, Unset, str]): The area an edit replaces, named in text rather than drawn as a mask.
+        output_format (Union[ImageOutputFormat, None, Unset]): The image container to return: one of the model's
+            `capabilities.output_formats`. Omitted means the vendor's default.
+        palette (Union[List[str], None, Unset]): Colours as `#rrggbb`: every pixel one of them on a
             model whose palette is forced, a hint elsewhere.
-        preserve_unmasked (Union[None, Unset, bool]): Paste the init image's pixels back outside the edit area (3D doc
-            §4),
+        preserve_unmasked (Union[None, Unset, bool]): Paste the init image's pixels back outside the edit area,
             so they come back byte-identical from any vendor. Needs a mask or a
             region, a lossless container and an output the init's size.
-        quality (Union[None, Unset, str]):
-        region (Union['Region', None, Unset]):
+        quality (Union[None, Unset, str]): One of the model's `params.quality` values, such as `high`. The price
+            often goes by it.
+        region (Union['Region', None, Unset]): Edit only this rectangle of the `init` image. A box-native
+            model receives it as its own box; a mask-only one receives it drawn as
+            the mask. With a `mask` too, the edit area is where they overlap.
         resolution (Union[None, Unset, str]): The output tier, on a model that has tiers: one of its
             `params.resolution` values, on one scale for every vendor (`0.5K`,
             `0.75K`, `1K`, `1.5K`, `2K`, `4K`, about that many thousand pixels a
             side; FLUX 3 Image adds `match_input`, an edit at its reference's
             size). An exact `size` wins where a model takes both.
-        response_format (Union[Unset, str]):
-        size (Union[None, Unset, str]):
-        steps (Union[None, Unset, int]):
-        strength (Union[None, Unset, float]):
-        style (Union[None, Unset, str]):
+        response_format (Union[Unset, ImageResponseFormat]): What an image answer holds (`response_format`). Default:
+            ImageResponseFormat.URL.
+        size (Union[None, Unset, str]): Width by height in pixels, `1024x1024`, as the model's `params.size` allows.
+            `auto`, which OpenAI's clients send, is the same as none.
+        steps (Union[None, Unset, int]): How many denoising steps to take, within the model's range. More take longer.
+        strength (Union[None, Unset, float]): How far to go from the `init` image, within the model's range: near 0
+            keeps it, near 1 makes it anew.
+        style (Union[None, Unset, str]): One of the model's `params.style` values.
         views (Union[List[ImageView], None, Unset]): The views a `multiview` model makes, one image each, in this order.
             Omitted means the model's default set.
     """
@@ -120,7 +137,7 @@ class ImageGenerationRequest:
     quality: Union[None, Unset, str] = UNSET
     region: Union["Region", None, Unset] = UNSET
     resolution: Union[None, Unset, str] = UNSET
-    response_format: Union[Unset, str] = UNSET
+    response_format: Union[Unset, ImageResponseFormat] = ImageResponseFormat.URL
     size: Union[None, Unset, str] = UNSET
     steps: Union[None, Unset, int] = UNSET
     strength: Union[None, Unset, float] = UNSET
@@ -279,7 +296,9 @@ class ImageGenerationRequest:
         else:
             resolution = self.resolution
 
-        response_format = self.response_format
+        response_format: Union[Unset, str] = UNSET
+        if not isinstance(self.response_format, Unset):
+            response_format = self.response_format.value
 
         size: Union[None, Unset, str]
         if isinstance(self.size, Unset):
@@ -638,7 +657,12 @@ class ImageGenerationRequest:
 
         resolution = _parse_resolution(d.pop("resolution", UNSET))
 
-        response_format = d.pop("response_format", UNSET)
+        _response_format = d.pop("response_format", UNSET)
+        response_format: Union[Unset, ImageResponseFormat]
+        if isinstance(_response_format, Unset):
+            response_format = UNSET
+        else:
+            response_format = ImageResponseFormat(_response_format)
 
         def _parse_size(data: object) -> Union[None, Unset, str]:
             if data is None:

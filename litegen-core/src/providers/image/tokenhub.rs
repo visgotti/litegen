@@ -4,14 +4,16 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 
 use crate::capabilities::ModelSchema;
-use crate::proxy::materializer::{MaterializedRefForm, MaterializedRequest};
+use crate::proxy::materializer::MaterializedRequest;
 use crate::providers::key_check::Question;
-use crate::providers::auth::{AuthSpec, ProviderCredentials};
+use crate::providers::vendor_api::VendorApi;
+use crate::providers::vendor_call::{job_id, send, unbilled_refusal, with_json, Answer, Call};
+use crate::providers::video::kling::kling_refusal;
+use crate::providers::auth::AuthSpec;
 use crate::providers::{
-    ApiKeyPool, BaseGenerationRequest, GenerationOutput, ImageExtras,
-    ImageProvider, KeyCheck, ProviderError, ProviderInstanceConfig, build_cost_estimate,
+    BaseGenerationRequest, Failure, GenerationOutput, ImageExtras,
+    ImageProvider, KeyCheck, ProviderError, ProviderInstanceConfig,
 };
-use crate::types::*;
 
 /// Tencent TokenHub's production API base. Every TokenHub endpoint litegen
 /// calls is under it: `/wand/hunyuan-image/…`, `/wand/hunyuan-video/…`,
@@ -121,7 +123,7 @@ enum Shape {
     /// `response_format`); the image at `data[0].b64_json` (or `url`).
     Seedream,
     /// Kling's image API resold: submit, then poll `task_status`
-    /// (`video::kling::read_kling` envelope); the image at
+    /// (its answers carry a `code`, [`kling_refusal`]); the image at
     /// `task_result.images[0].url`.
     KlingImage,
     /// Kling Image 4.0 and its long images: `contents` and `settings`; submit
@@ -235,26 +237,6 @@ fn hidream_size(ratio: &str) -> Option<&'static str> {
 /// @see <https://kling.ai/document-api/api/image/4-0/image-generation/create-image-generation.md> (2026-12-23)
 const KLING_4_PROMPT_BESIDE_EIGHT_IMAGES: usize = 4_200;
 
-/// An image as a `data:` URI ("格式要求：data:image/<图片格式>;base64,<Base64 编码>": the
-/// bytes' own type), or the link it came as.
-fn image_uri(form: &MaterializedRefForm) -> Option<String> {
-    match form {
-        MaterializedRefForm::Base64(b64) => Some(crate::proxy::materializer::base64_data_uri(b64, Some("image/png"))),
-        MaterializedRefForm::Url(u) => Some(u.clone()),
-        MaterializedRefForm::MultipartField { .. } => None,
-    }
-}
-
-/// An image as raw base64 ("Base64 方式无须添加 data:image/png;base64, 前缀，直接传 Base64
-/// 字符串本身"), or the link it came as.
-fn image_base64(form: &MaterializedRefForm) -> Option<String> {
-    match form {
-        MaterializedRefForm::Base64(b64) => Some(b64.clone()),
-        MaterializedRefForm::Url(u) => Some(u.clone()),
-        MaterializedRefForm::MultipartField { .. } => None,
-    }
-}
-
 /// The vendor's reason from a failure frame or an error answer:
 /// `{error: {type, code, message}}` ("仅失败终态帧才带，OpenAI 风格 {type, code,
 /// message, request_id}"), or the video and 3D APIs' `{error: {code, message}}`
@@ -285,86 +267,51 @@ pub(crate) fn vendor_reason(body: &Value) -> Option<String> {
 ///   Verbatim: "HTTP 状态码 400 请求格式有误 … 401 鉴权不通过 … 422 输入、输出审核不通过（内容安全拦截）… 429 请求并发数超过限额 … 500 内部错误"
 /// @see <https://cloud.tencent.com/document/product/1729/105925> — the migration notice (2026-11-09)
 pub struct TokenHubImageProvider {
-    config: Option<ProviderInstanceConfig>,
-    key_pool: Option<ApiKeyPool>,
-    auth: AuthSpec,
-    client: Client,
+    api: VendorApi,
     asset_client: Client,
     pub(crate) public_assets_only: bool,
 }
 
 impl TokenHubImageProvider {
-    /// HiDream's one call "通常为 30~120 秒，请将客户端超时时间设置为不低于 300 秒"; the gateway's
-    /// own `vendor_timeout_seconds` ends a slow one sooner.
-    /// @see <https://cloud.tencent.com/document/product/1823/140689> (2026-12-23)
-    fn api_client(extra_headers: &HashMap<String, String>) -> Client {
-        crate::providers::api_client(std::time::Duration::from_secs(300), extra_headers)
-    }
-
     pub fn new() -> Self {
         Self {
-            config: None,
-            key_pool: None,
-            auth: AuthSpec::bearer(),
-            client: Self::api_client(&Default::default()),
-            asset_client: crate::util::ssrf::public_only_download_client(
-                std::time::Duration::from_secs(120),
-                std::time::Duration::from_secs(30),
-            ),
+            api: VendorApi::new("tokenhub", TOKENHUB_API_BASE, AuthSpec::bearer(), super::LONGEST_CALL),
+            asset_client: super::download_client(),
             public_assets_only: true,
         }
-    }
-
-    fn api_base(&self) -> &str {
-        self.config.as_ref().and_then(|c| c.api_base.as_deref()).unwrap_or(TOKENHUB_API_BASE)
-    }
-
-    fn creds(&self) -> Result<ProviderCredentials, ProviderError> {
-        let base = self
-            .config
-            .as_ref()
-            .map(|c| c.credentials.clone())
-            .ok_or_else(|| ProviderError::NotConfigured("tokenhub".into()))?;
-        if let Some(pool) = &self.key_pool {
-            return Ok(base.with_api_key(pool.next().to_string()));
-        }
-        Ok(base)
     }
 }
 
 impl TokenHubImageProvider {
-    /// POST `body` to an endpoint. A call that timed out may still run, and
-    /// bill: only a connection that never opened is sent again.
-    async fn post(&self, path: &str, body: &Value) -> Result<reqwest::Response, ProviderError> {
-        let url = format!("{}{path}", self.api_base());
-        let builder = crate::providers::auth::apply(&self.auth, &self.creds()?, self.client.post(&url).header("Content-Type", "application/json").json(body))?;
-        crate::providers::inject_trace_headers(builder).send().await.map_err(|e| ProviderError::RequestFailed {
-            message: format!("TokenHub request failed: {e}"),
-            status_code: e.status().map(|s| s.as_u16()),
-            provider_error: None,
-            retryable: e.is_connect(),
-        })
+    /// POST `body` to an endpoint that makes, and bills, an image. One that comes
+    /// to nothing isn't billed, whichever vendor's model it ran, and whether its
+    /// input or its output was withheld: "未成功返回可用结果的任务不计费".
+    /// @see <https://cloud.tencent.com/document/product/1823/130054> (2026-12-26)
+    async fn post(&self, path: &str, body: Value) -> Result<Answer, ProviderError> {
+        send(with_json(self.api.post(path)?, body), "TokenHub", Call::Billed).await
     }
 
-    /// [`Self::post`], and the JSON of a synchronous answer.
-    async fn ask(&self, path: &str, body: &Value) -> Result<Value, ProviderError> {
-        crate::providers::read_vendor_json(self.post(path, body).await?, "TokenHub").await
+    /// [`Self::post`], and the JSON of a synchronous answer. With an error of
+    /// TokenHub's own there is no image, whatever the status ("504 | 上游响应超时 |
+    /// 稍后重试").
+    /// @see <https://cloud.tencent.com/document/product/1823/135745> (2026-12-26)
+    async fn ask(&self, path: &str, body: Value) -> Result<Value, ProviderError> {
+        self.post(path, body).await?.json_unless(|answer| unbilled_refusal(answer, |body| body["error"].is_object()))
     }
 
     /// The image a synchronous answer names: inline, or at a link downloaded
     /// without credentials. An answer with neither is the vendor's verdict,
     /// or names nothing `at` the place it should.
     async fn image_of(&self, native: &str, answer: Value, b64: Option<String>, link: Option<String>, at: &str) -> Result<GenerationOutput, ProviderError> {
-        let final_error = |message: String, answer: Option<Value>| ProviderError::RequestFailed { message, status_code: None, provider_error: answer, retryable: false };
         let bytes = match (b64, link.filter(|u| !u.is_empty())) {
-            (Some(b64), _) => {
-                use base64::Engine;
-                base64::engine::general_purpose::STANDARD.decode(b64).map_err(|e| final_error(format!("TokenHub {native}: undecodable b64_json: {e}"), None))?
-            }
+            (Some(b64), _) => super::inline_image(&b64, "TokenHub")?,
             (None, Some(url)) => super::fetch_result(&self.asset_client, &url, self.public_assets_only, "tokenhub image").await?,
             (None, None) => {
-                let why = vendor_reason(&answer).unwrap_or_else(|| format!("the answer names no image ({at})"));
-                return Err(final_error(format!("TokenHub {native}: {why}"), Some(answer)));
+                let failure = match vendor_reason(&answer) {
+                    Some(why) => Failure::by_vendor(format!("TokenHub {native}: {why}")),
+                    None => super::by_its_list(&answer["data"], format!("TokenHub {native}: the answer names no image ({at})")),
+                };
+                return Err(super::failed(failure, &answer));
             }
         };
         let mut metadata = HashMap::from([("model".to_string(), json!(native))]);
@@ -374,14 +321,14 @@ impl TokenHubImageProvider {
         if let Some(revised) = answer["data"][0]["revised_prompt"].as_str() {
             metadata.insert("revised_prompt".to_string(), json!(revised));
         }
-        // The bytes say what they are; else the answer's output_format, else
+        // Bytes that don't say what they are: the answer's output_format, else
         // each API's own default (Seedream's jpeg, Hy-Image's png).
-        let content_type = crate::util::content::image_content_type(&bytes).unwrap_or(match answer["data"][0]["output_format"].as_str() {
+        let otherwise = match answer["data"][0]["output_format"].as_str() {
             Some("png") => "image/png",
             _ if answer["data"].is_array() => "image/jpeg",
             _ => "image/png",
-        });
-        Ok(GenerationOutput { data: bytes, content_type: content_type.to_string(), metadata, more: Vec::new() })
+        };
+        Ok(super::output(bytes, otherwise, metadata))
     }
 
     /// An OpenAI Images-style answer: `data[0]`, its `b64_json` or its `url`.
@@ -429,7 +376,7 @@ fn seedream_body(native: &str, base: &BaseGenerationRequest, extras: &ImageExtra
     if let Some(bg) = extras.background.as_deref() {
         body["background"] = json!(bg);
     }
-    let images: Vec<String> = materialized.refs.iter().filter_map(|r| image_uri(&r.form)).collect();
+    let images: Vec<String> = materialized.refs.iter().map(|r| r.form.to_url()).collect();
     if !images.is_empty() {
         body["images"] = json!(images);
     }
@@ -439,7 +386,7 @@ fn seedream_body(native: &str, base: &BaseGenerationRequest, extras: &ImageExtra
 /// One user message: the prompt, then each image as an image_url part ("type |
 /// 是 | string | 内容类型，text 或 image_url"; "image_url … 结构为 {"url": "..."}").
 fn message_parts(prompt: &str, materialized: &MaterializedRequest) -> Vec<Value> {
-    let images = materialized.refs.iter().filter_map(|r| image_uri(&r.form));
+    let images = materialized.refs.iter().map(|r| r.form.to_url());
     std::iter::once(json!({ "type": "text", "text": prompt })).chain(images.map(|url| json!({ "type": "image_url", "image_url": { "url": url } }))).collect()
 }
 
@@ -521,7 +468,7 @@ fn minimax_body(model: &ModelSchema, native: &str, base: &BaseGenerationRequest,
     if let Some(format) = extras.output_format.as_deref() {
         body["output_format"] = json!(format);
     }
-    let images: Vec<Value> = materialized.refs.iter().filter_map(|r| image_uri(&r.form)).map(|url| json!({ "image_url": url })).collect();
+    let images: Vec<Value> = materialized.refs.iter().map(|r| json!({ "image_url": r.form.to_url() })).collect();
     if !images.is_empty() {
         body["images"] = Value::Array(images);
     }
@@ -536,7 +483,7 @@ fn hidream_body(native: &str, base: &BaseGenerationRequest, extras: &ImageExtras
     if let Some(size) = extras.size.as_deref().or(extras.aspect_ratio.as_deref().and_then(hidream_size)) {
         body["size"] = json!(size);
     }
-    let images: Vec<String> = materialized.refs.iter().filter_map(|r| image_uri(&r.form)).collect();
+    let images: Vec<String> = materialized.refs.iter().map(|r| r.form.to_url()).collect();
     if !images.is_empty() {
         body["images"] = json!(images);
     }
@@ -551,13 +498,13 @@ fn hidream_body(native: &str, base: &BaseGenerationRequest, extras: &ImageExtras
 /// `skill=ecommerce` 生效".
 /// @see <https://cloud.tencent.com/document/product/1823/138803> (2026-12-23)
 fn kling_4_body(model: &ModelSchema, native: &str, base: &BaseGenerationRequest, extras: &ImageExtras, materialized: &MaterializedRequest) -> Value {
-    let images = materialized.refs.iter().filter_map(|r| {
+    let images = materialized.refs.iter().map(|r| {
         let kind = match r.role.as_str() {
             "style" => "style_refer_image",
             "subject" => "subject_refer_image",
             _ => "refer_image",
         };
-        Some((kind, image_base64(&r.form)?))
+        (kind, r.form.to_base64())
     });
     let mut contents = vec![json!({ "type": "prompt", "text": base.prompt })];
     contents.extend(images.enumerate().map(|(i, (kind, url))| json!({ "type": kind, "url": url, "id": format!("image_{}", i + 1) })));
@@ -588,7 +535,7 @@ fn is_kling_long(model_id: &str) -> bool {
 fn kling_body(model: &ModelSchema, route: &str, native: &str, base: &BaseGenerationRequest, extras: &ImageExtras, materialized: &MaterializedRequest) -> Value {
     // One image: litegen returns and bills one, whatever `n` was.
     let mut body = json!({ "model": native, "prompt": base.prompt, "n": 1 });
-    let images: Vec<String> = materialized.refs.iter().filter_map(|r| image_base64(&r.form)).collect();
+    let images: Vec<String> = materialized.refs.iter().map(|r| r.form.to_base64()).collect();
     if route == "kling-image-v3" {
         // Never with an image (the preflight refused that).
         if let Some(np) = base.negative_prompt.as_deref() {
@@ -613,7 +560,7 @@ fn kling_body(model: &ModelSchema, route: &str, native: &str, base: &BaseGenerat
 /// @see <https://cloud.tencent.com/document/product/1823/135746> (2026-11-09)
 fn vidu_body(model: &ModelSchema, native: &str, base: &BaseGenerationRequest, extras: &ImageExtras, materialized: &MaterializedRequest) -> Value {
     let mut body = json!({ "model": native, "prompt": base.prompt });
-    let images: Vec<String> = materialized.refs.iter().filter_map(|r| image_uri(&r.form)).collect();
+    let images: Vec<String> = materialized.refs.iter().map(|r| r.form.to_url()).collect();
     if !images.is_empty() {
         body["images"] = json!(images);
     }
@@ -637,97 +584,56 @@ fn with_ratio_and_tier(mut body: Value, model: &ModelSchema, extras: &ImageExtra
 
 impl TokenHubImageProvider {
     /// Kling's and Vidu's image APIs resold: submit, record the accepted task
-    /// (a timeout from here is never sent again), poll within litegen's
-    /// deadline, download the image.
-    async fn run_job(&self, shape: Shape, prefix: &str, endpoint: &str, native: &str, body: &Value, extras: &ImageExtras) -> Result<GenerationOutput, ProviderError> {
-        let resp = self.post(&format!("{prefix}/{endpoint}"), body).await?;
-        let (task_id, answer) = if shape == Shape::ViduImage {
-            let data = crate::providers::read_vendor_json(resp, "TokenHub").await?;
-            (data["task_id"].as_str().map(str::to_string), data)
-        } else {
-            // "v3 / o1 / v3-omni 为 data.task_id，v4 / v4-long 为 data.id".
-            let data = crate::providers::video::kling::read_kling(resp, "via TokenHub image submit").await?;
-            let field = if shape == Shape::KlingImage4 { "id" } else { "task_id" };
-            (data["data"][field].as_str().map(str::to_string), data)
+    /// (from here it is never sent again), and wait for its image.
+    async fn run_job(&self, shape: Shape, prefix: &str, endpoint: &str, native: &str, body: Value, extras: &ImageExtras) -> Result<GenerationOutput, ProviderError> {
+        let answer = self.post(&format!("{prefix}/{endpoint}"), body).await?;
+        // "v3 / o1 / v3-omni 为 data.task_id，v4 / v4-long 为 data.id".
+        let (submit, named) = match shape {
+            Shape::ViduImage => (answer.json()?, "/task_id"),
+            Shape::KlingImage4 => (answer.json_unless(kling_refusal)?, "/data/id"),
+            _ => (answer.json_unless(kling_refusal)?, "/data/task_id"),
         };
-        let Some(task_id) = task_id.filter(|t| !t.is_empty()) else {
-            return Err(ProviderError::RequestFailed {
-                message: format!("TokenHub {native} answer names no task_id"),
-                status_code: None,
-                provider_error: Some(answer),
-                retryable: false,
-            });
-        };
+        let task_id = job_id(&submit, named, "TokenHub")?;
         // Accepted: from here on a failure must not re-send the job (L1).
-        extras.vendor_job.record(task_id.clone());
-        let url = self.poll_async(shape, prefix, &task_id).await?;
-        self.finish_async(native, &task_id, &url).await
+        extras.vendor_job.record(&task_id);
+        super::wait_for(super::ASK_EVERY, || self.look(shape, prefix, &task_id), |url| self.finish(native, &task_id, url)).await
     }
 
-    /// Poll an accepted task until its image URL is known, within litegen's
-    /// deadline (180 s when called directly). Kling: "submitted / processing /
-    /// succeed / failed", 4.0 "succeeded"; Vidu: "created / queueing / processing
-    /// / success / failed". A dropped or passing failure is asked again; a
-    /// verdict is final.
-    async fn poll_async(&self, shape: Shape, prefix: &str, task_id: &str) -> Result<String, ProviderError> {
-        let creds = self.creds()?;
-        let url = format!("{}{prefix}/tasks/{task_id}", self.api_base());
-        let started = std::time::Instant::now();
-        let mut budget = crate::providers::PollBudget::new(std::time::Duration::from_secs(180), std::time::Duration::from_secs(2));
-        while budget.next().await {
-            let builder = crate::providers::auth::apply(&self.auth, &creds, self.client.get(&url))?;
-            let Ok(resp) = crate::providers::inject_trace_headers(builder).send().await else { continue };
-            let read = if shape == Shape::ViduImage {
-                crate::providers::read_vendor_json(resp, "TokenHub").await
-            } else {
-                crate::providers::video::kling::read_kling(resp, "via TokenHub image poll").await
-            };
-            let data = match read {
-                Ok(data) => data,
-                Err(ProviderError::RequestFailed { retryable: true, .. } | ProviderError::RateLimited { .. }) => continue,
-                Err(e) => return Err(e),
-            };
-            let failed = |why: String| ProviderError::RequestFailed { message: format!("TokenHub task {task_id} failed: {why}"), status_code: None, provider_error: Some(data.clone()), retryable: false };
-            if shape == Shape::KlingImage {
-                match data["data"]["task_status"].as_str() {
-                    Some("succeed") => {
-                        return data["data"]["task_result"]["images"][0]["url"].as_str().map(str::to_string).ok_or_else(|| failed("finished with no image (task_result.images[0].url)".into()))
-                    }
-                    Some("failed") => return Err(failed(data["data"]["task_status_msg"].as_str().unwrap_or("no reason given").to_string())),
-                    Some("submitted") | Some("processing") => continue,
-                    other => return Err(super::unknown_state("tokenhub", other)),
-                }
-            } else if shape == Shape::KlingImage4 {
+    /// Ask about a task: its image's URL once there is one. Kling: "submitted /
+    /// processing / succeed / failed", 4.0 "succeeded"; Vidu: "created /
+    /// queueing / processing / success / failed".
+    async fn look(&self, shape: Shape, prefix: &str, task_id: &str) -> Result<Option<String>, ProviderError> {
+        let answer = super::ask(self.api.get(&format!("{prefix}/tasks/{task_id}"))?, "TokenHub").await?;
+        let data = if shape == Shape::ViduImage { answer.json()? } else { answer.json_unless(kling_refusal)? };
+        let (state, why, at, image) = match shape {
+            Shape::KlingImage => {
+                let task = &data["data"];
+                (task["task_status"].as_str(), task["task_status_msg"].as_str(), "task_result.images[0].url", &task["task_result"]["images"][0]["url"])
+            }
+            Shape::KlingImage4 => {
                 // The query's `data` lists the one task; its submit's is the task.
                 let task = data["data"].get(0).unwrap_or(&data["data"]);
-                match task["status"].as_str() {
-                    Some("succeeded") => return task["outputs"][0]["url"].as_str().map(str::to_string).ok_or_else(|| failed("finished with no image (outputs[0].url)".into())),
-                    Some("failed") => return Err(failed(task["message"].as_str().filter(|m| !m.is_empty()).unwrap_or("no reason given").to_string())),
-                    Some("submitted") | Some("processing") => continue,
-                    other => return Err(super::unknown_state("tokenhub", other)),
-                }
-            } else {
-                match data["state"].as_str() {
-                    Some("success") => return data["creations"][0]["url"].as_str().map(str::to_string).ok_or_else(|| failed("finished with no image (creations[0].url)".into())),
-                    Some("failed") => return Err(failed(data["err_code"].as_str().or(data["message"].as_str()).unwrap_or("no reason given").to_string())),
-                    Some("created") | Some("queueing") | Some("processing") => continue,
-                    other => return Err(super::unknown_state("tokenhub", other)),
-                }
+                (task["status"].as_str(), task["message"].as_str(), "outputs[0].url", &task["outputs"][0]["url"])
             }
+            _ => (data["state"].as_str(), data["err_code"].as_str().or(data["message"].as_str()), "creations[0].url", &data["creations"][0]["url"]),
+        };
+        let said = |why: &str| format!("TokenHub task {task_id} failed: {why}");
+        match state {
+            Some("succeed" | "succeeded" | "success") => match image.as_str() {
+                Some(url) => Ok(Some(url.to_string())),
+                None => Err(super::failed(said(&format!("finished with no image ({at})")), &data)),
+            },
+            Some("submitted" | "created" | "queueing" | "processing") => Ok(None),
+            Some("failed") => Err(super::failed(Failure::by_vendor(said(why.filter(|w| !w.is_empty()).unwrap_or("no reason given"))), &data)),
+            other => Err(super::unknown_state("tokenhub", other)),
         }
-        // Still running at litegen's deadline: the task id is recorded, so the
-        // router delivers it later instead of sending it again (late delivery).
-        Err(ProviderError::Timeout { timeout_ms: budget.total_ms(started) })
     }
 
     /// A finished task's image, downloaded without credentials.
-    async fn finish_async(&self, native: &str, task_id: &str, url: &str) -> Result<GenerationOutput, ProviderError> {
-        let bytes = super::fetch_result(&self.asset_client, url, self.public_assets_only, "tokenhub image").await?;
-        let mut metadata = HashMap::new();
-        metadata.insert("model".to_string(), Value::String(native.to_string()));
-        metadata.insert("task_id".to_string(), Value::String(task_id.to_string()));
-        let content_type = crate::util::content::image_content_type(&bytes).unwrap_or("image/png").to_string();
-        Ok(GenerationOutput { data: bytes, content_type, metadata, more: Vec::new() })
+    async fn finish(&self, native: &str, task_id: &str, url: String) -> Result<GenerationOutput, super::NoImage> {
+        let bytes = super::fetch_result(&self.asset_client, &url, self.public_assets_only, "tokenhub image").await?;
+        let metadata = HashMap::from([("model".to_string(), json!(native)), ("task_id".to_string(), json!(task_id))]);
+        Ok(super::output(bytes, "image/png", metadata))
     }
 }
 
@@ -744,17 +650,11 @@ impl ImageProvider for TokenHubImageProvider {
     }
 
     fn configure(&mut self, config: ProviderInstanceConfig) {
-        if !config.api_keys.is_empty() {
-            self.key_pool = Some(ApiKeyPool::shared(config.api_keys.clone()));
-        }
-        self.client = Self::api_client(&config.extra_headers);
-        self.config = Some(config);
+        self.api.configure(config);
     }
 
     fn is_configured(&self) -> bool {
-        self.config
-            .as_ref()
-            .is_some_and(|c| self.auth.is_satisfied_by(&c.credentials) || self.key_pool.is_some())
+        self.api.is_configured()
     }
 
     /// What TokenHub's image APIs can't take, refused before anything is
@@ -857,35 +757,35 @@ impl ImageProvider for TokenHubImageProvider {
             provider: "tokenhub".into(),
         })?;
         // The quote asked the same before anything was reserved.
-        let roles: Vec<&str> = materialized.refs.iter().map(|r| r.role.as_str()).collect();
+        let roles = materialized.roles();
         self.preflight(model, base, extras, &roles)?;
         // The operator may map the model to another id (`model_mapping`).
-        let wire = crate::providers::wire_model(self.config.as_ref(), &model.id, native);
+        let wire = self.api.wire_model(&model.id, native);
         match shape {
             Shape::HyImagePreview => {
-                let answer = self.ask(endpoint, &hy_image_preview_body(wire, base, extras, materialized)).await?;
+                let answer = self.ask(endpoint, hy_image_preview_body(wire, base, extras, materialized)).await?;
                 self.chat_image(native, answer).await
             }
             Shape::HyImage35 => {
-                let answer = self.ask(endpoint, &hy_image_body(model, wire, base, extras, materialized)).await?;
+                let answer = self.ask(endpoint, hy_image_body(model, wire, base, extras, materialized)).await?;
                 self.chat_image(native, answer).await
             }
-            Shape::Seedream => self.data_image(native, self.ask(endpoint, &seedream_body(wire, base, extras, materialized)).await?).await,
+            Shape::Seedream => self.data_image(native, self.ask(endpoint, seedream_body(wire, base, extras, materialized)).await?).await,
             Shape::MiniMaxImage => {
                 let call = if materialized.refs.is_empty() { "generation" } else { "edits" };
                 let body = minimax_body(model, wire, base, extras, materialized);
-                self.data_image(native, self.ask(&format!("{endpoint}/{call}"), &body).await?).await
+                self.data_image(native, self.ask(&format!("{endpoint}/{call}"), body).await?).await
             }
-            Shape::HiDream => self.data_image(native, self.ask(endpoint, &hidream_body(wire, base, extras, materialized)).await?).await,
+            Shape::HiDream => self.data_image(native, self.ask(endpoint, hidream_body(wire, base, extras, materialized)).await?).await,
             Shape::KlingImage4 => {
                 let call = if is_kling_long(&model.id) { "long-image-generation" } else { "image-generation" };
-                self.run_job(shape, endpoint, call, native, &kling_4_body(model, wire, base, extras, materialized), extras).await
+                self.run_job(shape, endpoint, call, native, kling_4_body(model, wire, base, extras, materialized), extras).await
             }
             Shape::KlingImage => {
                 let body = kling_body(model, native, wire, base, extras, materialized);
-                self.run_job(shape, endpoint, "generation", native, &body, extras).await
+                self.run_job(shape, endpoint, "generation", native, body, extras).await
             }
-            Shape::ViduImage => self.run_job(shape, endpoint, "generation", native, &vidu_body(model, wire, base, extras, materialized), extras).await,
+            Shape::ViduImage => self.run_job(shape, endpoint, "generation", native, vidu_body(model, wire, base, extras, materialized), extras).await,
         }
     }
 
@@ -893,35 +793,25 @@ impl ImageProvider for TokenHubImageProvider {
         route(&model.id).is_some_and(|(_, _, shape)| shape.polls())
     }
 
-    /// One look at an accepted task, read as `generate`'s own poll loop reads it.
+    /// One look at an accepted task, read as `generate` reads it.
     async fn poll_job(&self, model: &str, job: &str, _resume: Option<&Value>) -> Result<crate::providers::ImageJobPoll, ProviderError> {
         let Some((prefix, native, shape)) = route(model).filter(|(_, _, s)| s.polls()) else {
             return Err(ProviderError::ModelNotSupported { model: model.to_string(), provider: "tokenhub".into() });
         };
-        match super::poll_once(self.poll_async(shape, prefix, job)).await {
-            Ok(Some(url)) => self.finish_async(native, job, &url).await.map(crate::providers::ImageJobPoll::Done),
-            Ok(None) => Ok(crate::providers::ImageJobPoll::Running),
-            Err(e) => super::job_failed(e),
-        }
-    }
-
-    async fn estimate_cost(
-        &self,
-        model: &ModelSchema,
-        _request: &ImageGenerationRequest,
-    ) -> Result<CostEstimate, ProviderError> {
-        Ok(build_cost_estimate(model.pricing.base_cost_usd, 0.0, CostSource::Estimated, Some(json!({ "model": model.id }))))
+        super::look_again(self.look(shape, prefix, job), |url| self.finish(native, job, url)).await
     }
 
     async fn check_key(&self) -> KeyCheck {
-        KEY_QUESTION.ask(&self.client, self.api_base(), &self.auth, self.creds()).await
+        self.api.check_key(&KEY_QUESTION).await
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::proxy::materializer::{Cleanup, MaterializedRef};
+    use crate::types::*;
+    use crate::proxy::materializer::MaterializedRefForm;
+    use crate::proxy::materializer::MaterializedRef;
     use wiremock::matchers::{header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -930,10 +820,7 @@ mod tests {
     const PNG: &[u8] = b"\x89PNG\r\n\x1a\nTOKENHUB";
 
     fn ref_schema(id: &str) -> ModelSchema {
-        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        p.pop();
-        p.push("models");
-        crate::capabilities::CapabilityRegistry::from_dir(&p).expect("load").get(id).expect("model").clone()
+        crate::capabilities::CapabilityRegistry::shipped().get(id).expect("model").clone()
     }
 
     /// A provider whose key comes from a dashboard pool, as a BYO credential does.
@@ -967,7 +854,7 @@ mod tests {
     }
 
     fn no_refs() -> MaterializedRequest {
-        MaterializedRequest { refs: vec![], cleanup: Cleanup::empty() }
+        MaterializedRequest { refs: vec![] }
     }
 
     /// The vendor's success answer, naming the image at `url`.
@@ -1035,7 +922,6 @@ mod tests {
                 MaterializedRef { role: "init".into(), form: MaterializedRefForm::Base64("iVBORw0KGgoAAAANSUhEUg==".into()), time_s: None },
                 MaterializedRef { role: "init".into(), form: MaterializedRefForm::Base64("/9j/4AAQSkZJRgABAQ==".into()), time_s: None },
             ],
-            cleanup: Cleanup::empty(),
         };
         pooled(&server.uri()).generate(&ref_schema(ID), &base("paint the cat in this style"), &extras(), &refs).await.expect("generated");
         let content = &sent_body(&server).await["messages"][0]["content"];
@@ -1155,7 +1041,6 @@ mod tests {
         e.background = Some("transparent".into());
         let refs = MaterializedRequest {
             refs: vec![MaterializedRef { role: "init".into(), form: MaterializedRefForm::Base64("iVBORw0KGgoAAAANSUhEUg==".into()), time_s: None }],
-            cleanup: Cleanup::empty(),
         };
         let mut b = base("a red bicycle");
         b.model = SEEDREAM.into();
@@ -1225,7 +1110,6 @@ mod tests {
         e.aspect_ratio = Some("21:9".into());
         let refs = MaterializedRequest {
             refs: vec![MaterializedRef { role: "init".into(), form: MaterializedRefForm::Base64("iVBORw0KGgoAAAANSUhEUg==".into()), time_s: None }],
-            cleanup: Cleanup::empty(),
         };
         let mut b = base("a robot in the rain");
         b.n = 4;
@@ -1256,12 +1140,11 @@ mod tests {
                 MaterializedRef { role: "init".into(), form: MaterializedRefForm::Base64("AAAA".into()), time_s: None },
                 MaterializedRef { role: "init".into(), form: MaterializedRefForm::Base64("BBBB".into()), time_s: None },
             ],
-            cleanup: Cleanup::empty(),
         };
         let mut e = extras();
         e.resolution = Some("4K".into());
         match pooled(&server.uri()).generate(&ref_schema("tokenhub/kling-image-v3-omni"), &base("merge <<<image_1>>> into <<<image_2>>>"), &e, &refs).await {
-            Err(ProviderError::RequestFailed { message, retryable: false, .. }) => assert!(message.contains("risk control"), "{message}"),
+            Err(ProviderError::Verdict { message, .. }) => assert!(message.contains("risk control"), "{message}"),
             other => panic!("{other:?}"),
         }
         let received = server.received_requests().await.unwrap();
@@ -1290,7 +1173,6 @@ mod tests {
             let _ = p.generate(&ref_schema(id), &base("a lighthouse"), &extras(), &no_refs()).await;
             let one = MaterializedRequest {
                 refs: vec![MaterializedRef { role: "init".into(), form: MaterializedRefForm::Base64("AAAA".into()), time_s: None }],
-                cleanup: Cleanup::empty(),
             };
             let _ = p.generate(&ref_schema(id), &base("the same, at dusk"), &extras(), &one).await;
             let bodies: Vec<Value> = server
@@ -1346,7 +1228,7 @@ mod tests {
     }
 
     fn with(refs: Vec<MaterializedRef>) -> MaterializedRequest {
-        MaterializedRequest { refs, cleanup: Cleanup::empty() }
+        MaterializedRequest { refs }
     }
 
     /// Generate `id` against a vendor whose submit at `at` answers `submit`
@@ -1383,6 +1265,36 @@ mod tests {
             other => panic!("{id}: wanted a refusal naming {words:?}, got {other:?}"),
         }
         assert!(server.received_requests().await.unwrap().is_empty(), "{id}: nothing is sent");
+    }
+
+    /// "未成功返回可用结果的任务不计费" (a task that returned no usable result isn't
+    /// billed), whichever vendor's model it ran and whatever that vendor's own
+    /// code says of it: this one is Vidu's for an image it had made.
+    /// @see <https://cloud.tencent.com/document/product/1823/130054> (2026-12-26)
+    #[tokio::test]
+    async fn a_task_that_returned_nothing_costs_nothing() {
+        let id = "tokenhub/vidu-image-q2";
+        let failed = json!({ "state": "failed", "err_code": "CreationPolicyViolation" });
+        let submit = json!({ "task_id": "vi1", "state": "created" });
+        let (_, out) = asked(id, "/wand/vidu-image/generation", submit, Some(("/wand/vidu-image/tasks/vi1", failed)), &base("x"), &extras(), &no_refs()).await;
+        let e = out.expect_err("no image");
+        assert!(e.to_string().contains("CreationPolicyViolation"), "{e:?}");
+        assert_eq!(e.made(true), crate::providers::Made::Nothing, "{e:?}");
+    }
+
+    /// "504 | 上游响应超时 | 稍后重试": what TokenHub's upstream didn't answer in
+    /// time returned no image, so it isn't billed and may be sent again. Of a page
+    /// that some gateway on the way sent, nobody knows.
+    /// @see <https://cloud.tencent.com/document/product/1823/135745> (2026-12-26)
+    #[tokio::test]
+    async fn a_time_out_of_tokenhubs_own_may_be_sent_again() {
+        let own = ResponseTemplate::new(504).set_body_json(json!({ "error": { "code": "504", "message": "上游响应超时" } }));
+        for (answer, again) in [(own, true), (ResponseTemplate::new(504).set_body_string("<html>gateway time-out</html>"), false)] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST")).respond_with(answer).mount(&server).await;
+            let err = pooled(&server.uri()).generate(&ref_schema(ID), &base("a cat"), &extras(), &no_refs()).await.expect_err("no image");
+            assert_eq!((err.is_retryable(), matches!(err, ProviderError::Lost { .. })), (again, !again), "{err:?}");
+        }
     }
 
     const HY35: &str = "tokenhub/hy-image-v3.5";
@@ -1513,7 +1425,7 @@ mod tests {
         assert_eq!(body["settings"], json!({ "result_type": "single", "n": 1, "resolution": "2k" }), "the row's 2K; no ratio is `auto`");
         let failed = json!({ "code": 0, "data": [{ "id": "k4", "status": "failed", "message": "risk control" }] });
         let (_, out) = asked(id, at, submit, Some(("/wand/kling-image/tasks/k4", failed)), &base("x"), &extras(), &no_refs()).await;
-        assert!(matches!(&out, Err(ProviderError::RequestFailed { message, retryable: false, .. }) if message.contains("risk control")), "{out:?}");
+        assert!(matches!(&out, Err(ProviderError::Verdict { message, .. }) if message.contains("risk control")), "{out:?}");
     }
 
     /// Kling Image 4.0 Long makes one long page: product photos (`init`) make
@@ -1646,10 +1558,7 @@ mod tests {
     /// Every TokenHub image row resolves to an endpoint; nothing else does.
     #[test]
     fn every_tokenhub_image_row_has_an_endpoint() {
-        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        p.pop();
-        p.push("models");
-        let reg = crate::capabilities::CapabilityRegistry::from_dir(&p).expect("load");
+        let reg = crate::capabilities::CapabilityRegistry::shipped();
         let rows: Vec<_> = reg.for_provider("tokenhub").filter(|m| m.media_type == crate::capabilities::MediaType::Image).collect();
         assert!(!rows.is_empty());
         for m in rows {
@@ -1674,7 +1583,7 @@ mod tests {
             .mount(&server).await;
         let p = pooled(&server.uri());
         match p.generate(&ref_schema(ID), &base("x"), &extras(), &no_refs()).await {
-            Err(ProviderError::RequestFailed { message, retryable: false, .. }) => {
+            Err(ProviderError::Verdict { message, .. }) => {
                 assert!(message.contains("content_filter") && message.contains("input moderation rejected"), "{message}");
             }
             other => panic!("{other:?}"),

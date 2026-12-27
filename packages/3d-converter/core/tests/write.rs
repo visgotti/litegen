@@ -3,7 +3,7 @@
 //! their effect on the file.
 
 use litegen_3d_converter::{
-    convert, Conversion, DaeMorphs, ErrorCode, FbxColorSpace, FileRole, Format, Input, LightUnits, LossKind, Model,
+    convert, Conversion, DaeMorphs, ErrorCode, FbxColorSpace, FbxEncoding, FileRole, Format, Input, LightUnits, LossKind, Model,
     OptionName, Packaging, ReadOptions, Unit, UpAxis, UsdClips, UsdzRoot, WriteOptions,
 };
 use litegen_mesh::{fixtures, normalize, package::Package, scene::ImageFormat, write_scene, zip, MeshFormat, Scene};
@@ -17,7 +17,8 @@ fn glb_of(scene: &Scene) -> Vec<u8> {
 }
 
 /// [`hosted_lit`] with both light units at their default, `photometric`, and
-/// the write's own choices (`dae_morphs`, `usdz_root`, `usd_clips`) at theirs.
+/// the write's own choices (`fbx_encoding`, `dae_morphs`, `usdz_root`,
+/// `usd_clips`) at theirs.
 fn hosted(
     bytes: &[u8],
     from: MeshFormat,
@@ -35,8 +36,8 @@ fn hosted(
 /// what the hosted converter answers for the same input and options, with
 /// `ktx2_textures` at its default, `png` (the package has no `keep`),
 /// `(fbx_light_units, usd_light_units)` given to both the read and the write,
-/// and the write's own choices (`dae_morphs`, `usdz_root`, `usd_clips`) taken
-/// from `choices`.
+/// and the write's own choices (`fbx_encoding`, `dae_morphs`, `usdz_root`,
+/// `usd_clips`) taken from `choices`.
 #[allow(clippy::too_many_arguments)]
 fn hosted_lit(
     bytes: &[u8],
@@ -49,7 +50,7 @@ fn hosted_lit(
     (fbx_light_units, usd_light_units): (litegen_mesh::LightUnits, litegen_mesh::LightUnits),
     choices: litegen_mesh::WriteOptions,
 ) -> litegen_mesh::SceneWrite {
-    let read_options = litegen_mesh::ReadOptions { fbx_color_space: fbx_colors, fbx_light_units, usd_light_units, draco: litegen_mesh::DracoOptions::default() };
+    let read_options = litegen_mesh::ReadOptions { fbx_color_space: fbx_colors, fbx_light_units, usd_light_units, draco: litegen_mesh::DracoOptions::default(), memory: None };
     let read = litegen_mesh::read_scene_with(bytes, from, &litegen_mesh::NoSidecars, read_options).unwrap();
     let mut scene = read.scene;
     if let Some((unit_m, z_up)) = read_as {
@@ -64,6 +65,7 @@ fn hosted_lit(
         fbx_color_space: fbx_colors,
         fbx_light_units,
         usd_light_units,
+        fbx_encoding: choices.fbx_encoding,
         dae_morphs: choices.dae_morphs,
         usdz_root: choices.usdz_root,
         usd_clips: choices.usd_clips,
@@ -232,6 +234,8 @@ fn write_option_rules() {
             "`fbx_light_units` applies when `to` is fbx"),
         (WriteOptions { usd_light_units: Some(LightUnits::Blender), ..WriteOptions::new(Format::Fbx) }, ErrorCode::ParamUnsupported, OptionName::UsdLightUnits,
             "`usd_light_units` applies when `to` is usdz, usda or usdc"),
+        (WriteOptions { fbx_encoding: Some(FbxEncoding::Ascii), ..WriteOptions::new(Format::Dae) }, ErrorCode::ParamUnsupported, OptionName::FbxEncoding,
+            "`fbx_encoding` applies when `to` is fbx"),
         (WriteOptions { dae_morphs: Some(DaeMorphs::Keep), ..WriteOptions::new(Format::Glb) }, ErrorCode::ParamUnsupported, OptionName::DaeMorphs,
             "`dae_morphs` applies when `to` is dae"),
         (WriteOptions { dae_morphs: Some(DaeMorphs::Bake), ..WriteOptions::new(Format::Fbx) }, ErrorCode::ParamUnsupported, OptionName::DaeMorphs,
@@ -383,7 +387,7 @@ fn convert_takes_one_fbx_colour_space_for_both_ends() {
 
 /// mesh's read of `bytes` with these light units, as one file.
 fn mesh_read(bytes: &[u8], from: MeshFormat, fbx: litegen_mesh::LightUnits, usd: litegen_mesh::LightUnits) -> Scene {
-    let options = litegen_mesh::ReadOptions { fbx_color_space: litegen_mesh::FbxColorSpace::Srgb, fbx_light_units: fbx, usd_light_units: usd, draco: litegen_mesh::DracoOptions::default() };
+    let options = litegen_mesh::ReadOptions { fbx_color_space: litegen_mesh::FbxColorSpace::Srgb, fbx_light_units: fbx, usd_light_units: usd, draco: litegen_mesh::DracoOptions::default(), memory: None };
     litegen_mesh::read_scene_with(bytes, from, &litegen_mesh::NoSidecars, options).unwrap().scene
 }
 
@@ -394,10 +398,12 @@ fn mesh_write(scene: &Scene, to: MeshFormat, fbx: litegen_mesh::LightUnits, usd:
         fps: None,
         fbx_color_space: litegen_mesh::FbxColorSpace::Srgb,
         fbx_light_units: fbx,
+        fbx_encoding: litegen_mesh::FbxEncoding::Binary,
         usd_light_units: usd,
         dae_morphs: litegen_mesh::DaeMorphs::Bake,
         usdz_root: litegen_mesh::UsdzRoot::Usda,
         usd_clips: None,
+        memory: None,
     };
     write_scene(scene, to, options).unwrap().package.files.remove(0).bytes
 }
@@ -495,6 +501,28 @@ fn dae_morphs_equal_the_hosted_pipeline() {
             }
         }
     }
+}
+
+/// The hosted converter's `fbx_encoding`: the package's one-call convert
+/// answers as `convert_bytes` does for each choice. It is the write's alone: an
+/// FBX that is read says itself which it is, so an FBX source does not make it
+/// apply, and one in text needs no option to be read.
+#[test]
+fn fbx_encodings_equal_the_hosted_pipeline() {
+    use litegen_mesh::LightUnits::Photometric;
+    let glb = glb_of(&fixtures::clips());
+    let as_fbx = |fbx_encoding| convert(Input::Bytes(&glb), &ReadOptions::default(), &WriteOptions { fbx_encoding, ..WriteOptions::new(Format::Fbx) }).unwrap();
+    for (ours, theirs) in [(None, litegen_mesh::FbxEncoding::Binary), (Some(FbxEncoding::Binary), litegen_mesh::FbxEncoding::Binary), (Some(FbxEncoding::Ascii), litegen_mesh::FbxEncoding::Ascii)] {
+        let choices = litegen_mesh::WriteOptions { fbx_encoding: theirs, ..Default::default() };
+        let want = hosted_lit(&glb, MeshFormat::Glb, MeshFormat::Fbx, None, None, litegen_mesh::FbxColorSpace::Srgb, false, (Photometric, Photometric), choices);
+        assert_same(&as_fbx(ours), &want, &format!("fbx_encoding {ours:?}"));
+    }
+    let text = as_fbx(Some(FbxEncoding::Ascii)).files.remove(0).data;
+    assert!(text.starts_with(b"; FBX 7.4.0 project file"));
+    let to_glb = |bytes: &[u8], fbx_encoding| convert(Input::Bytes(bytes), &ReadOptions::default(), &WriteOptions { fbx_encoding, ..WriteOptions::new(Format::Glb) });
+    assert_eq!(to_glb(&text, None).unwrap().files, to_glb(&as_fbx(None).files[0].data, None).unwrap().files, "one scene, spelled two ways");
+    let e = to_glb(&text, Some(FbxEncoding::Ascii)).unwrap_err();
+    assert_eq!((e.code, e.param, e.message()), (ErrorCode::ParamUnsupported, Some(OptionName::FbxEncoding), "`fbx_encoding` applies when `to` is fbx".to_string()));
 }
 
 /// The hosted converter's `usdz_root` and `usd_clips`: the package's one-call

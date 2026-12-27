@@ -34,6 +34,10 @@ def _parse_response(
         response_400 = ErrorResponse.from_dict(response.json())
 
         return response_400
+    if response.status_code == 401:
+        response_401 = ErrorResponse.from_dict(response.json())
+
+        return response_401
     if response.status_code == 403:
         response_403 = ErrorResponse.from_dict(response.json())
 
@@ -42,6 +46,10 @@ def _parse_response(
         response_404 = ErrorResponse.from_dict(response.json())
 
         return response_404
+    if response.status_code == 409:
+        response_409 = ErrorResponse.from_dict(response.json())
+
+        return response_409
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
     else:
@@ -65,7 +73,8 @@ def sync_detailed(
     *,
     client: Union[AuthenticatedClient, Client],
 ) -> Response[Union[Any, ErrorResponse]]:
-    """DELETE /v1/orgs/{id}/members/{user_id} — Remove a member (requires member:remove).
+    """DELETE /v1/orgs/{id}/members/{user_id} — Remove a member (requires member:remove), or leave, by
+    naming yourself.
 
     Args:
         id (str):
@@ -97,7 +106,8 @@ def sync(
     *,
     client: Union[AuthenticatedClient, Client],
 ) -> Optional[Union[Any, ErrorResponse]]:
-    """DELETE /v1/orgs/{id}/members/{user_id} — Remove a member (requires member:remove).
+    """DELETE /v1/orgs/{id}/members/{user_id} — Remove a member (requires member:remove), or leave, by
+    naming yourself.
 
     Args:
         id (str):
@@ -124,7 +134,8 @@ async def asyncio_detailed(
     *,
     client: Union[AuthenticatedClient, Client],
 ) -> Response[Union[Any, ErrorResponse]]:
-    """DELETE /v1/orgs/{id}/members/{user_id} — Remove a member (requires member:remove).
+    """DELETE /v1/orgs/{id}/members/{user_id} — Remove a member (requires member:remove), or leave, by
+    naming yourself.
 
     Args:
         id (str):
@@ -154,7 +165,8 @@ async def asyncio(
     *,
     client: Union[AuthenticatedClient, Client],
 ) -> Optional[Union[Any, ErrorResponse]]:
-    """DELETE /v1/orgs/{id}/members/{user_id} — Remove a member (requires member:remove).
+    """DELETE /v1/orgs/{id}/members/{user_id} — Remove a member (requires member:remove), or leave, by
+    naming yourself.
 
     Args:
         id (str):

@@ -15,8 +15,8 @@ models:
     display_name: Seedream 4.0
     docs_url: https://docs.byteplus.com/en/docs/modelark/image-generation-api
     description: ByteDance Seedream 4.0 text-to-image + multi-reference edit.
-    # "`seedream-4-0-250828` |Free |$0.03" (per output image; input images free).
-    # @see https://docs.byteplus.com/en/docs/modelark/model-pricing (2026-12-23)
+    # "`seedream-4-0-250828` |Free |$0.0300" (per output image; input images free).
+    # @see https://docs.byteplus.com/en/docs/modelark/model-pricing (2026-12-27)
     pricing: { base_cost_usd: 0.03 }
     capabilities: { text_to_image: true, image_to_image: true }
     prompt: { required: true }
@@ -74,8 +74,8 @@ models:
     display_name: Seedream 5.0 Lite
     docs_url: https://docs.byteplus.com/en/docs/modelark/image-generation-api
     description: ByteDance Seedream 5.0 lite text-to-image + multi-reference edit.
-    # "`seedream-5-0-lite-260128` |Free |$0.035" (per output image; input images free).
-    # @see https://docs.byteplus.com/en/docs/modelark/model-pricing (2026-12-23)
+    # "`seedream-5-0-lite-260128` |Free |$0.0350" (per output image; input images free).
+    # @see https://docs.byteplus.com/en/docs/modelark/model-pricing (2026-12-27)
     pricing: { base_cost_usd: 0.035 }
     capabilities: { text_to_image: true, image_to_image: true }
     prompt: { required: true }
@@ -118,8 +118,8 @@ models:
     display_name: Seedream 4.5
     docs_url: https://docs.byteplus.com/en/docs/modelark/image-generation-api
     description: ByteDance Seedream 4.5 text-to-image + multi-reference edit.
-    # "`seedream-4-5-251128` |Free |$0.04" (per output image; input images free).
-    # @see https://docs.byteplus.com/en/docs/modelark/model-pricing (2026-12-23)
+    # "`seedream-4-5-251128` |Free |$0.0400" (per output image; input images free).
+    # @see https://docs.byteplus.com/en/docs/modelark/model-pricing (2026-12-27)
     pricing: { base_cost_usd: 0.04 }
     capabilities: { text_to_image: true, image_to_image: true }
     prompt: { required: true }
@@ -177,11 +177,11 @@ models:
     docs_url: https://docs.byteplus.com/en/docs/modelark/image-generation-api
     description: ByteDance Seedream 5.5 text-to-image + up to 10-reference edit, up to 4K, with native transparency.
     # "`dola-seedream-5-5-261028` |$0.008 |921,600 ≤ P ≤ 1536² × 1.05²
-    # (2,601,123.84): $0.020", then "(4,624,220.16): $0.035" and "2880²
-    # (8,294,400): $0.079" (P: the output's pixels). The default request (2K,
+    # (2,601,123.84): $0.0200", then "(4,624,220.16): $0.0350" and "2880²
+    # (8,294,400): $0.0790" (P: the output's pixels). The default request (2K,
     # every ratio of it 4.0 to 4.5 megapixels) is $0.035. "Σ (each input image ×
     # input image unit price)": $0.008 for each reference, the first included.
-    # @see https://docs.byteplus.com/en/docs/modelark/model-pricing (2026-12-23)
+    # @see https://docs.byteplus.com/en/docs/modelark/model-pricing (2026-12-27)
     pricing:
       base_cost_usd: 0.035
       variable_pricing:
@@ -298,9 +298,9 @@ models:
     display_name: Seedream 5.0 Flash
     docs_url: https://docs.byteplus.com/en/docs/modelark/image-generation-api
     description: ByteDance Seedream 5.0 flash — fast text-to-image + up to 10-reference edit.
-    # "`dola-seedream-5-0-flash-260915` |Free |$0.018" (per output image; input
+    # "`dola-seedream-5-0-flash-260915` |Free |$0.0180" (per output image; input
     # images free).
-    # @see https://docs.byteplus.com/en/docs/modelark/model-pricing (2026-12-23)
+    # @see https://docs.byteplus.com/en/docs/modelark/model-pricing (2026-12-27)
     pricing: { base_cost_usd: 0.018 }
     capabilities: { text_to_image: true, image_to_image: true }
     prompt: { required: true }
@@ -775,9 +775,9 @@ models:
     docs_url: https://docs.byteplus.com/en/docs/modelark/create-video-generation-task-api
     description: ByteDance Dreamina Seedance 2.5 flash text-to-video, first/last-frame image-to-video or up to 10 reference images; 4-30 s, 480p or 720p, with generated audio.
     # $7.00 per 1M tokens (480p and 720p, input without video), at the 2.6 models'
-    # sizes. The default request (720p, 5 s) is $0.756, listed as "$0.76 per
-    # video"; 480p "$0.34 per video".
-    # @see https://docs.byteplus.com/en/docs/modelark/model-pricing (2026-12-23)
+    # sizes. The default request (720p, 5 s) is $0.756, listed as "$0.760 per
+    # video"; 480p "$0.340 per video".
+    # @see https://docs.byteplus.com/en/docs/modelark/model-pricing (2026-12-27)
     pricing:
       base_cost_usd: 0.756
       variable_pricing:

@@ -29,8 +29,8 @@ read [Vendors with more than one family](#vendors-with-more-than-one-family).
   (`litegen-core/src/providers/mod.rs`). From the caller's side the call is
   synchronous: return the final image bytes. The router stores them (the
   app's S3 bucket gives a URL; without a bucket they go back inline as
-  base64), answers in the caller's `response_format`, bills
-  `base_cost_usd` × 1, and caches the result.
+  base64), answers in the caller's `response_format`, charges the row's
+  price for the request, and caches the result.
 - **One image per call.** `GenerationOutput.data` holds exactly one image.
 - **Inputs.**
   - `base`: prompt, `negative_prompt`, `seed`, `n`, `strict`, `extra`.
@@ -129,9 +129,11 @@ specific to images; the shared rules still apply.
   `aspect_ratio` only where the vendor's edit endpoint takes one.
 - **Decide how size and aspect ratio interact, explicitly.** If a row
   declares both, document which wins (BFL uses `size` as width and height,
-  and falls back to `aspect_ratio`). If the vendor takes only ratios, don't
-  declare `size` unless you derive the ratio through a named enum table
-  with an exhaustive test (`resolve_ratio_only_ever_returns_enum_members`).
+  and falls back to `aspect_ratio`), and read it with `image::asked_size`. If
+  the vendor takes only ratios, don't declare `size`: map each ratio through
+  a named table of the vendor's enum (runway.rs `gen4_ratio`), refuse any
+  other, and test every one the row offers
+  (`every_gen4_shape_is_one_runway_makes`).
   Pixel constraints such as multiples of 16 or bounds belong in
   `size: { kind: size, mode: freeform, multiple_of, … }`. A fixed list belongs
   in `size: { kind: size, mode: enum, values: [[w, h], …] }`.
@@ -158,8 +160,7 @@ specific to images; the shared rules still apply.
     at submit by the same code. The body builders add no rule of their own:
     a lookup the preflight checked (a tier's vendor name) is `and_then`, and
     where the body needs a value the preflight vouched for, it calls the same
-    function or error (openai.rs `vendor_size`, tripo.rs `needs_init`), so
-    the words can't drift.
+    function or error (tripo.rs `needs_init`), so the words can't drift.
   - When the endpoint hangs on the images, pick it in one function the
     preflight and the submit both call (fal.rs `image_endpoint`).
   - Only a rule that needs the image's bytes (its type or size, a data URI's
@@ -176,35 +177,39 @@ specific to images; the shared rules still apply.
 
 - Use the polling URL the vendor returns (BFL `polling_url`) when there is
   one, but send your key to it only if its host is the vendor's API host or
-  the `api_base` host. Otherwise build the poll URL from `api_base()`.
-- Poll with `crate::providers::PollBudget` (`while budget.next().await`),
-  never a fixed number of attempts. It ends at litegen's deadline for the
-  call: the router runs every image call inside `providers::with_deadline`
-  (the attempt's start plus the vendor timeout), so an operator who raises
-  `vendor_timeout_seconds` for a slow model gives your adapter that time.
-  Its `default` applies only when the adapter is called directly, as in
-  tests.
+  the `api_base` host. Otherwise build the poll URL from `self.api.base()`.
+- Write two methods, `look` and `finish`, as bfl.rs does.
+  - `look` asks about the job once: `super::ask(question, "<Vendor>")`, then
+    its JSON. It answers `Ok(Some(answer))` when the job is done, `Ok(None)`
+    while it is being made, `super::failed(why, &answer)` when the vendor
+    ended it (`Failure::by_vendor(why)` when it says that it made nothing;
+    the words alone when it may bill what it made or withheld;
+    `super::by_its_list(&answer["images"], why)` for an answer that lists its
+    images) and `super::unknown_state` for a state the docs don't list. An
+    answer that says nothing about the job (a dropped connection, a 5xx, a
+    429) comes back as an error that may pass, and is asked again.
+  - `finish` finds the result in that answer and downloads it with
+    `super::fetch_result`, which tries a passing failure again and tells the
+    poller the vendor has answered, so the status-check budget stops
+    counting while the image downloads.
 - Record the job as soon as the vendor accepts it:
   `extras.vendor_job.record(id)`, or `record_resumable(id, json)` when a
   later look needs more than the id (BFL's regional `polling_url`). From
   then on the router never re-sends the call.
-- When the budget runs out, return `ProviderError::Timeout`. The router
-  answers 504 `vendor_timeout`, and for an adapter that says `resumable`
-  it delivers the image later (docs/async-images.md).
-- **Make the job resumable.** Keep the poll loop in one method and the
-  post-poll tail (finding the result URL, downloading it) in a `finish`
-  method that `generate` calls after the loop. Implement
-  `ImageProvider::poll_job(model, job, resume)` as that loop under
-  `image::poll_once` (a deadline that ends after one poll), mapping its
-  result with `image::job_failed`, and return true from `resumable`.
-  Download the finished image with `image::fetch_result`: it tells the
-  poller the vendor has answered, so the status-check budget stops counting
-  while the image downloads.
+- `generate` ends in `super::wait_for(super::ASK_EVERY, look, finish)`. It
+  waits until litegen's deadline for the call: the router runs every image
+  call inside `providers::with_deadline` (the attempt's start plus the vendor
+  timeout), so an operator who raises `vendor_timeout_seconds` for a slow
+  model gives your adapter that time. Then it ends as
+  `ProviderError::Timeout`: the router answers 504 `vendor_timeout`, and for
+  an adapter that says `resumable` it delivers the image later
+  (docs/async-images.md).
+- **Make the job resumable.** `ImageProvider::poll_job(model, job, resume)` is
+  `super::look_again(look, finish)` with the same two methods, and `resumable`
+  returns true.
   `every_resumable_image_job_is_read_by_poll_job`
-  (`proxy/config_conformance.rs`) holds every polling adapter to it: BFL,
-  Replicate, Kling, Hunyuan, Leonardo, Luma and Runway, TokenHub for its
-  Kling and Vidu image rows, and fal for the rows it queues
-  (`image/fal/resold.rs`).
+  (`proxy/config_conformance.rs`) holds every polling adapter to it: add
+  your vendor's answers to its `job_answers`.
 - Map moderation and failure statuses to non-retryable errors that carry
   the vendor's reason (BFL `Content Moderated`, `Request Moderated`,
   `Error`).
@@ -212,9 +217,12 @@ specific to images; the shared rules still apply.
 **Output**
 
 - Download result URLs inside `generate()`, since signed URLs expire (BFL's
-  last about ten minutes). Check the HTTP status and cap the size. For
-  base64 responses, decode with the standard engine after
-  `strip_data_prefix`.
+  last about ten minutes), with `super::fetch_result`: it sends no key,
+  refuses a private address and caps the size. Base64 goes through
+  `super::inline_image`, and an answer shaped like OpenAI's (`b64_json` or
+  `url`) through `super::image_at`.
+- Return `super::output(bytes, otherwise, metadata)`, which types the image
+  by its own bytes, and by `otherwise` only when they don't say.
 - Make `content_type` exact. The S3 store derives the object's extension
   from it, mapping png, jpeg and webp and storing anything else as `.png`.
   Vector rows return `image/svg+xml`.
@@ -240,17 +248,18 @@ specific to images:
   model with a `mask` role or a `region` param gets `mask_grow_px`
   (0–100), `preserve_unmasked` and `feather_px` (0–256) from litegen,
   served in `litegen_params` on `GET /v1/models/{id}`; never declare them.
-- **Form**: `base64` wherever the vendor accepts it. A `url` row receives a
-  non-fetchable value when the caller sends base64 or a blob (see
-  known-gaps.md). Use `multipart` with a `field_map` for multipart endpoints,
-  and if the vendor validates a part's content type, set it from the bytes
-  with `sniff_image_mime`.
+- **Form**: `base64` wherever the vendor accepts it. On a `url` row an image
+  the caller sent as base64 or a blob goes as a `data:` URI; say
+  `data_uri: false` where the vendor refuses one. Use `multipart` with a
+  `field_map` for multipart endpoints, and make each file with
+  `MaterializedRefForm::to_part`, which types and names it by its bytes.
 - **Declare a pixel `size` only if the vendor takes width × height for that
   model.** Recraft's V4.1 and V2 vector rows take ratios only and declare no
   `size`, while `recraft/recraftv3_vector` does take WxH.
-- **Price** is the vendor's price for one image at the default size and
-  quality. Per-megapixel vendors (FLUX on BFL and fal) cost more at larger
-  sizes, so document the multiplier and raise wide spreads with the user.
+- **Price**: `base_cost_usd` is the vendor's price for one image at the
+  default size and quality. A vendor that charges by the megapixel (FLUX on
+  BFL and fal), the size or the quality gets a rule for each in
+  `variable_pricing`.
 
 ## Tests
 
@@ -320,7 +329,5 @@ every family, so the families must agree.
 - [ ] The touch points for your change, checked against
       `provider-standards/references/touchpoints.md` (whichever of sections
       A–E applies).
-- [ ] Any new image param × provider cells added to
-      `docs/superpowers/param-mapping-matrix.md`.
 - [ ] A report in the shape given under Finish in provider-standards. Name
       every request shape that was not verified live.

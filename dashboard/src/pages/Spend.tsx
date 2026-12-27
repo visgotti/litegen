@@ -1,148 +1,194 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import type { ApiKeyInfo, SpendGroupBy, SpendLogsResponse, SpendReportResponse } from '@litegen/sdk';
-import { client } from '../sdk-client';
+import { useState } from 'react';
+import { Link } from 'react-router-dom';
+import ErrorBanner from '../components/ErrorBanner';
+import FilterBar from '../components/FilterBar';
+import ListHead from '../components/ListHead';
+import OverTime from '../components/OverTime';
+import Pager from '../components/Pager';
+import RequestTable from '../components/RequestTable';
+import Table from '../components/Table';
+import Total from '../components/Total';
+import TracePanel from '../components/TracePanel';
+import { hoursOf, overTime, spanBetween, type Bar } from '../components/over-time';
+import { STATUSES, shortId } from '../components/requests';
 import { useTenant } from '../context/tenant';
-import { GROUP_BY_OPTIONS, formatUsd, isoDay, spendBars } from '../components/limits';
+import { toLocalField } from '../dates';
+import { useListFilters } from '../hooks/useListFilters';
+import { useLoad } from '../hooks/useLoad';
+import { useOrgs } from '../hooks/useOrgs';
+import { useUsed } from '../hooks/useUsed';
+import { shareText } from '../numbers';
+import { queryOf } from '../query';
+import { readSpend, readSpendLog, type RequestRow, type SpendRow } from '../reads';
+import { GROUPS, filterOf, isoDay, labelOf, nextGroup, rangesOf, reportCsv } from './spend-data';
 import '../management.css';
 
 const PER_PAGE = 25;
+/** How many groups show before one asks for all: a month of days. */
+const FIRST = 31;
 
-/** Spend reports grouped by any dimension, and the attributed request log. */
+/** What was spent, by whatever one asks: a press on a row asks for it alone, and goes on to the next question. */
 export default function Spend() {
-  const { activeOrg, activeApp, apps } = useTenant();
-  const [from, setFrom] = useState(isoDay(30));
-  const [to, setTo] = useState(isoDay(0));
-  const [groupBy, setGroupBy] = useState<SpendGroupBy>('day');
-  const [endUser, setEndUser] = useState('');
-  const [tag, setTag] = useState('');
-  const [applied, setApplied] = useState({ from: isoDay(30), to: isoDay(0), endUser: '', tag: '' });
-  const [report, setReport] = useState<SpendReportResponse | null>(null);
-  const [logs, setLogs] = useState<SpendLogsResponse | null>(null);
-  const [page, setPage] = useState(1);
-  const [keys, setKeys] = useState<ApiKeyInfo[]>([]);
-  const [error, setError] = useState('');
+  const { apps } = useTenant();
+  // Whoever runs a hosted gateway sees what each organization uses, and starts there.
+  const orgs = useOrgs();
+  const groups = orgs.operator ? [{ value: 'org' as const, label: 'Organization' }, ...GROUPS] : GROUPS;
+  const list = useListFilters(['from', 'to', 'org_id', 'app_id', 'key_id', 'user_id', 'end_user', 'tag', 'model', 'provider', 'status', 'group'],
+    { from: isoDay(29), to: isoDay(0), group: groups[0].value });
+  const { group, ...asked } = list.applied;
+  const by = groups.find(g => g.value === group)?.value ?? 'day';
+  const question = JSON.stringify(asked);
+  const report = useLoad(`${question}:${by}`, signal => readSpend({ ...asked, group_by: by }, signal));
+  const log = useLoad(`${question}:${list.page}`, signal => readSpendLog({ ...asked, page: list.page, per_page: PER_PAGE }, signal));
+  const used = useUsed(true);
+  const [open, setOpen] = useState<RequestRow | null>(null);
+  // Every group of this question was asked for: of another, the first few again.
+  const [allOf, setAllOf] = useState('');
 
-  useEffect(() => {
-    client.keys.list().then(setKeys).catch(() => setKeys([]));
-  }, [activeOrg, activeApp]);
+  // The rows answer the question before until the new answer is there: they are named by what they are.
+  const shown = report.data;
+  const rowsBy = groups.find(g => g.value === shown?.group_by) ?? { value: by, label: '' };
+  const newestFirst = rowsBy.value === 'day' || rowsBy.value === 'hour';
+  const rows = newestFirst ? [...shown?.data ?? []].sort((a, b) => (b.group ?? '').localeCompare(a.group ?? '')) : shown?.data ?? [];
+  const dearest = Math.max(0, ...rows.map(r => r.cost_usd));
+  const all = allOf === `${question}:${by}`;
+  const failed = shown && !shown.truncated && rowsBy.value !== 'tag' ? rows.reduce((n, r) => n + r.failed_requests, 0) : undefined;
 
-  const filters = useMemo(() => ({
-    from: applied.from || undefined,
-    to: applied.to || undefined,
-    endUser: applied.endUser || undefined,
-    tag: applied.tag || undefined,
-  }), [applied]);
+  const press = (row: SpendRow) => {
+    const alone = filterOf(rowsBy.value, row.group!);
+    if (!alone) return;
+    const next = { ...list.applied, ...alone };
+    list.apply({ ...next, group: nextGroup(rowsBy.value, next) });
+  };
+  const pressable = (row: SpendRow) => row.group != null && filterOf(rowsBy.value, row.group) !== null;
 
-  const load = useCallback(() => {
-    client.spend.report({ ...filters, groupBy })
-      .then(r => { setReport(r); setError(''); })
-      .catch(e => setError(e instanceof Error ? e.message : String(e)));
-    client.spend.logs({ ...filters, page, perPage: PER_PAGE })
-      .then(setLogs)
-      .catch(e => setError(e instanceof Error ? e.message : String(e)));
-  }, [filters, groupBy, page]);
+  // One day by its hours, and more by the day: where a day begins the report's days do, in UTC.
+  const days = rows.flatMap(r => r.group ?? []).sort();
+  const span = rowsBy.value === 'hour' ? (asked.from !== '' && asked.from === asked.to ? hoursOf(asked.from) : null)
+    : rowsBy.value === 'day' && days.length > 0 ? spanBetween(asked.from || days[0], asked.to || days.at(-1)!) : null;
+  const barLeads = (bar: Bar) => (rowsBy.value === 'hour'
+    ? `/logs?${queryOf({ ...asked, app_id: undefined, from: toLocalField(bar.from), to: toLocalField(bar.to) })}`
+    : `/spend?${queryOf({ ...asked, from: bar.from, to: bar.to, group: nextGroup('day', { ...asked, from: bar.from, to: bar.to }) })}`);
 
-  useEffect(() => { load(); }, [load, activeOrg, activeApp]);
-
-  const names = useMemo(() => {
-    const n: Record<string, string> = {};
-    keys.forEach(k => { n[k.id] = `${k.name} (${k.prefix}…)`; });
-    apps.forEach(a => { n[a.id] = a.name; });
-    return n;
-  }, [keys, apps]);
-
-  const bars = report ? spendBars(report.data, names) : [];
-  const totalPages = logs ? Math.max(1, Math.ceil(logs.total / PER_PAGE)) : 1;
+  // What was pressed and has no field of its own. The requests found say what it is called.
+  const first = log.data?.data[0];
+  const chips = ([
+    ['org_id', 'Organization', orgs.nameOf(asked.org_id)],
+    ['app_id', 'Application', apps.find(a => a.id === asked.app_id)?.name],
+    ['key_id', 'API key', first?.key_name],
+    ['user_id', 'Person', first?.user_email],
+  ] as const).filter(([name]) => asked[name] !== '');
 
   return (
     <div>
-      <h2 className="page-title">Spend</h2>
+      <ListHead title="Spend" testid="spend" onRefresh={() => { report.reload(); log.reload(); }}
+        csv={shown && (() => Promise.resolve({
+          blob: new Blob([reportCsv(rowsBy.value, shown.data)], { type: 'text/csv;charset=utf-8' }),
+          left: shown.truncated ? `The file holds ${shown.data.length.toLocaleString()} groups, ${newestFirst ? 'the latest' : 'the dearest'}. Narrow the report to export the others.` : '',
+        }))} />
       <p className="mg-hint">
-        Every request is attributed to its key, user, end user (<code>x-litegen-end-user</code>) and tags
-        (<code>x-litegen-tags</code>). Group spend by any of them.
+        {orgs.operator ? 'What each organization of this gateway uses: its requests and what they cost, never what was asked for.' : 'The whole organization’s, across its applications.'} Every
+        request is counted for its key, person, end user (<code>x-litegen-end-user</code>) and tags (<code>x-litegen-tags</code>). Press a row to see it alone. Days are UTC.
       </p>
-      {error && <div className="alert alert-error" data-testid="spend-error">{error}</div>}
 
-      <div className="mg-row mg-card">
-        <label>From<input className="input" type="date" value={from} data-testid="spend-from" onChange={e => setFrom(e.target.value)} /></label>
-        <label>To<input className="input" type="date" value={to} data-testid="spend-to" onChange={e => setTo(e.target.value)} /></label>
-        <label>End user<input className="input" placeholder="any" value={endUser} data-testid="spend-end-user" onChange={e => setEndUser(e.target.value)} /></label>
-        <label>Tag<input className="input" placeholder="any" value={tag} data-testid="spend-tag" onChange={e => setTag(e.target.value)} /></label>
-        <button className="btn btn-primary" data-testid="spend-apply"
-          onClick={() => { setPage(1); setApplied({ from, to, endUser: endUser.trim(), tag: tag.trim() }); }}>
-          Apply
-        </button>
-      </div>
+      <FilterBar testid="spend" list={list} filters={[
+        { name: 'from', label: 'From', when: 'day' },
+        { name: 'to', label: 'To', when: 'day' },
+        orgs.operator && { name: 'org_id', label: 'Organization', choices: orgs.choices },
+        { name: 'end_user', label: 'End user' },
+        { name: 'tag', label: 'Tag' },
+        { name: 'model', label: 'Model', choices: used.data?.models ?? [] },
+        { name: 'provider', label: 'Provider', choices: used.data?.providers ?? [] },
+        { name: 'status', label: 'Status', choices: STATUSES },
+      ]}>
+        <span className="row-actions" role="group" aria-label="Days">
+          {rangesOf().map(({ label, from, to }) => (
+            <button key={label} type="button" className="btn btn-secondary btn-small" aria-pressed={asked.from === from && asked.to === to} onClick={() => list.apply({ from, to })}>{label}</button>
+          ))}
+        </span>
+      </FilterBar>
+      {chips.length > 0 && (
+        <div className="chips">
+          {chips.map(([name, label, called]) => (
+            <span key={name} className="chip" data-testid={`spend-chip-${name}`}>
+              {label}: <strong>{called ?? shortId(asked[name])}</strong>
+              <button type="button" className="link-button" aria-label={`Every ${label.toLowerCase()} again`} onClick={() => list.apply({ ...list.applied, [name]: '' })}>✕</button>
+            </span>
+          ))}
+        </div>
+      )}
 
-      <div className="stat-grid">
-        <div className="stat-card">
-          <div className="label">Total spend</div>
-          <div className="value blue" data-testid="spend-total">{formatUsd(report?.total_cost_usd ?? 0)}</div>
-        </div>
-        <div className="stat-card">
-          <div className="label">Requests</div>
-          <div className="value" data-testid="spend-requests">{report?.total_requests ?? 0}</div>
-        </div>
-      </div>
+      <ErrorBanner error={used.error} testid="spend-used-error" onRetry={used.reload} />
+      <ErrorBanner error={orgs.error} testid="spend-orgs-error" onRetry={orgs.reload} />
+      <ErrorBanner error={report.error} testid="spend-error" onRetry={report.reload} />
+      {report.loading && <div className="loading">Loading spend…</div>}
+      {shown && (
+        <>
+          <div className="stat-grid" aria-busy={report.pending}>
+            <div className="stat-card">
+              <div className="label">Total spend</div>
+              <div className="value blue" data-testid="spend-total"><Total usd={shown.total_cost_usd} /></div>
+            </div>
+            <div className="stat-card">
+              <div className="label">Requests</div>
+              <div className="value" data-testid="spend-requests">{shown.total_requests.toLocaleString()}</div>
+            </div>
+            {failed !== undefined && (
+              <div className="stat-card">
+                <div className="label">Failed</div>
+                <div className={failed > 0 ? 'value red' : 'value'} data-testid="spend-failed">{failed.toLocaleString()}{failed > 0 && <small> ({shareText(failed, shown.total_requests)})</small>}</div>
+              </div>
+            )}
+          </div>
+
+          <div className="mg-card">
+            <div className="mg-card-head">
+              <h3 id="spend-by">Spend by</h3>
+              <select className="input" aria-labelledby="spend-by" value={by} data-testid="spend-group-by" onChange={e => list.apply({ ...list.applied, group: e.target.value })}>
+                {groups.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+              </select>
+            </div>
+            {rows.length === 0 ? (
+              <div className="mg-muted" data-testid="spend-report-empty">
+                No spend in this range.{orgs.operator && <> Vendor keys, models and limits are under <Link className="text-link" to="/gateway">Gateway</Link>.</>}
+              </div>
+            ) : (
+              <>
+                {span && <OverTime bars={overTime(rows, span)} to={barLeads} />}
+                <Table testid="spend-report" rows={all ? rows : rows.slice(0, FIRST)} idOf={r => r.group ?? ''} rowTestid={() => 'spend-report-row'} busy={report.pending} empty=""
+                  opens={{ onPress: press, only: pressable, label: r => `Only ${labelOf(rowsBy.value, r)}` }}
+                  columns={[
+                    { head: rowsBy.label, share: 60, cell: r => <span className={r.name ? undefined : 'mg-mono'} title={labelOf(rowsBy.value, r)}>{labelOf(rowsBy.value, r)}</span> },
+                    { head: 'Requests', className: 'nowrap', cell: r => r.requests.toLocaleString() },
+                    { head: 'Failed', className: 'nowrap', phone: false, cell: r => (r.failed_requests > 0 ? `${r.failed_requests.toLocaleString()} (${shareText(r.failed_requests, r.requests)})` : '0') },
+                    { head: 'Cost', className: 'nowrap', cell: r => <Total usd={r.cost_usd} /> },
+                    { head: 'Cost compared', className: 'mg-bar-cell', wideOnly: true, cell: r => r.cost_usd > 0 && <div className="mg-bar" style={{ width: `${(r.cost_usd / dearest) * 100}%` }} /> },
+                  ]} />
+                {!all && rows.length > FIRST && (
+                  <p className="mg-actions"><button type="button" className="btn btn-secondary" data-testid="spend-show-all" onClick={() => setAllOf(`${question}:${by}`)}>Show all {rows.length.toLocaleString()}</button></p>
+                )}
+              </>
+            )}
+            {shown.truncated && (
+              <p className="note-warn" data-testid="spend-truncated">There are more groups than the {rows.length.toLocaleString()} listed here. The totals above count every request.</p>
+            )}
+          </div>
+        </>
+      )}
 
       <div className="mg-card">
-        <div className="mg-card-head">
-          <h3>Spend by</h3>
-          <select className="input" value={groupBy} data-testid="spend-group-by" onChange={e => setGroupBy(e.target.value as SpendGroupBy)}>
-            {GROUP_BY_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
-          </select>
-        </div>
-        {bars.length === 0 ? (
-          <div className="mg-muted" data-testid="spend-report-empty">No spend in this range.</div>
-        ) : (
-          <div className="table-container">
-            <table data-testid="spend-report">
-              <thead><tr><th>{GROUP_BY_OPTIONS.find(o => o.value === groupBy)?.label}</th><th>Requests</th><th>Failed</th><th>Cost</th><th /></tr></thead>
-              <tbody>
-                {bars.map(b => (
-                  <tr key={b.label} data-testid="spend-report-row">
-                    <td className="mg-mono">{b.label}</td>
-                    <td>{b.requests}</td>
-                    <td>{b.failed}</td>
-                    <td>{formatUsd(b.cost)}</td>
-                    <td className="mg-bar-cell"><div className="mg-bar" style={{ width: `${b.width}%` }} /></td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+        <div className="mg-card-head"><h3>These requests</h3>{log.data && <span className="mg-muted" data-testid="spend-log-total">{log.data.total.toLocaleString()} requests</span>}</div>
+        <ErrorBanner error={log.error} testid="spend-log-error" onRetry={log.reload} />
+        {log.loading && <div className="mg-muted">Loading…</div>}
+        {log.data && (
+          <>
+            <RequestTable testid="spend-log" rows={log.data.data} busy={log.pending} onOpen={setOpen} empty="No requests in this range."
+              place={orgs.place ?? (apps.length > 1 ? { head: 'Application', of: r => ('app_id' in r && (r.app_name ?? apps.find(a => a.id === r.app_id)?.name)) || '—' } : undefined)} />
+            <Pager testid="spend-log" page={list.page} pages={log.data.total_pages} onPage={list.goTo} />
+          </>
         )}
       </div>
-
-      <div className="mg-card">
-        <div className="mg-card-head"><h3>Spend log</h3><span className="mg-muted" data-testid="spend-log-total">{logs?.total ?? 0} requests</span></div>
-        <div className="table-container">
-          <table data-testid="spend-log">
-            <thead><tr><th>Time</th><th>Model</th><th>Status</th><th>Cost</th><th>Key</th><th>End user</th><th>Tags</th></tr></thead>
-            <tbody>
-              {(logs?.data ?? []).map(l => (
-                <tr key={l.id} data-testid="spend-log-row">
-                  <td>{new Date(l.created_at).toLocaleString()}</td>
-                  <td className="mg-mono">{l.model}</td>
-                  <td>
-                    <span className={`badge ${l.status}`}>{l.status}</span>
-                    {l.cache_hit && <span className="badge" data-testid="spend-log-cache-hit" style={{ marginLeft: 6 }}>cache hit</span>}
-                  </td>
-                  <td>{formatUsd(l.cost_usd)}</td>
-                  <td className="mg-mono">{l.key_id ? names[l.key_id] ?? l.key_id.slice(0, 8) : '—'}</td>
-                  <td className="mg-mono">{l.end_user ?? '—'}</td>
-                  <td>{l.tags.join(', ') || '—'}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-        <div className="pagination">
-          <button className="btn btn-secondary" disabled={page <= 1} onClick={() => setPage(p => p - 1)}>Previous</button>
-          <span className="mg-muted">Page {page} of {totalPages}</span>
-          <button className="btn btn-secondary" disabled={page >= totalPages} onClick={() => setPage(p => p + 1)}>Next</button>
-        </div>
-      </div>
+      {open && <TracePanel key={open.id} id={open.id} row={open} onClose={() => setOpen(null)} />}
     </div>
   );
 }

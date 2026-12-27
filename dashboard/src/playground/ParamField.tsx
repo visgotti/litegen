@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import type { ParamSpec } from '@litegen/sdk';
-import { STRUCTURED, allShareOneJob, canAddToSet, derivableValues, paramDescription, paramLabel, sizeEnumOptions } from './params';
+import { STRUCTURED, allShareOneJob, appliesTo, canAddToSet, derivableValues, paramDescription, paramLabel, sizeEnumOptions } from './params';
 import StructuredParamField from './StructuredParamField';
 
 type AnySpec = { kind: string; [k: string]: unknown };
@@ -9,7 +9,9 @@ interface Props {
   name: string;
   spec: ParamSpec;
   models: string[];        // applicability
-  totalSelected: number;   // to render "all" vs the model list
+  apart?: boolean;         // the models have no value of it in common
+  mixed?: boolean;         // their defaults differ
+  totalSelected: number;   // how many models are chosen (`appliesTo`)
   value: unknown;
   onChange: (v: unknown) => void;
   /** Present when the user has set this param: clears it back to the model default. */
@@ -20,18 +22,30 @@ interface Props {
  *  sends nothing, so each model applies its own default. */
 const MODEL_DEFAULT = 'Model default';
 
-export default function ParamField({ name, spec, models, totalSelected, value, onChange, onReset }: Props) {
+export default function ParamField({ name, spec, models, apart, mixed, totalSelected, value, onChange, onReset }: Props) {
   const s = spec as unknown as AnySpec;
   const tid = `pg-param-${name}`;
-  const applies = models.length === totalSelected
-    ? 'all'
-    : models.map(m => m.split('/').pop()).join(', ');
+  const applies = appliesTo(models, totalSelected);
   const hasDefault = s.default != null;
 
   let control: ReactNode;
-  switch (s.kind) {
+  if (apart) {
+    control = (
+      <>
+        <select className="input" id={`${tid}-input`} data-testid={tid} disabled><option>{MODEL_DEFAULT}</option></select>
+        <span className="pg-param-description" data-testid={`${tid}-apart`}>These models take no value in common, so each uses its own default.</span>
+      </>
+    );
+  } else switch (s.kind) {
     case 'bool':
-      control = (
+      control = mixed ? (
+        <select className="input" id={`${tid}-input`} data-testid={tid} value={value === true ? 'on' : value === false ? 'off' : ''}
+          onChange={e => onChange(e.target.value === '' ? '' : e.target.value === 'on')}>
+          <option value="">{MODEL_DEFAULT}</option>
+          <option value="on">on</option>
+          <option value="off">off</option>
+        </select>
+      ) : (
         <input type="checkbox" id={`${tid}-input`} data-testid={tid} checked={Boolean(value)}
           onChange={e => onChange(e.target.checked)} />
       );
@@ -173,12 +187,15 @@ export default function ParamField({ name, spec, models, totalSelected, value, o
   // `for` becomes the label's control, so clicking the name would reset it.
   const description = paramDescription(spec);
   // Several inputs under one name: a group the name labels, not one input.
-  const isSet = s.kind === 'string_array' || STRUCTURED.has(s.kind);
+  const isSet = !apart && (s.kind === 'string_array' || STRUCTURED.has(s.kind));
+  // A box to tick stands before its name, as everywhere.
+  const isBox = s.kind === 'bool' && !mixed;
   return (
     <div className="pg-param-row" role={isSet ? 'group' : undefined} aria-labelledby={isSet ? `${tid}-label` : undefined}>
       <div className="pg-param-head">
         <label className="pg-param-label" id={`${tid}-label`} htmlFor={isSet ? undefined : `${tid}-input`}
           title={description ?? undefined}>
+          {isBox && control}
           {paramLabel(name, spec)}
         </label>
         <span className="pg-param-label-end">
@@ -186,10 +203,10 @@ export default function ParamField({ name, spec, models, totalSelected, value, o
             <button type="button" className="pg-param-reset" data-testid={`${tid}-reset`}
               title="Use the model's default" onClick={onReset}>reset</button>
           )}
-          <span className="pg-param-applies" data-testid={`${tid}-applies`}>{applies}</span>
+          {applies && <span className="pg-param-applies" data-testid={`${tid}-applies`}>{applies}</span>}
         </span>
       </div>
-      {control}
+      {!isBox && control}
       {description && (
         <span className="pg-param-description" data-testid={`${tid}-description`}>{description}</span>
       )}

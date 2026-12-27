@@ -1,51 +1,116 @@
+use super::dispatch::VendorCall;
+use super::plan::Reading;
 use super::*;
+use crate::providers::{Failure, KeyTrouble, Made, Model3dProvider};
+use crate::proxy::delivery_lease::{in_time, Delivery, DeliveryClaim, Observer, OutOfTime};
+
+/// A 3D request, which goes to its model's own provider: routes don't apply.
+struct Model3dCall<'a> {
+    schema: &'a ModelSchema,
+    base: &'a BaseGenerationRequest,
+    extras: &'a Model3dExtras,
+    materialized: &'a MaterializedRequest,
+}
+
+#[async_trait::async_trait]
+impl VendorCall for Model3dCall<'_> {
+    const MAKES: &'static str = "3D model";
+    type Adapter = dyn Model3dProvider;
+    type Request = ();
+    type Ready = ();
+    type Answer = Model3dGenerationHandle;
+
+    async fn adapter(registry: &ProviderRegistry, provider: &str, creds: Option<ProviderCredentials>) -> Option<Arc<dyn Model3dProvider>> {
+        registry.model3d_provider_for_request(provider, creds).await
+    }
+
+    fn settings_fault(adapter: &dyn Model3dProvider) -> Option<String> {
+        adapter.settings_fault()
+    }
+
+    async fn make_ready(&self, _reading: &Reading<()>) -> Result<(), NotReady> {
+        Ok(())
+    }
+
+    async fn send(&self, adapter: &dyn Model3dProvider, _own: Option<&(&Reading<()>, ())>) -> Result<Model3dGenerationHandle, ProviderError> {
+        adapter.generate(self.schema, self.base, self.extras, self.materialized).await
+    }
+
+    /// The key the source's own task is on, or what the preflight uploaded.
+    fn bound_key(&self) -> Option<JobKey> {
+        self.extras.source.as_ref().map(|s| s.vendor_key.clone()).filter(|key| key.fingerprint().is_some())
+    }
+}
+
+/// What one poll of a 3D job found ([`ProxyRouter::get_model3d_status_claimed`]).
+pub struct Polled3d {
+    pub resp: Model3dGenerationResponse,
+    /// The URLs of the files this poll stored.
+    pub stored: Vec<String>,
+    /// This poll's claim on the delivery, when it delivered the job.
+    pub claim: Option<DeliveryClaim>,
+    /// Why there is no mesh, for a job that ended without one: what
+    /// `resp.error` says, and whose word that is.
+    pub failure: Option<Failure>,
+}
 
 impl ProxyRouter {
     // ─── 3D Model Generation ────────────────────────────────────────────
 
     /// The vendor's free preflight for a 3D request (3D doc §3B), run before
-    /// the billed submit. Bounded by the vendor timeout: a check that cannot
-    /// finish refuses nothing and bills nothing, so the caller retries.
+    /// the billed submit and on the key that will go out on
+    /// ([`SourceInput::vendor_key`](crate::providers::SourceInput::vendor_key)).
+    /// Bounded by the vendor timeout: a check that cannot finish refuses
+    /// nothing and bills nothing, so the caller retries. A vendor whose circuit
+    /// breaker is open isn't asked. A key that is turned down is let go of for
+    /// the next, as a submit's is, unless the source is on its account.
     pub async fn preflight_model3d(
         &self,
         schema: &ModelSchema,
         extras: &Model3dExtras,
         app_creds: Option<ProviderCredentials>,
     ) -> Result<crate::providers::Preflight, ProxyError> {
-        let provider = self
-            .registry
-            .model3d_provider_for_request(&schema.provider, app_creds)
-            .await
-            .ok_or_else(|| ProxyError::not_configured(&schema.provider))?;
+        let gateways_key = app_creds.is_none();
+        if let Some(left) = self.let_be(&schema.provider, &schema.id, gateways_key).await {
+            let mut attempts = Attempts::default();
+            attempts.passed_over(&schema.provider, Skip::Open(left));
+            return Err(attempts.into_error(&schema.id));
+        }
+        let key = extras.source.as_ref().map(|s| s.vendor_key.clone()).unwrap_or_default();
+        let bound = key.fingerprint().is_some().then(|| key.clone());
+        let mut ring = self.ring_of(&schema.provider, &schema.id, app_creds.as_ref(), bound).await;
+        let found = self.registry.model3d_provider_for_request(&schema.provider, app_creds).await;
+        let provider = self.served(&schema.provider, found).await?;
         let limit = self.settings().vendor_timeout;
-        match tokio::time::timeout(limit, provider.preflight(schema, extras)).await {
-            Ok(Ok(p)) => Ok(p),
-            Ok(Err(e)) => Err(ProxyError::PreflightFailed {
-                provider: schema.provider.clone(),
-                error: e.to_string(),
-                retryable: e.is_retryable(),
-            }),
-            Err(_) => Err(ProxyError::PreflightFailed {
-                provider: schema.provider.clone(),
-                error: format!("it did not finish within {}s", limit.as_secs()),
-                retryable: true,
-            }),
+        loop {
+            // The submit goes out on the key that this leaves.
+            ring.choose(&key);
+            // Most vendors have nothing to ask here, so an answer isn't one of
+            // the vendor's; a failure is.
+            let (e, why) = match tokio::time::timeout(limit, key.scope(provider.preflight(schema, extras))).await {
+                Ok(Ok(p)) => return Ok(p),
+                Ok(Err(e)) => {
+                    let why = e.to_string();
+                    (e, why)
+                }
+                Err(_) => (ProviderError::Timeout { timeout_ms: limit.as_millis() as u64 }, format!("it did not finish within {}s", limit.as_secs())),
+            };
+            let Some(trouble) = KeyTrouble::of(&schema.provider, &e) else {
+                self.record_failed(&schema.provider, &schema.id, &e).await;
+                return Err(ProxyError::PreflightFailed { provider: schema.provider.clone(), error: why, retryable: e.is_retryable() });
+            };
+            warn!(provider = %schema.provider, model = %schema.id, key = ring.name_of(&key), trouble = trouble.as_str(), error = %why, "a vendor turned the check of a 3D request down");
+            if !self.turned_down(&mut ring, &key, trouble, e).await {
+                let told = ring.told().map(|(_, error)| error);
+                return Err(failure(&schema.id, &schema.provider, told, None, false).on(gateways_key));
+            }
         }
     }
 
-    /// Submit a 3D generation. Always async: the response is `pending` and the
-    /// poller (or `get_model3d_status`) drives it to a terminal state.
-    // `app_creds` is in `skip` because it is NOT loggable: its derived `Debug`
-    // prints a tenant's decrypted BYO `api_key`/`key_secret` verbatim, and an
-    // instrumented argument is recorded as a span attribute on every span AND
-    // inherited by every event inside it — so with the JSON/pretty fmt layer or
-    // an OTLP exporter the plaintext secret lands in the log sink. Same reason
-    // for `generate_image`/`generate_video`. Never remove one from this list.
-    #[tracing::instrument(
-        skip(self, schema, base, extras, materialized, app_creds),
-        fields(model = %schema.id, provider = %schema.provider)
-    )]
-    pub async fn generate_model3d(
+    /// Test only: [`generate_model3d_keeping`](Self::generate_model3d_keeping),
+    /// keeping the outputs.
+    #[cfg(test)]
+    pub(crate) async fn generate_model3d(
         &self,
         schema: &ModelSchema,
         base: &BaseGenerationRequest,
@@ -56,8 +121,20 @@ impl ProxyRouter {
         self.generate_model3d_keeping(schema, base, extras, materialized, app_creds, true).await
     }
 
-    /// [`generate_model3d`](Self::generate_model3d), keeping the outputs or,
-    /// with `keep` false, handing out the vendor's own files (`keep_outputs`).
+    /// Submit a 3D generation, to keep its outputs or, with `keep` false, to
+    /// hand out the vendor's own files (`keep_outputs`). Always async: the
+    /// response is `pending`, and the poller (or `get_model3d_status`) drives
+    /// it to a terminal state.
+    // `app_creds` is in `skip` because it is NOT loggable: its derived `Debug`
+    // prints a tenant's decrypted BYO `api_key`/`key_secret` verbatim, and an
+    // instrumented argument is recorded as a span attribute on every span AND
+    // inherited by every event inside it — so with the JSON/pretty fmt layer or
+    // an OTLP exporter the plaintext secret lands in the log sink. Same reason
+    // for `generate_image`/`generate_video`. Never remove one from this list.
+    #[tracing::instrument(
+        skip(self, schema, base, extras, materialized, app_creds),
+        fields(model = %schema.id, provider = %schema.provider)
+    )]
     pub async fn generate_model3d_keeping(
         &self,
         schema: &ModelSchema,
@@ -67,62 +144,11 @@ impl ProxyRouter {
         app_creds: Option<ProviderCredentials>,
         keep: bool,
     ) -> Result<Model3dGenerationResponse, ProxyError> {
-        let provider = self
-            .registry
-            .model3d_provider_for_request(&schema.provider, app_creds)
-            .await
-            .ok_or_else(|| ProxyError::not_configured(&schema.provider))?;
-
-        let max_retries = self.settings().retries.max_retries;
-        let mut last_error: Option<ProviderError> = None;
-        let mut handle: Option<Model3dGenerationHandle> = None;
-
-        for attempt in 0..=max_retries {
-            if attempt > 0 {
-                info!(provider = %schema.provider, attempt, "Retrying 3D generation");
-            }
-            let attempt_start = Instant::now();
-            let limit = self.settings().vendor_timeout;
-            match tokio::time::timeout(
-                limit,
-                provider.generate(schema, base, extras, materialized),
-            )
-            .await
-            {
-                Ok(Ok(h)) => {
-                    self.record_latency(&schema.provider, attempt_start.elapsed().as_millis() as u64).await;
-                    handle = Some(h);
-                    break;
-                }
-                Ok(Err(e)) => {
-                    // Never after the adapter's own timeout either (`may_resend`):
-                    // the vendor may have queued the job.
-                    let again = self.wait_to_retry(attempt, max_retries, &e, false).await;
-                    last_error = Some(e);
-                    if !again { break; }
-                }
-                Err(_) => {
-                    // A queue submit is not idempotent: dropping the future does
-                    // not withdraw a job the vendor may already have accepted,
-                    // so re-POSTing here can queue (and bill) a second and a
-                    // third job that nothing ever tracks or cancels.
-                    last_error = Some(ProviderError::Timeout { timeout_ms: limit.as_millis() as u64 });
-                    break;
-                }
-            }
-        }
-
-        let handle = handle.ok_or_else(|| failure(&schema.id, &schema.provider, last_error, None))?;
-
-        // One submitted job produces one mesh: one unit at this request's
-        // price — `n` is meaningless here, exactly as it is for video.
-        let base_cost = unit_price(schema, base, extras);
-        let (_, total) = apply_markup(base_cost, self.cost_markup_percent());
-        let usage_info = Some(UsageInfo {
-            cost_usd: total,
-            tokens: crate::providers::usd_to_tokens(total, USD_PER_TOKEN),
-            cost_source: CostSource::Estimated,
-        });
+        let plan = self.direct(schema, unit_price(schema, base, extras));
+        let creds = OrgCredentials::of(&schema.provider, app_creds);
+        let served = self.dispatch(&Model3dCall { schema, base, extras, materialized }, schema, &plan, &creds).await?;
+        // One submitted job makes one mesh, and is billed for one.
+        let usage_info = Some(self.usage(plan.price_usd));
 
         // An empty set would silently disable the completion guard, so it is
         // floored at GLB rather than trusted. The handler always resolves a
@@ -146,7 +172,7 @@ impl ProxyRouter {
             jobs.insert(
                 local_id.clone(),
                 Model3dJob {
-                    handle,
+                    handle: served.answer,
                     usage: usage_info.clone(),
                     delivery: crate::proxy::model3d_deliver::DeliveryPlan {
                         keep_nothing: !keep,
@@ -155,7 +181,8 @@ impl ProxyRouter {
                             &Model3dExtras { output_formats: requested_formats.clone(), ..extras.clone() },
                         )
                     },
-                    provider,
+                    provider: served.adapter,
+                    key: served.key,
                     created,
                 },
             );
@@ -192,87 +219,52 @@ impl ProxyRouter {
         db: &Arc<dyn crate::db::DatabaseStore>,
     ) -> Result<Model3dGenerationResponse, ProxyError> {
         // Nothing here writes the outcome, so the claim goes at once.
-        self.get_model3d_status_claimed(id, app_store, app_prefix, db).await.map(|(resp, _claim)| resp)
+        self.get_model3d_status_claimed(Delivery { db, id, org_id: None }, app_store, app_prefix).await.map(|polled| polled.resp)
     }
 
-    /// [`get_model3d_status`](Self::get_model3d_status), also handing back the
-    /// delivery claim when this call delivered the job. The caller holds it
-    /// until it has written the outcome to the row, so no other observer
-    /// delivers the job again in between. The poll runs in a span named
+    /// [`get_model3d_status`](Self::get_model3d_status), also handing back what
+    /// this call stored and its delivery claim, when it delivered the job. The
+    /// caller holds the claim until it has written the outcome to the row, so
+    /// no other observer delivers the job again in between. The poll runs in a span named
     /// `get_model3d_status` with the job's `id` (payloads review #8).
-    #[tracing::instrument(name = "get_model3d_status", skip(self, app_store, db), fields(id = %id))]
+    #[tracing::instrument(name = "get_model3d_status", skip(self, job, app_store), fields(id = %job.id))]
     pub async fn get_model3d_status_claimed(
         &self,
-        id: &str,
+        job: Delivery<'_>,
         app_store: Option<Arc<dyn crate::proxy::storage::ImageStorage>>,
         app_prefix: Option<&str>,
-        db: &Arc<dyn crate::db::DatabaseStore>,
-    ) -> Result<(Model3dGenerationResponse, Option<crate::proxy::delivery_lease::DeliveryClaim>), ProxyError> {
-        let job = {
-            let jobs = self.model3d_jobs.read().await;
-            jobs.get(id).cloned()
-        };
-        let Model3dJob { mut handle, usage, delivery, provider, created } =
-            job.ok_or_else(|| ProxyError::NotFound(format!("3d job '{}' not found", id)))?;
-        let requested_formats = delivery.requested_formats.clone();
+    ) -> Result<Polled3d, ProxyError> {
+        let id = job.id;
+        let tracked = self.model3d_jobs.read().await.get(id).cloned();
+        // The instance that submitted the job — see `Model3dJob`.
+        let Model3dJob { handle, usage, delivery, provider, key, created } =
+            tracked.ok_or_else(|| ProxyError::NotFound(format!("3d job '{}' not found", id)))?;
 
-        // The instance that submitted the job — see `Model3dJob`. An adapter
-        // that downloads a finished job's files asks the gate first, so only
-        // the observer that delivers the job downloads them. A job that keeps
-        // nothing hands out the vendor's links, so its adapter only checks them.
-        let gate = crate::proxy::delivery_lease::DeliveryGate::new(db, id, crate::proxy::delivery_lease::Observer::Client)
-            .links_only(delivery.keep_nothing);
-        let mut poll = provider.poll_status_gated(&handle, &gate).await.map_err(|e| ProxyError::ProviderError {
+        let asking = crate::proxy::poller::Asking::by_client();
+        let asked = key.scope(poll_model3d_claimed(&provider, &handle, delivery.keep_nothing, job, Observer::CLIENT, &asking)).await;
+        let ClaimedPoll { mut poll, claim, .. } = asked.map_err(|(e, _claim)| ProxyError::ProviderError {
             provider: handle.provider.clone(),
             error: e.to_string(),
             retryable: e.is_retryable(),
+            made: Made::Maybe,
         })?;
-
-        // A vendor flow's next billed stage, or its new continuation state:
-        // the same bookkeeping the poller applies, so whichever observer sees
-        // a stage boundary first handles it — once.
-        let before = handle.stage_context.clone();
-        crate::proxy::model3d_stages::advance(db, &provider, id, &mut handle, &mut poll, "client").await;
-        if handle.stage_context != before {
-            if let Some(job) = self.model3d_jobs.write().await.get_mut(id) {
-                job.handle.stage_context = handle.stage_context.clone();
-            }
-        }
-
-        // A finished job is delivered by one observer: this one only if it
-        // claims the delivery. Otherwise it reports the job still processing,
-        // and the holder's terminal write answers the next poll. The adapter
-        // asked the gate before downloading; one that never asks (it
-        // downloads nothing) is claimed for here, after the poll.
-        let claim = match gate.into_outcome() {
-            crate::proxy::delivery_lease::GateState::Claimed(claim) => Some(claim),
-            crate::proxy::delivery_lease::GateState::Refused => {
-                crate::proxy::model3d_deliver::stand_aside(&mut poll);
-                None
-            }
-            crate::proxy::delivery_lease::GateState::NotAsked if crate::proxy::model3d_deliver::needs_delivery(&poll) => {
-                let claim = crate::proxy::delivery_lease::claim_delivery(db, id, crate::proxy::delivery_lease::Observer::Client).await;
-                if claim.is_none() {
-                    crate::proxy::model3d_deliver::stand_aside(&mut poll);
-                }
-                claim
-            }
-            crate::proxy::delivery_lease::GateState::NotAsked => None,
-        };
+        let not_stored = |why: String| ProxyError::ProviderError { provider: handle.provider.clone(), error: format!("failed to store 3d assets: {why}"), retryable: true, made: Made::Maybe };
+        let late = |late: OutOfTime| not_stored(late.to_string());
 
         // Normalise, measure and fill in the promised containers BEFORE
         // rehost, so a delivered file is stored and served like a native one:
         // the step the poller runs too, so whichever observer wins the race
         // produces the same assets.
         let keep = !delivery.keep_nothing;
-        crate::proxy::model3d_deliver::deliver_poll(&mut poll, delivery, id, self.config.mesh.draco.options()).await;
+        let hold = claim.as_ref().map(DeliveryClaim::hold);
+        in_time(claim.as_ref(), crate::proxy::model3d_deliver::deliver_poll(&mut poll, delivery, id, self.config.mesh.draco.options(), hold)).await.map_err(late)?;
         // Keeping nothing: the vendor's own files are the answer, or there is none.
         let handed_out = if !keep && poll.status == GenerationStatus::Completed {
             match keep_nothing_model3d_assets(&poll.files) {
                 Ok(a) => Some(a),
                 Err(why) => {
                     poll.status = GenerationStatus::Failed;
-                    poll.error = Some(why);
+                    poll.error = Some(why.into());
                     None
                 }
             }
@@ -287,21 +279,13 @@ impl ProxyRouter {
         let files = std::mem::take(&mut poll.files);
 
         // Re-host in the same call that saw completion — provider URLs expire.
+        let kept_here = handed_out.is_none();
         let assets = if let Some(a) = handed_out {
             a
         } else if poll.status == GenerationStatus::Completed && !files.is_empty() {
-            rehost_model3d_files(
-                app_store.as_ref().unwrap_or(&self.model3d_store),
-                app_prefix,
-                id,
-                files,
-            )
-                .await
-                .map_err(|e| ProxyError::ProviderError {
-                    provider: handle.provider.clone(),
-                    error: format!("failed to store 3d assets: {e}"),
-                    retryable: true,
-                })?
+            let names = self.file_names(id, crate::store::MODEL3D_PATH_PREFIX, app_prefix);
+            let storing = rehost_model3d_files(app_store.as_ref().unwrap_or(&self.model3d_store), &names, files);
+            in_time(claim.as_ref(), storing).await.map_err(late)?.map_err(|e| not_stored(e.to_string()))?
         } else {
             Vec::new()
         };
@@ -310,21 +294,21 @@ impl ProxyRouter {
             self.model3d_jobs.write().await.remove(id);
         }
 
-        let mut resp = Model3dGenerationResponse {
+        let resp = Model3dGenerationResponse {
             id: id.to_string(),
             status: poll.status,
             model: handle.model.clone(),
             provider: handle.provider.clone(),
             assets,
             progress: poll.progress,
-            error: poll.error,
+            error: poll.error.clone().map(String::from),
             // The triple quoted at submit, not `None` — see `get_video_status`.
             usage,
             created,
             metadata: None,
         };
-        enforce_requested_formats(&mut resp, &requested_formats);
-        Ok((resp, claim))
+        let stored = if kept_here { resp.assets.iter().map(|a| a.url.clone()).collect() } else { Vec::new() };
+        Ok(Polled3d { resp, stored, claim, failure: poll.error })
     }
 
     /// Drop an in-flight 3D job WITHOUT polling it, handing back what is needed
@@ -364,40 +348,12 @@ impl ProxyRouter {
         self.registry.model3d_provider_for(name).await.is_some()
     }
 
-    /// Estimate the cost of a 3D generation without dispatching it.
-    ///
-    /// Mirrors [`estimate_video_cost`](Self::estimate_video_cost) in both
-    /// respects that matter to a consumer calling `/v1/models3d/cost` before
-    /// every generation:
-    ///
-    /// * `app_creds` resolves the provider the same way `generate_model3d`
-    ///   does, so a single-tenant install whose 3D vendor key is stored as an
-    ///   ORG credential (no platform default) gets an estimate instead of a
-    ///   `provider_not_configured` for a model it can generate with.
-    /// * the configured markup is applied, so the estimate matches what the
-    ///   generation actually bills.
-    #[tracing::instrument(skip(self, schema, request, app_creds), fields(model = %schema.id))]
-    pub async fn estimate_model3d_cost(
-        &self,
-        schema: &ModelSchema,
-        request: &Model3dGenerationRequest,
-        app_creds: Option<ProviderCredentials>,
-    ) -> Result<CostEstimate, ProxyError> {
-        let provider = self
-            .registry
-            .model3d_provider_for_request(&schema.provider, app_creds)
-            .await
-            .ok_or_else(|| ProxyError::not_configured(&schema.provider))?;
-        let mut est = provider.estimate_cost(schema, request).await.map_err(|e| {
-            ProxyError::ProviderError {
-                provider: schema.provider.clone(),
-                error: e.to_string(),
-                retryable: e.is_retryable(),
-            }
-        })?;
-
-        price_estimate(&mut est, schema, &request.base, request, self.cost_markup_percent());
-        Ok(est)
+    /// What a 3D request costs ([`Self::quote`]), by the `extras` its
+    /// generation would be charged by.
+    #[tracing::instrument(skip(self, schema, base, extras, app_creds), fields(model = %schema.id))]
+    pub async fn quote_model3d(&self, schema: &ModelSchema, base: &BaseGenerationRequest, extras: &Model3dExtras, app_creds: Option<ProviderCredentials>) -> Result<CostEstimate, ProxyError> {
+        let plan = self.direct(schema, unit_price(schema, base, extras));
+        self.quote::<Model3dCall<'_>>(schema, &(), &plan, &OrgCredentials::of(&schema.provider, app_creds)).await
     }
 }
 
@@ -457,11 +413,10 @@ pub fn keep_nothing_model3d_assets(files: &[crate::providers::Model3dFile]) -> R
 
 pub async fn rehost_model3d_files(
     store: &Arc<dyn crate::proxy::storage::ImageStorage>,
-    path_prefix: Option<&str>,
-    generation_id: &str,
+    names: &crate::store::FileNames,
     files: Vec<crate::providers::Model3dFile>,
 ) -> Result<Vec<Model3dAsset>, crate::proxy::storage::ImageStoreError> {
-    use crate::proxy::storage::{model3d_asset_key, model3d_content_type, sanitize_model3d_format};
+    use crate::proxy::storage::{model3d_content_type, sanitize_model3d_format};
 
     let mut seen: HashMap<(String, String), u32> = HashMap::new();
     let mut assets = Vec::with_capacity(files.len());
@@ -483,9 +438,10 @@ pub async fn rehost_model3d_files(
         let name = if *n == 0 { stem } else { format!("{stem}_{n}") };
         *n += 1;
 
-        let key = model3d_asset_key(path_prefix, generation_id, &name, &ext);
+        let key = names.key(&name, &ext);
         // Measured first: the bytes then move into the store, never copied.
-        let (size, sha256) = (f.bytes.len() as u64, sha256_hex(&f.bytes));
+        let size = f.bytes.len();
+        let sha256 = crate::util::blocking::cpu_heavy(size, || sha256_hex(&f.bytes));
         let url = store
             .put(&key, &bytes::Bytes::from(f.bytes), model3d_content_type(&ext, &f.content_type))
             .await?;
@@ -495,7 +451,7 @@ pub async fn rehost_model3d_files(
             kind: f.kind,
             url,
             format,
-            size_bytes: Some(size),
+            size_bytes: Some(size as u64),
             polycount: f.polycount,
             width: f.width,
             height: f.height,

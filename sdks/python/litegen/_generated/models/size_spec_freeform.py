@@ -20,7 +20,7 @@ class SizeSpecFreeform:
         label (Union[None, Unset, str]):
         max_aspect (Union[None, Unset, float]): The widest long-to-short side ratio the vendor makes.
         max_pixels (Union[None, Unset, int]):
-        min_pixels (Union[None, Unset, int]): The fewest and most pixels (width × height) the vendor makes (L13: a
+        min_pixels (Union[None, Unset, int]): The fewest and most pixels (width × height) the vendor makes (a
             size it cannot make is refused, never snapped).
         multiple_of (Union[None, Unset, int]):
     """

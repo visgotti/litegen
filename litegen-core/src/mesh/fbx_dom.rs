@@ -1,6 +1,6 @@
 //! FBX's document model: a tree of named records, each carrying a list of
 //! typed properties — read from either of FBX's two encodings, and written in
-//! the binary one.
+//! either.
 //!
 //! # One tree, two encodings
 //!
@@ -28,7 +28,7 @@
 //!
 //! Every length and offset is checked against the enclosing record before it is
 //! used; record nesting and record counts are capped; an array's declared
-//! element count is bounded by [`MAX_DECODED_BYTES`] arithmetic before anything
+//! element count is charged to the budget (`Cost::Expanded`) before anything
 //! is allocated, compressed arrays inflate with exactly that many bytes as the
 //! limit (a zlib bomb stops there), and every decoded array is charged to one
 //! budget for the whole document so that a thousand arrays cannot do together
@@ -36,9 +36,10 @@
 //!
 //! @see <https://code.blender.org/2013/08/fbx-binary-file-format-specification/>
 
+use super::budget::{Budget, Cost};
+use super::names::quoted;
 use super::MeshError;
 use std::borrow::Cow;
-use std::cell::Cell;
 
 /// The first 21 bytes of every binary FBX: the text, two spaces and a NUL.
 /// The two bytes after it are `1A 00` in every writer we have seen; readers do
@@ -56,12 +57,10 @@ const MAX_DEPTH: usize = 64;
 /// legitimate files are mostly arrays and have far fewer records than bytes /
 /// 100. Four million is far past either and bounds the arena at ~150 MB.
 pub(super) const MAX_RECORDS: usize = 4_000_000;
-/// Bytes all decoded arrays may occupy together: the expansion budget every
-/// compressed container shares ([`super::MAX_EXPANDED_BYTES`]). Twice the
-/// input cap, as this was until 2026-11, refused litegen's own textured FBX
-/// above ~1.92M triangles: compressed arrays of doubles decode to five to
-/// seven times their file size.
-pub(super) const MAX_DECODED_BYTES: usize = super::MAX_EXPANDED_BYTES;
+/// Properties one record may list. The longest real ones hold a matrix or a
+/// file's bytes; an array is one property. Each is two bytes at least in the
+/// file and forty here, for as long as its record is looked at.
+const MAX_PROPERTIES: usize = 65_536;
 
 /// Arrays at least this large are written zlib-compressed. The SDK's own
 /// threshold sits between 939 and 1,072 bytes in every file measured (see the
@@ -177,7 +176,8 @@ pub(super) struct Dom<'a> {
     pub(super) encoding: Encoding,
     pub(super) version: u32,
     recs: Vec<Rec<'a>>,
-    decoded: Cell<usize>,
+    /// What the read may spend, the reader over this document included.
+    pub(super) budget: &'a Budget,
 }
 
 fn elem_size(kind: u8) -> Option<usize> {
@@ -207,12 +207,12 @@ fn line_of(b: &[u8], pos: usize) -> usize {
 }
 
 impl<'a> Dom<'a> {
-    fn new(encoding: Encoding, version: u32) -> Dom<'a> {
+    fn new(encoding: Encoding, version: u32, budget: &'a Budget) -> Dom<'a> {
         Dom {
             encoding,
             version,
             recs: vec![Rec { name: "", props: PropSrc::None, first_child: NONE, last_child: NONE, next_sibling: NONE }],
-            decoded: Cell::new(0),
+            budget,
         }
     }
 
@@ -220,6 +220,8 @@ impl<'a> Dom<'a> {
         if self.recs.len() >= MAX_RECORDS {
             return Err(unsupported(format!("the document has more than {MAX_RECORDS} records")));
         }
+        // In a table that doubles as it fills.
+        self.budget.keep(2 * std::mem::size_of::<Rec>(), "fbx: the records")?;
         let id = self.recs.len() as u32;
         self.recs.push(Rec { name, props, first_child: NONE, last_child: NONE, next_sibling: NONE });
         let p = &mut self.recs[parent as usize];
@@ -239,7 +241,9 @@ impl<'a> Dom<'a> {
         self.recs.get(r.0 as usize).map_or("", |x| x.name)
     }
 
-    /// Children in file order.
+    /// Children in file order, to look through. Many may look through one
+    /// record's, a geometry's say, for every model that moves it in its own
+    /// way: each look is paid for ([`Children`]).
     pub(super) fn children(&self, r: RecId) -> Children<'_, 'a> {
         let first = self.recs.get(r.0 as usize).map_or(NONE, |x| x.first_child);
         Children { dom: self, next: first }
@@ -288,22 +292,11 @@ impl<'a> Dom<'a> {
         }
     }
 
-    /// The array bytes decoded so far, against [`MAX_DECODED_BYTES`].
-    #[cfg(test)]
-    pub(super) fn decoded_bytes(&self) -> usize {
-        self.decoded.get()
-    }
-
+    /// Array bytes about to be decoded. Compressed arrays of doubles decode
+    /// to five to seven times their size in litegen's own files, so the cap
+    /// is the one of every compressed container.
     fn charge(&self, bytes: usize, what: &str) -> Result<(), MeshError> {
-        let total = self.decoded.get().saturating_add(bytes);
-        if total > MAX_DECODED_BYTES {
-            return Err(unsupported(format!(
-                "decoding {what} would take the document past {MAX_DECODED_BYTES} bytes of array data; \
-                 it describes more geometry than this converter will hold"
-            )));
-        }
-        self.decoded.set(total);
-        Ok(())
+        self.budget.charge(Cost::Expanded, bytes, format_args!("fbx: {what}"))
     }
 
     /// A binary array's element bytes, inflated if compressed.
@@ -318,7 +311,7 @@ impl<'a> Dom<'a> {
         let size = elem_size(kind).ok_or_else(|| malformed(format!("{what} has array type {:?}", kind as char)))?;
         let bytes = count
             .checked_mul(size)
-            .filter(|b| *b <= MAX_DECODED_BYTES)
+            .filter(|b| *b <= super::MAX_EXPANDED_BYTES)
             .ok_or_else(|| unsupported(format!("{what} declares {count} elements, past the decode limit")))?;
         match encoding {
             0 => {
@@ -440,7 +433,8 @@ pub(super) struct Children<'d, 'a> {
 impl Iterator for Children<'_, '_> {
     type Item = RecId;
     fn next(&mut self) -> Option<RecId> {
-        if self.next == NONE {
+        // Past the cap nothing more is found, and the read is refused.
+        if self.next == NONE || !self.dom.budget.spend(Cost::Visits, 1, "fbx: the records looked through") {
             return None;
         }
         let id = self.next;
@@ -451,10 +445,17 @@ impl Iterator for Children<'_, '_> {
 
 // ─── binary ─────────────────────────────────────────────────────────────────
 
+fn too_many(rec: &str) -> MeshError {
+    unsupported(format!("record {} lists more than {MAX_PROPERTIES} properties", quoted(rec)))
+}
+
 /// Decode a binary property list. `count` is from the file; the loop is
 /// bounded by the bytes, not by it.
 fn decode_binary_props<'a>(data: &'a [u8], count: usize, rec: &str) -> Result<Vec<Prop<'a>>, MeshError> {
     let bad = |what: &str| malformed(format!("record {rec:?}: property list {what}"));
+    if count > MAX_PROPERTIES {
+        return Err(too_many(rec));
+    }
     let mut out = Vec::with_capacity(count.min(16));
     let mut p = 0usize;
     for _ in 0..count {
@@ -506,7 +507,7 @@ fn decode_binary_props<'a>(data: &'a [u8], count: usize, rec: &str) -> Result<Ve
 }
 
 /// Parse a binary FBX's record structure.
-pub(super) fn parse_binary(bytes: &[u8]) -> Result<Dom<'_>, MeshError> {
+pub(super) fn parse_binary<'a>(bytes: &'a [u8], budget: &'a Budget) -> Result<Dom<'a>, MeshError> {
     if bytes.len() < BINARY_HEADER_LEN || !bytes.starts_with(BINARY_MAGIC) {
         return Err(malformed("binary header is truncated"));
     }
@@ -514,7 +515,7 @@ pub(super) fn parse_binary(bytes: &[u8]) -> Result<Dom<'_>, MeshError> {
     // 7.5 widened the three record-header fields to 64 bits (files over 4 GiB).
     let wide = version >= 7500;
     let hdr = if wide { 25 } else { 13 };
-    let mut dom = Dom::new(Encoding::Binary, version);
+    let mut dom = Dom::new(Encoding::Binary, version, budget);
     // (record, end offset of its children)
     let mut stack: Vec<(u32, usize)> = vec![(0, bytes.len())];
     let mut pos = BINARY_HEADER_LEN;
@@ -653,12 +654,12 @@ fn skip_space(b: &[u8], pos: &mut usize, newlines: bool) {
 /// next line after a trailing comma (long arrays), `;` comments, and arrays
 /// spelled `Name: *N { a: v, v, … }`, which are folded into one array property
 /// so the semantic reader sees what the binary encoding would have given it.
-pub(super) fn parse_ascii(bytes: &[u8]) -> Result<Dom<'_>, MeshError> {
+pub(super) fn parse_ascii<'a>(bytes: &'a [u8], budget: &'a Budget) -> Result<Dom<'a>, MeshError> {
     let text = std::str::from_utf8(bytes).map_err(|e| {
         malformed(format!("ASCII document is not UTF-8 (line {})", line_of(bytes, e.valid_up_to())))
     })?;
     let b = text.as_bytes();
-    let mut dom = Dom::new(Encoding::Ascii, 0);
+    let mut dom = Dom::new(Encoding::Ascii, 0, budget);
     let mut stack: Vec<u32> = vec![0];
     let mut pos = if b.starts_with(&[0xEF, 0xBB, 0xBF]) { 3 } else { 0 };
     loop {
@@ -751,6 +752,10 @@ fn fold_text_array(dom: &mut Dom<'_>, rec: u32) -> Result<(), MeshError> {
     let t = t.trim();
     let Some(n) = t.strip_prefix('*') else { return Ok(()) };
     let child = r.first_child;
+    if child == NONE && n.trim() == "0" {
+        dom.recs[rec as usize].props = PropSrc::TextArray { count: 0, text: "" };
+        return Ok(());
+    }
     let only = child != NONE && dom.recs[child as usize].next_sibling == NONE;
     if !only || dom.recs[child as usize].name != "a" || dom.recs[child as usize].first_child != NONE {
         return Err(malformed(format!("array record {:?} does not hold exactly one `a:` list", r.name)));
@@ -777,6 +782,9 @@ fn parse_text_props<'a>(t: &'a str, rec: &str) -> Result<Vec<Prop<'a>>, MeshErro
     let mut out = Vec::new();
     let mut pos = 0;
     loop {
+        if out.len() > MAX_PROPERTIES {
+            return Err(too_many(rec));
+        }
         // Separators: commas and any whitespace, newlines included (the
         // structure pass already decided where the statement ends).
         while b.get(pos).is_some_and(|c| matches!(c, b',' | b' ' | b'\t' | b'\r' | b'\n')) {
@@ -789,9 +797,9 @@ fn parse_text_props<'a>(t: &'a str, rec: &str) -> Result<Vec<Prop<'a>>, MeshErro
                 .position(|c| *c == b'"')
                 .ok_or_else(|| malformed(format!("record {rec:?}: unterminated string")))?;
             let s = &t[pos + 1..pos + 1 + close];
-            // The SDK escapes a double quote inside a string as `&quot;`.
-            let v = if s.contains("&quot;") {
-                Cow::Owned(s.replace("&quot;", "\"").into_bytes())
+            // The SDK's three spellings of what would end a string or its line.
+            let v = if s.contains('&') {
+                Cow::Owned(s.replace("&quot;", "\"").replace("&lf;", "\n").replace("&cr;", "\r").into_bytes())
             } else {
                 Cow::Borrowed(s.as_bytes())
             };
@@ -811,7 +819,7 @@ fn parse_text_props<'a>(t: &'a str, rec: &str) -> Result<Vec<Prop<'a>>, MeshErro
             } else {
                 match parse_float(tok) {
                     Some(f) => Prop::Float(f),
-                    None => return Err(malformed(format!("record {rec:?}: {:?} is not a number", truncate(tok, 40)))),
+                    None => return Err(malformed(format!("record {rec:?}: {} is not a number", quoted(tok)))),
                 }
             }
         } else {
@@ -856,19 +864,12 @@ fn parse_text_numbers<T>(text: &str, count: usize, what: &str, parse: impl Fn(&s
         if out.len() == count {
             return Err(malformed(format!("{what} holds more than its declared {count} values")));
         }
-        out.push(parse(tok).ok_or_else(|| malformed(format!("{what}: {:?} is not a valid element", truncate(tok, 40))))?);
+        out.push(parse(tok).ok_or_else(|| malformed(format!("{what}: {} is not a valid element", quoted(tok))))?);
     }
     if out.len() != count {
         return Err(malformed(format!("{what} declares {count} values but holds {}", out.len())));
     }
     Ok(out)
-}
-
-fn truncate(s: &str, max: usize) -> &str {
-    match s.char_indices().nth(max) {
-        Some((i, _)) => &s[..i],
-        None => s,
-    }
 }
 
 /// Split an object's name property into (name, class).
@@ -1039,9 +1040,177 @@ pub(super) fn write_records(top: &[WRec], out: &mut Vec<u8>) -> Result<(), MeshE
     Ok(())
 }
 
+/// How long a line of an array in text grows before the next comma ends it, as
+/// the SDK breaks its own.
+const ASCII_LINE: usize = 2048;
+
+/// Serialise top-level records as text, in the form the SDK writes: a tab for
+/// each level, `Name: values`, children in braces. Every number is spelled so
+/// that it reads back to the bit.
+pub(super) fn write_records_ascii(top: &[WRec], out: &mut Vec<u8>) {
+    for r in top {
+        write_rec_ascii(r, 0, out);
+        out.push(b'\n');
+    }
+}
+
+fn write_rec_ascii(r: &WRec, depth: usize, out: &mut Vec<u8>) {
+    let tabs = |n: usize| "\t".repeat(n);
+    let say = |out: &mut Vec<u8>, text: &str| out.extend_from_slice(text.as_bytes());
+    say(out, &tabs(depth));
+    say(out, r.name);
+    say(out, ": ");
+    for (i, p) in r.props.iter().enumerate() {
+        if i > 0 {
+            say(out, if matches!(p, WProp::Str(_)) { ", " } else { "," });
+        }
+        match p {
+            WProp::Byte(b) => out.push(*b),
+            WProp::I32(v) => say(out, &v.to_string()),
+            WProp::I64(v) => say(out, &v.to_string()),
+            WProp::F64(v) => say(out, &number(*v)),
+            WProp::Str(s) => {
+                out.push(b'"');
+                write_string_ascii(s, out);
+                out.push(b'"');
+            }
+            // A file, in base64 on the line below.
+            WProp::Raw(bytes) => {
+                say(out, &format!(",\n{}\"", tabs(depth + 1)));
+                write_base64(bytes, out);
+                out.push(b'"');
+            }
+            // From 7.2 on the SDK writes these as the integers of their bits:
+            // two of the four are packed weights, and no numbers.
+            WProp::ArrF32(v) if r.name == "KeyAttrDataFloat" => write_array_ascii(v, |x| (x.to_bits() as i32).to_string(), depth, out),
+            WProp::ArrF32(v) => write_array_ascii(v, |x| number(f64::from(x)), depth, out),
+            WProp::ArrF64(v) => write_array_ascii(v, number, depth, out),
+            WProp::ArrI32(v) => write_array_ascii(v, |x| x.to_string(), depth, out),
+            WProp::ArrI64(v) => write_array_ascii(v, |x| x.to_string(), depth, out),
+        }
+    }
+    if r.needs_null() {
+        say(out, " {\n");
+        for c in &r.children {
+            write_rec_ascii(c, depth + 1, out);
+        }
+        say(out, &tabs(depth));
+        out.push(b'}');
+    }
+    out.push(b'\n');
+}
+
+/// `*N {`, the values after an `a:` of their own, `}`.
+fn write_array_ascii<T: Copy>(values: &[T], spell: impl Fn(T) -> String, depth: usize, out: &mut Vec<u8>) {
+    out.extend_from_slice(format!("*{} {{\n{}a: ", values.len(), "\t".repeat(depth + 1)).as_bytes());
+    let mut line = 0;
+    for (i, v) in values.iter().enumerate() {
+        if i > 0 {
+            out.push(b',');
+            if line > ASCII_LINE {
+                out.push(b'\n');
+                line = 0;
+            }
+        }
+        let text = spell(*v);
+        line += text.len() + 1;
+        out.extend_from_slice(text.as_bytes());
+    }
+    out.extend_from_slice(format!("\n{}}}", "\t".repeat(depth)).as_bytes());
+}
+
+/// The shortest text that reads back as `v`: with an exponent where the digits
+/// alone would be mostly zeros.
+fn number(v: f64) -> String {
+    let plain = v.to_string();
+    if plain.len() > 21 {
+        let short = format!("{v:e}");
+        if short.len() < plain.len() {
+            return short;
+        }
+    }
+    plain
+}
+
+/// A string between its quotes. An object's `Name\0\x01Class` is `Class::Name`
+/// in text, and what would end the string or its line is spelled as the SDK
+/// spells it.
+fn write_string_ascii(s: &[u8], out: &mut Vec<u8>) {
+    let mut plain = |s: &[u8]| {
+        for &b in s {
+            match b {
+                b'"' => out.extend_from_slice(b"&quot;"),
+                b'\n' => out.extend_from_slice(b"&lf;"),
+                b'\r' => out.extend_from_slice(b"&cr;"),
+                _ => out.push(b),
+            }
+        }
+    };
+    match s.windows(2).position(|w| w == [0, 1]) {
+        Some(i) => {
+            plain(&s[i + 2..]);
+            plain(b"::");
+            plain(&s[..i]);
+        }
+        None => plain(s),
+    }
+}
+
+/// RFC 4648 base64, with padding.
+fn write_base64(bytes: &[u8], out: &mut Vec<u8>) {
+    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    out.reserve(bytes.len().div_ceil(3) * 4);
+    for three in bytes.chunks(3) {
+        let n = three.iter().fold(0u32, |n, b| n << 8 | u32::from(*b)) << (8 * (3 - three.len()));
+        for k in 0..4 {
+            out.push(if k <= three.len() { DIGITS[(n >> (18 - 6 * k)) as usize & 63] } else { b'=' });
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Text says what the binary form does: every kind of property, a name with
+    /// what would end it, an array of more than one line and one of nothing.
+    #[test]
+    fn ascii_records_read_back_as_binary_ones_do() {
+        let long: Vec<f64> = (0..3_000).map(|i| f64::from(i) / 7.0).collect();
+        let odd = [0.1f32, -0.0, f32::MIN_POSITIVE, f32::MAX, -1.5e-7, f32::from_bits(0x0D05_0D05)];
+        let top = vec![
+            WRec::new("FBXHeaderExtension").child(WRec::with("FBXVersion", vec![WProp::I32(7400)])),
+            WRec::with("Model", vec![WProp::I64(1 << 40), WProp::Str(b"a \"b\"\r\nc::d\0\x01Model".to_vec()), WProp::Str(b"Mesh".to_vec())])
+                .child(WRec::with("Shading", vec![WProp::Byte(b'T')]))
+                .child(WRec::with("P", vec![WProp::Str(b"x".to_vec()), WProp::F64(1e-300), WProp::F64(-1.0 / 3.0), WProp::I32(-7)]))
+                .child(WRec::with("Long", vec![WProp::ArrF64(long.clone())]))
+                .child(WRec::with("None", vec![WProp::ArrI32(vec![])]))
+                .child(WRec::with("Times", vec![WProp::ArrI64(vec![i64::MIN, 0, i64::MAX])]))
+                .child(WRec::with("KeyValueFloat", vec![WProp::ArrF32(odd.to_vec())]))
+                .child(WRec::with("KeyAttrDataFloat", vec![WProp::ArrF32(odd.to_vec())]))
+                .child(WRec::with("Content", vec![WProp::Raw(vec![0, 1, 250, 255, 9])])),
+            WRec { force_null: true, ..WRec::new("References") },
+        ];
+        let mut text = b"; FBX 7.4.0 project file\n".to_vec();
+        write_records_ascii(&top, &mut text);
+        let text = String::from_utf8(text).unwrap();
+        assert!(text.lines().all(|l| l.len() < ASCII_LINE + 40), "a line of an array ends");
+        assert!(text.contains("Model: 1099511627776, \"Model::a &quot;b&quot;&cr;&lf;c::d\", \"Mesh\" {\n\tShading: T\n\tP: \"x\",1e-300,-0.3333333333333333,-7\n"), "{}", &text[..300]);
+        assert!(text.contains("\tContent: ,\n\t\t\"AAH6/wk=\"\n") && text.contains("References:  {\n}\n"), "{}", &text[text.len() - 400..]);
+        assert!(text.contains(&format!("KeyAttrDataFloat: *6 {{\n\t\ta: {},{},", 0.1f32.to_bits(), (-0.0f32).to_bits() as i32)), "bits, not numbers");
+        let dom = parse_ascii(text.as_bytes(), Budget::leaked()).unwrap();
+        let model = dom.child(ROOT, "Model").unwrap();
+        let p = dom.props(model).unwrap();
+        assert_eq!((p[0].as_i64(), split_object_name(p[1].as_bytes().unwrap(), Encoding::Ascii)), (Some(1 << 40), ("a \"b\"\r\nc::d".into(), "Model".into())));
+        let p = dom.props(dom.child(model, "P").unwrap()).unwrap();
+        assert_eq!((p[1].as_f64(), p[2].as_f64(), p[3].as_i64()), (Some(1e-300), Some(-1.0 / 3.0), Some(-7)));
+        let array = |name: &str| dom.child_array(model, name).unwrap().unwrap();
+        assert_eq!((dom.f64s(&array("Long"), "Long").unwrap(), dom.i32s(&array("None"), "None").unwrap()), (long, vec![]));
+        assert_eq!(dom.i64s(&array("Times"), "Times").unwrap(), [i64::MIN, 0, i64::MAX]);
+        let bits = |v: Vec<f32>| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        assert_eq!(bits(dom.f64s(&array("KeyValueFloat"), "v").unwrap().iter().map(|v| *v as f32).collect()), bits(odd.to_vec()));
+        assert_eq!(bits(dom.key_attr_floats(&array("KeyAttrDataFloat"), "v").unwrap()), bits(odd.to_vec()));
+    }
 
     fn tiny_binary() -> Vec<u8> {
         let mut out = BINARY_MAGIC.to_vec();
@@ -1059,7 +1228,7 @@ mod tests {
     #[test]
     fn binary_records_round_trip_with_compressed_arrays() {
         let bytes = tiny_binary();
-        let dom = parse_binary(&bytes).unwrap();
+        let dom = parse_binary(&bytes, Budget::leaked()).unwrap();
         let a = dom.child(ROOT, "A").unwrap();
         let p = dom.props(a).unwrap();
         assert_eq!(p[0].as_i64(), Some(7));
@@ -1081,7 +1250,7 @@ mod tests {
         let mut bytes = tiny_binary();
         // The first record's end offset is at 27; point it past the file.
         bytes[27..31].copy_from_slice(&u32::MAX.to_le_bytes());
-        assert!(matches!(parse_binary(&bytes), Err(MeshError::Malformed(_))));
+        assert!(matches!(parse_binary(&bytes, Budget::leaked()), Err(MeshError::Malformed(_))));
     }
 
     #[test]
@@ -1089,7 +1258,7 @@ mod tests {
         // 4 declared doubles, payload that inflates to 2400 bytes.
         let big: Vec<u8> = (0..2400u32).map(|i| (i % 7) as u8).collect();
         let z = super::super::fbx::deflate_zlib(&big);
-        let dom = Dom::new(Encoding::Binary, 7400);
+        let dom = Dom::new(Encoding::Binary, 7400, Budget::leaked());
         let arr = ArrayRef::Binary { kind: b'd', count: 4, encoding: 1, payload: &z };
         assert!(dom.f64s(&arr, "bomb").is_err());
     }
@@ -1098,15 +1267,15 @@ mod tests {
     fn a_compressed_array_is_charged_once_for_what_it_decodes_to() {
         let doubles: Vec<u8> = (0..300u32).flat_map(|i| (i as f64).to_le_bytes()).collect();
         let z = super::super::fbx::deflate_zlib(&doubles);
-        let dom = Dom::new(Encoding::Binary, 7400);
+        let dom = Dom::new(Encoding::Binary, 7400, Budget::leaked());
         let arr = ArrayRef::Binary { kind: b'd', count: 300, encoding: 1, payload: &z };
         assert_eq!(dom.f64s(&arr, "B").unwrap().len(), 300);
-        assert_eq!(dom.decoded.get(), 300 * 8, "the decoded doubles, not the transient inflated bytes as well");
+        assert_eq!(dom.budget.spent(Cost::Expanded), 300 * 8, "the decoded doubles, not the transient inflated bytes as well");
     }
 
     #[test]
     fn a_huge_declared_count_is_refused_before_allocating() {
-        let dom = Dom::new(Encoding::Binary, 7400);
+        let dom = Dom::new(Encoding::Binary, 7400, Budget::leaked());
         let arr = ArrayRef::Binary { kind: b'd', count: usize::MAX / 4, encoding: 1, payload: &[0x78, 0x01] };
         let started = std::time::Instant::now();
         assert!(matches!(dom.f64s(&arr, "huge"), Err(MeshError::Unsupported(_))));
@@ -1119,7 +1288,7 @@ mod tests {
                    Objects:  {\n\tModel: 12, \"Model::Hips\", \"LimbNode\" {\n\t\tP: \"Lcl Translation\", \"Lcl Translation\", \"\", \"A\",1,2.5,-3\n\t}\n\
                    \tGeometry: 5, \"Geometry::\", \"Mesh\" {\n\t\tVertices: *6 {\n\t\t\ta: 0,0,0,\n1,1,1\n\t\t}\n\t}\n}\n";
         assert!(looks_like_ascii(src.as_bytes()));
-        let dom = parse_ascii(src.as_bytes()).unwrap();
+        let dom = parse_ascii(src.as_bytes(), Budget::leaked()).unwrap();
         assert_eq!(dom.version, 7400);
         let objects = dom.child(ROOT, "Objects").unwrap();
         let model = dom.child(objects, "Model").unwrap();
@@ -1138,7 +1307,7 @@ mod tests {
     #[test]
     fn ascii_array_counts_must_match() {
         let src = "FBXHeaderExtension:  {\n\tFBXVersion: 7400\n}\nX: *3 {\n\ta: 1,2\n}\n";
-        let dom = parse_ascii(src.as_bytes()).unwrap();
+        let dom = parse_ascii(src.as_bytes(), Budget::leaked()).unwrap();
         let arr = dom.child_array(ROOT, "X").unwrap().unwrap();
         assert!(dom.f64s(&arr, "X").is_err());
     }
@@ -1150,5 +1319,17 @@ mod tests {
         assert!(!looks_like_ascii(b"{\"asset\":{}}"));
         assert!(!looks_like_ascii(b"solid x\n"));
         assert!(looks_like_ascii(b"\xEF\xBB\xBF; FBX 7.5.0 project file\n"));
+    }
+
+    /// A property is two bytes in the file and forty decoded, so a
+    /// record may list only so many; an array, of any length, is one.
+    #[test]
+    fn a_record_lists_a_bounded_number_of_properties() {
+        let binary = |n: usize| decode_binary_props(&[b'C', 1].repeat(n), n, "X").map(|p| p.len());
+        assert_eq!(binary(MAX_PROPERTIES), Ok(MAX_PROPERTIES));
+        assert!(matches!(binary(MAX_PROPERTIES + 1), Err(MeshError::Unsupported(m)) if m.contains("properties")));
+        let text = |n: usize| parse_text_props(&vec!["1"; n].join(","), "X").map(|p| p.len());
+        assert_eq!(text(MAX_PROPERTIES), Ok(MAX_PROPERTIES));
+        assert!(matches!(text(MAX_PROPERTIES + 1), Err(MeshError::Unsupported(m)) if m.contains("properties")));
     }
 }

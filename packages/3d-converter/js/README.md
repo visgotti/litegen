@@ -8,8 +8,16 @@ This is [litegen](https://github.com/visgotti/litegen)'s own converter, the one
 behind its `POST /v1/utils/models3d/convert`, compiled to WebAssembly. Nothing
 is uploaded anywhere, and there is no native dependency or install script.
 
+The package isn't on npm yet. Until it is, build it from the repository, which
+takes Rust (by [rustup](https://rustup.rs), which fetches the version the
+folder names) and `wasm-opt` (from binaryen):
+
 ```sh
-npm install @litegen/3d-converter
+git clone --depth 1 https://github.com/visgotti/litegen
+(cd litegen/packages/3d-converter &&
+  cargo install wasm-bindgen-cli --version 0.2.130 --locked --root .tools &&
+  node js/scripts/build.mjs)
+npm install ./litegen/packages/3d-converter/js
 ```
 
 Node 22 or later, or any browser with WebAssembly (every current one). ESM
@@ -50,9 +58,10 @@ it is text and `usdc` when it is a binary crate, and either name reads either.
 Some formats keep their parts beside the model: a `.gltf` its `.bin` and
 images, an OBJ its `.mtl` and textures, Collada, USDA and USDC their textures. Pass
 all of them as an object of file names to bytes. The converter finds the model
-and resolves its references, first by relative path, then by file name
-ignoring case, which is how a flat drop of files arrives. A zip of such a
-package (as `package: 'zip'` writes) is unpacked.
+(of several files that could be it, the one nearest to the top) and resolves
+its references: by relative path, then ignoring case, and at last by file name
+alone, which is how a flat drop of files arrives. A zip of such a package (as
+`package: 'zip'` writes) is unpacked.
 
 ```js
 import { convert, readModel } from '@litegen/3d-converter';
@@ -124,6 +133,7 @@ The names match litegen's TypeScript SDK (`client.models3d.convert`).
 | `fromUnits`, `fromUp` | reading stl, obj, ply | the same, for the input |
 | `fbxColorSpace` | an fbx at either end | how FBX material colours are stored: `'srgb'` (default; three.js reads them so) or `'linear'` (Blender, Unity, Unreal, ufbx, assimp) |
 | `fbxLightUnits` | an fbx at either end | how FBX light intensities are stored: `'photometric'` (default; glTF's candela and lux, as ufbx and three.js read them) or `'blender'` (Blender's watts: the file opens in Blender as bright as the scene's glTF) |
+| `fbxEncoding` | writing fbx | `'binary'` (default), which everything that reads FBX reads, or `'ascii'`, its text form, for a person or a `diff` to read. Both hold the same scene. The Autodesk SDK (Maya, 3ds Max, MotionBuilder, Unity, Unreal), Godot, assimp, three.js and Blender's importer since 4.5 read the text; Blender's older importer refuses it |
 | `usdLightUnits` | a usdz, usda or usdc at either end | the same, for USD lights |
 | `daeMorphs` | writing dae | how morph targets (blend shapes) are written: `'bake'` (default; each node's mesh at that node's weights, which every Collada reader opens, with the targets and their weight animation reported as losses) or `'keep'` (`<morph>` controllers with their weight animation, which SceneKit (and so Xcode) and Godot read, while three.js's ColladaLoader and assimp refuse the whole file) |
 | `usdzRoot` | writing usdz | what the package's root layer, its first entry, is: `'usda'` (default; USDA text, which `usdchecker --arkit` accepts and `<model-viewer>` hands to AR Quick Look as it is) or `'usdc'` (the binary crate, as Apple's own packagers write it). The two read back as one scene |
@@ -160,7 +170,7 @@ option it is about in `param`.
 |---|---|
 | `format_unrecognized` | no `from`, and neither the bytes nor the name say what the input is; an empty file; or no model among several files |
 | `format_mismatch` | the bytes are not the format `from` says (or the one their name suggested); `param` is `from` |
-| `input_ambiguous` | several files could be the model: pass `fileName` |
+| `input_ambiguous` | several files side by side could be the model: pass `fileName` |
 | `input_too_large` | over `maxInputBytes()` (128 MiB) |
 | `mesh_malformed` | the file is that format, but broken |
 | `mesh_unsupported` | valid, but past one of the converter's limits, or using something it does not model |

@@ -1,17 +1,18 @@
 use async_trait::async_trait;
-use reqwest::Client;
+use reqwest::{Client, Method};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
 use crate::capabilities::ModelSchema;
 use crate::proxy::materializer::{MaterializedRefForm, MaterializedRequest};
 use crate::providers::key_check::Question;
-use crate::providers::auth::{AuthSpec, ProviderCredentials};
+use crate::providers::vendor_api::VendorApi;
+use crate::providers::vendor_call::{job_id, send, with_json, Answer, Call, Refusal, Refused};
+use crate::providers::auth::AuthSpec;
 use crate::providers::{
-    ApiKeyPool, BaseGenerationRequest, CancelOutcome, GenerationOutput, ImageExtras,
-    ImageProvider, KeyCheck, ProviderError, ProviderInstanceConfig, build_cost_estimate,
+    BaseGenerationRequest, CancelOutcome, Failure, GenerationOutput, ImageExtras,
+    ImageProvider, KeyCheck, Made, ProviderError, ProviderInstanceConfig,
 };
-use crate::types::*;
 
 /// Runway's free question about a key: its organization.
 /// @see <https://docs.dev.runwayml.com/openapi.json> (2026-12-23) — `GET /v1/organization`: "Get usage tier and credit balance
@@ -40,10 +41,7 @@ pub(crate) const KEY_QUESTION: Question = Question::get("Runway", "/organization
 ///   Verbatim: "\"promptText\": \"@EiffelTower painted in the style of @StarryNight\", \"model\": \"gen4_image\", \"ratio\": \"1920:1080\","
 ///   Verbatim: "-H \"Authorization: Bearer $RUNWAYML_API_SECRET\" -H \"X-Runway-Version: 2024-11-06\""
 pub struct RunwayImageProvider {
-    config: Option<ProviderInstanceConfig>,
-    key_pool: Option<ApiKeyPool>,
-    auth: AuthSpec,
-    client: Client,
+    api: VendorApi,
     /// Result downloads: no redirects, so a URL that passed the public-address
     /// check cannot bounce into a private one.
     asset_client: Client,
@@ -76,10 +74,11 @@ type Size = (&'static str, &'static str, &'static str);
 pub(crate) struct Resold {
     /// Runway's `model`, and the catalog id's suffix.
     wire: &'static str,
-    /// Its `ratio` sizes by aspect and tier, generated from the branch's enum
-    /// (`.superpowers/sdd/2026-11-04-tokenhub-bedrock-fal/runway-gen/gen-image.mjs`):
-    /// each size takes the named aspect within 4.5% of it and the tier
-    /// nearest its pixels (GPT Image: Runway's own 1K / 2K / 4K lists).
+    /// Its `ratio` sizes by aspect and tier: each size of the branch's enum
+    /// takes the named aspect within 4.5% of it and the tier nearest its
+    /// pixels (GPT Image: Runway's own 1K / 2K / 4K lists).
+    /// `scripts/model-drift/runway-sizes.mjs` writes a new model's table, and
+    /// says where one is no longer Runway's.
     /// Empty when the branch's `ratio` is only "auto" (Ideogram Vector).
     sizes: &'static [Size],
     /// Whether `referenceImages[]` items take a `tag`: the GPT Image and
@@ -317,12 +316,20 @@ fn switched_on(extras: &ImageExtras, key: &str) -> bool {
     extras.extra.as_ref().and_then(|e| e.get(key)) == Some(&Value::Bool(true))
 }
 
-/// Whether bytes are an SVG document (Ideogram Vector "returns one SVG per
-/// request"), which the image sniffer doesn't know.
-fn is_svg(bytes: &[u8]) -> bool {
-    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(512)]);
-    let head = head.trim_start_matches('\u{feff}').trim_start();
-    (head.starts_with("<?xml") || head.starts_with("<svg")) && head.contains("<svg")
+/// The `ratio` of a Gen-4 image, 16:9 when no shape is asked. `gen4_image` and
+/// `gen4_image_turbo` share these on `POST /v1/text_to_image`, which has no
+/// 3:2 or 2:3; another shape is refused, never made as the nearest.
+/// @see <https://docs.dev.runwayml.com/openapi.json>
+fn gen4_ratio(model: &ModelSchema, extras: &ImageExtras) -> Result<&'static str, ProviderError> {
+    Ok(match extras.aspect_ratio.as_deref() {
+        None | Some("16:9") => "1920:1080",
+        Some("9:16") => "1080:1920",
+        Some("1:1") => "1024:1024",
+        Some("4:3") => "1440:1080",
+        Some("3:4") => "1080:1440",
+        Some("21:9") => "2112:912",
+        Some(other) => return Err(ProviderError::InvalidRequest(format!("{} makes no {other} image", model.id))),
+    })
 }
 
 /// The longest data URI Runway takes: `"maxLength": 5242880` ("to fit an
@@ -334,37 +341,31 @@ const MAX_DATA_URI_CHARS: usize = 5_242_880;
 /// adapter: a URL, or a data URI of a JPEG, PNG or WebP within
 /// [`MAX_DATA_URI_CHARS`] ("Data URIs are accepted in any field where a URL is
 /// accepted"; "GIF images are not supported"). Anything else is refused
-/// before any call. `None` for a form Runway has no field for.
+/// before any call.
 /// @see <https://docs.dev.runwayml.com/assets/inputs.md> (2026-10-30)
-pub(crate) fn runway_uri(form: &MaterializedRefForm) -> Result<Option<String>, ProviderError> {
-    let uri = match form {
-        MaterializedRefForm::Url(u) => u.clone(),
-        MaterializedRefForm::Base64(b64) => crate::proxy::materializer::base64_data_uri(b64, None),
-        MaterializedRefForm::MultipartField { .. } => return Ok(None),
-    };
-    if let Some(rest) = uri.strip_prefix("data:") {
-        let mime = rest.split([';', ',']).next().unwrap_or("");
-        if !matches!(mime, "image/jpeg" | "image/jpg" | "image/png" | "image/webp") {
-            return Err(ProviderError::InvalidRequest(format!(
-                "runway takes a JPEG, PNG or WebP reference, not {}",
-                if mime.is_empty() { "an untyped one" } else { mime }
-            )));
-        }
-        if uri.len() > MAX_DATA_URI_CHARS {
-            return Err(ProviderError::InvalidRequest(format!(
-                "runway takes a reference of at most {MAX_DATA_URI_CHARS} characters as a data URI (3.3 MB of image); this one is {}",
-                uri.len()
-            )));
-        }
+pub(crate) fn runway_uri(form: &MaterializedRefForm) -> Result<String, ProviderError> {
+    let uri = form.to_url();
+    if form.is_link() {
+        return Ok(uri);
     }
-    Ok(Some(uri))
+    let kind = form.image_type();
+    if !matches!(kind, Some("image/jpeg" | "image/png" | "image/webp")) {
+        return Err(ProviderError::InvalidRequest(format!("runway takes a JPEG, PNG or WebP reference, not {}", kind.unwrap_or("an untyped one"))));
+    }
+    if uri.len() > MAX_DATA_URI_CHARS {
+        return Err(ProviderError::InvalidRequest(format!(
+            "runway takes a reference of at most {MAX_DATA_URI_CHARS} characters as a data URI (3.3 MB of image); this one is {}",
+            uri.len()
+        )));
+    }
+    Ok(uri)
 }
 
 /// What Runway says was wrong: its `error`, with each of its `issues`
 /// ("Field-level validation issues when the request failed Zod body/query
 /// validation") as `field: message`.
 /// @see <https://docs.dev.runwayml.com/openapi.json> (2026-12-23) — every endpoint's 400
-pub(crate) fn runway_error(body: &Value) -> Option<String> {
+fn runway_error(body: &Value) -> Option<String> {
     let error = body["error"].as_str().or_else(|| body["message"].as_str());
     let issues: Vec<String> = body["issues"]
         .as_array()
@@ -387,121 +388,61 @@ pub(crate) fn runway_error(body: &Value) -> Option<String> {
 
 /// Send a task submit, its headers, key and body already set, and read the id
 /// Runway gave the task: every Runway adapter's submit goes through here.
-///
-/// Sent again only when Runway did not take the task: a connection that never
-/// opened, a 429 ("If the client makes too many requests … | Yes") or a 5xx
-/// ("Runway is shedding load | Yes"). A request that timed out may have been
-/// accepted and billed.
+/// Runway says which refusals may be sent again: a 429 ("If the client makes
+/// too many requests … | Yes") and a 5xx ("Runway is shedding load | Yes").
 /// @see <https://docs.dev.runwayml.com/errors/errors.md> (2026-12-23)
 pub(crate) async fn submit_task(request: reqwest::RequestBuilder) -> Result<String, ProviderError> {
-    let resp = crate::providers::inject_trace_headers(request).send().await.map_err(|e| ProviderError::RequestFailed {
-        message: format!("Runway request failed: {e}"),
-        status_code: e.status().map(|s| s.as_u16()),
-        provider_error: None,
-        retryable: e.is_connect(),
-    })?;
-    let status = resp.status();
-    let retry_after = crate::providers::retry_after_ms(resp.headers());
-    let text = resp.text().await.unwrap_or_default();
-    let body: Option<Value> = serde_json::from_str(&text).ok();
-    if !status.is_success() {
-        let why = body.as_ref().and_then(runway_error).unwrap_or_else(|| text.chars().take(200).collect());
-        let message = format!("Runway API error: {why}");
-        if let Some(e) = crate::providers::rate_limited("runway", status, retry_after, &message, body.as_ref()) {
-            return Err(e);
-        }
-        return Err(ProviderError::RequestFailed {
-            message,
-            status_code: Some(status.as_u16()),
-            provider_error: body,
-            retryable: status.as_u16() == 429 || status.is_server_error(),
-        });
-    }
-    // Accepted, whatever the body says: never sent again.
-    let id = body.as_ref().and_then(|b| b["id"].as_str()).filter(|id| !id.is_empty()).map(str::to_string);
-    id.ok_or_else(|| ProviderError::RequestFailed {
-        message: "Runway took the task but its answer has no id".to_string(),
-        status_code: Some(status.as_u16()),
-        provider_error: body,
-        retryable: false,
-    })
+    let in_runways_words = |answer: &Answer| {
+        let why = runway_error(answer.json.as_ref()?).filter(|_| !answer.status.is_success())?;
+        Some(Refusal { why, refused: Refused::by(answer.status) })
+    };
+    let task = send(request, "Runway", Call::Billed).await?.json_unless(in_runways_words)?;
+    job_id(&task, "/id", "Runway")
+}
+
+/// What Runway made of a `task` that ended without a result, and bills. Of one
+/// it failed it says so: "Unlike other failures, credits are not refunded for
+/// `SAFETY.INPUT.*` failures." Of a cancelled one it says nothing.
+/// @see <https://docs.dev.runwayml.com/errors/task-failures/> (2026-12-26)
+pub(crate) fn made_of(task: &Value) -> Made {
+    let refunded = task["status"] == "FAILED" && !task["failureCode"].as_str().is_some_and(|code| code.starts_with("SAFETY.INPUT"));
+    if refunded { Made::Nothing } else { Made::Maybe }
 }
 
 /// Cancel a task that has not finished: `read` is its GET and `delete` its
 /// DELETE (`/v1/tasks/{id}`), headers and key set. The same DELETE deletes a
 /// finished task — refunding nothing and dropping its output — so the task's
-/// status is read first and a finished one is left alone.
+/// status is read first and a finished one is left alone. One that still waited
+/// then may have begun by the time it is deleted, and neither the DELETE's
+/// answer nor Runway's documents say what it costs: so it counts as begun.
 ///
 /// @see <https://docs.dev.runwayml.com/openapi.json> (2026-12-23) — `DELETE /v1/tasks/{id}`, "Cancel or
 /// delete a task": "Tasks that are running, pending, or throttled can be canceled by invoking this
 /// method. Invoking this method for other tasks will delete them." 204 on success; 404 for a task
 /// already deleted or aborted.
 pub(crate) async fn cancel_task(read: reqwest::RequestBuilder, delete: reqwest::RequestBuilder) -> Result<CancelOutcome, ProviderError> {
-    let failed = |e: reqwest::Error| ProviderError::RequestFailed {
-        message: format!("runway cancel failed: {e}"),
-        status_code: None,
-        provider_error: None,
-        retryable: true,
-    };
-    let task = crate::providers::inject_trace_headers(read).send().await.map_err(failed)?;
-    if task.status().as_u16() == 404 {
+    let task = super::ask(read, "Runway").await?;
+    if task.status == reqwest::StatusCode::NOT_FOUND {
         return Ok(CancelOutcome::NotFound);
     }
-    let task: Value = task.json().await.unwrap_or(Value::Null);
-    if matches!(task["status"].as_str(), Some("SUCCEEDED" | "FAILED" | "CANCELLED")) {
+    if task.json.is_some_and(|task| matches!(task["status"].as_str(), Some("SUCCEEDED" | "FAILED" | "CANCELLED"))) {
         return Ok(CancelOutcome::AlreadyFinished);
     }
-    let resp = crate::providers::inject_trace_headers(delete).send().await.map_err(failed)?;
-    match resp.status().as_u16() {
-        200..=299 => Ok(CancelOutcome::Requested),
-        404 => Ok(CancelOutcome::NotFound),
-        code => Err(ProviderError::RequestFailed {
-            message: format!("runway cancel answered {code}"),
-            status_code: Some(code),
-            provider_error: resp.json().await.ok(),
-            retryable: code >= 500,
-        }),
+    let deleted = super::ask(delete, "Runway").await?;
+    match deleted.status {
+        status if status.is_success() => Ok(CancelOutcome::Requested),
+        reqwest::StatusCode::NOT_FOUND => Ok(CancelOutcome::NotFound),
+        _ => Err(deleted.failed()),
     }
 }
 
 impl RunwayImageProvider {
-    /// The client for the vendor's API, carrying the operator's `extra_headers`
-    /// (result downloads use their own client and never carry them).
-    fn api_client(extra_headers: &std::collections::HashMap<String, String>) -> Client {
-        crate::providers::api_client(std::time::Duration::from_secs(180), extra_headers)
-    }
-
     pub fn new() -> Self {
         Self {
-            config: None,
-            key_pool: None,
-            auth: AuthSpec::bearer(),
-            client: Self::api_client(&Default::default()),
-            asset_client: crate::util::ssrf::public_only_download_client(
-                std::time::Duration::from_secs(120),
-                std::time::Duration::from_secs(30),
-            ),
+            api: VendorApi::new("runway", "https://api.dev.runwayml.com/v1", AuthSpec::bearer(), super::LONGEST_CALL),
+            asset_client: super::download_client(),
             public_assets_only: true,
         }
-    }
-
-    fn api_base(&self) -> &str {
-        self.config
-            .as_ref()
-            .and_then(|c| c.api_base.as_deref())
-            .unwrap_or("https://api.dev.runwayml.com/v1")
-    }
-
-    fn creds(&self) -> Result<ProviderCredentials, ProviderError> {
-        let base = self
-            .config
-            .as_ref()
-            .map(|c| c.credentials.clone())
-            .ok_or_else(|| ProviderError::NotConfigured("runway".into()))?;
-        if let Some(pool) = &self.key_pool {
-            return Ok(base.with_api_key(pool.next().to_string()));
-        }
-        Ok(base)
     }
 
     /// The Runway model for a litegen id; `None` for an id with no arm, which
@@ -529,8 +470,8 @@ impl RunwayImageProvider {
     ) -> Result<Value, ProviderError> {
         let mut body = json!({
             "promptText": base.prompt,
-            "model": crate::providers::wire_model(self.config.as_ref(), &model.id, native),
-            "ratio": Self::resolve_ratio(extras),
+            "model": self.api.wire_model(&model.id, native),
+            "ratio": gen4_ratio(model, extras)?,
         });
         if let Some(seed) = base.seed {
             body["seed"] = Value::Number(seed.into());
@@ -541,9 +482,7 @@ impl RunwayImageProvider {
         let mut refs: Vec<Value> = Vec::new();
         for (i, r) in materialized.refs.iter().enumerate() {
             let tag = if r.role.is_empty() || r.role == "init" { format!("ref{i}") } else { r.role.clone() };
-            if let Some(uri) = runway_uri(&r.form)? {
-                refs.push(json!({ "uri": uri, "tag": tag }));
-            }
+            refs.push(json!({ "uri": runway_uri(&r.form)?, "tag": tag }));
         }
         if !refs.is_empty() {
             body["referenceImages"] = Value::Array(refs);
@@ -613,7 +552,7 @@ impl RunwayImageProvider {
         let mut images = Vec::new();
         let mut mask = None;
         for rf in &materialized.refs {
-            let Some(uri) = runway_uri(&rf.form)? else { continue };
+            let uri = runway_uri(&rf.form)?;
             if rf.role == "mask" {
                 // Ideogram 4.5 `maskUri`: "A black-and-white mask the same size
                 // as the first reference image" (converted to black-edits by
@@ -647,7 +586,7 @@ impl RunwayImageProvider {
             body[k] = v.clone();
         }
         body["promptText"] = Value::String(base.prompt.clone());
-        body["model"] = Value::String(crate::providers::wire_model(self.config.as_ref(), &model.id, r.wire).to_string());
+        body["model"] = Value::String(self.api.wire_model(&model.id, r.wire).to_string());
         if let Some(ratio) = ratio {
             body["ratio"] = Value::String(ratio.to_string());
         }
@@ -678,15 +617,12 @@ impl RunwayImageProvider {
     /// The body of a one-image tool's request: the image, and the size to make
     /// it (the row's default when none is asked).
     fn tool_body(&self, t: &Tool, model: &ModelSchema, extras: &ImageExtras, materialized: &MaterializedRequest) -> Result<Value, ProviderError> {
-        let mut image = None;
-        for rf in &materialized.refs {
-            image = image.or(runway_uri(&rf.form)?);
-        }
+        let image = materialized.refs.first().map(|r| runway_uri(&r.form)).transpose()?;
         let mut body = json!({});
         for (k, v) in crate::providers::extra_fields(extras.extra.as_ref(), |k| TOOL_OWNED_FIELDS.contains(&k)) {
             body[k] = v.clone();
         }
-        body["model"] = Value::String(crate::providers::wire_model(self.config.as_ref(), &model.id, t.wire).to_string());
+        body["model"] = Value::String(self.api.wire_model(&model.id, t.wire).to_string());
         body["imageUri"] = Value::String(image.ok_or_else(|| ProviderError::InvalidRequest(format!("{} needs an image", model.id)))?);
         let tier = extras.resolution.as_deref().or(model.string_default("resolution"));
         if let Some((_, wire)) = t.resolution.iter().find(|(name, _)| Some(*name) == tier) {
@@ -695,109 +631,23 @@ impl RunwayImageProvider {
         Ok(body)
     }
 
-    /// The exact `ratio` enum shared by `gen4_image` and `gen4_image_turbo` on
-    /// `POST /v1/text_to_image`. Anything outside this set is a 400.
-    /// @see <https://docs.dev.runwayml.com/openapi.json>
-    pub(crate) const RATIOS: [&'static str; 16] = [
-        "1024:1024", "1080:1080", "1168:880", "1360:768", "1440:1080", "1080:1440",
-        "1808:768", "1920:1080", "1080:1920", "2112:912", "1280:720", "720:1280",
-        "720:720", "960:720", "720:960", "1680:720",
-    ];
+    /// A call to Runway's API, which wants its version on each.
+    fn request(&self, method: Method, path: &str) -> Result<reqwest::RequestBuilder, ProviderError> {
+        Ok(self.api.request(method, path)?.header("X-Runway-Version", RUNWAY_VERSION))
+    }
 
-    /// Map a unified size / aspect ratio to a Runway `ratio` (pixel WxH string).
-    ///
-    /// Every return value is a member of [`Self::RATIOS`]. A caller-supplied
-    /// `size` is snapped to the closest enum member by aspect ratio rather than
-    /// forwarded verbatim — `1000x800` is not a legal Runway ratio. Note there
-    /// is no true 3:2 pair in the enum, which is why `3:2` / `2:3` are not in
-    /// any Runway model's `allowed` list.
-    fn resolve_ratio(extras: &ImageExtras) -> String {
-        if let Some(size) = extras.size.as_deref() {
-            if let Some((w, h)) = size.split_once('x') {
-                if let (Ok(w), Ok(h)) = (w.parse::<f64>(), h.parse::<f64>()) {
-                    if h > 0.0 {
-                        return Self::closest_ratio(w / h).to_string();
-                    }
-                }
+    /// Ask about a task: its answer once it has succeeded.
+    async fn look(&self, id: &str) -> Result<Option<Value>, ProviderError> {
+        let task = super::ask(self.request(Method::GET, &format!("tasks/{id}"))?, "Runway").await?.json()?;
+        match task["status"].as_str() {
+            Some("SUCCEEDED") => Ok(Some(task)),
+            Some("PENDING" | "THROTTLED" | "RUNNING") => Ok(None),
+            Some("FAILED" | "CANCELLED") => {
+                let why = task["failure"].as_str().or_else(|| task["error"].as_str()).unwrap_or("Unknown error");
+                Err(super::failed(Failure::new(format!("Runway task failed: {why}"), made_of(&task)), &task))
             }
+            other => Err(super::unknown_state("runway", other)),
         }
-        match extras.aspect_ratio.as_deref() {
-            Some("9:16") => "1080:1920",
-            Some("1:1") => "1024:1024",
-            Some("4:3") => "1440:1080",
-            Some("3:4") => "1080:1440",
-            Some("21:9") => "2112:912",
-            Some("16:9") => "1920:1080",
-            Some(other) => Self::closest_ratio(Self::parse_ratio(other).unwrap_or(16.0 / 9.0)),
-            None => "1920:1080",
-        }
-        .to_string()
-    }
-
-    /// Parse a `"w:h"` or `"wxh"` ratio string into a numeric ratio.
-    fn parse_ratio(s: &str) -> Option<f64> {
-        let (a, b) = s.split_once(':').or_else(|| s.split_once('x'))?;
-        let (a, b) = (a.trim().parse::<f64>().ok()?, b.trim().parse::<f64>().ok()?);
-        if b == 0.0 { None } else { Some(a / b) }
-    }
-
-    /// The enum member whose aspect ratio is nearest `target`.
-    fn closest_ratio(target: f64) -> &'static str {
-        Self::RATIOS
-            .iter()
-            .copied()
-            .min_by(|a, b| {
-                let da = (Self::parse_ratio(a).unwrap_or(1.0) - target).abs();
-                let db = (Self::parse_ratio(b).unwrap_or(1.0) - target).abs();
-                da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
-            })
-            .unwrap_or("1920:1080")
-    }
-
-    async fn poll_task(&self, id: &str) -> Result<Value, ProviderError> {
-        let creds = self.creds()?;
-        let url = format!("{}/tasks/{}", self.api_base(), id);
-        // As long as litegen waits for this call (the vendor timeout,
-        // docs/gateway-settings.md); 180 s when called directly.
-        let started = std::time::Instant::now();
-        let mut budget = crate::providers::PollBudget::new(std::time::Duration::from_secs(180), std::time::Duration::from_secs(2));
-        while budget.next().await {
-            let builder = crate::providers::auth::apply(
-                &self.auth,
-                &creds,
-                self.client.get(&url).header("X-Runway-Version", RUNWAY_VERSION),
-            )?;
-            let resp = match crate::providers::inject_trace_headers(builder).send().await {
-                Ok(resp) => resp,
-                // The task is Runway's now; a dropped poll is asked again.
-                Err(_) => continue,
-            };
-            // A 5xx or 429 is asked again; any other error status is the answer.
-            let data = match crate::providers::video::read_poll_json(resp, "runway").await {
-                Ok(data) => data,
-                Err(ProviderError::RequestFailed { retryable: true, .. }) => continue,
-                Err(e) => return Err(e),
-            };
-            match data["status"].as_str() {
-                Some("SUCCEEDED") => return Ok(data),
-                Some("FAILED") | Some("CANCELLED") => {
-                    let err = data["failure"].as_str().or_else(|| data["error"].as_str()).unwrap_or("Unknown error").to_string();
-                    return Err(ProviderError::RequestFailed {
-                        message: format!("Runway task failed: {err}"),
-                        status_code: None,
-                        provider_error: Some(data),
-                        retryable: false,
-                    });
-                }
-                Some("PENDING") | Some("THROTTLED") | Some("RUNNING") => continue,
-                other => return Err(super::unknown_state("runway", other)),
-            }
-        }
-        Err(ProviderError::Timeout { timeout_ms: budget.total_ms(started) })
-    }
-
-    async fn fetch_image_bytes(&self, url: &str) -> Result<Vec<u8>, ProviderError> {
-        super::fetch_result(&self.asset_client, url, self.public_assets_only, "runway image").await
     }
 }
 
@@ -810,35 +660,12 @@ impl Default for RunwayImageProvider {
 impl RunwayImageProvider {
     /// A finished job's result, as `generate` returns it: its image
     /// downloaded, with the vendor's ids.
-    async fn finish(&self, id: &str, final_result: Value) -> Result<GenerationOutput, ProviderError> {
-        let image_url = match &final_result["output"] {
-            Value::Array(arr) => arr.first().and_then(|v| v.as_str()).map(str::to_string),
-            Value::String(s) => Some(s.clone()),
-            _ => None,
-        }
-        .ok_or_else(|| ProviderError::RequestFailed {
-            message: "Runway task output missing image URL".to_string(),
-            status_code: None,
-            provider_error: Some(final_result.clone()),
-            retryable: false,
-        })?;
-
-        let bytes = self.fetch_image_bytes(&image_url).await?;
-        // Read from the bytes: the resold models answer PNG, JPEG, WebP or
-        // (Ideogram Vector) SVG.
-        let content_type = crate::util::content::image_content_type(&bytes)
-            .or_else(|| is_svg(&bytes).then_some("image/svg+xml"))
-            .unwrap_or("image/png");
-        let mut metadata = HashMap::new();
-        metadata.insert("task_id".to_string(), Value::String(id.to_string()));
-        metadata.insert("url".to_string(), Value::String(image_url));
-
-        Ok(GenerationOutput {
-            data: bytes,
-            content_type: content_type.to_string(),
-            metadata,
-            more: Vec::new(),
-        })
+    async fn finish(&self, id: &str, task: Value) -> Result<GenerationOutput, super::NoImage> {
+        let url = task["output"][0].as_str().or(task["output"].as_str()).ok_or_else(|| super::failed("Runway task output missing image URL", &task))?;
+        let bytes = super::fetch_result(&self.asset_client, url, self.public_assets_only, "runway image").await?;
+        // The resold models answer PNG, JPEG, WebP or (Ideogram Vector) SVG.
+        let metadata = HashMap::from([("task_id".to_string(), json!(id)), ("url".to_string(), json!(url))]);
+        Ok(super::output(bytes, "image/png", metadata))
     }
 }
 
@@ -849,17 +676,11 @@ impl ImageProvider for RunwayImageProvider {
     }
 
     fn configure(&mut self, config: ProviderInstanceConfig) {
-        if !config.api_keys.is_empty() {
-            self.key_pool = Some(ApiKeyPool::shared(config.api_keys.clone()));
-        }
-        self.client = Self::api_client(&config.extra_headers);
-        self.config = Some(config);
+        self.api.configure(config);
     }
 
     fn is_configured(&self) -> bool {
-        self.config
-            .as_ref()
-            .is_some_and(|c| self.auth.is_satisfied_by(&c.credentials) || self.key_pool.is_some())
+        self.api.is_configured()
     }
 
     /// What a model Runway resells can't take, refused before anything is
@@ -923,9 +744,8 @@ impl ImageProvider for RunwayImageProvider {
         extras: &ImageExtras,
         materialized: &MaterializedRequest,
     ) -> Result<GenerationOutput, ProviderError> {
-        let creds = self.creds()?;
         // The quote asked the same before anything was reserved.
-        let roles: Vec<&str> = materialized.refs.iter().map(|r| r.role.as_str()).collect();
+        let roles = materialized.roles();
         self.preflight(model, base, extras, &roles)?;
         let (endpoint, body) = match Self::resolve_model(&model.id) {
             Some(Native::Gen4(native)) => ("text_to_image", self.gen4_body(native, model, base, extras, materialized)?),
@@ -934,57 +754,30 @@ impl ImageProvider for RunwayImageProvider {
             None => return Err(ProviderError::ModelNotSupported { model: model.id.clone(), provider: "runway".into() }),
         };
 
-        let request = crate::providers::auth::apply(
-            &self.auth,
-            &creds,
-            self.client
-                .post(format!("{}/{endpoint}", self.api_base()))
-                .header("X-Runway-Version", RUNWAY_VERSION)
-                .json(&body),
-        )?;
-        let id = submit_task(request).await?;
+        let id = submit_task(with_json(self.request(Method::POST, endpoint)?, body)).await?;
         // Accepted: from here on a failure must not re-send the job (L1).
         extras.vendor_job.record(&id);
-
-        let final_result = self.poll_task(&id).await?;
-        self.finish(&id, final_result).await
+        super::wait_for(super::ASK_EVERY, || self.look(&id), |task| self.finish(&id, task)).await
     }
 
     fn resumable(&self, _model: &ModelSchema) -> bool {
         true
     }
 
-    /// One look at an accepted job, read as `generate`'s own poll loop reads it.
+    /// One look at an accepted job, read as `generate` reads it.
     async fn poll_job(&self, _model: &str, job: &str, _resume: Option<&Value>) -> Result<crate::providers::ImageJobPoll, ProviderError> {
-        match super::poll_once(self.poll_task(job)).await {
-            Ok(Some(result)) => self.finish(job, result).await.map(crate::providers::ImageJobPoll::Done),
-            Ok(None) => Ok(crate::providers::ImageJobPoll::Running),
-            Err(e) => super::job_failed(e),
-        }
-    }
-
-    async fn estimate_cost(
-        &self,
-        model: &ModelSchema,
-        _request: &ImageGenerationRequest,
-    ) -> Result<CostEstimate, ProviderError> {
-        Ok(build_cost_estimate(
-            model.pricing.base_cost_usd,
-            0.0,
-            CostSource::Estimated,
-            Some(json!({ "model": model.id })),
-        ))
+        super::look_again(self.look(job), |task| self.finish(job, task)).await
     }
 
     async fn check_key(&self) -> KeyCheck {
-        KEY_QUESTION.ask(&self.client, self.api_base(), &self.auth, self.creds()).await
+        self.api.check_key(&KEY_QUESTION).await
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::proxy::materializer::Cleanup;
+    use crate::types::*;
     use wiremock::matchers::{method, path, path_regex};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -992,10 +785,7 @@ mod tests {
     /// rather than billed as another model.
     #[test]
     fn every_catalog_row_resolves_and_an_unknown_id_does_not() {
-        let mut dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        dir.pop();
-        dir.push("models");
-        let catalog = crate::capabilities::CapabilityRegistry::from_dir(&dir).unwrap();
+        let catalog = crate::capabilities::CapabilityRegistry::shipped();
         for m in catalog.for_provider("runway").filter(|m| m.media_type == crate::capabilities::MediaType::Image) {
             assert!(RunwayImageProvider::resolve_model(&m.id).is_some(), "{} has no arm", m.id);
         }
@@ -1003,10 +793,7 @@ mod tests {
     }
 
     fn ref_schema(id: &str) -> crate::capabilities::ModelSchema {
-        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        p.pop();
-        p.push("models");
-        let r = crate::capabilities::CapabilityRegistry::from_dir(&p).expect("load");
+        let r = crate::capabilities::CapabilityRegistry::shipped();
         r.get(id).expect("model").clone()
     }
 
@@ -1085,7 +872,7 @@ mod tests {
         let schema = ref_schema("runway/gen4_image");
         let base = make_base("a neon tokyo alley", "runway/gen4_image");
         let extras = make_extras();
-        let materialized = MaterializedRequest { refs: vec![], cleanup: Cleanup::empty() };
+        let materialized = MaterializedRequest { refs: vec![] };
 
         let result = provider.generate(&schema, &base, &extras, &materialized).await;
         // The vendor accepted the job before the poll: the router must never re-send it.
@@ -1103,71 +890,33 @@ mod tests {
         assert_eq!(body["ratio"], "1920:1080");
     }
 
-    /// Exercise the real `resolve_ratio`, not a copy of its table: every value
-    /// it can produce must be a member of Runway's `ratio` enum.
+    /// Every shape a Gen-4 row offers is one of the sixteen `ratio`s Runway's
+    /// enum has, and one it doesn't have is refused, never made as another.
+    /// @see <https://docs.dev.runwayml.com/openapi.json>
     #[test]
-    fn resolve_ratio_only_ever_returns_enum_members() {
-        let mk = |ar: Option<&str>, size: Option<&str>| ImageExtras {
-            vendor_job: Default::default(),
-            size: size.map(str::to_string),
-            resolution: None, aspect_ratio: ar.map(str::to_string),
-            quality: None,
-            style: None,
-            steps: None,
-            guidance_scale: None,
-            strength: None,
-            response_format: "url".to_string(),
-            edit: None, views: Vec::new(),
-            extra: None,
-            output_format: None, background: None,
-            expand: None,
-            layout: None, mask_prompt: None,
-            preserve_unmasked: None, feather_px: None,
-            palette: None, directions: None,
-        };
-
-        // Every aspect ratio any Runway model advertises.
+    fn every_gen4_shape_is_one_runway_makes() {
+        const RATIOS: [&str; 16] = [
+            "1024:1024", "1080:1080", "1168:880", "1360:768", "1440:1080", "1080:1440",
+            "1808:768", "1920:1080", "1080:1920", "2112:912", "1280:720", "720:1280",
+            "720:720", "960:720", "720:960", "1680:720",
+        ];
+        let asked = |aspect: Option<&str>| ImageExtras { size: None, aspect_ratio: aspect.map(str::to_string), ..make_extras() };
         for id in ["runway/gen4_image", "runway/gen4_image_turbo"] {
-            let schema = ref_schema(id);
-            let allowed = match schema.params.get("aspect_ratio") {
-                Some(crate::capabilities::schema::ParamSpec::AspectRatio(ar)) => ar.allowed.clone(),
-                other => panic!("{id} aspect_ratio is {other:?}"),
-            };
-            assert!(!allowed.is_empty());
-            for ar in allowed {
-                let got = RunwayImageProvider::resolve_ratio(&mk(Some(&ar), None));
-                assert!(
-                    RunwayImageProvider::RATIOS.contains(&got.as_str()),
-                    "{id} ratio {ar:?} produced {got:?}, which Runway rejects"
-                );
+            let row = ref_schema(id);
+            let Some(crate::capabilities::schema::ParamSpec::AspectRatio(aspects)) = row.params.get("aspect_ratio") else { panic!("{id}") };
+            assert!(!aspects.allowed.is_empty());
+            for aspect in std::iter::once(None).chain(aspects.allowed.iter().map(|a| Some(a.as_str()))) {
+                let ratio = gen4_ratio(&row, &asked(aspect)).unwrap_or_else(|e| panic!("{id} {aspect:?}: {e}"));
+                assert!(RATIOS.contains(&ratio), "{id} {aspect:?}: {ratio}");
             }
-        }
-
-        // Unset, unknown, and free-form pixel sizes must also land in the enum —
-        // a caller-supplied size used to be forwarded verbatim.
-        for (ar, size) in [
-            (None, None),
-            (Some("3:2"), None),
-            (Some("2:3"), None),
-            (Some("banana"), None),
-            (None, Some("1000x800")),
-            (None, Some("512x2048")),
-            (None, Some("4096x1024")),
-            (None, Some("not-a-size")),
-            (None, Some("100x0")),
-        ] {
-            let got = RunwayImageProvider::resolve_ratio(&mk(ar, size));
-            assert!(
-                RunwayImageProvider::RATIOS.contains(&got.as_str()),
-                "ar={ar:?} size={size:?} produced {got:?}, which Runway rejects"
-            );
+            assert!(matches!(gen4_ratio(&row, &asked(Some("3:2"))), Err(ProviderError::InvalidRequest(why)) if why.contains("3:2")), "{id}");
         }
     }
 
-    // ─── Runway audit, 2026-10-30 ───────────────────────────────────────────
+    // ─── Runway audit, 2026-10-30 ───────────────────────────────────────────    // ─── Runway audit, 2026-10-30 ───────────────────────────────────────────
 
     fn no_refs() -> MaterializedRequest {
-        MaterializedRequest { refs: vec![], cleanup: Cleanup::empty() }
+        MaterializedRequest { refs: vec![] }
     }
 
     /// Runway answers every submit with a 400, so `generate()` returns before
@@ -1218,10 +967,10 @@ mod tests {
             .mount(&slow)
             .await;
         let mut p = make_provider(&slow.uri());
-        p.client = reqwest::Client::builder().timeout(std::time::Duration::from_millis(100)).build().unwrap();
+        p.api.client = reqwest::Client::builder().timeout(std::time::Duration::from_millis(100)).build().unwrap();
         let schema = ref_schema("runway/gen4_image");
         let err = p.generate(&schema, &make_base("x", "runway/gen4_image"), &make_extras(), &no_refs()).await.unwrap_err();
-        assert!(matches!(err, ProviderError::RequestFailed { retryable: false, .. }), "{err:?}");
+        assert!(matches!(err, ProviderError::Lost { .. }), "{err:?}");
 
         let limited = MockServer::start().await;
         Mock::given(method("POST"))
@@ -1245,7 +994,6 @@ mod tests {
         let b64 = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
         let one = |form| MaterializedRequest {
             refs: vec![crate::proxy::materializer::MaterializedRef { role: "init".into(), form, time_s: None }],
-            cleanup: Cleanup::empty(),
         };
         let server = refusing_server().await;
         let provider = make_provider(&server.uri());
@@ -1309,15 +1057,11 @@ mod tests {
                     time_s: None,
                 })
                 .collect(),
-            cleanup: Cleanup::empty(),
         }
     }
 
     fn runway_image_rows() -> Vec<crate::capabilities::ModelSchema> {
-        let mut dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        dir.pop();
-        dir.push("models");
-        let catalog = crate::capabilities::CapabilityRegistry::from_dir(&dir).unwrap();
+        let catalog = crate::capabilities::CapabilityRegistry::shipped();
         let mut rows: Vec<_> =
             catalog.for_provider("runway").filter(|m| m.media_type == crate::capabilities::MediaType::Image).cloned().collect();
         rows.sort_by(|a, b| a.id.cmp(&b.id));
@@ -1678,7 +1422,7 @@ mod tests {
             .generate(&ref_schema("runway/gen4_image"), &make_base("x", "runway/gen4_image"), &make_extras(), &no_refs())
             .await
             .unwrap_err();
-        assert!(matches!(err, ProviderError::RequestFailed { retryable: false, .. }), "{err:?}");
+        assert!(matches!(err, ProviderError::Lost { unwell: false, .. }), "{err:?}");
         assert!(image_server.received_requests().await.unwrap().is_empty(), "a private address was fetched");
     }
 

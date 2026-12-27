@@ -15,7 +15,7 @@ class ModelListResponse:
     """Response for `GET /v1/models`.
 
     Attributes:
-        catalog_version (str): Changes whenever any served model's field does (L14).
+        catalog_version (str): Changes whenever any served model's field does.
         data (List['ModelInfo']):
         object_ (str):
     """

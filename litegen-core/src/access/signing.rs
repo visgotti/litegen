@@ -4,7 +4,10 @@
 //! signs with an HMAC over the file's key and the link's expiry, which
 //! `GET /v1/models3d/assets/{key}` checks before serving.
 
+use std::sync::atomic::{AtomicI64, Ordering};
+
 use base64::Engine;
+use chrono::{DateTime, TimeDelta, Utc};
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
 
@@ -16,6 +19,9 @@ type HmacSha256 = Hmac<Sha256>;
 pub struct LinkSigner {
     key: [u8; 32],
     persistent: bool,
+    /// How many milliseconds the database's clock is ahead of this process's
+    /// own ([`now`](Self::now)).
+    ahead_ms: AtomicI64,
 }
 
 impl std::fmt::Debug for LinkSigner {
@@ -25,6 +31,39 @@ impl std::fmt::Debug for LinkSigner {
 }
 
 impl LinkSigner {
+    fn keyed(key: [u8; 32], persistent: bool) -> Self {
+        Self { key, persistent, ahead_ms: AtomicI64::new(0) }
+    }
+
+    /// Now, by the database's clock. A link says when it was issued, and a
+    /// revocation ends the ones issued before it, whichever replica signed
+    /// them and whichever took the revocation: so both go by the one clock
+    /// the replicas share, and so does a link's expiry.
+    pub fn now(&self) -> DateTime<Utc> {
+        Utc::now() + TimeDelta::milliseconds(self.ahead_ms.load(Ordering::Relaxed))
+    }
+
+    /// Measure how far this process's clock is from the database's: at
+    /// startup, and at every refresh of the settings, since a clock drifts. A
+    /// database that doesn't answer leaves the last measure standing.
+    pub async fn keep_time_with(&self, db: &dyn DatabaseStore) {
+        // SQLite tells the time by this process's clock.
+        if db.single_writer() {
+            return;
+        }
+        let asked = Utc::now();
+        if let Ok(theirs) = db.clock_now().await {
+            self.set_clock(asked, theirs, Utc::now());
+        }
+    }
+
+    /// The database's clock said `theirs` at some moment between `asked` and
+    /// `answered`: halfway is the best guess.
+    pub(crate) fn set_clock(&self, asked: DateTime<Utc>, theirs: DateTime<Utc>, answered: DateTime<Utc>) {
+        let ours = asked + (answered - asked) / 2;
+        self.ahead_ms.store((theirs - ours).num_milliseconds(), Ordering::Relaxed);
+    }
+
     /// A signer keyed from `LITEGEN__SECRETS_KEY` (base64, 32 bytes), so links
     /// outlive a restart and verify on every replica. Without one, a random
     /// key: links stop working when this process does.
@@ -33,9 +72,9 @@ impl LinkSigner {
             Some(secret) => {
                 let mut mac = HmacSha256::new_from_slice(&secret).expect("HMAC takes a key of any length");
                 mac.update(b"litegen-asset-links-v1");
-                Self { key: mac.finalize().into_bytes().into(), persistent: true }
+                Self::keyed(mac.finalize().into_bytes().into(), true)
             }
-            None => Self { key: rand::random(), persistent: false },
+            None => Self::keyed(rand::random(), false),
         }
     }
 
@@ -44,7 +83,7 @@ impl LinkSigner {
     /// dedicated random key, so nothing is derived from it). `None` for
     /// anything else.
     pub fn from_stored_key(stored_b64: &str) -> Option<Self> {
-        decode_key(stored_b64).map(|key| Self { key, persistent: true })
+        decode_key(stored_b64).map(|key| Self::keyed(key, true))
     }
 
     /// Whether links survive a restart (the key came from the secrets key or
@@ -99,6 +138,16 @@ impl LinkSigner {
         }
     }
 
+    /// The tag in the names of a generation's files: 24 hex digits, from its id
+    /// and this signer's key. The NUL bytes keep it apart from every signature,
+    /// which begins with a time.
+    pub fn file_tag(&self, generation_id: &str) -> String {
+        let mut mac = HmacSha256::new_from_slice(&self.key).expect("HMAC takes a key of any length");
+        mac.update(b"\0file-names\0");
+        mac.update(generation_id.as_bytes());
+        hex::encode(&mac.finalize().into_bytes()[..12])
+    }
+
     /// What a link to litegen's signed file route signs: the generation, the
     /// file's index and when the link was issued. The NUL bytes keep it apart
     /// from every local-store key, which is a URL path.
@@ -147,7 +196,9 @@ impl LinkSigner {
 /// (`persistent()` false), as `from_secrets_key(None)` does, and `main`
 /// refuses to start on it.
 pub async fn link_signer_for(secrets_key: Option<&str>, db: &dyn DatabaseStore) -> LinkSigner {
-    link_signer_retrying(secrets_key, db, BOOT_RETRY_WAITS).await
+    let signer = link_signer_retrying(secrets_key, db, BOOT_RETRY_WAITS).await;
+    signer.keep_time_with(db).await;
+    signer
 }
 
 /// The waits before each further try at the stored key, about 8 s in all.
@@ -214,7 +265,7 @@ const LINK_SIGNING_KEY: &str = "link_signing_key";
 
 /// 32 bytes from `b64` (standard base64, surrounding whitespace ignored), or
 /// `None` for anything else.
-fn decode_key(b64: &str) -> Option<[u8; 32]> {
+pub fn decode_key(b64: &str) -> Option<[u8; 32]> {
     base64::engine::general_purpose::STANDARD.decode(b64.trim()).ok()?.try_into().ok()
 }
 
@@ -223,6 +274,14 @@ fn decode_key(b64: &str) -> Option<[u8; 32]> {
 impl crate::store::LinkSigning for LinkSigner {
     fn local_query(&self, key: &str, issued: i64, expires: i64) -> String {
         LinkSigner::local_query(self, key, issued, expires)
+    }
+
+    fn file_tag(&self, generation_id: &str) -> String {
+        LinkSigner::file_tag(self, generation_id)
+    }
+
+    fn now(&self) -> DateTime<Utc> {
+        LinkSigner::now(self)
     }
 }
 
@@ -235,6 +294,15 @@ mod tests {
 
     fn secrets_key(byte: u8) -> String {
         base64::engine::general_purpose::STANDARD.encode([byte; 32])
+    }
+
+    /// Every replica, and every process after this one, calls a generation's files the same; nobody without the key does.
+    #[test]
+    fn a_file_tag_is_the_keys_and_the_generations() {
+        let tag = |byte: u8, id: &str| LinkSigner::from_secrets_key(Some(&secrets_key(byte))).file_tag(id);
+        assert_eq!(tag(1, "g1"), tag(1, "g1"));
+        assert!(tag(1, "g1") != tag(1, "g2") && tag(1, "g1") != tag(2, "g1"));
+        assert!(tag(1, "g1").len() == 24 && tag(1, "g1").bytes().all(|b| b.is_ascii_hexdigit()));
     }
 
     // ─── The stored key ────────────────────────────────────────────────
@@ -270,6 +338,25 @@ mod tests {
         type Writer = Logs;
         fn make_writer(&'a self) -> Logs {
             self.clone()
+        }
+    }
+
+    /// A replica whose own clock is wrong still stamps its links by
+    /// the database's, so a revocation another replica took ends every link
+    /// signed before it and none signed after.
+    #[test]
+    fn a_replica_with_a_wrong_clock_stamps_its_links_by_the_databases() {
+        use crate::access::link_is_revoked;
+        for wrong in [TimeDelta::seconds(3), TimeDelta::seconds(-3), TimeDelta::hours(2)] {
+            let signer = LinkSigner::from_secrets_key(None);
+            // This process's clock is ahead of the database's by `wrong`.
+            let databases = || Utc::now() - wrong;
+            let now = Utc::now();
+            signer.set_clock(now - TimeDelta::milliseconds(10), now - wrong, now + TimeDelta::milliseconds(10));
+            let issued = signer.now().timestamp_millis();
+            assert!((issued - databases().timestamp_millis()).abs() < 500, "{wrong}: a link is stamped {issued}");
+            assert!(link_is_revoked(Some(issued), Some(databases() + TimeDelta::seconds(1))), "{wrong}: revoked a second after it was signed");
+            assert!(!link_is_revoked(Some(issued), Some(databases() - TimeDelta::seconds(1))), "{wrong}: signed a second after the revocation");
         }
     }
 

@@ -8,7 +8,7 @@ T = TypeVar("T", bound="PixelSize")
 
 @_attrs_define
 class PixelSize:
-    """The smallest and largest output edge, in pixels (PixelGenie L16).
+    """The smallest and largest output edge, in pixels.
 
     Attributes:
         max_ (int):

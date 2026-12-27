@@ -1,7 +1,9 @@
+import datetime
 from typing import TYPE_CHECKING, Any, Dict, List, Type, TypeVar
 
 from attrs import define as _attrs_define
 from attrs import field as _attrs_field
+from dateutil.parser import isoparse
 
 if TYPE_CHECKING:
     from ..models.latency_percentiles import LatencyPercentiles
@@ -20,9 +22,10 @@ class ProxyStats:
         avg_latency_ms (float):
         failed_requests (int):
         latency_percentiles (LatencyPercentiles): Latency percentiles for the last N minutes.
-        models_used (List['ModelUsageStat']):
-        providers_used (List['ProviderUsageStat']):
-        requests_per_minute (float):
+        models_used (List['ModelUsageStat']): The models asked for most, the first the most.
+        providers_used (List['ProviderUsageStat']): The providers asked most, the first the most.
+        requests_per_minute (float): The last minute's requests.
+        since (datetime.datetime): The requests counted were made from this time on.
         successful_requests (int):
         total_cost_usd (float):
         total_requests (int):
@@ -34,6 +37,7 @@ class ProxyStats:
     models_used: List["ModelUsageStat"]
     providers_used: List["ProviderUsageStat"]
     requests_per_minute: float
+    since: datetime.datetime
     successful_requests: int
     total_cost_usd: float
     total_requests: int
@@ -58,6 +62,8 @@ class ProxyStats:
 
         requests_per_minute = self.requests_per_minute
 
+        since = self.since.isoformat()
+
         successful_requests = self.successful_requests
 
         total_cost_usd = self.total_cost_usd
@@ -74,6 +80,7 @@ class ProxyStats:
                 "models_used": models_used,
                 "providers_used": providers_used,
                 "requests_per_minute": requests_per_minute,
+                "since": since,
                 "successful_requests": successful_requests,
                 "total_cost_usd": total_cost_usd,
                 "total_requests": total_requests,
@@ -111,6 +118,8 @@ class ProxyStats:
 
         requests_per_minute = d.pop("requests_per_minute")
 
+        since = isoparse(d.pop("since"))
+
         successful_requests = d.pop("successful_requests")
 
         total_cost_usd = d.pop("total_cost_usd")
@@ -124,6 +133,7 @@ class ProxyStats:
             models_used=models_used,
             providers_used=providers_used,
             requests_per_minute=requests_per_minute,
+            since=since,
             successful_requests=successful_requests,
             total_cost_usd=total_cost_usd,
             total_requests=total_requests,

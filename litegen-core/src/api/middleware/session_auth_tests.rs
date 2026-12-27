@@ -1,4 +1,4 @@
-/// Tests for session-cookie auth, CSRF middleware, and require_permission.
+/// Tests for session-cookie auth and the CSRF middleware.
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -15,46 +15,27 @@ mod tests {
     use tower::ServiceExt;
 
     use crate::api::middleware::{
-        auth_middleware, check_permission, csrf_middleware,
+        auth_middleware, csrf_middleware,
         AppState, KeyContext,
     };
-    use crate::auth::permissions::Permission;
     use crate::auth::tokens::{generate_csrf_token, generate_session_token};
     use crate::capabilities::CapabilityRegistry;
     use crate::config::{AppConfig, CacheGlobalConfig};
     use crate::db::sqlite::SqliteDatabase;
     use crate::db::prelude::*;
     use crate::proxy::cache::GenerationCache;
-    use crate::proxy::materializer::{Materializer, MaterializeError, TempStorage};
+    use crate::proxy::materializer::Materializer;
     use crate::proxy::registry::ProviderRegistry;
     use crate::proxy::router::ProxyRouter;
-    use crate::proxy::storage::LocalStore;
     use crate::types::{Application, Organization, Role, Session, User};
-    use bytes::Bytes;
 
-    struct NoopStorage;
-    #[async_trait::async_trait]
-    impl TempStorage for NoopStorage {
-        async fn put(&self, key: &str, _bytes: Bytes, _ct: &str) -> Result<String, MaterializeError> {
-            Ok(format!("local://{}", key))
-        }
-        async fn delete(&self, _key: &str) -> Result<(), MaterializeError> { Ok(()) }
-    }
-
-    async fn build_state_with_db(db: Arc<SqliteDatabase>) -> Arc<AppState> {
+    async fn build_state_with_db(db: Arc<impl crate::db::DatabaseStore + 'static>) -> Arc<AppState> {
         let registry = Arc::new(ProviderRegistry::new());
         let config = Arc::new(AppConfig::default());
         let cache = Arc::new(GenerationCache::new(&CacheGlobalConfig::default()));
-        let image_store = Arc::new(LocalStore);
-        let router = Arc::new(ProxyRouter::new(registry, cache, config, image_store));
-        let materializer = Arc::new(Materializer::new(
-            Arc::new(NoopStorage),
-            reqwest::Client::new(),
-        ));
-        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        p.pop();
-        p.push("models");
-        let cap_registry = Arc::new(CapabilityRegistry::from_dir(&p).expect("load shipped models"));
+        let router = Arc::new(ProxyRouter::new(registry, cache, config));
+        let materializer = Arc::new(Materializer::new());
+        let cap_registry = Arc::new(CapabilityRegistry::shipped());
         Arc::new(AppState {
             router,
             db,
@@ -141,25 +122,6 @@ mod tests {
                 state_for_csrf.clone(),
                 csrf_middleware,
             ))
-            .layer(middleware::from_fn(move |req: Request, next: Next| {
-                let s = state_for_auth.clone();
-                async move {
-                    let headers = req.headers().clone();
-                    auth_middleware(headers, s, req, next).await
-                }
-            }))
-    }
-
-    fn build_permission_router(state: Arc<AppState>, perm: Permission) -> Router {
-        async fn noop_handler() -> impl IntoResponse {
-            StatusCode::OK
-        }
-        let state_for_auth = state.clone();
-        Router::new()
-            .route("/test", get(noop_handler))
-            .layer(middleware::from_fn(move |req: Request, next: Next| {
-                check_permission(perm, req, next)
-            }))
             .layer(middleware::from_fn(move |req: Request, next: Next| {
                 let s = state_for_auth.clone();
                 async move {
@@ -365,48 +327,6 @@ mod tests {
 
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK, "Bearer POST without CSRF should pass");
-    }
-
-    // ─── require_permission denies missing perm with 403 ─────────────────────
-
-    #[tokio::test]
-    async fn require_permission_denies_missing_perm() {
-        let db = build_test_db().await;
-        // Viewer doesn't have UserReadAny
-        let (_user, sess) = seed_user_and_session(&db, Role::Viewer).await;
-        let state = build_state_with_db(db).await;
-        let app = build_permission_router(state, Permission::UserReadAny);
-
-        let req = Request::builder()
-            .method("GET")
-            .uri("/test")
-            .header("cookie", format!("litegen_session={}", sess.id))
-            .body(Body::empty())
-            .unwrap();
-
-        let resp = app.oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::FORBIDDEN, "Missing permission should return 403");
-    }
-
-    // ─── require_permission allows matching perm ──────────────────────────────
-
-    #[tokio::test]
-    async fn require_permission_allows_matching_perm() {
-        let db = build_test_db().await;
-        // Owner has UserReadAny
-        let (_user, sess) = seed_user_and_session(&db, Role::Owner).await;
-        let state = build_state_with_db(db).await;
-        let app = build_permission_router(state, Permission::UserReadAny);
-
-        let req = Request::builder()
-            .method("GET")
-            .uri("/test")
-            .header("cookie", format!("litegen_session={}", sess.id))
-            .body(Body::empty())
-            .unwrap();
-
-        let resp = app.oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::OK, "Owner with UserReadAny perm should pass");
     }
 
     // ─── Session user requesting an org they aren't a member of → 403 ────────
@@ -622,13 +542,9 @@ mod tests {
         let registry = Arc::new(ProviderRegistry::new());
         let config = Arc::new(AppConfig::default());
         let cache = Arc::new(GenerationCache::new(&CacheGlobalConfig::default()));
-        let image_store = Arc::new(LocalStore);
-        let router = Arc::new(ProxyRouter::new(registry, cache, config, image_store));
-        let materializer = Arc::new(Materializer::new(Arc::new(NoopStorage), reqwest::Client::new()));
-        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        p.pop();
-        p.push("models");
-        let cap_registry = Arc::new(CapabilityRegistry::from_dir(&p).expect("load shipped models"));
+        let router = Arc::new(ProxyRouter::new(registry, cache, config));
+        let materializer = Arc::new(Materializer::new());
+        let cap_registry = Arc::new(CapabilityRegistry::shipped());
         Arc::new(AppState {
             router,
             db,
@@ -723,7 +639,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn quota_exhausted_api_key_is_rejected_402() {
+    async fn a_key_at_its_quota_is_still_let_in() {
         let db = build_test_db().await;
         let (token, id) = seed_api_key(&db, "generate,read", Some(1.0)).await;
         // Consume the entire quota → tokens_used (1.0) >= token_quota (1.0).
@@ -739,8 +655,8 @@ mod tests {
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(
             resp.status(),
-            StatusCode::PAYMENT_REQUIRED,
-            "an over-quota API key must be rejected with 402"
+            StatusCode::OK,
+            "a key at its quota still reads and cancels what it paid for; what costs is refused where it is reserved (management::enforce)"
         );
     }
 
@@ -979,6 +895,101 @@ mod tests {
                 serde_json::json!({ "org_id": null, "permissions": [] }),
                 "single-tenant, account role {role:?}"
             );
+        }
+    }
+
+    // ─── The database is away ────────────────────────────────────────────────
+
+    /// The status, the code and the `Retry-After` of a request with this header.
+    async fn asked(app: &Router, name: &str, value: &str) -> (StatusCode, String, Option<String>) {
+        let resp = app.clone().oneshot(Request::get("/v1/account").header(name, value).body(Body::empty()).unwrap()).await.unwrap();
+        let (status, wait) = (resp.status(), resp.headers().get("retry-after").map(|v| v.to_str().unwrap().to_string()));
+        let body: serde_json::Value = serde_json::from_slice(&axum::body::to_bytes(resp.into_body(), 1 << 16).await.unwrap()).unwrap();
+        (status, body["error"]["code"].as_str().unwrap_or_default().to_string(), wait)
+    }
+
+    /// While the database restarts, nobody's key can be looked up. That passes, so a client is to ask again, as
+    /// docs/errors.md says. A database that answers, and with an error, is a fault: asking again doesn't mend it.
+    #[tokio::test]
+    async fn whoever_asks_while_the_database_is_away_is_told_to_ask_again() {
+        let db = build_test_db().await;
+        let (_user, sess) = seed_user_and_session(&db, Role::Owner).await;
+        let cookie = format!("litegen_session={}", sess.id);
+        let app = crate::api::create_router(build_state_with_db(db.clone()).await);
+        assert_eq!(asked(&app, "cookie", &cookie).await.0, StatusCode::OK);
+        sqlx::query("ALTER TABLE api_keys RENAME TO api_keys_gone").execute(db.pool()).await.unwrap();
+        assert_eq!(asked(&app, "authorization", "Bearer sk_live_x").await.0, StatusCode::INTERNAL_SERVER_ERROR);
+        crate::db::DatabaseStore::close(&*db).await;
+        for (name, value) in [("authorization", "Bearer sk_live_x"), ("cookie", &cookie)] {
+            assert_eq!(asked(&app, name, value).await, (StatusCode::SERVICE_UNAVAILABLE, "service_unavailable".into(), Some("5".into())), "{name}");
+        }
+    }
+
+    /// A probe waits some seconds, so an answer that takes thirty never says that it is the database. The report on the
+    /// vendors goes without what stands there.
+    #[tokio::test]
+    async fn a_replica_whose_database_does_not_answer_says_so_in_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(SqliteDatabase::connect(&format!("sqlite:{}?mode=rwc", dir.path().join("litegen.db").display())).await.unwrap());
+        let app = crate::api::create_router(build_state_with_db(db.clone()).await);
+        let mut taken = Vec::new();
+        while taken.len() < db.pool().readers().options().get_max_connections() as usize {
+            taken.push(db.pool().readers().acquire().await.unwrap());
+        }
+        tokio::time::pause();
+        for (path, status, says) in [("/health/ready", StatusCode::SERVICE_UNAVAILABLE, "not_ready"), ("/health", StatusCode::OK, "healthy")] {
+            let asked = tokio::time::Instant::now();
+            let resp = app.clone().oneshot(Request::get(path).header("authorization", "Bearer master-key").body(Body::empty()).unwrap()).await.unwrap();
+            assert!(asked.elapsed() < std::time::Duration::from_secs(6), "{path} after {:?}", asked.elapsed());
+            assert_eq!(resp.status(), status, "{path}");
+            let body: serde_json::Value = serde_json::from_slice(&axum::body::to_bytes(resp.into_body(), 1 << 16).await.unwrap()).unwrap();
+            assert_eq!(body["status"], says, "{path}: {body}");
+        }
+    }
+
+    /// A way to the server at `to` that lets everything through until it is `silent`, and then nothing, without a word.
+    async fn way_to(to: String, silent: Arc<std::sync::atomic::AtomicBool>) -> u16 {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut here, _)) = listener.accept().await {
+                let (to, silent) = (to.clone(), silent.clone());
+                tokio::spawn(async move {
+                    let mut there = tokio::net::TcpStream::connect(to).await.unwrap();
+                    let (mut asked, mut answered) = ([0u8; 8192], [0u8; 8192]);
+                    loop {
+                        let (bytes, onward) = tokio::select! {
+                            read = here.read(&mut asked) => (&asked[..read.unwrap_or(0)], &mut there),
+                            read = there.read(&mut answered) => (&answered[..read.unwrap_or(0)], &mut here),
+                        };
+                        if bytes.is_empty() || (!silent.load(std::sync::atomic::Ordering::SeqCst) && onward.write_all(bytes).await.is_err()) {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        port
+    }
+
+    /// Nothing ends a statement to a server that has gone without a word, for a quarter of an hour, so its caller waited as
+    /// long. (Postgres only: litegen's SQLite is in its own process.)
+    #[tokio::test]
+    async fn whoever_asks_a_database_that_has_gone_silent_is_told_to_ask_again_too() {
+        let Ok(url) = std::env::var("LITEGEN_PG_TEST_URL") else { return };
+        let mut way = reqwest::Url::parse(&url).unwrap();
+        let to = format!("{}:{}", way.host_str().unwrap(), way.port().unwrap_or(5432));
+        let silent = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        way.set_host(Some("127.0.0.1")).unwrap();
+        way.set_port(Some(way_to(to, silent.clone()).await)).unwrap();
+        let db = Arc::new(crate::db::PostgresDatabase::connect(way.as_str()).await.unwrap());
+        let app = crate::api::create_router(build_state_with_db(db).await);
+        assert_eq!(asked(&app, "authorization", "Bearer sk_live_x").await.0, StatusCode::UNAUTHORIZED);
+        silent.store(true, std::sync::atomic::Ordering::SeqCst);
+        tokio::time::pause();
+        for (name, value) in [("authorization", "Bearer sk_live_x"), ("cookie", "litegen_session=x")] {
+            assert_eq!(asked(&app, name, value).await, (StatusCode::SERVICE_UNAVAILABLE, "service_unavailable".into(), Some("5".into())), "{name}");
         }
     }
 }

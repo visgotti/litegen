@@ -25,11 +25,19 @@
 .mg-muted { color: var(--muted); }
 .mg-small { font-size: 12px; margin-top: 4px; }
 
+/* Items that need no bullets: each says by itself where it begins. */
+.plain-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+td > .plain-list { margin-top: 6px; }
+
+/* Drawn up to the heading it belongs to. */
 .mg-hint {
   color: var(--muted);
   font-size: 13px;
   margin: -4px 0 16px;
 }
+
+/* Below a control it has the control's own distance. */
+.form-stack + .mg-hint { margin-top: 12px; }
 
 .mg-form-grid {
   display: grid;
@@ -61,14 +69,17 @@
   margin-bottom: 16px;
 }
 
-.mg-row label {
+.mg-row > .toggle-row { align-self: center; }
+.mg-row label:not(.toggle-row) {
   display: flex;
   flex-direction: column;
   gap: 4px;
+  max-width: 100%;
   font-size: 12px;
   color: var(--muted);
 }
 
+.limits-loading { min-height: 232px; }
 .mg-meter { margin-bottom: 8px; }
 .mg-meter-text { font-size: 14px; margin-bottom: 6px; }
 
@@ -99,27 +110,8 @@
 
 .mg-model-list label { display: flex; gap: 6px; align-items: center; }
 
-.mg-tabs {
-  display: flex;
-  gap: 4px;
-  border-bottom: 1px solid var(--border);
-  margin-bottom: 16px;
-}
 
-.mg-tabs button {
-  background: none;
-  border: none;
-  border-bottom: 2px solid transparent;
-  color: var(--muted);
-  padding: 8px 14px;
-  cursor: pointer;
-  font-size: 14px;
-}
 
-.mg-tabs button.active {
-  color: var(--text-strong);
-  border-bottom-color: var(--accent);
-}
 
 .mg-bar-cell { width: 40%; }
 

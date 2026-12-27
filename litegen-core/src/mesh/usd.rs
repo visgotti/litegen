@@ -38,7 +38,8 @@
 //! switched by Apple's variant set `Animation`; a USDZ keeps its first clip
 //! alone unless `WriteOptions::usd_clips` asks for `All`; either way only the
 //! first clip's rigid motion, its transform ops, is kept, because a variant
-//! switches skeleton bindings and a transform op has one value; see
+//! switches skeleton bindings and a transform op has one value, while a part
+//! that hangs from a joint goes with its skeleton; see
 //! `usd_write.rs`, "Clips"), unlit materials (UsdPreviewSurface has no unlit
 //! mode, so a recipe and a litegen marker; `usd_write.rs`, "Unlit"), and
 //! glTF's punctual lights and cameras (UsdLux's
@@ -94,12 +95,11 @@
 //! no tangents, the base normal map as
 //! every clearcoat's (UsdPreviewSurface's clearcoat uses it), no vertex
 //! colour under a base-colour texture (UsdPreviewSurface cannot multiply the
-//! two), skeletons whose joints are parented to joints, joint scales at
-//! half precision (UsdSkel's `half3[]`), each light and camera on a node of
-//! its own (a USD prim is one thing), no range on a directional light, no
-//! normals on a line (a curve's normals orient a ribbon), every point and
-//! end of a segment a vertex of its own (a USD curve shares none), and a
-//! primitive that names no material bound to one shared copy of the default
+//! two), joint scales at half precision (UsdSkel's `half3[]`), each light and
+//! camera on a node of its own (a USD prim is one thing), no range on a
+//! directional light, no normals on a line (a curve's normals orient a
+//! ribbon), every point and end of a segment a vertex of its own (a USD curve
+//! shares none), and a primitive that names no material bound to one shared copy of the default
 //! material the writer binds it to (so the scene has the material the file
 //! reads back with, and the bytes written are what they were).
 //! [`losses`] names those that lose something: the clips after the first under
@@ -140,6 +140,7 @@
 
 use super::package::{Package, PackageFile, Sidecars};
 use super::scene::{AlphaMode, AnimPath, Capabilities, Interpolation, LayerSupport, Loss, LossKind, MaterialSupport, Scene, Topology, Transform};
+use super::budget::Budget;
 use super::usd_stage::{Layer, Stage};
 use super::zip;
 use super::{math, pose, LightUnits, MeshError, MeshFormat, SceneRead, UsdClips, UsdzRoot, WriteOptions};
@@ -195,19 +196,19 @@ pub fn capabilities(format: MeshFormat, opts: WriteOptions) -> Capabilities {
 // ─── reading ────────────────────────────────────────────────────────────────
 
 /// Parse one layer, text or crate, by its magic.
-fn parse_layer(bytes: &[u8], id: &str) -> Result<Layer, MeshError> {
+fn parse_layer(bytes: &[u8], id: &str, budget: &Budget) -> Result<Layer, MeshError> {
     if super::usdc::looks_like_crate(bytes) {
-        super::usdc::parse(bytes, id)
+        super::usdc::parse(bytes, id, budget)
     } else if super::usda::looks_like_usda(bytes) {
-        super::usda::parse(bytes, id)
+        super::usda::parse(bytes, id, budget)
     } else {
         Err(MeshError::Malformed(format!("usd: layer {:?} is neither USDA text nor a USDC crate", super::usd_stage::short(id))))
     }
 }
 
-fn read_stage(root: Layer, fetch: &mut dyn FnMut(&str) -> Option<Vec<u8>>, light_units: LightUnits) -> Result<SceneRead, MeshError> {
-    let stage = Stage::compose(root, fetch, parse_layer)?;
-    let (scene, warnings) = super::usd_read::read_stage(&stage, fetch, light_units)?;
+fn read_stage(root: Layer, fetch: &mut dyn FnMut(&str) -> Option<Vec<u8>>, light_units: LightUnits, budget: &Budget) -> Result<SceneRead, MeshError> {
+    let stage = Stage::compose(root, fetch, parse_layer, budget)?;
+    let (scene, warnings) = super::usd_read::read_stage(&stage, fetch, light_units, budget)?;
     Ok(SceneRead { scene, warnings })
 }
 
@@ -221,6 +222,11 @@ pub fn read_usdz(bytes: &[u8], sidecars: &dyn Sidecars) -> Result<SceneRead, Mes
 /// [`read_usdz`], reading the strength of a light that has no litegen
 /// `customData` in `light_units` (`usd_read.rs`, "Lights and cameras").
 pub fn read_usdz_with(bytes: &[u8], _sidecars: &dyn Sidecars, light_units: LightUnits) -> Result<SceneRead, MeshError> {
+    read_usdz_within(bytes, light_units, &Budget::for_input(bytes.len()))
+}
+
+/// [`read_usdz_with`], charged to `budget`.
+pub(super) fn read_usdz_within(bytes: &[u8], light_units: LightUnits, budget: &Budget) -> Result<SceneRead, MeshError> {
     let not_usdz = |detail: String| MeshError::NotThisFormat { expected: MeshFormat::Usdz, detail };
     if !zip::looks_like_zip(bytes) {
         return Err(not_usdz("a USDZ package is a ZIP archive and these bytes are not one".into()));
@@ -234,11 +240,15 @@ pub fn read_usdz_with(bytes: &[u8], _sidecars: &dyn Sidecars, light_units: Light
             super::usd_stage::short(&first.name)
         )));
     }
-    let root_bytes = archive.read(first)?;
-    let root = parse_layer(&root_bytes, &first.name)?;
+    let unpacked = |e: &zip::Entry| {
+        budget.keep(e.uncompressed_size(), format_args!("the package's {:?}", super::usd_stage::short(&e.name)))?;
+        archive.read(e)
+    };
+    let root_bytes = unpacked(first)?;
+    let root = parse_layer(&root_bytes, &first.name, budget)?;
     let compressed = archive.entries.iter().any(|e| !e.is_stored());
-    let mut fetch = |path: &str| -> Option<Vec<u8>> { archive.find(path).and_then(|e| archive.read(e).ok()) };
-    let mut r = read_stage(root, &mut fetch, light_units)?;
+    let mut fetch = |path: &str| -> Option<Vec<u8>> { archive.find(path).and_then(|e| unpacked(e).ok()) };
+    let mut r = read_stage(root, &mut fetch, light_units, budget)?;
     if compressed {
         r.warnings.push("the package compresses its entries, which USD itself refuses to open; it was read anyway".into());
     }
@@ -255,7 +265,7 @@ pub fn read_usda(bytes: &[u8], sidecars: &dyn Sidecars) -> Result<SceneRead, Mes
 /// [`read_usda`], reading the strength of a light that has no litegen
 /// `customData` in `light_units` (`usd_read.rs`, "Lights and cameras").
 pub fn read_usda_with(bytes: &[u8], sidecars: &dyn Sidecars, light_units: LightUnits) -> Result<SceneRead, MeshError> {
-    read_layer_with(bytes, sidecars, light_units, MeshFormat::Usda)
+    read_layer_within(bytes, sidecars, light_units, MeshFormat::Usda, &Budget::for_input(bytes.len()))
 }
 
 /// Read a standalone USD layer as [`MeshFormat::Usdc`]: the same reader as
@@ -268,22 +278,33 @@ pub fn read_usdc(bytes: &[u8], sidecars: &dyn Sidecars) -> Result<SceneRead, Mes
 /// [`read_usdc`], reading the strength of a light that has no litegen
 /// `customData` in `light_units` (`usd_read.rs`, "Lights and cameras").
 pub fn read_usdc_with(bytes: &[u8], sidecars: &dyn Sidecars, light_units: LightUnits) -> Result<SceneRead, MeshError> {
-    read_layer_with(bytes, sidecars, light_units, MeshFormat::Usdc)
+    read_layer_within(bytes, sidecars, light_units, MeshFormat::Usdc, &Budget::for_input(bytes.len()))
 }
 
 /// A standalone layer, USDA or USDC by its magic, read for the caller that
-/// asked for `expected` (the format a refusal names).
-fn read_layer_with(bytes: &[u8], sidecars: &dyn Sidecars, light_units: LightUnits, expected: MeshFormat) -> Result<SceneRead, MeshError> {
+/// asked for `expected` (the format a refusal names), and charged to `budget`.
+pub(super) fn read_layer_within(
+    bytes: &[u8],
+    sidecars: &dyn Sidecars,
+    light_units: LightUnits,
+    expected: MeshFormat,
+    budget: &Budget,
+) -> Result<SceneRead, MeshError> {
     if zip::looks_like_zip(bytes) {
         return Err(MeshError::NotThisFormat { expected, detail: "these bytes are a ZIP archive (a USDZ package?), not a USD layer".into() });
     }
-    let id = if super::usdc::looks_like_crate(bytes) { ROOT_USDC } else { ROOT_USDA };
+    let id = match sidecars.model() {
+        "" if super::usdc::looks_like_crate(bytes) => ROOT_USDC,
+        "" => ROOT_USDA,
+        path => path,
+    };
     if !super::usdc::looks_like_crate(bytes) && !super::usda::looks_like_usda(bytes) {
         return Err(MeshError::NotThisFormat { expected, detail: "a USD layer starts with `#usda 1.0` or `PXR-USDC`".into() });
     }
-    let root = parse_layer(bytes, id)?;
-    let mut fetch = |path: &str| sidecars.get(path);
-    read_stage(root, &mut fetch, light_units)
+    let root = parse_layer(bytes, id, budget)?;
+    // A layer goes when it is parsed; a texture stays.
+    let mut fetch = |path: &str| sidecars.get(path).filter(|b| budget.keep(b.len(), format_args!("{:?}", super::usd_stage::short(path))).is_ok());
+    read_stage(root, &mut fetch, light_units, budget)
 }
 
 // ─── writing ────────────────────────────────────────────────────────────────
@@ -353,7 +374,7 @@ pub fn write_usdc(scene: &Scene, opts: WriteOptions) -> Result<Package, MeshErro
 /// write's: it names usdc and the re-parse, not the `usda` line it came
 /// from, which reads like a failure to read the user's file.
 fn crate_of(text: &str) -> Result<Vec<u8>, MeshError> {
-    let layer = super::usda::parse(text.as_bytes(), ROOT_USDA)
+    let layer = super::usda::parse(text.as_bytes(), ROOT_USDA, &Budget::for_input(text.len()))
         .map_err(|e| MeshError::Unsupported(format!("usdc: the layer is past what a crate write re-parses: {e}")))?;
     super::usdc::write(&layer)
 }
@@ -463,17 +484,16 @@ pub fn prepare(scene: &Scene, caps: &Capabilities, fps: f32, clips: UsdClips) ->
     // the other gets an untransformed child node of its own, named for its
     // node (`fbx::separate_lights_and_cameras`). A directional light keeps no
     // range, as glTF's writer keeps none: neither format applies one to it.
-    super::fbx::separate_lights_and_cameras(&mut s);
+    super::usd_write::separate_lights_and_cameras(&mut s);
     for l in s.lights.iter_mut().filter(|l| l.kind == super::scene::LightKind::Directional) {
         l.range = None;
     }
     pose::drop_constant_channels(&mut s);
     linearize_animation(&mut s, fps)?;
-    normalize_skeletons(&mut s, fps)?;
     // A zero scale as a millionth, keys included, as Collada and FBX write
     // it: it draws the same and every transform stays invertible.
     pose::nonsingular_scales(&mut s, true);
-    quantize_joint_scales(&mut s);
+    quantize_joint_scales(&mut s)?;
     keep_what_clips_switch(&mut s);
     // A segment's two ends and each point are vertices of their own, as the
     // reader gives them back (Ruling I10-R8).
@@ -646,155 +666,6 @@ fn linearize_animation(s: &mut Scene, fps: f32) -> Result<(), MeshError> {
     Ok(())
 }
 
-/// Parent every joint of a skeleton directly to its nearest joint ancestor
-/// (or to the skeleton's anchor), folding the non-joint nodes between them.
-///
-/// A USD skeleton's joints are only joints: there is nowhere to put a group
-/// node between a hip and a knee. Folding a static group is exact; folding an
-/// animated one samples the relative motion at the resampling rate.
-fn normalize_skeletons(s: &mut Scene, fps: f32) -> Result<(), MeshError> {
-    if s.skins.is_empty() {
-        return Ok(());
-    }
-    let sets = super::usd_write::skeleton_sets(s);
-    let parents = s.parents();
-    let mut moves: Vec<(usize, Option<usize>)> = Vec::new();
-    for (_, anchor, members) in &sets {
-        for &j in members {
-            let mut cur = parents[j];
-            let mut target = *anchor;
-            let mut steps = 0;
-            while let Some(p) = cur {
-                if Some(p) == *anchor || members.contains(&p) {
-                    target = Some(p);
-                    break;
-                }
-                cur = parents[p];
-                steps += 1;
-                if steps > s.nodes.len() {
-                    return Err(MeshError::Malformed("usd: the node graph is not a tree".into()));
-                }
-            }
-            if parents[j] != target && !moves.iter().any(|(n, _)| *n == j) {
-                moves.push((j, target));
-            }
-        }
-    }
-    if moves.is_empty() {
-        return Ok(());
-    }
-    let rest_world = s.world_matrices();
-    // A moved joint whose transform relative to its new parent is animated —
-    // through its own channels or a folded node's — is resampled at the
-    // resampling rate, before the graph changes, in each clip. Its own
-    // channels were relative to its old parent and go either way.
-    let mut resampled: Vec<Vec<Resampled>> = Vec::new();
-    let mut budget = 0usize;
-    for ai in 0..s.animations.len() {
-        resampled.push(resample_moved(s, ai, fps, &moves, &parents, &mut budget)?);
-    }
-    for &(j, target) in &moves {
-        // Detach, then attach under the target with the folded rest transform.
-        for n in s.nodes.iter_mut() {
-            n.children.retain(|c| *c != j);
-        }
-        s.roots.retain(|r| *r != j);
-        match target {
-            Some(t) => s.nodes[t].children.push(j),
-            None => s.roots.push(j),
-        }
-        let base = target.map_or(math::IDENTITY, |t| rest_world[t]);
-        let rel = math::invert(&base)
-            .map(|inv| math::mat_mul(&inv, &rest_world[j]))
-            .ok_or_else(|| MeshError::Malformed("usd: a skeleton ancestor has a singular transform".into()))?;
-        s.nodes[j].transform = Transform::from_matrix(rel);
-        for a in s.animations.iter_mut() {
-            a.channels.retain(|c| c.node != j || c.path == AnimPath::Weights);
-        }
-    }
-    for (a, moved) in s.animations.iter_mut().zip(resampled) {
-        for r in moved {
-            for (path, values) in [(AnimPath::Translation, r.translations), (AnimPath::Rotation, r.rotations), (AnimPath::Scale, r.scales)] {
-                a.channels.push(super::scene::Channel { node: r.node, path, interpolation: Interpolation::Linear, times: r.times.clone(), values });
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Clip `ai`'s moved joints, each resampled where its motion relative to its
-/// new parent is animated (see [`normalize_skeletons`]). `budget` counts the
-/// values the clips resampled so far, which share one budget.
-fn resample_moved(
-    s: &Scene,
-    ai: usize,
-    fps: f32,
-    moves: &[(usize, Option<usize>)],
-    parents: &[Option<usize>],
-    budget: &mut usize,
-) -> Result<Vec<Resampled>, MeshError> {
-    // The nodes this clip animates (morph weights aside).
-    let animated: Vec<usize> = s.animations[ai].channels.iter().filter(|c| c.path != AnimPath::Weights).map(|c| c.node).collect();
-    let mut resampled: Vec<Resampled> = Vec::new();
-    let anim_times = if animated.is_empty() { Vec::new() } else { pose::resample_times(s, ai, fps) };
-    // Every node's world matrix at every grid time: budgeted as Collada's
-    // matrices are, before any is computed.
-    *budget = budget.saturating_add(anim_times.len().saturating_mul(s.nodes.len()).saturating_mul(16));
-    if *budget > pose::MAX_RESAMPLED_VALUES {
-        return Err(MeshError::Unsupported(format!(
-            "re-parenting the skeleton's joints would resample more than {} keyed values",
-            pose::MAX_RESAMPLED_VALUES
-        )));
-    }
-    let worlds: Vec<Vec<math::Mat4>> = anim_times
-        .iter()
-        .map(|t| super::scene::world_from_locals(s, &pose::sample_pose(s, ai, *t).locals()))
-        .collect();
-    for &(j, target) in moves {
-        let mut chain = vec![j];
-        let mut cur = parents[j];
-        while cur != target {
-            let Some(p) = cur else { break };
-            chain.push(p);
-            cur = parents[p];
-        }
-        if !chain.iter().any(|n| animated.contains(n)) {
-            continue;
-        }
-        let mut r = Resampled { node: j, times: anim_times.clone(), translations: Vec::new(), rotations: Vec::new(), scales: Vec::new() };
-        let mut prev: Option<[f64; 4]> = None;
-        for w in &worlds {
-            let base = target.map_or(math::IDENTITY, |t| w[t]);
-            let rel = math::invert(&base)
-                .map(|inv| math::mat_mul(&inv, &w[j]))
-                .ok_or_else(|| MeshError::Malformed("usd: a skeleton ancestor collapses to a singular transform".into()))?;
-            // A key scaled to nothing (pop-in) decomposes; shear has no TRS,
-            // and joints carry TRS only.
-            let (t, mut q, sv) = math::decompose_near(&rel, prev).ok_or_else(|| {
-                MeshError::Unsupported("usd: a folded skeleton group shears a joint, which joint TRS cannot hold".into())
-            })?;
-            if prev.is_some_and(|pq| math::quat_dot(pq, q) < 0.0) {
-                q = [-q[0], -q[1], -q[2], -q[3]];
-            }
-            prev = Some(q);
-            r.translations.extend(t.iter().map(|v| *v as f32));
-            r.rotations.extend(q.iter().map(|v| *v as f32));
-            r.scales.extend(sv.iter().map(|v| *v as f32));
-        }
-        resampled.push(r);
-    }
-    Ok(resampled)
-}
-
-/// A folded joint's motion relative to its new parent, flattened per key.
-struct Resampled {
-    node: usize,
-    times: Vec<f32>,
-    translations: Vec<f32>,
-    rotations: Vec<f32>,
-    scales: Vec<f32>,
-}
-
 /// The nearest half-precision value, as UsdSkel stores animated joint scales.
 pub fn to_half_precision(x: f32) -> f32 {
     if !x.is_finite() || x == 0.0 {
@@ -814,15 +685,15 @@ pub fn to_half_precision(x: f32) -> f32 {
 /// halves, since each clip's SkelAnimation lists the rest scales beside its
 /// samples. Which nodes a clip moves is one pass over the channels, not a
 /// scan of a skeleton's members for each channel.
-fn half_scaled_joints(s: &Scene) -> Vec<bool> {
+fn half_scaled_joints(s: &Scene) -> Result<Vec<bool>, MeshError> {
     half_scaled_joints_in(s, &s.animations)
 }
 
 /// [`half_scaled_joints`] as `animations`, some of `s`'s clips, animate it.
-fn half_scaled_joints_in(s: &Scene, animations: &[super::scene::Animation]) -> Vec<bool> {
+fn half_scaled_joints_in(s: &Scene, animations: &[super::scene::Animation]) -> Result<Vec<bool>, MeshError> {
     let mut half = vec![false; s.nodes.len()];
     if animations.is_empty() {
-        return half;
+        return Ok(half);
     }
     let mut moved = vec![false; s.nodes.len()];
     for c in animations.iter().flat_map(|a| &a.channels) {
@@ -832,14 +703,14 @@ fn half_scaled_joints_in(s: &Scene, animations: &[super::scene::Animation]) -> V
             }
         }
     }
-    for (_, _, members) in &super::usd_write::skeleton_sets(s) {
-        if members.iter().any(|&j| moved[j]) {
-            for &j in members {
+    for set in super::usd_write::skeleton_sets(s)? {
+        if set.joints.iter().any(|&j| moved[j]) {
+            for &j in &set.joints {
                 half[j] = true;
             }
         }
     }
-    half
+    Ok(half)
 }
 
 /// The largest finite half, which [`to_half_precision`] writes for any
@@ -848,8 +719,8 @@ const HALF_MAX: f64 = 65_504.0;
 
 /// Joint scales in animated skeletons as half floats: the SkelAnimation's
 /// `half3[] scales` is what every USD reader poses them with.
-fn quantize_joint_scales(s: &mut Scene) {
-    let quantize = half_scaled_joints(s);
+fn quantize_joint_scales(s: &mut Scene) -> Result<(), MeshError> {
+    let quantize = half_scaled_joints(s)?;
     for (j, q) in quantize.iter().enumerate() {
         if !q {
             continue;
@@ -872,6 +743,7 @@ fn quantize_joint_scales(s: &mut Scene) {
             }
         }
     }
+    Ok(())
 }
 
 /// Of the clips a file of several holds, the first keeps all its channels
@@ -896,6 +768,11 @@ fn keep_what_clips_switch(s: &mut Scene) {
         kept.push(a);
     }
     s.animations = kept;
+}
+
+/// Node `n` as a loss names it.
+fn named_node(scene: &Scene, n: usize) -> String {
+    scene.nodes[n].name.clone().unwrap_or_else(|| format!("node {n}"))
 }
 
 /// What USD loses beyond the generic capability table, named for the caller.
@@ -935,6 +812,14 @@ pub fn losses(scene: &Scene, target: &str, textures: bool, clips: UsdClips) -> V
                     "switches skeleton bindings between clips, not transforms; only the first clip's rigid motion is kept",
                 );
             }
+            let behind = super::usd_write::left_behind(scene);
+            if let Some(&n) = behind.first() {
+                push(
+                    LossKind::Animation,
+                    format!("how {} part(s), light(s) or camera(s) on joints (first: {:?}) move in the other clips", behind.len(), named_node(scene, n)),
+                    "takes a part along with a skeleton only when it has no motion of its own, and no light or camera; these follow the first clip in every clip",
+                );
+            }
         } else {
             let names: Vec<String> = scene.animations.iter().enumerate().skip(1).map(named).collect();
             push(LossKind::Animation, format!("{} animation clip(s) [{}]", names.len(), names.join(", ")), "has one timeline; only the first clip is kept");
@@ -945,7 +830,7 @@ pub fn losses(scene: &Scene, target: &str, textures: bool, clips: UsdClips) -> V
     // Judged over the clips the file keeps, as `prepare` truncates them.
     let kept = if clips == UsdClips::All && super::usd_write::has_skeletal_clip(scene) { super::usd_write::MAX_CLIPS } else { 1 };
     let kept = &scene.animations[..kept.min(scene.animations.len())];
-    let half = half_scaled_joints_in(scene, kept);
+    let half = half_scaled_joints_in(scene, kept).unwrap_or_else(|_| vec![false; scene.nodes.len()]);
     let past = |v: f64| v.is_finite() && v.abs() > HALF_MAX;
     let mut clamped = vec![false; scene.nodes.len()];
     for (j, n) in scene.nodes.iter().enumerate() {
@@ -962,6 +847,17 @@ pub fn losses(scene: &Scene, target: &str, textures: bool, clips: UsdClips) -> V
             LossKind::Skins,
             format!("joint scales past 65,504, on {joints} joint(s)"),
             "holds an animated skeleton's joint scales as halves, whose largest is 65,504; a larger one is written as 65,504",
+        );
+    }
+    // A joint of an animated skeleton is a translation, a rotation and a scale
+    // (one no clip moves keeps every joint's matrix).
+    let animated = half_scaled_joints_in(scene, kept).unwrap_or_else(|_| vec![false; scene.nodes.len()]);
+    let sheared: Vec<usize> = (0..scene.nodes.len()).filter(|&j| animated[j] && math::decompose(&scene.nodes[j].transform.matrix()).is_none()).collect();
+    if let Some(&j) = sheared.first() {
+        push(
+            LossKind::Geometry,
+            format!("the shear of {} joint(s) (first: {:?})", sheared.len(), named_node(scene, j)),
+            "holds the joints of an animated skeleton as translation, rotation and scale; each takes the nearest",
         );
     }
     // A clip USD keeps is not reported for being resampled into its linear
@@ -1052,15 +948,6 @@ pub fn losses(scene: &Scene, target: &str, textures: bool, clips: UsdClips) -> V
             "bakes texture transforms into texture coordinates, and these apply different transforms to one coordinate set; only the first is kept",
         );
     }
-    // Group nodes between a skeleton's joints have no place in a USD
-    // skeleton, which holds only joints.
-    let parents = scene.parents();
-    let folded = super::usd_write::skeleton_sets(scene).iter().any(|(_, anchor, members)| {
-        members.iter().any(|&j| parents[j] != *anchor && parents[j].is_some_and(|p| !members.contains(&p)))
-    });
-    if folded {
-        push(LossKind::Hierarchy, "group nodes between skeleton joints".into(), "skeletons hold only joints; those nodes' transforms are folded into the joints below them");
-    }
     // glTF's `range` has no UsdLux form (Ruling R27): other readers light a
     // point or spot light past it, and only litegen's own customData keeps
     // it. A directional light's goes unnamed: `prepare` drops it, as glTF's
@@ -1119,6 +1006,7 @@ pub fn losses(scene: &Scene, target: &str, textures: bool, clips: UsdClips) -> V
 
 #[cfg(test)]
 mod tests {
+    use super::super::budget::Cost;
     use super::super::fixtures;
     use super::super::fixtures::lightcam;
     use super::super::fixtures::sweeps::{layer_sweep, lean_layered, span};
@@ -1310,7 +1198,7 @@ mod tests {
         // Each clip is sampled on its own: a skeleton's samples at the union
         // of the key times of that clip's joint channels.
         for (ai, anim) in want.animations.iter().enumerate() {
-            for (_, _, joints) in super::super::usd_write::skeleton_sets(want) {
+            for joints in super::super::usd_write::skeleton_sets(want).unwrap().into_iter().map(|set| set.joints) {
                 let mut times: Vec<f32> = anim.channels.iter().filter(|c| joints.contains(&c.node) && c.path != AnimPath::Weights).flat_map(|c| c.times.iter().copied()).collect();
                 times.sort_by(|a, b| a.partial_cmp(b).unwrap());
                 times.dedup();
@@ -1435,7 +1323,7 @@ mod tests {
     ///   decimal on one side and from the f32 on the other, so no rounding of
     ///   the input can make the two equal.
     ///
-    /// Everything else about the two scenes stays exact. (`tests/convert_api.rs`
+    /// Everything else about the two scenes stays exact. (`tests/api/convert_api.rs`
     /// and `proxy/model3d_deliver.rs` keep a copy: they cannot see this one.)
     fn transforms_at_f32(mut text: Scene, crate_read: &Scene) -> Scene {
         const HALF_F32_ULP_AT_ONE: f64 = 1.0 / 16_777_216.0; // 2^-24
@@ -1533,7 +1421,7 @@ mod tests {
         let blender_written = "#usda 1.0\n(\n    defaultPrim = \"R\"\n    metersPerUnit = 1\n    upAxis = \"Y\"\n)\ndef Xform \"R\"\n{\n\
             def Mesh \"tri\" {\n int[] faceVertexCounts = [3]\n int[] faceVertexIndices = [0, 1, 2]\n point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]\n}\n\
             def DistantLight \"sun\" {\n float inputs:intensity = 0.0010980966\n bool inputs:normalize = 1\n float inputs:angle = 0\n}\n}\n";
-        let layer = super::super::usda::parse(blender_written.as_bytes(), "model.usda").unwrap();
+        let layer = super::super::usda::parse(blender_written.as_bytes(), "model.usda", &Budget::default()).unwrap();
         let binary = super::super::usdc::write(&layer).unwrap();
         let sun = |bytes: &[u8], fmt, units| {
             let r = read_scene_with(bytes, fmt, &NoSidecars, ReadOptions { usd_light_units: units, ..Default::default() }).unwrap();
@@ -1756,8 +1644,8 @@ mod tests {
 
     #[test]
     fn every_crate_encoding_decodes_to_its_text_original() {
-        let text = super::super::usda::parse(STRESS_USDA, "stress.usda").unwrap();
-        let crate_ = super::super::usdc::parse(STRESS_USDC, "stress.usdc").unwrap();
+        let text = super::super::usda::parse(STRESS_USDA, "stress.usda", &Budget::default()).unwrap();
+        let crate_ = super::super::usdc::parse(STRESS_USDC, "stress.usdc", &Budget::default()).unwrap();
         assert_eq!(text.meta_str("defaultPrim"), crate_.meta_str("defaultPrim"));
         assert_eq!(text.meta("customLayerData"), crate_.meta("customLayerData"));
         assert_eq!(text.root_children, crate_.root_children);
@@ -3022,7 +2910,7 @@ def Xform "A" (
         let package = WriteOptions { self_contained: false, ..Default::default() };
         for (name, scene) in fixtures::all().into_iter().filter(|(name, _)| only.is_none_or(|names| names.contains(name))) {
             let usda = write_scene(&scene, MeshFormat::Usda, package).unwrap().package.files;
-            let layer = super::super::usda::parse(&usda[0].bytes, "model.usda").unwrap_or_else(|e| panic!("{name}: {e}"));
+            let layer = super::super::usda::parse(&usda[0].bytes, "model.usda", &Budget::default()).unwrap_or_else(|e| panic!("{name}: {e}"));
             let usdc = super::super::usdc::write(&layer).unwrap_or_else(|e| panic!("{name}: {e}"));
             let side = MemorySidecars { files: &usda };
             // The sweep starts from a crate that reads whole.
@@ -3631,10 +3519,11 @@ def Xform "A"
         assert_draws_alike(&want, &r.scene, &fixtures::sample_times(&s), Check { tol: 2e-5, ..FULL }, "skinned+morph");
     }
 
+    /// A plain node between two joints is a joint without weights of
+    /// the skeleton. It was folded into the joint below, which has no way to
+    /// say a stretch, and was resampled for it.
     #[test]
-    fn an_animated_group_between_joints_is_folded_into_the_joint() {
-        // A USD skeleton has no place for a non-joint node between two joints:
-        // prepare folds it, resampling its motion into the child joint.
+    fn an_animated_group_between_joints_is_a_joint_of_the_skeleton() {
         let mut s = fixtures::skinned();
         let group = s.nodes.len();
         let q10 = math::quat_from_axis_angle([0.0, 0.0, 1.0], 10f64.to_radians());
@@ -3648,18 +3537,19 @@ def Xform "A"
         let q30 = math::quat_from_axis_angle([0.0, 0.0, 1.0], 30f64.to_radians());
         let values: Vec<f32> = q10.iter().chain(q30.iter()).map(|v| *v as f32).collect();
         s.animations[0].channels.push(Channel { node: group, path: AnimPath::Rotation, interpolation: Interpolation::Linear, times: vec![0.0, 2.0], values });
-        // Without the hip's scale keys, which USD stores as halves: what is
-        // left to differ is the folding alone.
+        // Without the hip's scale keys, which USD stores as halves.
         s.animations[0].channels.retain(|c| !(c.node == 0 && c.path == AnimPath::Scale));
         s.validate().unwrap();
         let want = MeshFormat::Usdz.prepare(&s, WriteOptions::default()).unwrap();
-        assert_eq!(want.parents()[2], Some(1), "the ankle hangs from the knee");
-        // Exact on the resampling grid.
-        let grid = [0.0, 0.5, 1.0, 1.5, 2.0];
-        assert_draws_alike(&s, &want, &grid, Check { tol: 1e-5, ..FULL }, "folded vs original");
+        assert_eq!(want.parents()[2], Some(group), "the ankle hangs from the group, as it did");
         let (r, _) = round(&s, MeshFormat::Usdz, true);
-        assert_draws_alike(&want, &r.scene, &grid, Check { tol: 2e-5, ..FULL }, "folded round trip");
+        assert_draws_alike(&want, &r.scene, &fixtures::sample_times(&s), Check { tol: 2e-5, ..FULL }, "a group among the joints");
         assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+        let named = |name: &str| r.scene.nodes.iter().position(|n| n.name.as_deref() == Some(name)).unwrap();
+        let (shin, ankle) = (named("shin_group"), named("ankle"));
+        assert!(r.scene.skins[0].joints.contains(&shin) && r.scene.parents()[ankle] == Some(shin));
+        let lost = write_scene(&s, MeshFormat::Usdz, WriteOptions::default()).unwrap().losses;
+        assert!(lost.iter().all(|l| l.kind != LossKind::Hierarchy), "{lost:?}");
     }
 
     #[test]
@@ -3716,6 +3606,301 @@ def Xform "A"
         let r = read_usda(usda(&body).as_bytes(), &NoSidecars).unwrap();
         assert_eq!(r.scene.triangle_count(), 2);
         assert!(started.elapsed().as_millis() < 2000, "{:?}", started.elapsed());
+    }
+
+    // ── what one read may cost ──────────────────────────────────────────────
+    //
+    // Counted on a budget, or refused by one with a lowered cap: how long a
+    // read takes says nothing on a busy machine.
+
+    /// `body` read within `budget`.
+    fn read_within(body: &str, budget: &Budget) -> Result<SceneRead, MeshError> {
+        read_layer_within(usda(body).as_bytes(), &NoSidecars, LightUnits::default(), MeshFormat::Usda, budget)
+    }
+
+    /// What reading `body` spends of `cost`.
+    fn spent(body: &str, cost: Cost) -> usize {
+        let budget = Budget::default();
+        read_within(body, &budget).unwrap_or_else(|e| panic!("{e}\n{body}"));
+        budget.spent(cost)
+    }
+
+    /// Asserts that `body` is refused with `cost` capped at `cap`, by that cap.
+    fn assert_refused(body: &str, cost: Cost, cap: usize) {
+        let e = read_within(body, &Budget::default().capped(cost, cap)).map(|r| r.warnings).unwrap_err();
+        assert!(matches!(&e, MeshError::Unsupported(m) if m.contains(&format!("limit of {cap}"))), "{cost:?}: {e:?}");
+    }
+
+    fn joined<T: ToString>(items: impl IntoIterator<Item = T>) -> String {
+        items.into_iter().map(|i| i.to_string()).collect::<Vec<_>>().join(", ")
+    }
+
+    /// A vertex is charged as it is made, so
+    /// a mesh whose corners all differ is refused at the cap, not after its
+    /// vertices are built.
+    #[test]
+    fn a_mesh_is_charged_a_vertex_at_a_time() {
+        let normals = joined((0..24).map(|i| format!("(0, {i}, 1)")));
+        let body = format!(
+            "def Mesh \"M\" {{\n int[] faceVertexCounts = [{}]\n int[] faceVertexIndices = [{}]\n point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]\n normal3f[] normals = [{normals}] (interpolation = \"faceVarying\")\n}}\n",
+            joined([3; 8]),
+            joined((0..24).map(|i| i % 3))
+        );
+        assert_eq!(spent(&body, Cost::Vertices), 24);
+        let budget = Budget::default().capped(Cost::Vertices, 10);
+        assert!(read_within(&body, &budget).is_err());
+        assert_eq!(budget.spent(Cost::Vertices), 10, "refused at the eleventh");
+    }
+
+    /// A mesh reads its texture coordinates once, however many materials its
+    /// subsets split it into.
+    #[test]
+    fn a_mesh_of_many_subsets_reads_its_primvars_once() {
+        let faces = 400;
+        let body = |subsets: usize| {
+            let parts: String = (0..subsets)
+                .map(|i| format!(" def GeomSubset \"s{i}\" {{\n uniform token elementType = \"face\"\n uniform token familyName = \"materialBind\"\n int[] indices = [{i}]\n rel material:binding = </R/m{i}>\n }}\n def Material \"m{i}\" {{}}\n"))
+                .collect();
+            format!(
+                "def Mesh \"M\" {{\n int[] faceVertexCounts = [{}]\n int[] faceVertexIndices = [{}]\n point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]\n texCoord2f[] primvars:st = [{}] (interpolation = \"faceVarying\")\n{parts}}}\n",
+                joined(vec![3; faces]),
+                joined((0..3 * faces).map(|i| i % 3)),
+                joined(vec!["(0, 1)"; 3 * faces])
+            )
+        };
+        let r = read_within(&body(12), &Budget::default()).unwrap();
+        assert!(r.scene.meshes[0].primitives.len() > 12, "{:?}", r.warnings);
+        let more = spent(&body(12), Cost::Visits) - spent(&body(2), Cost::Visits);
+        assert!(more < 10 * 6 * faces / 2, "ten more subsets cost {more}, with {} coordinates to read", 6 * faces);
+    }
+
+    /// What prims share is read again by each of them, and each is charged:
+    /// the points of one mesh, the name it goes by, and the coordinates of a
+    /// blend shape that does not exist.
+    #[test]
+    fn every_instance_is_charged_for_what_it_shares() {
+        let points = joined(vec!["(0, 0, 0)"; 500]);
+        let name = "n".repeat(3000);
+        let body = |instances: usize| {
+            let prims: String = (0..instances).map(|i| format!("def \"i{i}\" (references = </R/Proto>) {{}}\n")).collect();
+            format!(
+                "over \"Proto\" (customData = {{ string originalName = \"{name}\" }}) {{\n def Mesh \"M\" (prepend apiSchemas = [\"SkelBindingAPI\"]) {{\n int[] faceVertexCounts = [3]\n int[] faceVertexIndices = [0, 1, 2]\n point3f[] points = [{points}]\n uniform token[] skel:blendShapes = [\"a\", \"b\"]\n rel skel:blendShapeTargets = [</R/no>, </R/none>]\n }}\n}}\n{prims}"
+            )
+        };
+        for (cost, each) in [(Cost::Visits, 1500), (Cost::Memory, name.len()), (Cost::MorphValues, 2 * 3 * 3), (Cost::Vertices, 3)] {
+            let (few, many) = (spent(&body(10), cost), spent(&body(20), cost));
+            assert!(many - few >= 10 * each, "{cost:?}: ten more instances cost {}, at {each} each", many - few);
+            assert_refused(&body(20), cost, many - 1);
+        }
+    }
+
+    /// A name the scene is given for each prim that shares it is
+    /// charged for each: a blend shape that has no prim of its own, and a
+    /// light's and a camera's as litegen's own data say it.
+    #[test]
+    fn every_copy_of_a_shared_name_is_charged() {
+        let name = "n".repeat(20_000);
+        let light = format!("customData = {{ dictionary litegen = {{ token type = \"point\"\n string name = \"{name}\"\n double3 color = (1, 1, 1)\n double intensity = 1 }} }}");
+        let camera = format!("customData = {{ dictionary litegen = {{ token type = \"perspective\"\n string name = \"{name}\"\n double yfov = 1\n double znear = 1 }} }}");
+        for (what, proto) in [
+            ("a blend shape", format!("def Mesh \"M\" (prepend apiSchemas = [\"SkelBindingAPI\"]) {{\n int[] faceVertexCounts = [3]\n int[] faceVertexIndices = [0, 1, 2]\n point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]\n uniform token[] skel:blendShapes = [\"{name}\"]\n rel skel:blendShapeTargets = [</R/none>]\n }}")),
+            ("a light", format!("def SphereLight \"L\" ({light}) {{}}")),
+            ("a camera", format!("def Camera \"C\" ({camera}) {{}}")),
+        ] {
+            let body = |instances: usize| {
+                let prims: String = (0..instances).map(|i| format!("def \"i{i}\" (references = </R/Proto>) {{}}\n")).collect();
+                format!("over \"Proto\" {{\n{proto}\n}}\n{prims}{TRI}\n")
+            };
+            let scene = read_within(&body(2), &Budget::default()).unwrap_or_else(|e| panic!("{what}: {e}")).scene;
+            let named = scene.meshes.iter().flat_map(|m| &m.target_names).chain(scene.lights.iter().filter_map(|l| l.name.as_ref())).chain(scene.cameras.iter().filter_map(|c| c.name.as_ref()));
+            assert_eq!(named.filter(|n| **n == name).count(), 2, "{what}: each instance has the name");
+            let each = (spent(&body(20), Cost::Memory) - spent(&body(10), Cost::Memory)) / 10;
+            assert!(each >= name.len(), "{what}: an instance costs {each} bytes, and its name alone is {}", name.len());
+            assert_refused(&body(20), Cost::Memory, spent(&body(20), Cost::Memory) - 1);
+            if what == "a blend shape" {
+                // And looked up by it, which reads it whole.
+                let looked = (spent(&body(20), Cost::Visits) - spent(&body(10), Cost::Visits)) / 10;
+                assert!(looked >= name.len() / 8, "{what}: an instance is charged {looked} for looking up {} letters", name.len());
+            }
+        }
+    }
+
+    /// The material a mesh is bound to is copied for each layout of
+    /// texture coordinates it is drawn on, its name with it. Here every mesh
+    /// has one set more than the one before it, in front of the one the
+    /// material reads.
+    #[test]
+    fn a_material_is_charged_for_each_layout_it_is_copied_for() {
+        let name = "n".repeat(20_000);
+        let files = [PackageFile { path: "t.png".into(), bytes: fixtures::quadrant_png() }];
+        let body = |layouts: usize| {
+            let meshes: String = (0..layouts)
+                .map(|k| {
+                    let sets: String = (0..=k).map(|s| format!(" texCoord2f[] primvars:st{} = [(0, 0), (1, 0), (1, 1), (0, 1)] (interpolation = \"vertex\")\n", if s == 0 { String::new() } else { s.to_string() })).collect();
+                    format!("def Mesh \"M{k}\" (prepend apiSchemas = [\"MaterialBindingAPI\"]) {{\n{QUAD}{sets} texCoord2f[] primvars:own = [(0, 0), (1, 0), (1, 1), (0, 1)] (interpolation = \"vertex\")\n rel material:binding = </R/Mat>\n}}\n")
+                })
+                .collect();
+            format!(
+                "{meshes}def Material \"Mat\" (customData = {{ string originalName = \"{name}\" }}) {{\n token outputs:surface.connect = </R/Mat/PS.outputs:surface>\n def Shader \"PS\" {{ uniform token info:id = \"UsdPreviewSurface\"\n color3f inputs:diffuseColor.connect = </R/Mat/T.outputs:rgb>\n token outputs:surface }}\n def Shader \"T\" {{ uniform token info:id = \"UsdUVTexture\"\n asset inputs:file = @t.png@\n float2 inputs:st.connect = </R/Mat/St.outputs:result>\n float3 outputs:rgb }}\n def Shader \"St\" {{ uniform token info:id = \"UsdPrimvarReader_float2\"\n string inputs:varname = \"own\"\n float2 outputs:result }}\n}}\n"
+            )
+        };
+        let read = |layouts: usize| {
+            let budget = Budget::default();
+            let r = read_layer_within(usda(&body(layouts)).as_bytes(), &MemorySidecars { files: &files }, LightUnits::default(), MeshFormat::Usda, &budget).unwrap();
+            let sets: Vec<u32> = r.scene.materials.iter().map(|m| m.base_color_texture.as_ref().unwrap().uv_set).collect();
+            assert_eq!(sets, (1..=layouts as u32).collect::<Vec<_>>(), "a copy for each layout: {:?}", r.warnings);
+            budget.spent(Cost::Memory)
+        };
+        let each = (read(6) - read(2)) / 4;
+        assert!(each >= name.len(), "a copy costs {each} bytes, and its name alone is {}", name.len());
+    }
+
+    /// A material may name the texture coordinates it reads at any
+    /// length, and every mesh it is bound to looks for them by that name.
+    #[test]
+    fn every_mesh_is_charged_for_the_names_its_material_reads() {
+        let name = "n".repeat(20_000);
+        let body = |meshes: usize, input: &str, reader: &str| {
+            let meshes: String = (0..meshes).map(|m| format!("def Mesh \"M{m}\" (prepend apiSchemas = [\"MaterialBindingAPI\"]) {{\n{QUAD} rel material:binding = </R/Mat>\n}}\n")).collect();
+            format!(
+                "{meshes}def Material \"Mat\" {{\n token outputs:surface.connect = </R/Mat/PS.outputs:surface>\n def Shader \"PS\" {{ uniform token info:id = \"UsdPreviewSurface\"\n {input}.connect = </R/Mat/{reader}>\n token outputs:surface }}\n def Shader \"T\" {{ uniform token info:id = \"UsdUVTexture\"\n asset inputs:file = @t.png@\n float2 inputs:st.connect = </R/Mat/V.outputs:result>\n float3 outputs:rgb }}\n def Shader \"V\" {{ uniform token info:id = \"UsdPrimvarReader_float3\"\n string inputs:varname = \"{name}\"\n float3 outputs:result }}\n}}\n"
+            )
+        };
+        let files = [PackageFile { path: "t.png".into(), bytes: fixtures::quadrant_png() }];
+        for (input, reader) in [("color3f inputs:diffuseColor", "V.outputs:result"), ("float inputs:opacity", "V.outputs:result"), ("color3f inputs:diffuseColor", "T.outputs:rgb")] {
+            let visits = |meshes: usize| {
+                let budget = Budget::default();
+                read_layer_within(usda(&body(meshes, input, reader)).as_bytes(), &MemorySidecars { files: &files }, LightUnits::default(), MeshFormat::Usda, &budget).unwrap();
+                budget.spent(Cost::Visits)
+            };
+            let each = (visits(20) - visits(10)) / 10;
+            assert!(each >= name.len(), "{input} from {reader}: a mesh costs {each}, and the name it looks for is {} long", name.len());
+        }
+    }
+
+    /// A clip keeps one copy of its SkelAnimation's name, however
+    /// many skeletons play it, and is charged for it: the first clip, which the
+    /// stage shows, and the others alike.
+    #[test]
+    fn a_clip_is_charged_for_the_one_name_it_keeps() {
+        let long = "n".repeat(20_000);
+        let read = |clips: usize, skeletons: usize, name: &str| {
+            let more: String = (0..skeletons)
+                .map(|i| format!("    def Skeleton \"S{i}\" (prepend apiSchemas = [\"SkelBindingAPI\"])\n    {{\n        uniform token[] joints = [\"a\"]\n        rel skel:animationSource = </R/Skel/a1>\n    }}\n"))
+                .collect();
+            let mut text = animation_rig(clips, Some(0), &more);
+            for k in 0..clips {
+                text = text.replace(&format!("def SkelAnimation \"a{k}\""), &format!("def SkelAnimation \"a{k}\" (customData = {{ string originalName = \"{k}{name}\" }})"));
+            }
+            let budget = Budget::default();
+            let r = read_layer_within(text.as_bytes(), &NoSidecars, LightUnits::default(), MeshFormat::Usda, &budget).unwrap();
+            assert_eq!(r.scene.animations.len(), clips, "{:?}", r.warnings);
+            budget.spent(Cost::Memory)
+        };
+        let names = |clips: usize, skeletons: usize| (read(clips, skeletons, &long) - read(clips, skeletons, "")) / long.len();
+        assert_eq!([names(1, 0), names(2, 0), names(5, 0)], [1, 2, 5], "a name a clip");
+        assert_eq!(names(5, 4), names(5, 1), "more skeletons that play a clip keep no more names");
+    }
+
+    /// USD's part: a channel is a record of its own, which a joint
+    /// of two keys makes for a skeleton as one of thousands does.
+    #[test]
+    fn a_channel_is_charged_its_record_beside_its_keys() {
+        let rig = |moving: usize| {
+            let joints = 30;
+            let to = joined((0..joints).map(|j| if j < moving { "(0, 1, 0)" } else { "(0, 0, 0)" }));
+            let id = "((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1))";
+            format!(
+                "def SkelRoot \"Rig\" {{\n def Skeleton \"S\" (prepend apiSchemas = [\"SkelBindingAPI\"]) {{\n uniform token[] joints = [{names}]\n uniform matrix4d[] bindTransforms = [{ids}]\n uniform matrix4d[] restTransforms = [{ids}]\n rel skel:animationSource = </R/Rig/A>\n }}\n def SkelAnimation \"A\" {{\n uniform token[] joints = [{names}]\n float3[] translations.timeSamples = {{ 0: [{from}], 24: [{to}] }}\n quatf[] rotations = [{turns}]\n half3[] scales = [{ones}]\n }}\n{TRI}\n}}\n",
+                names = joined((0..joints).map(|j| format!("\"j{j}\""))),
+                ids = joined(vec![id; joints]),
+                from = joined(vec!["(0, 0, 0)"; joints]),
+                turns = joined(vec!["(1, 0, 0, 0)"; joints]),
+                ones = joined(vec!["(1, 1, 1)"; joints]),
+            )
+        };
+        assert_eq!(read_within(&rig(20), &Budget::default()).unwrap().scene.animations[0].channels.len(), 20);
+        let each = (spent(&rig(20), Cost::Memory) - spent(&rig(10), Cost::Memory)) / 10;
+        assert!(each >= std::mem::size_of::<Channel>(), "a channel is charged {each} bytes");
+    }
+
+    /// `meshes` triangles that bind one animation of `keys` keys of the
+    /// weights of `shapes` blend shapes.
+    fn weighted(meshes: usize, shapes: usize, keys: usize) -> String {
+        let names = joined((0..shapes).map(|s| format!("\"s{s}\"")));
+        let samples = joined((0..keys).map(|k| format!("{k}: [{}]", joined((0..shapes).map(|s| s + k)))));
+        let mut t = format!("def SkelRoot \"Rig\" {{\n def SkelAnimation \"A\" {{\n uniform token[] blendShapes = [{names}]\n float[] blendShapeWeights.timeSamples = {{ {samples} }}\n }}\n def Skeleton \"S\" (prepend apiSchemas = [\"SkelBindingAPI\"]) {{\n rel skel:animationSource = </R/Rig/A>\n }}\n");
+        for m in 0..meshes {
+            let targets = joined((0..shapes).map(|s| format!("</R/Rig/m{m}/s{s}>")));
+            let prims: String = (0..shapes).map(|s| format!("def BlendShape \"s{s}\" {{\n uniform vector3f[] offsets = [(0, 0, 1), (0, 0, 1), (0, 0, 1)]\n }}\n")).collect();
+            t.push_str(&format!(
+                "def Mesh \"m{m}\" (prepend apiSchemas = [\"SkelBindingAPI\"]) {{\n int[] faceVertexCounts = [3]\n int[] faceVertexIndices = [0, 1, 2]\n point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]\n uniform token[] skel:blendShapes = [{names}]\n rel skel:blendShapeTargets = [{targets}]\n rel skel:skeleton = </R/Rig/S>\n{prims}}}\n"
+            ));
+        }
+        t + "}\n"
+    }
+
+    /// A mesh that binds an animation of weights
+    /// gets a copy of them, a value for each of its targets at each key, and
+    /// each is charged before it is copied.
+    #[test]
+    fn weights_are_charged_for_each_mesh_target_and_key() {
+        let r = read_within(&weighted(2, 3, 5), &Budget::default()).unwrap();
+        let weights: Vec<usize> = r.scene.animations[0].channels.iter().map(|c| c.values.len()).collect();
+        assert_eq!(weights, [15, 15], "{:?}", r.warnings);
+        let morphs = |meshes, shapes, keys| spent(&weighted(meshes, shapes, keys), Cost::MorphValues);
+        assert_eq!(morphs(2, 3, 25) - morphs(2, 3, 5), 2 * 3 * 20);
+        assert_eq!(spent(&weighted(2, 3, 25), Cost::Keys) - spent(&weighted(2, 3, 5), Cost::Keys), 2 * 20);
+        assert_refused(&weighted(2, 3, 25), Cost::MorphValues, morphs(2, 3, 25) - 1);
+    }
+
+    /// A stage may split the same two maps into metallic and roughness
+    /// for every one of its materials. They are packed once, and each material
+    /// has the result.
+    #[test]
+    fn materials_that_split_the_same_maps_pack_them_once() {
+        let files = [("m.png", [200u8, 9, 9, 255]), ("r.png", [9, 100, 9, 255])]
+            .map(|(path, px)| PackageFile { path: path.into(), bytes: fixtures::encode_png(4, 4, &px.repeat(16)) });
+        let body = |materials: usize| {
+            let reader = |m: usize, name: &str, file: &str, channel: &str| {
+                format!("def Shader \"{name}\" {{ uniform token info:id = \"UsdUVTexture\"\n asset inputs:file = @{file}@\n float2 inputs:st.connect = </R/Mat{m}/St.outputs:result>\n token inputs:sourceColorSpace = \"raw\"\n float outputs:{channel} }}\n")
+            };
+            (0..materials)
+                .map(|m| {
+                    format!(
+                        "def Mesh \"M{m}\" (prepend apiSchemas = [\"MaterialBindingAPI\"]) {{\n{QUAD}\n texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)] (interpolation = \"vertex\")\n rel material:binding = </R/Mat{m}>\n}}\ndef Material \"Mat{m}\" {{\n token outputs:surface.connect = </R/Mat{m}/PS.outputs:surface>\n def Shader \"PS\" {{ uniform token info:id = \"UsdPreviewSurface\"\n float inputs:metallic.connect = </R/Mat{m}/MT.outputs:r>\n float inputs:roughness.connect = </R/Mat{m}/RT.outputs:g>\n token outputs:surface }}\n def Shader \"St\" {{ uniform token info:id = \"UsdPrimvarReader_float2\"\n string inputs:varname = \"st\"\n float2 outputs:result }}\n{}{}}}\n",
+                        reader(m, "MT", "m.png", "r"),
+                        reader(m, "RT", "r.png", "g")
+                    )
+                })
+                .collect::<String>()
+        };
+        let read = |materials: usize| {
+            let budget = Budget::default();
+            let r = read_layer_within(usda(&body(materials)).as_bytes(), &MemorySidecars { files: &files }, LightUnits::default(), MeshFormat::Usda, &budget).unwrap();
+            assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+            (r.scene, budget.spent(Cost::Pixels), budget.spent(Cost::Expanded))
+        };
+        let (one, pixels, bytes) = read(1);
+        assert_eq!((one.images.len(), pixels), (1, 3 * 16), "two maps read, one made");
+        let (five, pixels, all) = read(5);
+        assert_eq!((five.images.len(), pixels, all), (5, 3 * 16, 5 * bytes));
+        assert!(five.images.iter().all(|i| i.data == one.images[0].data));
+    }
+
+    /// Two hundred ops in one prim's transform are no transform a tool writes,
+    /// and every sample of an animated one runs them all.
+    #[test]
+    fn a_transform_of_many_ops_is_refused() {
+        let body = |ops: usize| {
+            let order = joined(vec!["\"xformOp:translate\""; ops]);
+            format!("def Xform \"X\" {{\n double3 xformOp:translate = (1, 0, 0)\n uniform token[] xformOpOrder = [{order}]\n def Mesh \"M\" {{\n{QUAD}\n }}\n}}\n")
+        };
+        let r = read_text(&body(128), &[]);
+        let x = r.scene.nodes.iter().find(|n| n.name.as_deref() == Some("X")).unwrap();
+        assert_eq!(x.transform.matrix()[12], 128.0, "each of them applies");
+        let e = read_within(&body(129), &Budget::default()).map(|_| ()).unwrap_err();
+        assert!(matches!(&e, MeshError::Unsupported(m) if m.contains("129 transform ops")), "{e:?}");
     }
 
     // ── USD rules the reader missed (2026-10-12 review #17, #23, N5) ────────
@@ -4183,7 +4368,7 @@ def Xform "A"
         for (fmt, single) in USD_WAYS {
             let (ctx, opts) = way(fmt, single);
             let text = root_layer(fmt, &write_scene(&skinned, fmt, opts).unwrap().package.files);
-            let layer = super::super::usda::parse(text.as_bytes(), "model.usda").unwrap_or_else(|e| panic!("{ctx}: {e}"));
+            let layer = super::super::usda::parse(text.as_bytes(), "model.usda", &Budget::default()).unwrap_or_else(|e| panic!("{ctx}: {e}"));
             let (mut seen, mut off) = (0usize, Vec::new());
             for (path, spec) in &layer.specs {
                 for (name, prop) in &spec.props {
@@ -4449,7 +4634,7 @@ def SphereLight "spot_node" (
         } else {
             files[0].bytes.clone()
         };
-        parse_layer(&bytes, "model").unwrap_or_else(|e| panic!("{fmt}: {e}"))
+        parse_layer(&bytes, "model", &Budget::default()).unwrap_or_else(|e| panic!("{fmt}: {e}"))
     }
 
     /// `scene` with its first clip alone: what a USD file held before it
@@ -4619,7 +4804,7 @@ def SphereLight "spot_node" (
             }
             assert_eq!(layer.meta_str("defaultPrim"), Some("clips"), "{ctx}");
             let root = &layer.specs["/clips"];
-            assert_eq!(root.variant_set_names.as_ref().map(|op| op.apply(&[])), Some(vec!["Animation".to_string()]), "{ctx}");
+            assert_eq!(root.variant_set_names.as_ref().map(|op| op.apply(&[]).into_iter().cloned().collect::<Vec<_>>()), Some(vec!["Animation".to_string()]), "{ctx}");
             assert_eq!(root.variant_selection, [("Animation".to_string(), "walk".to_string())], "{ctx}: the first clip is selected");
             let variants = vec!["walk".to_string(), "run".to_string(), "wave".to_string()];
             assert_eq!(root.variant_sets, [("Animation".to_string(), variants)], "{ctx}: one variant a clip, in order");
@@ -4643,7 +4828,7 @@ def SphereLight "spot_node" (
                 let Some(Prop::Rel(rel)) = layer.specs.get(&path).and_then(|s| s.prop("skel:animationSource")) else {
                     panic!("{ctx}: variant {clip} does not bind the skeleton ({path})");
                 };
-                assert_eq!(rel.targets.as_ref().map(|t| t.apply(&[])), Some(vec![format!("/clips/leg/{clip}")]), "{ctx}: variant {clip}");
+                assert_eq!(rel.targets.as_ref().map(|t| t.apply(&[])), Some(vec![&format!("/clips/leg/{clip}")]), "{ctx}: variant {clip}");
             }
             // Rigid motion stays as a one-clip file has it.
             let prop = &layer.specs["/clips/prop_node"];
@@ -5101,7 +5286,7 @@ def SphereLight "spot_node" (
         };
         assert!(2_100 * keys > super::super::scene::MAX_ANIMATION_KEYS);
         let e = read_usda(rig(2_100).as_bytes(), &NoSidecars).map(|_| ()).unwrap_err();
-        assert!(matches!(&e, MeshError::Unsupported(m) if m.contains("joint and blend-shape channels")), "{e:?}");
+        assert!(matches!(&e, MeshError::Unsupported(m) if m.contains("animation keys")), "{e:?}");
         // Within the budget the same rig reads, every skeleton with its copy.
         let r = read_usda(rig(10).as_bytes(), &NoSidecars).unwrap();
         assert_eq!(r.scene.animations.len(), 1, "{:?}", r.warnings);
@@ -5139,7 +5324,7 @@ def SphereLight "spot_node" (
         let j = s.skins[0].joints[0];
         let (t, r, _) = s.nodes[j].transform.trs().unwrap();
         s.nodes[j].transform = Transform::Trs { translation: t, rotation: r, scale: [1.0, 1e39, -1e39] };
-        quantize_joint_scales(&mut s);
+        quantize_joint_scales(&mut s).unwrap();
         assert_eq!(s.nodes[j].transform.trs().unwrap().2, [1.0, 65_504.0, -65_504.0]);
     }
 
@@ -5684,7 +5869,7 @@ def SphereLight "spot_node" (
     #[test]
     fn usd_camera_fov_matches_the_aperture_formula() {
         let w = write_scene(&fixtures::staged(), MeshFormat::Usda, WriteOptions { self_contained: true, ..Default::default() }).unwrap();
-        let layer = super::super::usda::parse(&w.package.files[0].bytes, "model.usda").unwrap();
+        let layer = super::super::usda::parse(&w.package.files[0].bytes, "model.usda", &Budget::default()).unwrap();
         let attr = |prim: &str, name: &str| -> f64 {
             let v = layer.specs.get(prim).and_then(|s| s.attr(name)).and_then(|a| a.default.as_ref()).and_then(Value::as_f64);
             v.unwrap_or_else(|| panic!("{prim} has no {name}"))
@@ -5757,7 +5942,7 @@ def SphereLight "spot_node" (
     #[test]
     fn usd_light_intensity_follows_the_usdlux_schema() {
         let w = write_scene(&fixtures::staged(), MeshFormat::Usda, WriteOptions { self_contained: true, ..Default::default() }).unwrap();
-        let layer = super::super::usda::parse(&w.package.files[0].bytes, "model.usda").unwrap();
+        let layer = super::super::usda::parse(&w.package.files[0].bytes, "model.usda", &Budget::default()).unwrap();
         let get = |prim: &str, name: &str| -> Option<f64> {
             let p = format!("/staged/rig/{prim}");
             layer.specs.get(&p).and_then(|s| s.attr(name)).and_then(|a| a.default.as_ref()).and_then(Value::as_f64)
@@ -5860,7 +6045,7 @@ def SphereLight "spot_node" (
 
         let fixture = fixtures::staged();
         let w = write_scene(&fixture, MeshFormat::Usda, WriteOptions { self_contained: true, ..Default::default() }).unwrap();
-        let layer = super::super::usda::parse(&w.package.files[0].bytes, "model.usda").unwrap();
+        let layer = super::super::usda::parse(&w.package.files[0].bytes, "model.usda", &Budget::default()).unwrap();
         let op = |prim: &str, name: &str| -> Option<Vec<f64>> { layer.specs.get(prim)?.attr(name)?.default.as_ref()?.as_tuple().map(<[f64]>::to_vec) };
         let local = |prim: &str| -> math::Mat4 {
             let t = op(prim, "xformOp:translate").unwrap_or_else(|| vec![0.0; 3]);
@@ -5890,17 +6075,17 @@ def SphereLight "spot_node" (
     }
 
     /// Ruling R3: a light or camera on a skeleton joint, or on a group node
-    /// that `normalize_skeletons` folds out of the chain between two joints,
-    /// keeps its world frame through USD, at rest and at every sample time.
-    /// A USD skeleton's joints are not prims, so the knee's lamp goes on a
-    /// child node of its own (`knee_light`, as FBX gives one), which the
-    /// writer places under an Xform mirroring the knee; the folded group,
-    /// animated between the knee and the ankle, keeps its own prim, its
-    /// camera's. And a camera on the skinned mesh's node, which the writer
-    /// puts beside its skeleton, keeps its place too. The hip's scale keys
-    /// go first: USD stores joint scales as halves, which is another test's.
+    /// that the skeleton holds between two joints, keeps its world frame
+    /// through USD, at rest and at every sample time. A USD skeleton's joints
+    /// are not prims, so the knee's lamp goes on a child node of its own
+    /// (`knee_light`, as FBX gives one), which the writer places under an Xform
+    /// mirroring the knee, and so does the camera of the group, animated
+    /// between the knee and the ankle. And a camera on the skinned mesh's
+    /// node, which the writer puts beside its skeleton, keeps its place too.
+    /// The hip's scale keys go first: USD stores joint scales as halves, which
+    /// is another test's.
     #[test]
-    fn a_light_and_camera_on_a_joint_survive_usd_joint_folding() {
+    fn a_light_and_camera_on_what_a_skeleton_holds_keep_their_places() {
         let mut s = fixtures::skinned();
         let group = s.nodes.len();
         let q10 = math::quat_from_axis_angle([0.0, 0.0, 1.0], 10f64.to_radians());
@@ -6331,7 +6516,7 @@ def SphereLight "spot_node" (
         let opts = WriteOptions { self_contained: true, ..Default::default() };
         assert_eq!(MeshFormat::Usda.prepare(&s, opts).unwrap().lights[0].range, None, "prepare models the sun as it reads back");
         let text = String::from_utf8(w.package.files[0].bytes.clone()).unwrap();
-        let layer = super::super::usda::parse(text.as_bytes(), "model.usda").unwrap();
+        let layer = super::super::usda::parse(text.as_bytes(), "model.usda", &Budget::default()).unwrap();
         let attr = |prim: &str, name: &str| layer.specs.get(prim).and_then(|s| s.attr(name)).and_then(|a| a.default.clone());
         let persp = "/staged/rig/persp_camera_node";
         assert_eq!(attr(persp, "horizontalAperture").and_then(|v| v.as_f64()).map(|v| v as f32), Some(0.42666668), "16:9 of the 0.24 film back");
@@ -7069,7 +7254,7 @@ def SphereLight "spot_node" (
             // And one segment more.
             let over = lattice(&polygon, 39, &curve(2));
             let e = read_usda(over.as_bytes(), &NoSidecars).map(|_| ()).unwrap_err();
-            assert!(matches!(&e, MeshError::Unsupported(m) if m.contains("line indices")), "{e:?}");
+            assert!(matches!(&e, MeshError::Unsupported(m) if m.contains("BasisCurves /C: ") && m.contains("12000000 indices")), "{e:?}");
             eprintln!("index budget: {:?}", started.elapsed());
         }
 

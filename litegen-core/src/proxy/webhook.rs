@@ -5,6 +5,8 @@ use tracing::{info, warn};
 
 use crate::db::DatabaseStore;
 use crate::types::{Generation, WebhookDelivery};
+use crate::util::http_clients::{cause, host_of};
+use crate::util::locked;
 
 // Moved from util/ssrf.rs (engine boundary, D7): webhooks are the server's,
 // and so is the deployment mode it reads.
@@ -73,10 +75,6 @@ struct Ticket {
     number: u64,
     org: String,
     bucket: Arc<OrgDeliveries>,
-}
-
-fn locked<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 impl Drop for Ticket {
@@ -252,38 +250,17 @@ fn new_delivery_id() -> String {
     format!("whd-{}", uuid::Uuid::new_v4())
 }
 
-/// One attempt's request: the JSON `body`, its signature header and its
-/// delivery's id.
-fn attempt_request(client: &reqwest::Client, url: &str, signature: &str, delivery_id: &str, body: String) -> reqwest::RequestBuilder {
-    client
-        .post(url)
-        .header("content-type", "application/json")
-        .header("x-litegen-signature", signature)
-        .header(DELIVERY_ID_HEADER, delivery_id)
-        .body(body)
+/// One attempt's request: the JSON `body` under its delivery's id. A key's
+/// webhook adds its [`SIGNATURE_HEADER`], an alert its [`EVENT_HEADER`].
+fn attempt_request(client: &reqwest::Client, url: &str, delivery_id: &str, body: impl Into<reqwest::Body>) -> reqwest::RequestBuilder {
+    client.post(url).header("content-type", "application/json").header(DELIVERY_ID_HEADER, delivery_id).body(body)
 }
 
-/// POST `payload` as JSON to `url`, signed with HMAC-SHA256, until an
-/// attempt is answered 2xx.
-///
-/// The signature is included as `X-Litegen-Signature: sha256=<hex>`.
-/// If `secret` is None the generation id is used as a placeholder secret so
-/// the receiver can at least verify the id hasn't been tampered with. Every
-/// attempt carries the delivery's id ([`DELIVERY_ID_HEADER`]).
-///
-/// A failed attempt is retried after 10 s, 30 s, 1, 2, 5 and 10 min, in
-/// memory: the schedule of a delivery sent from memory, the outbox's first
-/// six waits. A 410 Gone ends it at once, as it ends an outbox delivery.
-/// Returns `Ok(())` if any attempt succeeds, `Err(String)` describing the
-/// final failure otherwise.
-pub async fn dispatch_webhook(
-    client: &reqwest::Client,
-    url: &str,
-    secret: Option<&str>,
-    payload: &Generation,
-) -> Result<(), String> {
-    deliver(client, url, secret, payload, None, tokio::time::sleep).await
-}
+/// `sha256=` and the body's HMAC-SHA256: that it came from litegen.
+const SIGNATURE_HEADER: &str = "x-litegen-signature";
+
+/// What an alert tells of: `budget.soft_limit_reached`, say.
+const EVENT_HEADER: &str = "x-litegen-event";
 
 /// POST `payload` as JSON to `url`, signed with HMAC-SHA256 — ONE attempt, no
 /// retries: a delivery of its own, with a new [`DELIVERY_ID_HEADER`].
@@ -301,11 +278,23 @@ pub async fn dispatch_webhook_once(
     let signature = compute_signature(effective_secret, &body);
     let sig_header = format!("sha256={signature}");
 
-    attempt_request(client, url, &sig_header, &new_delivery_id(), body).send().await
+    attempt_request(client, url, &new_delivery_id(), body).header(SIGNATURE_HEADER, sig_header).send().await
 }
 
-/// Like [`dispatch_webhook`] but records each attempt in the `webhook_deliveries`
-/// table via `db`.  A failed insert never aborts the delivery.
+/// POST `payload` as JSON to `url`, signed with HMAC-SHA256, until an
+/// attempt is answered 2xx.
+///
+/// The signature is included as `X-Litegen-Signature: sha256=<hex>`.
+/// If `secret` is None the generation id is used as a placeholder secret so
+/// the receiver can at least verify the id hasn't been tampered with. Every
+/// attempt carries the delivery's id ([`DELIVERY_ID_HEADER`]).
+///
+/// A failed attempt is retried after 10 s, 30 s, 1, 2, 5 and 10 min, in
+/// memory: the schedule of a delivery sent from memory, the outbox's first
+/// six waits. A 410 Gone ends it at once, as it ends an outbox delivery.
+/// Returns `Ok(())` if any attempt succeeds, `Err(String)` describing the
+/// final failure otherwise. Each attempt is recorded in `webhook_deliveries`;
+/// one that can't be never aborts the delivery.
 pub async fn dispatch_webhook_logged(
     client: &reqwest::Client,
     url: &str,
@@ -323,8 +312,8 @@ struct AttemptLog<'a> {
     key_id: &'a str,
 }
 
-/// One delivery of `payload` to `url`, the loop behind [`dispatch_webhook`]
-/// and [`dispatch_webhook_logged`]: the first attempt at once, then a retry
+/// One delivery of `payload` to `url`, the loop behind
+/// [`dispatch_webhook_logged`]: the first attempt at once, then a retry
 /// after each of the in-memory waits until one is answered 2xx, all
 /// under one delivery id. Each attempt is recorded in `log`, when there is
 /// one; `wait` waits out each back-off (`tokio::time::sleep`, or a test's own
@@ -364,15 +353,12 @@ where
         info!(
             generation_id = %payload.id,
             delivery_id = %delivery_id,
-            url = %url,
+            host = %host_of(url),
             attempt,
             "Dispatching webhook"
         );
 
-        let answer = match attempt_request(client, url, &sig_header, &delivery_id, body.clone()).send().await {
-            Ok(resp) => Answer::of(resp).await,
-            Err(e) => Answer::failed(e.to_string()),
-        };
+        let answer = Answer::to(attempt_request(client, url, &delivery_id, body.clone()).header(SIGNATURE_HEADER, &sig_header)).await;
         let sent = SentAttempt {
             key_id: log.as_ref().map_or("", |l| l.key_id),
             generation_id: &payload.id,
@@ -382,12 +368,15 @@ where
             payload_json: &body,
         };
         note_attempt(log.as_ref().map(|l| l.db), &sent, &answer).await;
+        if let Some(log) = &log {
+            forget_if_deleted(log.db, &payload.id, &body).await;
+        }
         if answer.success {
             return Ok(());
         }
         last_err = answer.status.map_or_else(|| answer.error.clone().unwrap_or_default(), |code| format!("HTTP {code}"));
         if answer.is_gone() {
-            warn!(generation_id = %payload.id, delivery_id = %delivery_id, url = %url, "Webhook delivery failed: the endpoint answered 410 Gone, so it is not retried");
+            warn!(generation_id = %payload.id, delivery_id = %delivery_id, host = %host_of(url), "Webhook delivery failed: the endpoint answered 410 Gone, so it is not retried");
             return Err(format!("webhook failed at attempt {attempt}: {last_err}, which ends a delivery"));
         }
     }
@@ -395,7 +384,7 @@ where
     warn!(
         generation_id = %payload.id,
         delivery_id = %delivery_id,
-        url = %url,
+        host = %host_of(url),
         last_error = %last_err,
         "Webhook delivery failed after all retries"
     );
@@ -422,18 +411,37 @@ struct SentAttempt<'a> {
 async fn note_attempt(db: Option<&dyn DatabaseStore>, a: &SentAttempt<'_>, answer: &Answer) {
     match (answer.status, &answer.error) {
         (Some(code), _) if answer.success => {
-            info!(generation_id = %a.generation_id, delivery_id = %a.delivery_id, url = %a.url, status = code, "Webhook delivered");
+            info!(generation_id = %a.generation_id, delivery_id = %a.delivery_id, host = %host_of(a.url), status = code, "Webhook delivered");
         }
         (Some(code), _) => {
-            warn!(generation_id = %a.generation_id, delivery_id = %a.delivery_id, url = %a.url, status = code, attempt = a.number, "Webhook non-2xx response");
+            warn!(generation_id = %a.generation_id, delivery_id = %a.delivery_id, host = %host_of(a.url), status = code, attempt = a.number, "Webhook non-2xx response");
         }
         (None, Some(e)) => {
-            warn!(generation_id = %a.generation_id, delivery_id = %a.delivery_id, url = %a.url, error = %e, attempt = a.number, "Webhook request error");
+            warn!(generation_id = %a.generation_id, delivery_id = %a.delivery_id, host = %host_of(a.url), error = %e, attempt = a.number, "Webhook request error");
         }
         (None, None) => {}
     }
     if let Some(db) = db {
         record_attempt(db, a, answer).await;
+    }
+}
+
+/// Take the request out of the copy of `generation_id` just kept, `sent`, if
+/// the generation has been deleted since it was read: a receiver often deletes
+/// it before it answers, and the deletion found no copy here yet. A deletion
+/// clears the row first and the copies then, so one of the two sees the other.
+async fn forget_if_deleted(db: &dyn DatabaseStore, generation_id: &str, sent: &str) {
+    let asked = |generation: &Generation| generation.metadata.as_ref().is_some_and(|m| m.get("request").is_some());
+    if !serde_json::from_str(sent).is_ok_and(|sent| asked(&sent)) {
+        return;
+    }
+    let forgotten = match db.get_generation(generation_id).await {
+        Ok(Some(now)) if !asked(&now) => db.redact_generation_request(generation_id).await,
+        Ok(_) => Ok(()),
+        Err(e) => Err(e),
+    };
+    if let Err(e) = forgotten {
+        warn!(generation_id = %generation_id, error = %e, "could not make sure that a deleted generation's request is out of its webhook log");
     }
 }
 
@@ -455,6 +463,7 @@ async fn record_attempt(db: &dyn DatabaseStore, a: &SentAttempt<'_>, answer: &An
         payload_json: a.payload_json.to_string(),
         created_at: chrono::Utc::now(),
         delivery_id: Some(a.delivery_id.to_string()),
+        left_out: Vec::new(),
     };
     if let Err(e) = db.insert_webhook_delivery(&row).await {
         warn!(generation_id = %a.generation_id, delivery_id = %a.delivery_id, error = %e, "Failed to record webhook delivery");
@@ -563,6 +572,8 @@ pub struct Outbox {
     deliveries: Arc<WebhookDeliveries>,
     schedule: Vec<std::time::Duration>,
     lease: chrono::Duration,
+    /// [`ATTEMPT_LIMIT`], which only tests shorten.
+    attempt_limit: std::time::Duration,
     claim_limit: usize,
     claim_per_org: usize,
     /// The deliveries this dispatcher holds a lease on: waiting for their
@@ -573,6 +584,10 @@ pub struct Outbox {
     sending: std::sync::Mutex<std::collections::HashSet<String>>,
     stopping: std::sync::atomic::AtomicBool,
 }
+
+/// How long one attempt may take: longer than its request (30 s) and the
+/// statements before and after it.
+const ATTEMPT_LIMIT: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 
 /// An attempt this dispatcher is making: in its `sending` until dropped.
 struct Sending<'a> {
@@ -608,6 +623,7 @@ impl Outbox {
             deliveries,
             schedule,
             lease: chrono::Duration::from_std(OUTBOX_LEASE).unwrap_or_else(|_| chrono::Duration::seconds(60)),
+            attempt_limit: ATTEMPT_LIMIT,
             claim_limit: DELIVERIES_IN_ALL,
             claim_per_org: DELIVERIES_PER_ORG,
             in_hand: Default::default(),
@@ -690,7 +706,9 @@ impl Outbox {
         if self.is_stopping() {
             return false;
         }
-        self.attempt(db, ctx, d).await;
+        // One that is given up is like one whose replica died: its claim lapses,
+        // and the delivery is tried again.
+        crate::supervise::within(self.attempt_limit, &format!("the attempt of webhook delivery {}", d.id), self.attempt(db, ctx, d)).await;
         true
     }
 
@@ -772,7 +790,7 @@ impl Outbox {
                         return;
                     }
                     _ = interval.tick() => {
-                        crate::supervise::guarded("a webhook outbox tick", self.tick(&db, &ctx)).await;
+                        crate::supervise::Loop::WEBHOOKS.round(self.tick(&db, &ctx)).await;
                     }
                 }
             }
@@ -784,6 +802,9 @@ impl Outbox {
     /// delivery's next step written. A database error before the request
     /// leaves the claim to lapse, and the delivery is tried again then.
     async fn attempt(&self, db: &Arc<dyn DatabaseStore>, ctx: &SendContext, d: &crate::db::OutboxDelivery) {
+        if let Some(alert) = &d.alert {
+            return self.attempt_alert(db, ctx, d, alert).await;
+        }
         // A job's webhook answered 2xx already is done (review 2026-11-15
         // round 2, finding 3): during a rolling upgrade a replica from before
         // the outbox sends it from memory too, and the attempt of a replica
@@ -827,11 +848,12 @@ impl Outbox {
                 Ok(()) => crate::util::ssrf::public_only_client(),
                 Err(crate::util::ssrf::UrlCheckError::Refused(reason)) => {
                     warn!(generation_id = %d.generation_id, delivery_id = %d.id, reason = %reason, "skipping webhook dispatch: disallowed url");
+                    self.tell_of(ctx, d, &url, &format!("is not a public address ({reason})"), d.attempts).await;
                     return self.give_up(db, d, &format!("webhook_url is not allowed: {reason}"), Some(&url)).await;
                 }
                 Err(crate::util::ssrf::UrlCheckError::Lookup(reason)) => {
                     let error = format!("could not look up the webhook's host: {reason}");
-                    return self.attempted(db, d, &url, Answer::failed(error), None).await;
+                    return self.attempted(db, ctx, d, &url, Answer::failed(error), None).await;
                 }
             }
         };
@@ -844,23 +866,46 @@ impl Outbox {
             use crate::access::present::{FileOwner, Viewer};
             presenting.presenter(&FileOwner::of(&gen), Viewer::Owner).await.present_row(&mut gen).await;
         }
-        let body = match serde_json::to_string(&gen) {
+        let mut body = match serde_json::to_string(&gen) {
             Ok(body) => body,
             Err(e) => return self.give_up(db, d, &format!("serialise payload: {e}"), Some(&url)).await,
         };
         let signature = format!("sha256={}", compute_signature(&key.key_hash, &body));
-        info!(generation_id = %d.generation_id, delivery_id = %d.id, url = %url, attempt = d.attempts + 1, "Dispatching webhook");
-        let answer = match attempt_request(&client, &url, &signature, &d.id, body.clone()).send().await {
-            Ok(resp) => Answer::of(resp).await,
-            Err(e) => Answer::failed(e.to_string()),
+        // While the receiver thinks, half a minute at the most, this is all that
+        // is held of it, by the request and for the log: without the room that
+        // it grew into and didn't fill.
+        body.shrink_to_fit();
+        let body = bytes::Bytes::from(body);
+        drop(gen);
+        info!(generation_id = %d.generation_id, delivery_id = %d.id, host = %host_of(&url), attempt = d.attempts + 1, "Dispatching webhook");
+        let answer = Answer::to(attempt_request(&client, &url, &d.id, body.clone()).header(SIGNATURE_HEADER, signature)).await;
+        self.attempted(db, ctx, d, &url, answer, std::str::from_utf8(&body).ok()).await
+    }
+
+    /// One attempt of `d`, the gateway's own `alert` ([`raise_alert`]), as it
+    /// was raised, to where the gateway settings send alerts now. The
+    /// gateway's admin chose that address, so it may be inside the deployment
+    /// in either mode; the URL is all that guards the receiver, which has no
+    /// key to check a signature with.
+    async fn attempt_alert(&self, db: &Arc<dyn DatabaseStore>, ctx: &SendContext, d: &crate::db::OutboxDelivery, alert: &crate::db::OutboxAlert) {
+        let url = ctx.presenting.as_ref().and_then(|p| alert_url(&p.router));
+        let Some(url) = url else {
+            return self.give_up(db, d, "the gateway has no alert_webhook_url now", None).await;
         };
-        self.attempted(db, d, &url, answer, Some(body)).await
+        info!(event = %alert.event, delivery_id = %d.id, host = %host_of(&url), attempt = d.attempts + 1, "Dispatching a gateway alert");
+        let client = crate::util::ssrf::no_redirect_upload_client(std::time::Duration::from_secs(30));
+        let answer = Answer::to(attempt_request(&client, &url, &d.id, alert.payload_json.clone()).header(EVENT_HEADER, &alert.event)).await;
+        if !answer.success && answer.status.is_some() {
+            // Its attempts are in nobody's list, and the receiver says why.
+            warn!(event = %alert.event, delivery_id = %d.id, host = %host_of(&url), status = answer.status, said = %said_of(&url, &answer), "the receiver of alerts turned one down");
+        }
+        self.attempted(db, ctx, d, &url, answer, None).await
     }
 
     /// Record attempt `d.attempts + 1` to `url` and what it got back
     /// ([`note_attempt`]), and write the delivery's next step, with the
     /// payload it sent.
-    async fn attempted(&self, db: &Arc<dyn DatabaseStore>, d: &crate::db::OutboxDelivery, url: &str, answer: Answer, payload: Option<String>) {
+    async fn attempted(&self, db: &Arc<dyn DatabaseStore>, ctx: &SendContext, d: &crate::db::OutboxDelivery, url: &str, answer: Answer, payload: Option<&str>) {
         let number = d.attempts + 1;
         let sent = SentAttempt {
             key_id: &d.key_id,
@@ -871,7 +916,8 @@ impl Outbox {
             // Kept once, on the delivery (`finish_webhook_attempt`).
             payload_json: "",
         };
-        note_attempt(Some(&**db), &sent, &answer).await;
+        // An alert has no key, whose list its attempts would be in.
+        note_attempt(d.alert.is_none().then_some(&**db), &sent, &answer).await;
         // A 410 Gone says the endpoint is gone for good: no retry. After any
         // other failed n-th attempt the next waits the n-th wait; after the
         // last, the delivery has failed.
@@ -886,18 +932,38 @@ impl Outbox {
             }
         };
         if answer.is_gone() {
-            warn!(generation_id = %d.generation_id, delivery_id = %d.id, url = %url, "Webhook delivery failed: the endpoint answered 410 Gone, so it is not retried");
+            warn!(generation_id = %d.generation_id, delivery_id = %d.id, host = %host_of(url), "Webhook delivery failed: the endpoint answered 410 Gone, so it is not retried");
         } else if outcome == crate::db::OutboxOutcome::Failed {
-            warn!(generation_id = %d.generation_id, delivery_id = %d.id, url = %url, attempts = number, "Webhook delivery failed after all retries");
+            warn!(generation_id = %d.generation_id, delivery_id = %d.id, host = %host_of(url), attempts = number, "Webhook delivery failed after all retries");
+        }
+        if outcome == crate::db::OutboxOutcome::Failed {
+            let why = match (answer.status, &answer.error) {
+                (Some(status), _) => format!("answered HTTP {status}"),
+                (None, Some(error)) => format!("gave no answer ({error})"),
+                (None, None) => "gave no answer".to_string(),
+            };
+            self.tell_of(ctx, d, url, &why, number).await;
         }
         let attempt = crate::db::OutboxAttempt {
             attempts: number,
             outcome,
             status_code: answer.status.map(i32::from),
             error: answer.error.as_deref(),
-            payload_json: payload.as_deref(),
+            payload_json: payload,
         };
         self.finish(db, d, &attempt).await;
+        if let Some(sent) = payload {
+            forget_if_deleted(&**db, &d.generation_id, sent).await;
+        }
+    }
+
+    /// The gateway's operator hears of `d`, a job's webhook that isn't sent
+    /// again: whoever waits for it doesn't know. Of an alert that no receiver
+    /// takes, only the log can tell.
+    async fn tell_of(&self, ctx: &SendContext, d: &crate::db::OutboxDelivery, url: &str, why: &str, attempts: i32) {
+        if let (Some(presenting), None) = (&ctx.presenting, &d.alert) {
+            crate::management::alerts::webhook_given_up(presenting.clone(), d, &host_of(url), why, attempts).await;
+        }
     }
 
     /// End `d` delivered without a request: an attempt at its job's webhook
@@ -963,17 +1029,35 @@ impl Answer {
         Self { status: None, success: false, reply: None, error: Some(error) }
     }
 
-    /// What `resp` answered: its status, and the start of its reply
-    /// ([`kept_reply`]).
-    async fn of(resp: reqwest::Response) -> Self {
-        let status = resp.status();
-        Self { status: Some(status.as_u16()), success: status.is_success(), reply: kept_reply(resp).await, error: None }
+    /// What `request` was answered: its status, and the start of its reply
+    /// ([`kept_reply`]), or what kept it from an answer.
+    async fn to(request: reqwest::RequestBuilder) -> Self {
+        match request.send().await {
+            Ok(resp) => {
+                let status = resp.status();
+                Self { status: Some(status.as_u16()), success: status.is_success(), reply: kept_reply(resp).await, error: None }
+            }
+            Err(e) => Self::failed(cause(e)),
+        }
     }
 
     /// A 410 Gone: the endpoint is gone for good, so the delivery ends.
     fn is_gone(&self) -> bool {
         self.status == Some(410)
     }
+}
+
+/// What `answer` says, for the log: a line of it. An answer may repeat the
+/// address that was asked, whose path and query are secret.
+fn said_of(url: &str, answer: &Answer) -> String {
+    let mut said = answer.reply.clone().unwrap_or_default();
+    if let Ok(url) = reqwest::Url::parse(url) {
+        for secret in [url.query(), Some(url.path())].into_iter().flatten().filter(|part| part.len() > 1) {
+            said = said.replace(secret, "[redacted]");
+        }
+    }
+    let line = said.split_whitespace().collect::<Vec<_>>().join(" ");
+    crate::api::errors::repeated(&line, 200).into_owned()
 }
 
 /// A database error before an attempt's request: nothing is sent, and the
@@ -987,6 +1071,53 @@ fn unavailable(d: &crate::db::OutboxDelivery, e: &sqlx::Error) {
 pub fn outbox() -> &'static Arc<Outbox> {
     static OUTBOX: std::sync::OnceLock<Arc<Outbox>> = std::sync::OnceLock::new();
     OUTBOX.get_or_init(|| Arc::new(Outbox::new(crate::shared::replica_id(), deliveries().clone(), WEBHOOK_RETRY_DELAYS.to_vec())))
+}
+
+/// Send `alert` to `url` now, once and for all: whether it was taken, the
+/// status it was answered with, and what was said of one that wasn't taken.
+pub(crate) async fn try_alert(url: &str, alert: &crate::db::OutboxAlert) -> (bool, Option<u16>, Option<String>) {
+    let client = crate::util::ssrf::no_redirect_upload_client(std::time::Duration::from_secs(30));
+    let answer = Answer::to(attempt_request(&client, url, &new_delivery_id(), alert.payload_json.clone()).header(EVENT_HEADER, &alert.event)).await;
+    let said = answer.error.clone().unwrap_or_else(|| said_of(url, &answer));
+    (answer.success, answer.status, Some(said).filter(|said| !answer.success && !said.is_empty()))
+}
+
+/// Where the gateway settings in force on `router` send alerts, if anywhere.
+pub(crate) fn alert_url(router: &crate::proxy::router::ProxyRouter) -> Option<String> {
+    router.overrides().gateway.alert_webhook_url.filter(|url| !url.is_empty())
+}
+
+/// Tell the gateway's `alert_webhook_url` of `alert`, about org `org_id` if it
+/// is about one: recorded in the outbox, which sends it until its receiver
+/// takes it, on any replica, as it does a job's webhook; and sent for the
+/// first time now, on a task of this process's dispatcher. Nothing happens
+/// while no such URL is set.
+///
+/// With an id of its own (`once`), an alert that is recorded already is not
+/// raised a second time, by this replica or another. Boxed, since a delivery
+/// that is given up raises one too, and no future can hold itself.
+pub fn raise_alert(presenting: crate::access::present::Presenting, org_id: Option<&str>, alert: crate::db::OutboxAlert, once: Option<String>) -> futures::future::BoxFuture<'static, ()> {
+    let org_id = org_id.map(str::to_string);
+    Box::pin(async move {
+        if alert_url(&presenting.router).is_none() {
+            return;
+        }
+        let (db, id) = (presenting.db.clone(), once.unwrap_or_else(new_delivery_id));
+        let grace = chrono::Duration::from_std(OUTBOX_FIRST_ATTEMPT_GRACE).unwrap_or_else(|_| chrono::Duration::seconds(30));
+        match db.queue_webhook_alert(&id, org_id.as_deref(), &alert, grace).await {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(e) => {
+                warn!(event = %alert.event, error = %e, "could not record a gateway alert, so it is not sent");
+                return;
+            }
+        }
+        let ctx = SendContext::new(presenting.mode, Some(presenting), crate::util::ssrf::public_only_client());
+        let delivery = id.clone();
+        deliveries().spawn(org_id.as_deref().unwrap_or(crate::api::middleware::DEFAULT_ORG_ID), &id, async move {
+            outbox().send_first(&db, &ctx, &delivery).await;
+        });
+    })
 }
 
 /// Whether the webhook of a key owned by `owner` may reach the deployment's
@@ -1060,8 +1191,7 @@ pub async fn refused_key_webhooks(
         }
         let checked = tokio::time::timeout(NOTICE_LOOKUP_TIMEOUT, crate::util::ssrf::check_public_url(url)).await;
         if let Ok(Err(crate::util::ssrf::UrlCheckError::Refused(_))) = checked {
-            let host = reqwest::Url::parse(url).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_else(|| "-".to_string());
-            refused.push(RefusedKeyWebhook { key_id: key.id, key_prefix: key.key_prefix, owner: key.owner_user_id, host });
+            refused.push(RefusedKeyWebhook { key_id: key.id, key_prefix: key.key_prefix, owner: key.owner_user_id, host: host_of(url) });
         }
     }
     Ok(refused)
@@ -1173,6 +1303,7 @@ fn compute_signature(secret: &str, body: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::util::test_logs::log_lines_of;
     use crate::db::prelude::*;
     use crate::util::ssrf::refused_by_the_guard;
     use crate::types::{Generation, GenerationStatus};
@@ -1199,6 +1330,8 @@ mod tests {
             app_id: None,
             files_deleted_at: None,
             files_deleted_reason: None,
+            files_left: None,
+            left_out: Vec::new(),
         }
     }
 
@@ -1217,7 +1350,7 @@ mod tests {
         let gen = make_generation("litegen-vid-sig-test");
         let url = format!("{}/hook", server.uri());
 
-        let result = dispatch_webhook(&client, &url, Some("test-secret"), &gen).await;
+        let result = deliver(&client, &url, Some("test-secret"), &gen, None, tokio::time::sleep).await;
         assert!(result.is_ok(), "expected Ok, got {:?}", result);
         server.verify().await;
     }
@@ -1336,21 +1469,20 @@ mod tests {
     /// round 2, finding 8): one attempt, recorded, and the log says why.
     #[tokio::test]
     async fn a_delivery_sent_from_memory_stops_at_a_410() {
-        use crate::db::sqlite::SqliteDatabase;
         let server = MockServer::start().await;
         Mock::given(method("POST")).and(path("/gone")).respond_with(ResponseTemplate::new(410)).mount(&server).await;
-        let db: Arc<dyn DatabaseStore> = Arc::new(SqliteDatabase::connect("sqlite::memory:").await.unwrap());
+        let (db, key) = database_with_a_key().await;
         let url = format!("{}/gone", server.uri());
         let mut result = Ok(());
         let warned = warnings_of(async {
-            let log = AttemptLog { db: &*db, key_id: "key-gone" };
+            let log = AttemptLog { db: &*db, key_id: &key };
             result = deliver(&reqwest::Client::new(), &url, None, &make_generation("litegen-vid-gone"), Some(log), at_once).await;
         })
         .await;
 
         assert!(result.as_ref().is_err_and(|e| e.contains("410")), "{result:?}");
         assert_eq!(arrivals(&server, "/gone").await, 1, "a 410 is not retried");
-        let (rows, total) = db.list_webhook_deliveries("key-gone", 1, 50).await.unwrap();
+        let (rows, total) = db.list_webhook_deliveries(&key, 1, 50).await.unwrap();
         assert_eq!((total, rows[0].status_code, rows[0].success), (1, Some(410), false), "the one attempt is recorded");
         assert!(warned.iter().any(|l| l.contains("410 Gone, so it is not retried") && l.contains("litegen-vid-gone")), "{warned:#?}");
     }
@@ -1428,6 +1560,29 @@ mod tests {
         assert_eq!(ours.len(), 4, "dispatching, the 503, dispatching again, delivered: {lines:#?}");
         let named = format!("delivery_id={id}");
         assert!(is_delivery_id(&id) && ours.iter().all(|l| l.contains(&named)), "each line names delivery {id:?}: {ours:#?}");
+    }
+
+    /// A webhook's URL may be its only secret, in its path or its
+    /// query (Slack's and Discord's are). No log line holds it, nor does the
+    /// error a delivery ends with, which its caller logs; the host is named.
+    #[tokio::test]
+    async fn a_webhooks_url_never_reaches_the_log() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST")).respond_with(ResponseTemplate::new(200)).up_to_n_times(1).mount(&server).await;
+        Mock::given(method("POST")).respond_with(ResponseTemplate::new(503)).up_to_n_times(1).mount(&server).await;
+        Mock::given(method("POST")).respond_with(ResponseTemplate::new(410)).mount(&server).await;
+        let secret_at = |base: &str| format!("{base}/services/T0/s3cret-path?token=s3cret-query");
+        for (what, url) in [("delivered", secret_at(&server.uri())), ("503, then gone", secret_at(&server.uri())), ("no one there", secret_at("http://127.0.0.1:1"))] {
+            let mut ended = Ok(());
+            let lines = log_lines_of(async {
+                ended = deliver(&reqwest::Client::new(), &url, None, &make_generation("litegen-vid-secret-url"), None, at_once).await;
+            })
+            .await;
+            assert!(lines.iter().any(|l| l.contains("litegen-vid-secret-url") && l.contains("127.0.0.1")), "{what}: the lines name the host: {lines:#?}");
+            for text in lines.iter().chain(ended.err().iter()) {
+                assert!(!text.contains("s3cret"), "{what}: {text}");
+            }
+        }
     }
 
     /// A delivery waiting for its retry holds no slot: with one slot in all
@@ -1509,11 +1664,16 @@ mod tests {
 
     // ─── Webhook delivery log tests ───────────────────────────────────────────
 
+    /// A fresh database and the id of its one key: attempts are kept in the
+    /// list of a key that exists.
+    async fn database_with_a_key() -> (Arc<dyn DatabaseStore>, String) {
+        let db: Arc<dyn DatabaseStore> = Arc::new(crate::db::sqlite::SqliteDatabase::connect("sqlite::memory:").await.unwrap());
+        let key = db.create_api_key("hooked", "hash-of-hooked", "sk-test", None, None, "generate", None).await.unwrap();
+        (db, key.id.to_string())
+    }
+
     #[tokio::test]
     async fn dispatch_logged_records_successful_delivery() {
-        use crate::db::sqlite::SqliteDatabase;
-        use crate::db::DatabaseStore;
-
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/logged-hook"))
@@ -1522,19 +1682,18 @@ mod tests {
             .mount(&server)
             .await;
 
-        let db: Arc<dyn DatabaseStore> =
-            Arc::new(SqliteDatabase::connect("sqlite::memory:").await.unwrap());
+        let (db, key) = database_with_a_key().await;
         let client = reqwest::Client::new();
         let gen = make_generation("litegen-vid-log-ok");
         let url = format!("{}/logged-hook", server.uri());
 
-        let result = dispatch_webhook_logged(&client, &url, None, &gen, db.clone(), "key-123").await;
+        let result = dispatch_webhook_logged(&client, &url, None, &gen, db.clone(), &key).await;
         assert!(result.is_ok(), "expected Ok: {:?}", result);
         server.verify().await;
 
         // Assert 1 row inserted with success=true
         let (deliveries, total) = db
-            .list_webhook_deliveries("key-123", 1, 50)
+            .list_webhook_deliveries(&key, 1, 50)
             .await
             .unwrap();
         assert_eq!(total, 1, "expected 1 delivery row");
@@ -1545,9 +1704,6 @@ mod tests {
 
     #[tokio::test]
     async fn dispatch_logged_records_retry_attempts() {
-        use crate::db::sqlite::SqliteDatabase;
-        use crate::db::DatabaseStore;
-
         let server = MockServer::start().await;
         // 3 failures then 1 success
         Mock::given(method("POST"))
@@ -1562,19 +1718,18 @@ mod tests {
             .mount(&server)
             .await;
 
-        let db: Arc<dyn DatabaseStore> =
-            Arc::new(SqliteDatabase::connect("sqlite::memory:").await.unwrap());
+        let (db, key) = database_with_a_key().await;
         let client = reqwest::Client::new();
         let gen = make_generation("litegen-vid-log-retry");
         let url = format!("{}/logged-retry", server.uri());
 
-        let log = AttemptLog { db: &*db, key_id: "key-retry" };
+        let log = AttemptLog { db: &*db, key_id: &key };
         let result = deliver(&client, &url, None, &gen, Some(log), at_once).await;
         assert!(result.is_ok(), "expected Ok after 3 attempts: {:?}", result);
 
         // Assert 3 rows: 2 with success=false status_code=503, 1 with success=true status_code=200
         let (deliveries, total) = db
-            .list_webhook_deliveries("key-retry", 1, 50)
+            .list_webhook_deliveries(&key, 1, 50)
             .await
             .unwrap();
         assert_eq!(total, 3, "expected 3 delivery rows (2 failures + 1 success)");
@@ -1596,11 +1751,10 @@ mod tests {
     /// One delivery to `url` through `client`, logged in a fresh database; returns
     /// the result and the rows it recorded.
     async fn deliver_logged(client: &reqwest::Client, url: &str) -> (Result<(), String>, Vec<WebhookDelivery>) {
-        use crate::db::sqlite::SqliteDatabase;
-        let db: Arc<dyn DatabaseStore> = Arc::new(SqliteDatabase::connect("sqlite::memory:").await.unwrap());
+        let (db, key) = database_with_a_key().await;
         let gen = make_generation("litegen-vid-reply");
-        let result = dispatch_webhook_logged(client, url, None, &gen, db.clone(), "key-reply").await;
-        let (rows, _) = db.list_webhook_deliveries("key-reply", 1, 50).await.unwrap();
+        let result = dispatch_webhook_logged(client, url, None, &gen, db.clone(), &key).await;
+        let (rows, _) = db.list_webhook_deliveries(&key, 1, 50).await.unwrap();
         (result, rows)
     }
 
@@ -1851,44 +2005,9 @@ mod tests {
         assert!(hosted.is_empty(), "hosted: nothing changed, so nothing is named: {hosted:?}");
     }
 
-    #[derive(Clone, Default)]
-    struct Logs(Arc<std::sync::Mutex<Vec<u8>>>);
-
-    impl std::io::Write for Logs {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(buf);
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Logs {
-        type Writer = Logs;
-        fn make_writer(&'a self) -> Logs {
-            self.clone()
-        }
-    }
-
     /// The warnings `run` logs on this thread, one per line.
     async fn warnings_of(run: impl std::future::Future<Output = ()>) -> Vec<String> {
         log_lines_of(run).await.into_iter().filter(|l| l.contains(" WARN ")).collect()
-    }
-
-    /// The lines `run` logs on this thread, at any level.
-    async fn log_lines_of(run: impl std::future::Future<Output = ()>) -> Vec<String> {
-        // So no callsite is off because another test's thread reached it
-        // first (FU-SPANFLAKE).
-        crate::util::test_logs::hold_process_subscriber();
-        let logs = Logs::default();
-        let subscriber = tracing_subscriber::fmt().with_writer(logs.clone()).with_ansi(false).with_max_level(tracing::Level::TRACE).finish();
-        {
-            let _guard = tracing::subscriber::set_default(subscriber);
-            run.await;
-        }
-        let text = String::from_utf8_lossy(&logs.0.lock().unwrap()).into_owned();
-        text.lines().map(str::to_string).collect()
     }
 
     /// FU-STWEBHOOK: the startup notice is one warning per named key, with its
@@ -2046,18 +2165,6 @@ mod tests {
         async fn list_active_generations(&self, limit: u32) -> Result<Vec<Generation>, sqlx::Error> {
             self.inner.list_active_generations(limit).await
         }
-
-        async fn list_generations(&self, key_id: Option<&uuid::Uuid>, page: u32, per_page: u32) -> Result<Vec<Generation>, sqlx::Error> {
-            self.inner.list_generations(key_id, page, per_page).await
-        }
-
-        async fn count_generations(&self, key_id: Option<&uuid::Uuid>) -> Result<i64, sqlx::Error> {
-            self.inner.count_generations(key_id).await
-        }
-
-        async fn cancel_generation(&self, id: &str) -> Result<Option<Generation>, sqlx::Error> {
-            self.inner.cancel_generation(id).await
-        }
     }
 
     #[async_trait::async_trait]
@@ -2066,33 +2173,17 @@ mod tests {
 
     #[async_trait::async_trait]
     impl RequestLogStore for CountingStore {
-        async fn log_request(
-            &self, id: &str, model: &str, provider: &str, status: &str, media_type: &str, cost_usd: f64, latency_ms: i64,
-            error: Option<&str>, metadata: Option<&serde_json::Value>, org_id: Option<&str>, app_id: Option<&str>,
-        ) -> Result<(), sqlx::Error> {
-            self.inner.log_request(id, model, provider, status, media_type, cost_usd, latency_ms, error, metadata, org_id, app_id).await
+        async fn log(&self, request: &crate::db::LoggedRequest<'_>) -> Result<(), sqlx::Error> {
+            self.inner.log(request).await
         }
 
         async fn update_request_log_status(&self, id: &str, status: &str, error: Option<&str>) -> Result<(), sqlx::Error> {
             self.inner.update_request_log_status(id, status, error).await
         }
-
-        async fn get_request_logs(&self, page: u32, per_page: u32) -> Result<(Vec<crate::types::RequestLog>, u64), sqlx::Error> {
-            self.inner.get_request_logs(page, per_page).await
-        }
-
-        async fn get_request_logs_filtered(
-            &self, filters: &crate::types::LogFilters, page: u32, per_page: u32,
-        ) -> Result<(Vec<crate::types::RequestLog>, u64), sqlx::Error> {
-            self.inner.get_request_logs_filtered(filters, page, per_page).await
-        }
     }
 
     #[async_trait::async_trait]
     impl StatsStore for CountingStore {
-        async fn get_stats(&self) -> Result<crate::types::ProxyStats, sqlx::Error> {
-            self.inner.get_stats().await
-        }
     }
 
     #[async_trait::async_trait]
@@ -2101,13 +2192,6 @@ mod tests {
 
     #[async_trait::async_trait]
     impl ApiKeyStore for CountingStore {
-        async fn create_api_key(
-            &self, name: &str, key_hash: &str, key_prefix: &str, token_quota: Option<f64>, rpm_limit: Option<u32>, scopes: &str,
-            webhook_url: Option<&str>,
-        ) -> Result<crate::types::ApiKey, sqlx::Error> {
-            self.inner.create_api_key(name, key_hash, key_prefix, token_quota, rpm_limit, scopes, webhook_url).await
-        }
-
         async fn get_api_key(&self, id: &uuid::Uuid) -> Result<Option<crate::types::ApiKey>, sqlx::Error> {
             let key = self.inner.get_api_key(id).await;
             self.key_read.notify_one();
@@ -2124,10 +2208,6 @@ mod tests {
 
         async fn atomic_charge_tokens(&self, id: &uuid::Uuid, cost_usd: f64) -> Result<f64, sqlx::Error> {
             self.inner.atomic_charge_tokens(id, cost_usd).await
-        }
-
-        async fn validate_api_key(&self, key_hash: &str) -> Result<Option<crate::types::ApiKey>, sqlx::Error> {
-            self.inner.validate_api_key(key_hash).await
         }
 
         async fn list_api_keys(&self) -> Result<Vec<crate::types::ApiKey>, sqlx::Error> {
@@ -2240,6 +2320,25 @@ mod tests {
         assert_eq!(counting.claims_of(), 0, "no outbox claim for a key with no webhook");
     }
 
+    /// An attempt that waits for a database gone silent kept its slots, and its delivery in this replica's hand with the
+    /// claim renewed at every tick, so nobody sent it again. It is let go. (A receiver that takes its time stands in.)
+    #[tokio::test]
+    async fn an_attempt_that_never_ends_is_let_go() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST")).respond_with(ResponseTemplate::new(200).set_delay(std::time::Duration::from_secs(20))).up_to_n_times(1).mount(&server).await;
+        Mock::given(method("POST")).respond_with(ResponseTemplate::new(200)).mount(&server).await;
+        let (db, sqlite) = outbox_db().await;
+        finished_job(&sqlite, "g-hung", &format!("{}/hook", server.uri())).await;
+        let hung = Outbox { attempt_limit: std::time::Duration::from_millis(200), ..Outbox::new("replica-hung", Arc::new(WebhookDeliveries::new(1, 1)), Vec::new()) };
+        let hung = Arc::new(hung);
+        assert_eq!(tick_and_wait(&hung, &db, &plain_context()).await, 1);
+        assert!(locked(&hung.in_hand).is_empty());
+
+        lapse_lease(&sqlite, &db.webhook_outbox_of("g-hung").await.unwrap().unwrap().id).await;
+        assert_eq!(tick_and_wait(&an_outbox("replica-next", &[10]), &db, &plain_context()).await, 1);
+        assert_eq!(db.webhook_outbox_of("g-hung").await.unwrap().unwrap().status, "delivered");
+    }
+
     /// The dispatcher claims a due delivery and sends it: signed with the
     /// key's secret, under the delivery's id, the generation as stored. The
     /// attempt is recorded, and the delivery is done.
@@ -2326,6 +2425,7 @@ mod tests {
                 payload_json: "{}".to_string(),
                 created_at: chrono::Utc::now(),
                 delivery_id: None,
+                left_out: Vec::new(),
             };
             db.insert_webhook_delivery(&attempt).await.unwrap();
         }
@@ -2608,7 +2708,7 @@ mod tests {
         assert!(row.error_message.as_deref().is_some_and(|e| e.contains("not allowed")), "it says why: {row:?}");
 
         // The cause is fixed: the key's owner is an Admin of the deployment's org now.
-        sqlite.update_member_role(crate::api::middleware::DEFAULT_ORG_ID, &member, crate::types::Role::Admin).await.unwrap();
+        sqlite.change_member_role(crate::api::middleware::DEFAULT_ORG_ID, &member, crate::types::Role::Member, crate::types::Role::Admin).await.unwrap().unwrap();
         let asked = db.redeliver_webhook_delivery(&key.id.to_string(), &delivery.id, chrono::Duration::seconds(60)).await.unwrap();
         assert!(matches!(asked, crate::db::Redelivery::Redelivered(_)), "{asked:?}");
         assert_eq!(tick_and_wait(&outbox, &db, &ctx).await, 1, "due at once");
@@ -2685,7 +2785,6 @@ mod tests {
             Arc::new(crate::proxy::registry::ProviderRegistry::new()),
             Arc::new(crate::proxy::cache::GenerationCache::new(&Default::default())),
             Arc::new(crate::config::AppConfig::default()),
-            Arc::new(crate::proxy::storage::LocalStore),
         ));
         let presenting = crate::access::present::Presenting { router, db: db.clone(), secrets_key: None, mode: crate::config::Mode::SingleTenant };
         let ctx = SendContext { presenting: Some(presenting), ..plain_context() };
@@ -2708,6 +2807,38 @@ mod tests {
         assert!(second >= retried_at, "the retry's link was signed when the retry was sent: issued {second}, retried at {retried_at}, first {first}");
         let kept = db.webhook_outbox_of("g-signed").await.unwrap().unwrap().payload_json.unwrap_or_default();
         assert_eq!(kept.as_bytes(), &received[1].body[..], "the delivery keeps the latest attempt's payload");
+    }
+
+    /// A receiver often deletes a generation before it answers its webhook. The
+    /// deletion takes the request out of the webhook log, where no copy is yet:
+    /// the one kept after the answer goes without it too.
+    #[tokio::test]
+    async fn a_receiver_that_deletes_before_it_answers_leaves_no_request_in_the_log() {
+        let (db, sqlite) = outbox_db().await;
+        let id = "g-deleted-first";
+        let deletes = db.clone();
+        let receiver = axum::Router::new().route("/hook", axum::routing::post(move || {
+            let db = deletes.clone();
+            async move { db.redact_generation_request(id).await.map_err(|e| e.to_string()) }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/hook", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, receiver).await.unwrap() });
+
+        let key = db.create_api_key(id, "hash-deleted-first", "lg-k", None, None, "generate,read", Some(&url)).await.unwrap();
+        db.insert_generation(id, Some(&key.id), "mock/video-gen", "mock", "video", Some("job"), 0.0, None, None).await.unwrap();
+        let asked = serde_json::json!({ "request": { "prompt": "a secret garden" } });
+        db.update_generation_if_active(id, "completed", 100, None, None, Some(chrono::Utc::now()), Some(&asked)).await.unwrap();
+        let finished = db.get_generation(id).await.unwrap().unwrap();
+        make_due(&sqlite, &db.webhook_outbox_of(id).await.unwrap().unwrap().id).await;
+        assert_eq!(tick_and_wait(&an_outbox("replica-a", &[30]), &db, &plain_context()).await, 1);
+        let kept = db.webhook_outbox_of(id).await.unwrap().unwrap().payload_json.expect("what the delivery sent");
+        assert!(kept.contains("completed") && !kept.contains("a secret garden"), "the delivery: {kept}");
+
+        // One sent from memory keeps its payload with each attempt.
+        dispatch_webhook_logged(&reqwest::Client::new(), &url, None, &finished, db.clone(), &key.id.to_string()).await.unwrap();
+        let sent: Vec<String> = sqlx::query_scalar("SELECT payload_json FROM webhook_deliveries WHERE payload_json <> ''").fetch_all(sqlite.pool()).await.unwrap();
+        assert!(sent.len() == 1 && sent[0].contains("completed") && !sent[0].contains("a secret garden"), "the attempt: {sent:?}");
     }
 
     /// The payload is kept once per delivery, not on each attempt's row

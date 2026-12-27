@@ -25,25 +25,24 @@
 //! - Price — "1积分对应0.12元": <https://cloud.tencent.com/document/product/1823/130055>
 
 use async_trait::async_trait;
-use reqwest::Client;
+use reqwest::RequestBuilder;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::time::Duration;
 
-use super::download::{AssetError, Fetched};
+use super::download::{Part, ResultFile, ResultFiles};
 use crate::capabilities::{ModelSchema, ParamSpec};
-use crate::providers::auth::{AuthSpec, ProviderCredentials};
+use crate::providers::auth::AuthSpec;
 use crate::providers::image::tokenhub::{vendor_reason, TOKENHUB_API_BASE};
+use crate::providers::vendor_api::VendorApi;
+use crate::providers::vendor_call::{job_id, send, Call, Refusal, Refused};
 use crate::providers::{
-    build_cost_estimate, ApiKeyPool, BaseGenerationRequest, KeyCheck, Model3dExtras, Model3dFile, Model3dGenerationHandle,
+    BaseGenerationRequest, Failure, KeyCheck, Model3dExtras, Model3dGenerationHandle,
     Model3dGenerationPollResult, Model3dProvider, Preflight, ProviderError, ProviderInstanceConfig,
 };
 use crate::proxy::materializer::{strip_data_prefix, MaterializedRefForm, MaterializedRequest};
 use crate::proxy::model3d_convert::asks_vendor_for;
 use crate::types::*;
-
-/// Largest result pulled down: litegen's mesh reader refuses more anyway.
-const MAX_ASSET_BYTES: u64 = crate::mesh::MAX_INPUT_BYTES as u64;
 
 /// How a TokenHub 3D model takes its images and names its files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -125,7 +124,7 @@ fn texture_conflict(model: &ModelSchema, extras: &Model3dExtras) -> Option<Strin
     }
     let png = extra("tex_fmt").is_some_and(|v| v == "png");
     (png && extras.texture_resolution == Some(8192))
-        .then(|| format!("{}: 8K textures as png can outgrow the {} MiB litegen reads back; ask for jpeg or webp", model.id, MAX_ASSET_BYTES >> 20))
+        .then(|| format!("{}: 8K textures as png can outgrow the {} MiB litegen reads back; ask for jpeg or webp", model.id, crate::mesh::MAX_INPUT_BYTES >> 20))
 }
 
 /// The container of Tencent's own to ask for beside the GLB: the first one
@@ -138,57 +137,36 @@ fn extra_container(extras: &Model3dExtras) -> Option<&'static str> {
         .find_map(|f| ["fbx", "usdz"].into_iter().find(|own| own.eq_ignore_ascii_case(f)))
 }
 
-/// The files of a finished job litegen wants: (container, link), and the
-/// link of its preview; or why the job failed.
-type Links = (Vec<(String, String)>, Option<String>);
-
-fn links(kind: Kind, answer: &Value, want: &[String]) -> Result<Links, String> {
+/// The files a finished job names, of the containers litegen wants, and its
+/// picture; or why it has failed.
+fn files_of(kind: Kind, answer: &Value, want: &[String]) -> Result<Vec<ResultFile>, String> {
     let data = answer["data"].as_array().map(Vec::as_slice).unwrap_or_default();
     let link = |v: &Value| v.as_str().filter(|u| !u.is_empty()).map(str::to_string);
     let of = |format: &str| match kind {
         Kind::Polygen => data.first().and_then(|d| link(&d[format!("{format}_url")])),
         _ => data.iter().find(|d| d["type"].as_str().is_some_and(|t| t.eq_ignore_ascii_case(format))).and_then(|d| link(&d["url"])),
     };
-    let files: Vec<(String, String)> = want.iter().filter_map(|f| Some((f.clone(), of(f)?))).collect();
-    if !files.iter().any(|(f, _)| f == "glb") {
-        return Err("TokenHub 3D finished without a glb".into());
+    let mut files = Vec::new();
+    for format in want {
+        let part = if format == "glb" { Part::Mesh } else { Part::Container };
+        match of(format) {
+            Some(url) => files.push(ResultFile::new(part, Some(format.as_str()), &url)),
+            None if part == Part::Mesh => return Err("TokenHub's task finished without a glb".into()),
+            None => {}
+        }
     }
-    let preview = match kind {
+    let picture = match kind {
         Kind::Polygen => data.first().and_then(|d| link(&d["image_url"])),
         _ => data.iter().find_map(|d| link(&d["preview_image_url"])),
     };
-    Ok((files, preview))
-}
-
-fn poll(status: GenerationStatus, progress: u8, error: Option<String>, files: Vec<Model3dFile>, meta: HashMap<String, Value>) -> Model3dGenerationPollResult {
-    Model3dGenerationPollResult { status, progress, files, error, metadata: meta, stage_context: None, next_stage: None }
-}
-
-fn file(kind: Model3dAssetKind, format: &str, url: String, got: Fetched) -> Model3dFile {
-    Model3dFile {
-        kind,
-        format: format.to_string(),
-        content_type: crate::store::model3d_content_type(format, &got.content_type).to_string(),
-        bytes: got.bytes,
-        polycount: None,
-        width: None,
-        height: None,
-        manifest: None,
-        source_url: Some(url),
-        size_bytes: got.size_bytes,
-    }
+    files.extend(picture.map(|url| ResultFile::new(Part::Preview, None, &url)));
+    Ok(files)
 }
 
 /// Tencent TokenHub's 3D models (see the module docs).
 pub struct TokenHubModel3dProvider {
-    config: Option<ProviderInstanceConfig>,
-    key_pool: Option<ApiKeyPool>,
-    auth: AuthSpec,
-    client: Client,
-    /// Result downloads, following no redirects past the public-address check.
-    asset_client: Client,
-    /// Only the tests, whose mock vendor runs on loopback, turn it off.
-    public_assets_only: bool,
+    api: VendorApi,
+    files: ResultFiles,
 }
 
 impl Default for TokenHubModel3dProvider {
@@ -198,57 +176,21 @@ impl Default for TokenHubModel3dProvider {
 }
 
 impl TokenHubModel3dProvider {
-    /// The client for the vendor's API, carrying the operator's `extra_headers`
-    /// (result downloads use their own client and never carry them).
-    fn api_client(extra_headers: &HashMap<String, String>) -> Client {
-        crate::providers::api_client(Duration::from_secs(120), extra_headers)
-    }
-
     pub fn new() -> Self {
         Self {
-            config: None,
-            key_pool: None,
-            auth: AuthSpec::bearer(),
-            client: Self::api_client(&Default::default()),
-            asset_client: crate::util::ssrf::public_only_download_client(Duration::from_secs(600), Duration::from_secs(60)),
-            public_assets_only: true,
+            api: VendorApi::new("tokenhub", TOKENHUB_API_BASE, AuthSpec::bearer(), Duration::from_secs(120)),
+            files: ResultFiles::of("TokenHub"),
         }
     }
 
-    fn api_base(&self) -> &str {
-        self.config.as_ref().and_then(|c| c.api_base.as_deref()).unwrap_or(TOKENHUB_API_BASE).trim_end_matches('/')
-    }
-
-    fn creds(&self) -> Result<ProviderCredentials, ProviderError> {
-        let base = self
-            .config
-            .as_ref()
-            .map(|c| c.credentials.clone())
-            .ok_or_else(|| ProviderError::NotConfigured("tokenhub".into()))?;
-        if let Some(pool) = &self.key_pool {
-            return Ok(base.with_api_key(pool.next().to_string()));
-        }
-        Ok(base)
-    }
-
-    /// `POST {base}/api/3d/{call}` with `body`. Only a connection that never
-    /// opened is safe to send a submit again after (`resend` says a query is
-    /// always safe).
-    async fn call(&self, call: &str, body: &Value, resend: bool) -> Result<reqwest::Response, ProviderError> {
-        let builder = self.client.post(format!("{}/api/3d/{call}", self.api_base())).header("Content-Type", "application/json").json(body);
-        let builder = crate::providers::auth::apply(&self.auth, &self.creds()?, builder)?;
-        crate::providers::inject_trace_headers(builder).send().await.map_err(|e| ProviderError::RequestFailed {
-            message: format!("TokenHub 3D {call} failed: {e}"),
-            status_code: e.status().map(|s| s.as_u16()),
-            provider_error: None,
-            retryable: resend || e.is_connect(),
-        })
+    /// `POST {base}/api/3d/{action}` with `body`.
+    fn request(&self, action: &str, body: &Value) -> Result<RequestBuilder, ProviderError> {
+        Ok(self.api.post(&format!("api/3d/{action}"))?.json(body))
     }
 
     /// The state of a task: `POST {base}/api/3d/query {model, id}`.
     async fn query(&self, model: &str, task: &str) -> Result<Value, ProviderError> {
-        let resp = self.call("query", &json!({ "model": model, "id": task }), true).await?;
-        crate::providers::video::read_poll_json(resp, "tokenhub").await
+        send(self.request("query", &json!({ "model": model, "id": task }))?, "TokenHub", Call::Free).await?.json()
     }
 
     /// Hy3D 3.6's request, and the containers to download when it is done.
@@ -381,17 +323,11 @@ impl Model3dProvider for TokenHubModel3dProvider {
     }
 
     fn configure(&mut self, config: ProviderInstanceConfig) {
-        if !config.api_keys.is_empty() {
-            self.key_pool = Some(ApiKeyPool::shared(config.api_keys.clone()));
-        }
-        self.client = Self::api_client(&config.extra_headers);
-        self.config = Some(config);
+        self.api.configure(config);
     }
 
     fn is_configured(&self) -> bool {
-        self.config
-            .as_ref()
-            .is_some_and(|c| self.auth.is_satisfied_by(&c.credentials) || self.key_pool.is_some())
+        self.api.is_configured()
     }
 
     /// Texture settings that can't go together are refused before the billed
@@ -412,7 +348,7 @@ impl Model3dProvider for TokenHubModel3dProvider {
     ) -> Result<Model3dGenerationHandle, ProviderError> {
         let (native, kind) =
             served(&model.id).ok_or_else(|| ProviderError::ModelNotSupported { model: model.id.clone(), provider: "tokenhub".into() })?;
-        let native = crate::providers::wire_model(self.config.as_ref(), &model.id, native);
+        let native = self.api.wire_model(&model.id, native);
         let mut body: Map<String, Value> = crate::providers::extra_fields(extras.extra.as_ref(), |k| OWNED_FIELDS.contains(&k))
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
@@ -421,23 +357,17 @@ impl Model3dProvider for TokenHubModel3dProvider {
             Kind::Polygen => Self::polygen_body(model, extras, materialized, &mut body)?,
             _ => Self::hy3d_body(model, kind, base, extras, materialized, &mut body)?,
         };
-        let resp = self.call("submit", &Value::Object(body), false).await?;
-        let answer = crate::providers::read_vendor_json(resp, "TokenHub").await?;
-        let id = answer["id"].as_str().filter(|id| !id.is_empty() && answer["status"].as_str() != Some("failed"));
-        let Some(id) = id else {
-            let why = vendor_reason(&answer).unwrap_or_else(|| "the answer names no id".into());
-            return Err(ProviderError::RequestFailed {
-                message: format!("TokenHub {native} was not accepted: {why}"),
-                status_code: None,
-                provider_error: Some(answer),
-                retryable: false,
-            });
-        };
+        // A submit TokenHub turns down may be answered 200, as a failed task.
+        let answer = send(self.request("submit", &Value::Object(body))?, "TokenHub", Call::Billed).await?.json_unless(|answer| {
+            let task = answer.json.as_ref().filter(|task| answer.status.is_success() && task["status"] == "failed")?;
+            Some(Refusal { why: vendor_reason(task).unwrap_or_else(|| "no reason given".into()), refused: Refused::ForGood })
+        })?;
+        let id = job_id(&answer, "/id", "TokenHub")?;
         Ok(Model3dGenerationHandle {
-            provider_job_id: id.to_string(),
+            stage_context: Some(json!({ "task_id": id, "model": native, "want": want })),
+            provider_job_id: id,
             provider: "tokenhub".into(),
             model: model.id.clone(),
-            stage_context: Some(json!({ "task_id": id, "model": native, "want": want })),
         })
     }
 
@@ -445,109 +375,48 @@ impl Model3dProvider for TokenHubModel3dProvider {
         self.poll_status_gated(handle, &crate::providers::AlwaysFetch).await
     }
 
-    /// On success, `gate` decides whether this observer downloads the
-    /// result, or for a job that keeps nothing only checks its links; after a
-    /// long wait for it, the task is queried again for links that have not
-    /// expired.
     async fn poll_status_gated(
         &self,
         handle: &Model3dGenerationHandle,
         gate: &dyn crate::providers::FetchGate,
     ) -> Result<Model3dGenerationPollResult, ProviderError> {
-        use crate::providers::Fetch;
         let (native, kind) =
             served(&handle.model).ok_or_else(|| ProviderError::ModelNotSupported { model: handle.model.clone(), provider: "tokenhub".into() })?;
         let ctx = handle.stage_context.clone().unwrap_or(Value::Null);
-        let task = ctx["task_id"].as_str().unwrap_or(&handle.provider_job_id).to_string();
+        let id = ctx["task_id"].as_str().unwrap_or(&handle.provider_job_id);
         // The model the submit named (the operator may map it).
-        let model = ctx["model"].as_str().unwrap_or(native).to_string();
+        let model = ctx["model"].as_str().unwrap_or(native);
         let want: Vec<String> = ctx["want"]
             .as_array()
             .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
             .unwrap_or_else(|| vec!["glb".to_string()]);
-        let answer = self.query(&model, &task).await?;
-        let mut meta: HashMap<String, Value> = HashMap::from([("provider".to_string(), json!("tokenhub")), ("task_id".to_string(), json!(task))]);
+        let task = self.query(model, id).await?;
+        let mut meta = HashMap::from([("provider".to_string(), json!("tokenhub")), ("task_id".to_string(), json!(id))]);
         // "result_credit_consumed | integer | 本次任务消耗的积分数量。"
-        if let Some(credits) = answer["result_credit_consumed"].as_i64() {
+        if let Some(credits) = task["result_credit_consumed"].as_i64() {
             meta.insert("tokenhub_credits".to_string(), json!(credits));
         }
-        let (mut files, mut preview) = match answer["status"].as_str() {
-            Some("queued") => return Ok(poll(GenerationStatus::Pending, 0, None, Vec::new(), meta)),
-            Some("in_progress") => return Ok(poll(GenerationStatus::Processing, 50, None, Vec::new(), meta)),
-            Some("failed") => {
-                let why = vendor_reason(&answer).unwrap_or_else(|| "no reason given".into());
-                return Ok(poll(GenerationStatus::Failed, 100, Some(format!("TokenHub 3D task failed: {why}")), Vec::new(), meta));
-            }
-            Some("completed") => match links(kind, &answer, &want) {
-                Ok(found) => found,
-                Err(why) => return Ok(poll(GenerationStatus::Failed, 100, Some(why), Vec::new(), meta)),
+        let failed = |why: Failure| Model3dGenerationPollResult::failed(why, meta.clone());
+        Ok(match task["status"].as_str() {
+            Some("queued") => Model3dGenerationPollResult::at(GenerationStatus::Pending, 0, meta),
+            Some("in_progress") => Model3dGenerationPollResult::at(GenerationStatus::Processing, 50, meta),
+            Some("completed") => match files_of(kind, &task, &want) {
+                Ok(named) => {
+                    let again = async { Ok::<_, ProviderError>(files_of(kind, &self.query(model, id).await?, &want).ok()) };
+                    return self.files.deliver(gate, named, again, meta).await;
+                }
+                Err(why) => failed(why.into()),
             },
-            other => {
-                let why = crate::providers::video::unknown_state_message("tokenhub", other);
-                return Ok(poll(GenerationStatus::Failed, 0, Some(why), Vec::new(), meta));
+            Some("failed") => {
+                let why = vendor_reason(&task).unwrap_or_else(|| "no reason given".into());
+                failed(Failure::by_vendor(format!("TokenHub's task failed: {why}")))
             }
-        };
-        // Keeping nothing, the links are handed out: each is checked, no file
-        // is downloaded.
-        let told = gate.ask().await;
-        let links_only = matches!(told, Fetch::LinksOnly { .. });
-        match told {
-            Fetch::StandAside => {
-                let mut aside = poll(GenerationStatus::Completed, 100, None, Vec::new(), meta);
-                crate::proxy::model3d_deliver::stand_aside(&mut aside);
-                return Ok(aside);
-            }
-            Fetch::Go { waited } | Fetch::LinksOnly { waited } if waited >= crate::providers::REFRESH_LINKS_AFTER => {
-                let again = self.query(&model, &task).await?;
-                if again["status"].as_str() == Some("completed") {
-                    if let Ok(fresh) = links(kind, &again, &want) {
-                        (files, preview) = fresh;
-                    }
-                }
-            }
-            Fetch::Go { .. } | Fetch::LinksOnly { .. } => {}
-        }
-        let fetch = |url: String| async move {
-            let got = super::download::fetch_or_check(&self.asset_client, &url, MAX_ASSET_BYTES, self.public_assets_only, "tokenhub", links_only).await;
-            (url, got)
-        };
-        let mut out = Vec::new();
-        for (format, url) in files {
-            match fetch(url).await {
-                (url, Ok(got)) => out.push(file(Model3dAssetKind::Mesh, &format, url, got)),
-                (_, Err(AssetError::Transient(e))) => return Err(e),
-                (_, Err(AssetError::Gone(why))) if format == "glb" => {
-                    let error = format!("TokenHub 3D glb could not be downloaded: {why}");
-                    return Ok(poll(GenerationStatus::Failed, 100, Some(error), Vec::new(), meta));
-                }
-                // Litegen converts nothing for a job that keeps nothing: this
-                // container can only be Tencent's own.
-                (_, Err(AssetError::Gone(why))) if links_only => {
-                    let error = format!(
-                        "TokenHub 3D {format} could not be downloaded: {why}; this generation keeps nothing (keep_outputs: false), so litegen can't make it from the glb"
-                    );
-                    return Ok(poll(GenerationStatus::Failed, 100, Some(error), Vec::new(), meta));
-                }
-                (_, Err(AssetError::Gone(why))) => tracing::warn!(reason = %why, %format, "a TokenHub 3D file would not download; litegen makes it from the glb"),
-            }
-        }
-        // A preview is a courtesy: one that will not download never fails a
-        // good mesh.
-        if let Some(url) = preview {
-            match fetch(url).await {
-                (url, Ok(got)) => out.push(file(Model3dAssetKind::Preview, "png", url, got)),
-                (_, Err(_)) => tracing::warn!(task = %task, "a TokenHub 3D preview could not be downloaded; skipped"),
-            }
-        }
-        Ok(poll(GenerationStatus::Completed, 100, None, out, meta))
-    }
-
-    async fn estimate_cost(&self, model: &ModelSchema, _request: &Model3dGenerationRequest) -> Result<CostEstimate, ProviderError> {
-        Ok(build_cost_estimate(model.pricing.base_cost_usd, 0.0, CostSource::Estimated, None))
+            other => failed(crate::providers::video::unknown_state_message("tokenhub", other).into()),
+        })
     }
 
     async fn check_key(&self) -> KeyCheck {
-        crate::providers::image::tokenhub::KEY_QUESTION.ask(&self.client, self.api_base(), &self.auth, self.creds()).await
+        self.api.check_key(&crate::providers::image::tokenhub::KEY_QUESTION).await
     }
 }
 
@@ -555,7 +424,7 @@ impl Model3dProvider for TokenHubModel3dProvider {
 mod tests {
     use super::*;
     use crate::providers::Fetch;
-    use crate::proxy::materializer::{Cleanup, MaterializedRef};
+    use crate::proxy::materializer::MaterializedRef;
     use wiremock::matchers::{header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -564,10 +433,7 @@ mod tests {
     const POLYGEN: &str = "tokenhub/hy-3d-polygen-image-3.0";
 
     fn catalog() -> crate::capabilities::CapabilityRegistry {
-        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        p.pop();
-        p.push("models");
-        crate::capabilities::CapabilityRegistry::from_dir(&p).unwrap()
+        crate::capabilities::CapabilityRegistry::shipped()
     }
 
     fn schema(id: &str) -> ModelSchema {
@@ -581,7 +447,7 @@ mod tests {
             api_base: Some(format!("{}/v1", server.uri())),
             ..Default::default()
         });
-        p.public_assets_only = false;
+        p.files.public_only = false;
         p
     }
 
@@ -604,7 +470,6 @@ mod tests {
     fn images(refs: &[(&str, &str)]) -> MaterializedRequest {
         MaterializedRequest {
             refs: refs.iter().map(|(role, url)| MaterializedRef { role: role.to_string(), form: MaterializedRefForm::Url(url.to_string()), time_s: None }).collect(),
-            cleanup: Cleanup::empty(),
         }
     }
 
@@ -803,7 +668,7 @@ mod tests {
             (200, json!({ "status": "failed", "error": { "code": "FailedOperation.ImageDownloadError", "message": "图片下载错误。", "type": "api_error" }, "object": "3d_job" }), false, "图片下载错误"),
             (400, json!({ "error": { "code": "1201", "message": "Invalid parameters" } }), false, "Invalid parameters"),
             (503, json!({ "error": { "code": "5001", "message": "Server is temporarily unavailable" } }), true, "temporarily unavailable"),
-            (200, json!({ "request_id": "r" }), false, "names no id"),
+            (200, json!({ "request_id": "r" }), false, "names no job (id)"),
         ] {
             let server = MockServer::start().await;
             Mock::given(method("POST")).respond_with(ResponseTemplate::new(status).set_body_json(answer)).mount(&server).await;

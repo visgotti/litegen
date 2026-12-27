@@ -6,7 +6,8 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 
-use litegen_mesh::{package, zip, Sidecars};
+use litegen_mesh::package::{is_finders, nearest_to_the_top, FileNames};
+use litegen_mesh::{is_package, zip, Sidecars};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::detect::{by_extension, detect_format};
@@ -123,7 +124,8 @@ pub(crate) struct Gathered<'a> {
 }
 
 /// The input as entries: given files as they are, and a lone zip that is not
-/// itself a model (a 3MF or USDZ) unpacked.
+/// itself a model (a 3MF or USDZ, unless it holds a file of that name)
+/// unpacked.
 pub(crate) fn gather<'a>(input: Input<'a>, options: &ReadOptions) -> Result<Gathered<'a>, Error> {
     let entries: Vec<Entry<'a>> = match input {
         Input::Bytes(data) => vec![Entry { name: options.file_name.clone(), data: Cow::Borrowed(data) }],
@@ -131,7 +133,10 @@ pub(crate) fn gather<'a>(input: Input<'a>, options: &ReadOptions) -> Result<Gath
     };
     check_total(entries.iter().map(|e| e.data.len()))?;
     if let [only] = entries.as_slice() {
-        let model_zip = matches!(options.from, Some(Format::ThreeMf | Format::Usdz)) || detect_format(&only.data, None).is_some();
+        let model_zip = match options.from {
+            Some(from @ (Format::ThreeMf | Format::Usdz)) => !is_package(&only.data, from.into()),
+            _ => detect_format(&only.data, None).is_some(),
+        };
         if zip::looks_like_zip(&only.data) && !model_zip {
             return Ok(Gathered { entries: unpack(&only.data)?, zip_name: only.name.clone() });
         }
@@ -139,15 +144,9 @@ pub(crate) fn gather<'a>(input: Input<'a>, options: &ReadOptions) -> Result<Gath
     Ok(Gathered { entries, zip_name: None })
 }
 
-/// Files a Mac adds to the zips it makes, which are never part of a model.
-fn is_junk(name: &str) -> bool {
-    let base = name.rsplit('/').next().unwrap_or(name);
-    name.starts_with("__MACOSX/") || base.starts_with("._") || base == ".DS_Store"
-}
-
 fn unpack(data: &[u8]) -> Result<Vec<Entry<'static>>, Error> {
     let archive = zip::Archive::parse(data)?;
-    let files: Vec<&zip::Entry> = archive.entries.iter().filter(|e| !e.name.ends_with('/') && !is_junk(&e.name)).collect();
+    let files: Vec<&zip::Entry> = archive.entries.iter().filter(|e| !e.name.ends_with('/') && !is_finders(&e.name)).collect();
     // Each entry inflates no further than its declared size (Archive::read),
     // so the declared sizes bound what unpacking costs.
     check_total(files.iter().map(|e| e.uncompressed_size()))?;
@@ -179,7 +178,9 @@ pub(crate) fn unrecognized(entries: &[Entry<'_>], from: Option<Format>) -> Error
 
 /// The index of the model file among `entries`. `file_name` names one of
 /// them, or, when they were unpacked from a lone zip, may name the zip
-/// itself, which then says nothing about which file is the model.
+/// itself, which then says nothing about which file is the model. Without it,
+/// of several files that could be the model it is the one nearest to the top of
+/// the package, as the hosted converter has it.
 pub(crate) fn choose_primary(entries: &[Entry<'_>], options: &ReadOptions, zip_name: Option<&str>) -> Result<usize, Error> {
     match entries {
         [] => return Err(unrecognized(entries, options.from)),
@@ -199,16 +200,17 @@ pub(crate) fn choose_primary(entries: &[Entry<'_>], options: &ReadOptions, zip_n
     }
     let fits = |f: Format| options.from.is_none_or(|from| from == f);
     let mut candidates: Vec<usize> = (0..entries.len())
-        .filter(|&i| !is_junk(entries[i].name()) && by_extension(entries[i].name()).is_some_and(fits))
+        .filter(|&i| !is_finders(entries[i].name()) && by_extension(entries[i].name()).is_some_and(fits))
         .collect();
     if candidates.is_empty() {
         candidates = (0..entries.len()).filter(|&i| detect_format(&entries[i].data, None).is_some_and(fits)).collect();
     }
-    match candidates.as_slice() {
-        [one] => Ok(*one),
+    let names: Vec<String> = entries.iter().map(|e| normalize(e.name())).collect();
+    match nearest_to_the_top(candidates.into_iter().map(|i| (i, names[i].as_str())).collect()).as_slice() {
+        [(one, _)] => Ok(*one),
         [] => Err(unrecognized(entries, options.from)),
         many => Err(Error::new(ErrorCode::InputAmbiguous, Some(OptionName::FileName))
-            .text(format!("several files could be the model ({}); pass ", listed(entries, many.iter().copied())))
+            .text(format!("several files could be the model ({}); pass ", listed(entries, many.iter().map(|(i, _)| *i))))
             .option(OptionName::FileName)
             .text(" to name it")),
     }
@@ -231,46 +233,21 @@ fn normalize(name: &str) -> String {
     }
 }
 
-fn basename(path: &str) -> &str {
-    path.rsplit('/').next().unwrap_or(path)
-}
-
-/// Resolves the model's references among the other files: relative to the
-/// model's own folder first, then from the package root, then by a unique
-/// case-insensitive file name (Windows-made OBJs, and browser drops, which
-/// arrive without their folders). Records which files were asked for.
+/// Resolves the model's references among the other files, as the hosted
+/// converter does in a zip ([`FileNames`]), whichever way they came: a Windows
+/// OBJ names files in another case, and a browser drop arrives without its
+/// folders. Records which files were asked for.
 pub(crate) struct Resolver<'e, 'a> {
     entries: &'e [Entry<'a>],
-    names: Vec<String>,
-    primary: usize,
+    names: FileNames,
+    model: String,
     requested: RefCell<BTreeSet<usize>>,
 }
 
 impl<'e, 'a> Resolver<'e, 'a> {
     pub fn new(entries: &'e [Entry<'a>], primary: usize) -> Resolver<'e, 'a> {
-        Resolver { entries, names: entries.iter().map(|e| normalize(e.name())).collect(), primary, requested: RefCell::default() }
-    }
-
-    fn find(&self, path: &str) -> Option<usize> {
-        let path: String = path.nfc().collect();
-        let path = path.as_str();
-        let others = || (0..self.names.len()).filter(|&i| i != self.primary);
-        let exact = |p: &str| others().find(|&i| self.names[i] == p);
-        if let Some(full) = package::resolve_relative(&self.names[self.primary], path)
-            && let Some(i) = exact(&full)
-        {
-            return Some(i);
-        }
-        if let Some(i) = exact(path) {
-            return Some(i);
-        }
-        // Case-insensitively beyond ASCII too (`TEXTÜR.PNG` for `Textür.png`).
-        let base = basename(path).to_lowercase();
-        let mut by_name = others().filter(|&i| basename(&self.names[i]).to_lowercase() == base);
-        match (by_name.next(), by_name.next()) {
-            (Some(i), None) => Some(i),
-            _ => None,
-        }
+        let names = FileNames::new(entries.iter().map(Entry::name), primary, normalize);
+        Resolver { entries, names, model: normalize(entries[primary].name()), requested: RefCell::default() }
     }
 
     pub fn requested(&self) -> BTreeSet<usize> {
@@ -280,9 +257,13 @@ impl<'e, 'a> Resolver<'e, 'a> {
 
 impl Sidecars for Resolver<'_, '_> {
     fn get(&self, path: &str) -> Option<Vec<u8>> {
-        let i = self.find(path)?;
+        let i = self.names.find(path)?;
         self.requested.borrow_mut().insert(i);
         Some(self.entries[i].data.to_vec())
+    }
+
+    fn model(&self) -> &str {
+        &self.model
     }
 }
 

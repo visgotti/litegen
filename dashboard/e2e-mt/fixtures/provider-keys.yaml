@@ -1,0 +1,8 @@
+# Made-up keys for operator.spec.ts, the only file this suite's server may
+# import. Their api_base is a local port nothing listens on, so no vendor is
+# ever asked about them.
+LITEGEN__PROVIDERS__LUMA__API_KEY: e2e-luma-key-4242
+LITEGEN__PROVIDERS__LUMA__API_BASE: http://127.0.0.1:9
+LITEGEN__PROVIDERS__RECRAFT__API_KEY: e2e-recraft-key-7777
+LITEGEN__PROVIDERS__RECRAFT__API_BASE: http://127.0.0.1:9
+SOMETHING_ELSE: "1"

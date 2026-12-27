@@ -123,9 +123,13 @@ async fn connection(tcp: TcpStream, peer: SocketAddr, app: axum::Router, head_de
         req.map(axum::body::Body::new)
     });
     let mut builder = Builder::new(TokioExecutor::new());
+    // What it may hold of an answer that isn't read, or of a request that is
+    // still to be, 408 KiB unless told: a stalled connection holds no more.
+    builder.http1().max_buf_size(crate::api::paced::CHUNK);
     builder.http1().timer(TokioTimer::new()).header_read_timeout(head_deadline);
-    // The CONNECT protocol, for HTTP/2 websockets, as axum enables it.
-    builder.http2().enable_connect_protocol();
+    // The CONNECT protocol, for HTTP/2 websockets, as axum enables it. And of
+    // each of its answers it may hold no more than HTTP/1 does, not 400 KiB.
+    builder.http2().enable_connect_protocol().max_send_buf_size(crate::api::paced::CHUNK);
     let conn = builder.serve_connection_with_upgrades(TokioIo::new(tcp), TowerToHyperService::new(service));
     let mut conn = std::pin::pin!(conn);
     let mut stopping = false;
@@ -289,5 +293,57 @@ mod tests {
         client.write_all(b"GET /peer HTTP/1.1\r\nHost: litegen\r\n\r\n").await.unwrap();
         let answer = until_ends_with(&mut client, &me).await;
         assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    }
+
+    /// Over HTTP/2 one connection asks for many answers at once, and says how
+    /// much of each it will take: as much as there is. What it hasn't read is
+    /// still in the room for unread answers, but for a piece or two of each. The
+    /// HTTP library took 400 KiB of every one for read.
+    #[tokio::test]
+    async fn an_http2_connection_that_reads_nothing_holds_little_beside_the_room() {
+        const ANSWERS: u32 = 40;
+        const LEN: usize = 460 * 1024;
+        let unread = crate::api::unread::Unread::of_bytes(1 << 30);
+        let answered = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let app = Router::new().route("/large", get(|| async { vec![7u8; LEN] })).layer(axum::middleware::map_response({
+            let (unread, answered) = (unread.clone(), answered.clone());
+            move |answer: axum::response::Response| {
+                let handed = unread.hand_on(answer, true);
+                answered.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                std::future::ready(handed)
+            }
+        }));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (_stop, stopped) = tokio::sync::oneshot::channel::<Duration>();
+        let stop = async move { stopped.await.unwrap_or(Duration::ZERO) };
+        tokio::spawn(serve(listener, app, stop, ServeLimits { header_read_timeout: Duration::from_secs(30) }));
+
+        let frame = |kind: u8, flags: u8, stream: u32, payload: &[u8]| {
+            let len = (payload.len() as u32).to_be_bytes();
+            [&len[1..], &[kind, flags], &stream.to_be_bytes(), payload].concat()
+        };
+        let mut sent = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".to_vec();
+        // SETTINGS: a stream's window is as wide as can be, and so is the connection's (WINDOW_UPDATE).
+        sent.extend(frame(4, 0, 0, &[&[0, 4], &0x7fff_ffff_u32.to_be_bytes()[..]].concat()));
+        sent.extend(frame(8, 0, 0, &0x7fff_0000_u32.to_be_bytes()));
+        for n in 0..ANSWERS {
+            // HEADERS, the end of both: GET, http, :path /large, :authority x.
+            let head = [&[0x82, 0x86, 0x04, 6][..], b"/large", &[0x01, 1], b"x"].concat();
+            sent.extend(frame(1, 0x5, 2 * n + 1, &head));
+        }
+        let mut client = TcpStream::connect(addr).await.unwrap();
+        client.write_all(&sent).await.unwrap();
+        let all_answered = async { while answered.load(std::sync::atomic::Ordering::SeqCst) < ANSWERS { tokio::time::sleep(Duration::from_millis(10)).await } };
+        tokio::time::timeout(WAIT, all_answered).await.expect("each is answered");
+        // It has sent what it can once the room holds as much twice in a row.
+        let (mut before, mut held) = (u64::MAX, unread.in_all());
+        while held != before {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            (before, held) = (held, unread.in_all());
+        }
+        let all = u64::from(ANSWERS) * LEN as u64;
+        assert!(held > all / 2, "{held} of {all} bytes are in the room, and nobody has read any");
+        drop(client);
     }
 }

@@ -1,108 +1,56 @@
-import { useEffect, useState } from 'react';
+import { useLoad } from '../hooks/useLoad';
+import { usePool } from '../hooks/usePool';
 import { client } from '../sdk-client';
-import { LiteGenAPIError } from '@litegen/sdk';
-import { showToast } from './toast-store';
+import ErrorBanner from './ErrorBanner';
+import ModelChecklist from './ModelChecklist';
 
-interface Props {
-  activeApp: string | null | undefined;
-  orgPool: Set<string>;
-}
-
-export default function AppModelAccessCard({ activeApp, orgPool }: Props) {
-  const [appModelMode, setAppModelMode] = useState<'all' | 'select'>('all');
-  const [appModelIds, setAppModelIds] = useState<Set<string>>(new Set());
-  const [appModelDirty, setAppModelDirty] = useState(false);
-
-  useEffect(() => {
-    if (!activeApp) return;
-    let cancelled = false;
-    void client.apps.allowedModels.get(activeApp).then(r => {
-      if (cancelled) return;
-      setAppModelMode(r.mode as 'all' | 'select');
-      setAppModelIds(new Set(r.models));
-      setAppModelDirty(false);
-    }).catch(() => {});
-    return () => { cancelled = true; };
-  }, [activeApp]);
-
-  const saveAppModels = async () => {
-    if (!activeApp) return;
-    try {
-      const r = await client.apps.allowedModels.set(activeApp, {
-        mode: appModelMode,
-        models: appModelMode === 'select' ? [...appModelIds] : [],
-      });
-      setAppModelMode(r.mode as 'all' | 'select');
-      setAppModelIds(new Set(r.models));
-      setAppModelDirty(false);
-      showToast('App model access saved', 'info');
-    } catch (err) {
-      if (err instanceof LiteGenAPIError) showToast(err.message ?? 'Save failed', 'error');
-    }
-  };
-
-  const toggleAppModel = (modelId: string) => {
-    setAppModelIds(prev => {
-      const next = new Set(prev);
-      if (next.has(modelId)) next.delete(modelId); else next.add(modelId);
-      return next;
-    });
-    setAppModelDirty(true);
-  };
-
-  const cardStyle: React.CSSProperties = {
-    background: '#161b22', border: '1px solid #30363d', borderRadius: 10, padding: 20, marginBottom: 24,
-  };
-  const sectionTitle: React.CSSProperties = { margin: '0 0 16px', color: '#e6edf3', fontSize: 18, fontWeight: 600 };
+/** Which of its organization's models an application's API keys may call. */
+export default function AppModelAccessCard({ appId, name, orgModels }: {
+  appId: string;
+  name: string;
+  /** The models the organization may use. */
+  orgModels: readonly string[];
+}) {
+  const access = useLoad('app-models', signal => client.apps.allowedModels.get(appId, signal));
+  const { pool: now, changed, change, busy, error, save, discard } = usePool(access, {
+    read: () => client.apps.allowedModels.get(appId),
+    send: pool => client.apps.allowedModels.set(appId, { mode: pool.mode, models: pool.mode === 'select' ? pool.models : [] }),
+    done: `Models of ${name} saved`,
+  });
 
   return (
-    <div style={cardStyle}>
-      <h3 style={sectionTitle}>App model access</h3>
-      <p style={{ color: '#8b949e', fontSize: 13, margin: '0 0 16px' }}>
-        Which org models this app&apos;s API keys may call.
-        {activeApp ? '' : ' — select an app to configure.'}
-      </p>
-      <div style={{ display: 'flex', gap: 8, marginBottom: 16 }}>
-        {(['all', 'select'] as const).map(m => (
-          <button
-            key={m}
-            className={`btn${appModelMode === m ? ' btn-primary' : ''}`}
-            onClick={() => { setAppModelMode(m); setAppModelDirty(true); }}
-            disabled={!activeApp}
-            style={{ minWidth: 100 }}
-          >
-            {m === 'all' ? 'All org models' : 'Select'}
-          </button>
-        ))}
-      </div>
-      {appModelMode === 'select' && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginBottom: 16 }}>
-          {orgPool.size === 0 ? (
-            <div style={{ color: '#8b949e', fontSize: 14 }}>
-              No models in org pool yet — add them above first.
-            </div>
-          ) : (
-            [...orgPool].sort().map(modelId => (
-              <label key={modelId} style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', padding: '6px 10px', borderRadius: 6 }}>
-                <input
-                  type="checkbox"
-                  checked={appModelIds.has(modelId)}
-                  onChange={() => toggleAppModel(modelId)}
-                  disabled={!activeApp}
-                />
-                <span style={{ color: '#e6edf3', fontSize: 14 }}>{modelId}</span>
-              </label>
-            ))
+    <section className="mg-card" data-testid="app-models">
+      <div className="mg-card-head"><h3>Models {name} may use</h3></div>
+      <p className="mg-hint">Which of the organization&apos;s models this application&apos;s API keys may call.</p>
+      <ErrorBanner error={access.error} testid="app-models-error" onRetry={access.reload} />
+      {access.loading && <div className="mg-muted">Loading…</div>}
+      {now && (
+        <>
+          <div role="radiogroup" aria-label={`Models ${name} may use`} className="form-stack">
+            <label className="toggle-row">
+              <input type="radio" name="app-models" data-testid="app-models-mode-all" checked={now.mode === 'all'} disabled={busy} onChange={() => change({ ...now, mode: 'all' })} />
+              Every model the organization may use
+            </label>
+            <label className="toggle-row">
+              <input type="radio" name="app-models" data-testid="app-models-mode-select" checked={now.mode === 'select'} disabled={busy} onChange={() => change({ ...now, mode: 'select' })} />
+              Only the ones ticked here
+            </label>
+          </div>
+          {now.mode === 'select' && (
+            <>
+              {now.models.length === 0 && <p className="note-warn" data-testid="app-models-none">No model is ticked: every generation of {name} is refused.</p>}
+              {/* One the organization has stopped allowing stays listed: it has to be unticked before a save is taken. */}
+              <ModelChecklist testid="app-model" ids={[...new Set([...orgModels, ...now.models])].sort()} chosen={now.models} disabled={busy}
+                onChange={models => change({ mode: 'select', models })} note={id => (orgModels.includes(id) ? undefined : 'not allowed for the organization')} />
+            </>
           )}
-        </div>
+          <ErrorBanner error={error} testid="app-models-save-error" />
+          <div className="mg-actions">
+            <button type="button" className="btn btn-primary" data-testid="app-models-save" disabled={busy || !changed} onClick={save}>Save app models</button>
+            {changed && <button type="button" className="btn btn-secondary" data-testid="app-models-discard" disabled={busy} onClick={discard}>Discard</button>}
+          </div>
+        </>
       )}
-      <button
-        className="btn btn-primary"
-        onClick={saveAppModels}
-        disabled={!activeApp || !appModelDirty}
-      >
-        Save app model access
-      </button>
-    </div>
+    </section>
   );
 }

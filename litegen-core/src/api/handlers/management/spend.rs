@@ -3,57 +3,71 @@
 
 use std::sync::Arc;
 
-use axum::extract::{Query, State};
+use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
-use chrono::{DateTime, NaiveDate, Utc};
 use serde::Deserialize;
 
 use super::{bad_request, ctx_of, forbidden, internal, require_org, store, Access};
+use crate::api::date_range::parse_range;
+use crate::api::extract::ApiQuery;
+use crate::api::handlers::listed_makers;
 use crate::api::middleware::{is_platform_admin, AppState, KeyContext};
+use crate::api::names::Names;
+use crate::api::narrow::{self, said};
+use crate::api::pagination::{page_of, PageQuery};
 use crate::auth::permissions::Permission;
 use crate::management::types::*;
 use crate::types::ErrorResponse;
 
+/// What narrows a spend report and the spend log.
 #[derive(Debug, Default, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct SpendQuery {
-    /// day | model | provider | media_type | status | org | app | key | user | end_user | tag (report only; default day)
-    pub group_by: Option<String>,
     /// Inclusive lower bound: RFC 3339 timestamp or `YYYY-MM-DD`.
     pub from: Option<String>,
     /// Inclusive upper bound: RFC 3339 timestamp or `YYYY-MM-DD` (the whole day).
     pub to: Option<String>,
     /// Platform admin only: another org. Omit for the caller's org (or every org, for a hosted platform admin).
     pub org_id: Option<String>,
+    /// Only this application's requests.
     pub app_id: Option<String>,
+    /// Only what was asked for with this API key, by the key's id.
     pub key_id: Option<String>,
+    /// Only what this person asked for, signed in or with a key that was theirs, by the account's id.
     pub user_id: Option<String>,
+    /// Only what was asked for this end user (`X-Litegen-End-User`).
     pub end_user: Option<String>,
+    /// Only this model's requests.
     pub model: Option<String>,
+    /// Only this provider's requests.
     pub provider: Option<String>,
+    /// Only what carries this tag (`X-Litegen-Tags`).
     pub tag: Option<String>,
-    /// Spend logs only (default 1).
-    pub page: Option<u32>,
-    /// Spend logs only (default 50, max 500).
-    pub per_page: Option<u32>,
+    /// Only requests of this status.
+    #[param(value_type = narrow::LoggedStatus, inline, required = false)]
+    pub status: Option<String>,
 }
 
-fn parse_bound(raw: Option<&str>, end_of_day: bool, name: &str) -> Result<Option<DateTime<Utc>>, Response> {
-    let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else { return Ok(None) };
-    if let Ok(dt) = DateTime::parse_from_rfc3339(s) {
-        return Ok(Some(dt.with_timezone(&Utc)));
-    }
-    if let Ok(d) = NaiveDate::parse_from_str(s, "%Y-%m-%d") {
-        let t = if end_of_day { d.and_hms_opt(23, 59, 59) } else { d.and_hms_opt(0, 0, 0) };
-        return Ok(t.map(|t| t.and_utc()));
-    }
-    Err(bad_request("invalid_date", &format!("{name} must be an RFC 3339 timestamp or YYYY-MM-DD")))
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct SpendReportQuery {
+    /// What a row stands for: a `day`, unless you say otherwise.
+    #[param(value_type = SpendGroupBy, inline, required = false)]
+    pub group_by: Option<String>,
+}
+
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct SpendLogsQuery {
+    /// One request, by its id: a generation's id is its request's.
+    pub id: Option<String>,
 }
 
 /// Turn the query into a filter the caller is allowed to run.
 async fn build_filter(state: &AppState, ctx: &KeyContext, q: &SpendQuery) -> Result<SpendFilter, Response> {
-    let explicit = q.org_id.as_deref().filter(|s| !s.is_empty());
+    let explicit = said(&q.org_id);
     let org_id = if is_platform_admin(ctx) {
         explicit.map(str::to_string).or_else(|| ctx.org_id.clone())
     } else {
@@ -62,7 +76,7 @@ async fn build_filter(state: &AppState, ctx: &KeyContext, q: &SpendQuery) -> Res
         Some(org)
     };
     // An app-bound API key only ever sees its own app.
-    let mut app_id = q.app_id.clone().filter(|s| !s.is_empty());
+    let mut app_id = said(&q.app_id).map(str::to_string);
     if ctx.user.is_none() && ctx.key_id.is_some() {
         if let Some(bound) = &ctx.app_id {
             if app_id.as_ref().is_some_and(|a| a != bound) {
@@ -71,116 +85,114 @@ async fn build_filter(state: &AppState, ctx: &KeyContext, q: &SpendQuery) -> Res
             app_id = Some(bound.clone());
         }
     }
-    let from = parse_bound(q.from.as_deref(), false, "from")?;
-    let to = parse_bound(q.to.as_deref(), true, "to")?;
-    if let (Some(f), Some(t)) = (from, to) {
-        if f > t {
-            return Err(bad_request("invalid_date", "from must not be after to"));
-        }
-    }
-    let clean = |v: &Option<String>| v.clone().filter(|s| !s.is_empty());
+    let (from, to) = parse_range(q.from.as_deref(), q.to.as_deref())?;
+    let status = narrow::status(said(&q.status), &narrow::LOGGED)?;
+    let (key_id, user_id) = (narrow::key_id(said(&q.key_id))?, narrow::user_id(said(&q.user_id))?);
+    let provider = said(&q.provider).map(str::to_ascii_lowercase);
+    narrow::asked_for(state, org_id.as_deref(), provider.as_deref(), said(&q.model)).await?;
+    let clean = |v: &Option<String>| said(v).map(str::to_string);
     Ok(SpendFilter {
+        id: None,
         org_id,
         app_id,
         from,
         to,
-        key_id: clean(&q.key_id),
-        user_id: clean(&q.user_id),
+        key_id,
+        user_id,
         end_user: clean(&q.end_user),
         model: clean(&q.model),
-        provider: clean(&q.provider),
+        provider,
         tag: clean(&q.tag),
+        status,
     })
 }
 
-/// GET /v1/spend/report — Spend and request counts grouped by one dimension.
+/// GET /v1/spend/report — Spend and request counts grouped by one dimension:
+/// the 1,000 groups that cost most, or the latest 1,000 hours or days. Keys,
+/// people, applications and organizations come with their names. The totals
+/// count every request, and `truncated` says that groups were left out.
 #[utoipa::path(
     get,
     path = "/v1/spend/report",
-    params(SpendQuery),
+    params(SpendReportQuery, SpendQuery),
     responses(
         (status = 200, description = "Grouped spend", body = SpendReportResponse),
-        (status = 400, description = "Bad group_by or date", body = ErrorResponse),
+        (status = 400, description = "`invalid_group_by`, `invalid_date`, `invalid_status`: the value can't be used, and the message says which can. `unknown_provider`, `unknown_model`: litegen has none by that name, and no request was for it. `invalid_key_id`, `invalid_user_id`: it is a public id or an e-mail address, and not the id", body = ErrorResponse),
         (status = 403, description = "Forbidden", body = ErrorResponse),
     ),
     tag = "Spend"
 )]
-pub async fn spend_report(State(state): State<Arc<AppState>>, ctx: Option<Extension<KeyContext>>, Query(q): Query<SpendQuery>) -> Response {
+pub async fn spend_report(
+    State(state): State<Arc<AppState>>,
+    ctx: Option<Extension<KeyContext>>,
+    ApiQuery(by): ApiQuery<SpendReportQuery>,
+    ApiQuery(q): ApiQuery<SpendQuery>,
+) -> Response {
     let ctx = match ctx_of(ctx) { Ok(c) => c, Err(r) => return r };
     let store = match store(&state) { Ok(s) => s, Err(r) => return r };
-    let group_by = match q.group_by.as_deref().filter(|s| !s.is_empty()) {
+    let group_by = match said(&by.group_by) {
         None => SpendGroupBy::Day,
         Some(s) => match SpendGroupBy::parse(s) {
             Some(g) => g,
             None => {
                 return bad_request(
                     "invalid_group_by",
-                    "group_by must be day, model, provider, media_type, status, org, app, key, user, end_user or tag",
+                    "group_by must be hour, day, model, provider, media_type, status, org, app, key, user, end_user or tag",
                 )
             }
         },
     };
     let filter = match build_filter(&state, &ctx, &q).await { Ok(f) => f, Err(r) => return r };
-    match store.spend_report(&filter, group_by).await {
-        Ok(data) => {
-            // Tag groups can count one request under several tags, so totals
-            // come from the ungrouped dimension instead of summing rows.
-            let (total_requests, total_cost_usd) = if group_by == SpendGroupBy::Tag {
-                match store.spend_report(&filter, SpendGroupBy::Org).await {
-                    Ok(rows) => rows.iter().fold((0, 0.0), |(n, c), r| (n + r.requests, c + r.cost_usd)),
-                    Err(e) => return internal(&e.to_string()),
-                }
-            } else {
-                data.iter().fold((0, 0.0), |(n, c), r| (n + r.requests, c + r.cost_usd))
-            };
-            (
-                StatusCode::OK,
-                Json(SpendReportResponse { group_by, from: filter.from, to: filter.to, total_requests, total_cost_usd, data }),
-            )
-                .into_response()
-        }
-        Err(e) => internal(&e.to_string()),
+    let (mut data, truncated) = match store.spend_report(&filter, group_by).await { Ok(r) => r, Err(e) => return internal(e) };
+    if let Err(e) = Names::told(&*state.db, Some(&ctx), filter.org_id.as_deref()).of_groups(group_by, &mut data).await {
+        return internal(e);
     }
+    // The rows add up to the total, unless some are left out, or a request is
+    // in the group of each of its tags (and in none without one).
+    let totals = if truncated || group_by == SpendGroupBy::Tag {
+        store.spend_totals(&filter).await
+    } else {
+        Ok(data.iter().fold((0, 0.0), |(n, c), r| (n + r.requests, c + r.cost_usd)))
+    };
+    let (total_requests, total_cost_usd) = match totals { Ok(t) => t, Err(e) => return internal(e) };
+    let report = SpendReportResponse { group_by, from: filter.from, to: filter.to, total_requests, total_cost_usd, truncated, data };
+    (StatusCode::OK, Json(report)).into_response()
 }
 
-/// GET /v1/spend/logs — Attributed request log (key, user, end user, tags), newest first.
+/// GET /v1/spend/logs — Attributed request log (key, user, end user, tags), newest first, with why a request failed.
 #[utoipa::path(
     get,
     path = "/v1/spend/logs",
-    params(SpendQuery),
+    params(SpendLogsQuery, SpendQuery, PageQuery),
     responses(
         (status = 200, description = "Spend log page", body = SpendLogsResponse),
-        (status = 400, description = "Bad date", body = ErrorResponse),
+        (status = 400, description = "`invalid_date`, `invalid_status`: the value can't be used, and the message says which can. `unknown_provider`, `unknown_model`: litegen has none by that name, and no request was for it. `invalid_key_id`, `invalid_user_id`: it is a public id or an e-mail address, and not the id", body = ErrorResponse),
         (status = 403, description = "Forbidden", body = ErrorResponse),
     ),
     tag = "Spend"
 )]
-pub async fn spend_logs(State(state): State<Arc<AppState>>, ctx: Option<Extension<KeyContext>>, Query(q): Query<SpendQuery>) -> Response {
+pub async fn spend_logs(
+    State(state): State<Arc<AppState>>,
+    ctx: Option<Extension<KeyContext>>,
+    ApiQuery(one): ApiQuery<SpendLogsQuery>,
+    ApiQuery(q): ApiQuery<SpendQuery>,
+    ApiQuery(page): ApiQuery<PageQuery>,
+) -> Response {
     let ctx = match ctx_of(ctx) { Ok(c) => c, Err(r) => return r };
     let store = match store(&state) { Ok(s) => s, Err(r) => return r };
     let filter = match build_filter(&state, &ctx, &q).await { Ok(f) => f, Err(r) => return r };
-    let page = q.page.unwrap_or(1).max(1);
-    let per_page = q.per_page.unwrap_or(50).clamp(1, 500);
-    match store.spend_logs(&filter, page, per_page).await {
-        Ok((data, total)) => (StatusCode::OK, Json(SpendLogsResponse { data, total, page, per_page })).into_response(),
-        Err(e) => internal(&e.to_string()),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn bounds_accept_dates_and_timestamps() {
-        let from = parse_bound(Some("2026-10-01"), false, "from").unwrap().unwrap();
-        assert_eq!(from.to_rfc3339(), "2026-10-01T00:00:00+00:00");
-        let to = parse_bound(Some("2026-10-01"), true, "to").unwrap().unwrap();
-        assert_eq!(to.to_rfc3339(), "2026-10-01T23:59:59+00:00");
-        let ts = parse_bound(Some("2026-10-01T12:00:00+02:00"), false, "from").unwrap().unwrap();
-        assert_eq!(ts.to_rfc3339(), "2026-10-01T10:00:00+00:00");
-        assert!(parse_bound(None, false, "from").unwrap().is_none());
-        assert!(parse_bound(Some(" "), false, "from").unwrap().is_none());
-        assert!(parse_bound(Some("yesterday"), false, "from").is_err());
+    let filter = SpendFilter { id: said(&one.id).map(str::to_string), ..filter };
+    // Everybody in the organization reads what was spent. Why a request failed can repeat words of it, so that goes to
+    // whoever finds the request in `GET /v1/logs`.
+    let errors_of = match listed_makers(Some(&ctx), Permission::KeyReadAny, Permission::KeyReadOwn) { Ok(user) => user, Err(r) => return r };
+    let (page, per_page) = page.page();
+    let found = async {
+        let (mut data, total) = store.spend_logs(&filter, errors_of, page, per_page).await?;
+        Names::told(&*state.db, Some(&ctx), filter.org_id.as_deref()).of_spend(&mut data).await?;
+        Ok::<_, sqlx::Error>((data, total))
+    };
+    match found.await {
+        Ok((data, total)) => page_of(data, total, page, per_page),
+        Err(e) => internal(e),
     }
 }

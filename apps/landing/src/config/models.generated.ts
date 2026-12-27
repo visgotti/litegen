@@ -15033,6 +15033,14 @@ export const MODELS: ModelEntry[] = [
             "kind": "perSecond",
             "value": 0.2457
           }
+        },
+        {
+          "when": [],
+          "effect": {
+            "kind": "addPerItem",
+            "value": 0.0000015,
+            "list": "prompt_tokens_over_1000"
+          }
         }
       ]
     },
@@ -15148,6 +15156,14 @@ export const MODELS: ModelEntry[] = [
             "kind": "addPerItem",
             "value": 0.0004,
             "list": "source_seconds"
+          }
+        },
+        {
+          "when": [],
+          "effect": {
+            "kind": "addPerItem",
+            "value": 0.0000015,
+            "list": "prompt_tokens_over_1000"
           }
         }
       ]
@@ -15281,6 +15297,14 @@ export const MODELS: ModelEntry[] = [
           "effect": {
             "kind": "addUsd",
             "value": 0.004
+          }
+        },
+        {
+          "when": [],
+          "effect": {
+            "kind": "addPerItem",
+            "value": 0.0000015,
+            "list": "prompt_tokens_over_1000"
           }
         }
       ]
@@ -15959,6 +15983,14 @@ export const MODELS: ModelEntry[] = [
             "kind": "addUsd",
             "value": 0.192
           }
+        },
+        {
+          "when": [],
+          "effect": {
+            "kind": "addPerItem",
+            "value": 0.000005,
+            "list": "prompt_tokens_over_1000"
+          }
         }
       ]
     },
@@ -16626,6 +16658,14 @@ export const MODELS: ModelEntry[] = [
           "effect": {
             "kind": "addUsd",
             "value": 0.192
+          }
+        },
+        {
+          "when": [],
+          "effect": {
+            "kind": "addPerItem",
+            "value": 0.000005,
+            "list": "prompt_tokens_over_1000"
           }
         }
       ]
@@ -17295,6 +17335,14 @@ export const MODELS: ModelEntry[] = [
           "effect": {
             "kind": "addUsd",
             "value": 0.192
+          }
+        },
+        {
+          "when": [],
+          "effect": {
+            "kind": "addPerItem",
+            "value": 0.000005,
+            "list": "prompt_tokens_over_1000"
           }
         }
       ]
@@ -18007,6 +18055,14 @@ export const MODELS: ModelEntry[] = [
             "kind": "addUsd",
             "value": 0.192
           }
+        },
+        {
+          "when": [],
+          "effect": {
+            "kind": "addPerItem",
+            "value": 0.000005,
+            "list": "prompt_tokens_over_1000"
+          }
         }
       ]
     },
@@ -18716,6 +18772,14 @@ export const MODELS: ModelEntry[] = [
           "effect": {
             "kind": "addUsd",
             "value": 0.192
+          }
+        },
+        {
+          "when": [],
+          "effect": {
+            "kind": "addPerItem",
+            "value": 0.000005,
+            "list": "prompt_tokens_over_1000"
           }
         }
       ]
@@ -21498,6 +21562,140 @@ export const MODELS: ModelEntry[] = [
     "referenceUrl": "https://fal.ai/models/heygen/heygen-video/text-to-video/api"
   },
   {
+    "id": "fal/hi3d-character-split",
+    "provider": "fal",
+    "displayName": "Hi3D Character Split (Fal)",
+    "description": "Hitem3D's Hi3D splitter for humanoids via Fal: takes a character apart by a template of 2 to 6 body parts, and gives them ball or dovetail joints to print, or none. The result's manifest lists its parts.",
+    "mediaType": "model3d",
+    "output": "model3d",
+    "task": "segment",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [],
+    "worksOn": "sourceModel",
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 0,
+    "refRoles": [],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 0
+    },
+    "params": [
+      {
+        "name": "source_model",
+        "kind": "source_model",
+        "label": "Source mesh",
+        "description": "The humanoid to split, sent to fal inline (at most 100 MB). Anything litegen reads is converted to glb.",
+        "formats": [
+          "glb"
+        ],
+        "maxBytes": 100000000
+      },
+      {
+        "name": "output_formats",
+        "kind": "string_array",
+        "enum": [
+          "glb"
+        ],
+        "default": [
+          "glb"
+        ],
+        "label": "Output formats",
+        "description": "The character split makes a glb; litegen derives the other containers."
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.4,
+      "unit": "model3d",
+      "rules": []
+    },
+    "tags": [
+      "3d",
+      "segment",
+      "hi3d",
+      "3d-operation"
+    ],
+    "referenceUrl": "https://fal.ai/models/hitem3d/hi3d/split/api"
+  },
+  {
+    "id": "fal/hi3d-split",
+    "provider": "fal",
+    "displayName": "Hi3D Split (Fal)",
+    "description": "Hitem3D's Hi3D splitter via Fal: takes any mesh apart, into few parts or many by `level`. The result's manifest lists its parts.",
+    "mediaType": "model3d",
+    "output": "model3d",
+    "task": "segment",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [],
+    "worksOn": "sourceModel",
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 0,
+    "refRoles": [],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 0
+    },
+    "params": [
+      {
+        "name": "source_model",
+        "kind": "source_model",
+        "label": "Source mesh",
+        "description": "The mesh to split, sent to fal inline (at most 100 MB). Anything litegen reads is converted to glb.",
+        "formats": [
+          "glb"
+        ],
+        "maxBytes": 100000000
+      },
+      {
+        "name": "output_formats",
+        "kind": "string_array",
+        "enum": [
+          "glb"
+        ],
+        "default": [
+          "glb"
+        ],
+        "label": "Output formats",
+        "description": "litegen asks for a glb and derives the other containers."
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.4,
+      "unit": "model3d",
+      "rules": []
+    },
+    "tags": [
+      "3d",
+      "segment",
+      "hi3d",
+      "3d-operation"
+    ],
+    "referenceUrl": "https://fal.ai/models/hitem3d/hi3d/split/api"
+  },
+  {
     "id": "fal/hi3d-v3",
     "provider": "fal",
     "displayName": "Hi3D 3.0 (Fal)",
@@ -22643,6 +22841,115 @@ export const MODELS: ModelEntry[] = [
       "low-poly"
     ],
     "referenceUrl": "https://fal.ai/models/hyper3d/lowpoly/image-to-3d/api"
+  },
+  {
+    "id": "fal/hyper3d-lowpoly-remesh",
+    "provider": "fal",
+    "displayName": "Hyper3D Low-Poly Remesh (Fal)",
+    "description": "Deemos's low-poly remesher via Fal: rebuilds any mesh at 200 to 10,000 faces, in quads or triangles, and carries its textures over. The mesh comes back centred, two units across; `height_m` sets its size.",
+    "mediaType": "model3d",
+    "output": "model3d",
+    "task": "remesh",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [],
+    "worksOn": "sourceModel",
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 0,
+    "refRoles": [],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 0
+    },
+    "params": [
+      {
+        "name": "source_model",
+        "kind": "source_model",
+        "label": "Source mesh",
+        "description": "The mesh to rebuild, sent to fal inline (at most 100 MB). Anything litegen reads is converted to glb.",
+        "formats": [
+          "glb"
+        ],
+        "maxBytes": 100000000
+      },
+      {
+        "name": "target_polycount",
+        "kind": "int",
+        "default": 4000,
+        "min": 200,
+        "max": 10000,
+        "label": "Target polycount",
+        "description": "Sends `face_count`: about as many triangles as the glb will hold, whichever the topology."
+      },
+      {
+        "name": "topology",
+        "kind": "string",
+        "enum": [
+          "quad",
+          "triangle"
+        ],
+        "default": "quad",
+        "label": "Topology",
+        "description": "Sends `mesh_mode` Quad or Raw. A glb holds each quad as two triangles."
+      },
+      {
+        "name": "texture",
+        "kind": "bool",
+        "default": true,
+        "label": "Textures",
+        "description": "Carry the source's textures over to the new mesh. Off returns its geometry alone."
+      },
+      {
+        "name": "texture_resolution",
+        "kind": "int",
+        "default": 2048,
+        "values": [
+          2048,
+          4096
+        ],
+        "label": "Texture resolution",
+        "description": "Each texture's size in pixels (`resolution` Basic or High)."
+      },
+      {
+        "name": "output_formats",
+        "kind": "string_array",
+        "enum": [
+          "glb",
+          "usdz",
+          "fbx",
+          "obj",
+          "stl"
+        ],
+        "default": [
+          "glb"
+        ],
+        "label": "Output formats"
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.2,
+      "unit": "model3d",
+      "rules": []
+    },
+    "tags": [
+      "3d",
+      "remesh",
+      "hyper3d",
+      "low-poly",
+      "3d-operation"
+    ],
+    "referenceUrl": "https://fal.ai/models/hyper3d/lowpoly/mesh-to-3d/api"
   },
   {
     "id": "fal/hyper3d-rig",
@@ -26379,7 +26686,7 @@ export const MODELS: ModelEntry[] = [
     "id": "fal/kling-video-v4.5-preview",
     "provider": "fal",
     "displayName": "Kling 4.5 Preview (fal)",
-    "description": "Kling 4.5 Preview on fal — video from text, or from a first frame and a last one; 3 to 45 s, as a 480p draft or at 1080p.",
+    "description": "Kling 4.5 Preview on fal — video from text, from a first frame and a last one, or from up to 9 reference images, which the prompt names @Image1, @Image2; 3 to 45 s, as a 480p draft or at 1080p.",
     "mediaType": "video",
     "output": "video",
     "task": "generate",
@@ -26416,13 +26723,23 @@ export const MODELS: ModelEntry[] = [
       "unlessReference": false,
       "defaultRole": "first_frame"
     },
-    "maxRefImages": 2,
+    "maxRefImages": 9,
     "refRoles": [
       {
         "name": "first_frame",
         "required": false,
         "min": 0,
         "max": 1
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 9,
+        "notWith": [
+          "first_frame",
+          "last_frame"
+        ]
       },
       {
         "name": "last_frame",
@@ -26483,6 +26800,7 @@ export const MODELS: ModelEntry[] = [
     "tags": [
       "text-to-video",
       "image-to-video",
+      "reference-to-video",
       "premium",
       "preview"
     ],
@@ -27627,6 +27945,81 @@ export const MODELS: ModelEntry[] = [
     "referenceUrl": "https://fal.ai/models/fal-ai/ltx-2.3-quality/text-to-video/api"
   },
   {
+    "id": "fal/ltx-2.3-retake-video",
+    "provider": "fal",
+    "displayName": "LTX-2.3 Retake Video (fal)",
+    "description": "Lightricks LTX-2.3 on fal makes 2 to 20 s of a clip again from a prompt: the picture, the sound or both. The whole clip comes back at 1080p, cropped to 16:9 or 9:16.",
+    "mediaType": "video",
+    "output": "video",
+    "task": "retake",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [],
+    "worksOn": "sourceVideo",
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 0,
+    "refRoles": [],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 5000
+    },
+    "params": [
+      {
+        "name": "source_video",
+        "kind": "source_video",
+        "label": "Source clip",
+        "description": "The clip to retake a window of: MP4 or MOV, at least 73 frames, up to 4K and 32 MB."
+      },
+      {
+        "name": "time_range",
+        "kind": "time_range",
+        "label": "Window",
+        "description": "The 2 to 20 seconds to make again, 505 frames at most (16.8 s at 30 a second), starting in the clip's first 20 seconds."
+      },
+      {
+        "name": "replace",
+        "kind": "string",
+        "enum": [
+          "both",
+          "video",
+          "audio"
+        ],
+        "default": "both",
+        "label": "Replace",
+        "description": "The track to make again."
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.5,
+      "unit": "video",
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "perSecond",
+            "value": 0.1
+          }
+        }
+      ]
+    },
+    "tags": [
+      "video-edit",
+      "retake"
+    ],
+    "referenceUrl": "https://fal.ai/models/fal-ai/ltx-2.3/retake-video/api"
+  },
+  {
     "id": "fal/ltx-2.5-fast",
     "provider": "fal",
     "displayName": "LTX-2.5 Fast (Fal)",
@@ -27907,7 +28300,7 @@ export const MODELS: ModelEntry[] = [
     "id": "fal/luma-ray-3.2",
     "provider": "fal",
     "displayName": "Luma Ray 3.2 (fal)",
-    "description": "Luma Ray 3.2 on fal — cinematic video from text (5 or 10 s, or a 5 s loop) or from a first frame and a last one (5 s), 540p to 1080p.",
+    "description": "Luma Ray 3.2 on fal — a cinematic 5 s clip from text or from a first frame, optionally ending on a last one or running as a loop, 540p to 1080p.",
     "mediaType": "video",
     "output": "video",
     "task": "generate",
@@ -27962,11 +28355,7 @@ export const MODELS: ModelEntry[] = [
         "kind": "int",
         "default": 5,
         "min": 5,
-        "max": 10,
-        "values": [
-          5,
-          10
-        ]
+        "max": 5
       },
       {
         "name": "resolution",
@@ -27981,64 +28370,17 @@ export const MODELS: ModelEntry[] = [
       {
         "name": "loop",
         "kind": "bool",
-        "default": false
+        "default": false,
+        "label": "Loop",
+        "description": "The clip runs on from its end into its start. Takes no last frame."
       }
     ],
     "pricing": {
-      "baseCostUsd": 0.5,
+      "baseCostUsd": 0.15,
       "unit": "video",
       "rules": [
         {
-          "when": [],
-          "effect": {
-            "kind": "perSecond",
-            "value": 0.1
-          }
-        },
-        {
           "when": [
-            {
-              "fact": "resolution",
-              "is": "eq",
-              "value": "720p"
-            }
-          ],
-          "effect": {
-            "kind": "perSecond",
-            "value": 0.2
-          }
-        },
-        {
-          "when": [
-            {
-              "fact": "resolution",
-              "is": "eq",
-              "value": "1080p"
-            }
-          ],
-          "effect": {
-            "kind": "perSecond",
-            "value": 0.4
-          }
-        },
-        {
-          "when": [
-            {
-              "fact": "references.first_frame",
-              "is": "sent"
-            }
-          ],
-          "effect": {
-            "kind": "usd",
-            "value": 0.15
-          }
-        },
-        {
-          "when": [
-            {
-              "fact": "references.first_frame",
-              "is": "sent"
-            },
             {
               "fact": "resolution",
               "is": "eq",
@@ -28052,10 +28394,6 @@ export const MODELS: ModelEntry[] = [
         },
         {
           "when": [
-            {
-              "fact": "references.first_frame",
-              "is": "sent"
-            },
             {
               "fact": "resolution",
               "is": "eq",
@@ -29046,6 +29384,14 @@ export const MODELS: ModelEntry[] = [
             "kind": "addUsd",
             "value": 0.041
           }
+        },
+        {
+          "when": [],
+          "effect": {
+            "kind": "addPerItem",
+            "value": 0.000005,
+            "list": "prompt_tokens_over_1000"
+          }
         }
       ]
     },
@@ -29213,6 +29559,14 @@ export const MODELS: ModelEntry[] = [
           "effect": {
             "kind": "addUsd",
             "value": 0.013
+          }
+        },
+        {
+          "when": [],
+          "effect": {
+            "kind": "addPerItem",
+            "value": 0.00000175,
+            "list": "prompt_tokens_over_1000"
           }
         }
       ]
@@ -30169,18 +30523,6 @@ export const MODELS: ModelEntry[] = [
         "description": "The remeshed model's faces. A glb holds each quad as two triangles; Meshy's own fbx keeps quads."
       },
       {
-        "name": "symmetry",
-        "kind": "string",
-        "enum": [
-          "off",
-          "auto",
-          "on"
-        ],
-        "default": "auto",
-        "label": "Symmetry",
-        "description": "Sends `symmetry_mode`."
-      },
-      {
         "name": "target_polycount",
         "kind": "int",
         "default": 30000,
@@ -31041,6 +31383,14 @@ export const MODELS: ModelEntry[] = [
             "kind": "addUsd",
             "value": 0.0988
           }
+        },
+        {
+          "when": [],
+          "effect": {
+            "kind": "addPerItem",
+            "value": 0.0000023,
+            "list": "prompt_tokens_over_1000"
+          }
         }
       ]
     },
@@ -31430,6 +31780,14 @@ export const MODELS: ModelEntry[] = [
             "kind": "addUsd",
             "value": 0.13
           }
+        },
+        {
+          "when": [],
+          "effect": {
+            "kind": "addPerItem",
+            "value": 0.0000023,
+            "list": "prompt_tokens_over_1000"
+          }
         }
       ]
     },
@@ -31444,7 +31802,7 @@ export const MODELS: ModelEntry[] = [
     "id": "fal/minimax-h3-max",
     "provider": "fal",
     "displayName": "MiniMax H3 Max (fal)",
-    "description": "H3 Max, fal's post-trained MiniMax H3 — video with optional sound from text, a first frame, a last frame or both, or up to 9 reference images; 0.92 to 15 s, 480P to 1080P.",
+    "description": "H3 Max, fal's post-trained MiniMax H3 — video with optional sound from text, a first frame, a last frame or both, or up to 9 reference images, or a seamless loop; 0.92 to 15 s, 480P to 1080P.",
     "mediaType": "video",
     "output": "video",
     "task": "generate",
@@ -31532,6 +31890,13 @@ export const MODELS: ModelEntry[] = [
           "1080P"
         ],
         "default": "768P"
+      },
+      {
+        "name": "loop",
+        "kind": "bool",
+        "default": false,
+        "label": "Loop",
+        "description": "The clip runs on from its end into its start. Name a duration of 2.125, 4.25, 6.375, 8.5, 10.625 or 12.75 s, send a first frame at most, and leave audio out."
       },
       {
         "name": "seed",
@@ -32608,7 +32973,7 @@ export const MODELS: ModelEntry[] = [
     "id": "fal/nano-banana-2",
     "provider": "fal",
     "displayName": "Nano Banana 2 (fal)",
-    "description": "Google's Nano Banana 2 (Gemini 3.1 Flash Image) on fal — text-to-image, or edits from up to 14 images, from 0.5K to 4K, optionally grounded in a web search.",
+    "description": "Google's Nano Banana 2 (Gemini 3.1 Flash Image) on fal — text-to-image, or edits from up to 14 images, from 0.5K to 4K, optionally grounded in a web or image search.",
     "mediaType": "image",
     "output": "image",
     "task": "generate",
@@ -32742,6 +33107,37 @@ export const MODELS: ModelEntry[] = [
           "effect": {
             "kind": "addUsd",
             "value": 0.015
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "extra.enable_image_search",
+              "is": "eq",
+              "value": true
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.015
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "extra.enable_web_search",
+              "is": "eq",
+              "value": true
+            },
+            {
+              "fact": "extra.enable_image_search",
+              "is": "eq",
+              "value": true
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": -0.015
           }
         },
         {
@@ -33058,6 +33454,14 @@ export const MODELS: ModelEntry[] = [
           "effect": {
             "kind": "addUsd",
             "value": 0.028
+          }
+        },
+        {
+          "when": [],
+          "effect": {
+            "kind": "addPerItem",
+            "value": 0.000001764,
+            "list": "prompt_tokens_over_1000"
           }
         }
       ]
@@ -33406,6 +33810,14 @@ export const MODELS: ModelEntry[] = [
           "effect": {
             "kind": "addUsd",
             "value": 0.028
+          }
+        },
+        {
+          "when": [],
+          "effect": {
+            "kind": "addPerItem",
+            "value": 0.000001764,
+            "list": "prompt_tokens_over_1000"
           }
         }
       ]
@@ -33811,6 +34223,14 @@ export const MODELS: ModelEntry[] = [
           "effect": {
             "kind": "addUsd",
             "value": 0.0056
+          }
+        },
+        {
+          "when": [],
+          "effect": {
+            "kind": "addPerItem",
+            "value": 3.125e-7,
+            "list": "prompt_tokens_over_1000"
           }
         }
       ]
@@ -42814,7 +43234,24 @@ export const MODELS: ModelEntry[] = [
     "pricing": {
       "baseCostUsd": 0.039,
       "unit": "image",
-      "rules": []
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "addPerItem",
+            "value": 0.00031,
+            "list": "references"
+          }
+        },
+        {
+          "when": [],
+          "effect": {
+            "kind": "addPerItem",
+            "value": 3e-7,
+            "list": "prompt_tokens_over_1000"
+          }
+        }
+      ]
     },
     "tags": [
       "text-to-image",
@@ -42899,6 +43336,22 @@ export const MODELS: ModelEntry[] = [
           "effect": {
             "kind": "usd",
             "value": 0.24
+          }
+        },
+        {
+          "when": [],
+          "effect": {
+            "kind": "addPerItem",
+            "value": 0.0011,
+            "list": "references"
+          }
+        },
+        {
+          "when": [],
+          "effect": {
+            "kind": "addPerItem",
+            "value": 0.000002,
+            "list": "prompt_tokens_over_1000"
           }
         }
       ]
@@ -43023,6 +43476,22 @@ export const MODELS: ModelEntry[] = [
             "kind": "usd",
             "value": 0.151
           }
+        },
+        {
+          "when": [],
+          "effect": {
+            "kind": "addPerItem",
+            "value": 0.00056,
+            "list": "references"
+          }
+        },
+        {
+          "when": [],
+          "effect": {
+            "kind": "addPerItem",
+            "value": 5e-7,
+            "list": "prompt_tokens_over_1000"
+          }
         }
       ]
     },
@@ -43090,7 +43559,24 @@ export const MODELS: ModelEntry[] = [
     "pricing": {
       "baseCostUsd": 0.0336,
       "unit": "image",
-      "rules": []
+      "rules": [
+        {
+          "when": [],
+          "effect": {
+            "kind": "addPerItem",
+            "value": 0.00028,
+            "list": "references"
+          }
+        },
+        {
+          "when": [],
+          "effect": {
+            "kind": "addPerItem",
+            "value": 2.5e-7,
+            "list": "prompt_tokens_over_1000"
+          }
+        }
+      ]
     },
     "tags": [
       "text-to-image",
@@ -43193,6 +43679,22 @@ export const MODELS: ModelEntry[] = [
           "effect": {
             "kind": "usd",
             "value": 0.113
+          }
+        },
+        {
+          "when": [],
+          "effect": {
+            "kind": "addPerItem",
+            "value": 0.00168,
+            "list": "references"
+          }
+        },
+        {
+          "when": [],
+          "effect": {
+            "kind": "addPerItem",
+            "value": 0.0000015,
+            "list": "prompt_tokens_over_1000"
           }
         }
       ]
@@ -43317,6 +43819,34 @@ export const MODELS: ModelEntry[] = [
           "effect": {
             "kind": "usd",
             "value": 0.113
+          }
+        },
+        {
+          "when": [],
+          "effect": {
+            "kind": "addPerItem",
+            "value": 0.00168,
+            "list": "references"
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "region",
+              "is": "sent"
+            }
+          ],
+          "effect": {
+            "kind": "addUsd",
+            "value": 0.00168
+          }
+        },
+        {
+          "when": [],
+          "effect": {
+            "kind": "addPerItem",
+            "value": 0.0000015,
+            "list": "prompt_tokens_over_1000"
           }
         }
       ]
@@ -46933,6 +47463,124 @@ export const MODELS: ModelEntry[] = [
     "referenceUrl": "https://developer.ideogram.ai/v2/api-reference/images/generate/nano-banana-2-1"
   },
   {
+    "id": "ideogram/nano-banana-3",
+    "provider": "ideogram",
+    "displayName": "Nano Banana 3 (Ideogram)",
+    "description": "Google's Nano Banana 3 (Gemini) through Ideogram — text-to-image and edits from up to 10 images, 1K to 4K, with an optional transparent background.",
+    "mediaType": "image",
+    "output": "image",
+    "task": "generate",
+    "capabilities": {
+      "textToImage": true,
+      "imageToImage": true,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [
+      "textToImage",
+      "imageToImage"
+    ],
+    "sizes": [],
+    "aspectRatios": [
+      "1:1",
+      "3:2",
+      "2:3",
+      "4:3",
+      "3:4",
+      "5:4",
+      "4:5",
+      "16:9",
+      "9:16",
+      "21:9",
+      "4:1",
+      "1:4",
+      "8:1",
+      "1:8"
+    ],
+    "maxRefImages": 10,
+    "refRoles": [
+      {
+        "name": "init",
+        "required": false,
+        "min": 0,
+        "max": 1
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 9
+      }
+    ],
+    "promptLimits": {
+      "required": true,
+      "maxLength": 8000
+    },
+    "params": [
+      {
+        "name": "resolution",
+        "kind": "string",
+        "enum": [
+          "1K",
+          "2K",
+          "4K"
+        ],
+        "default": "1K"
+      },
+      {
+        "name": "background",
+        "kind": "string",
+        "enum": [
+          "transparent",
+          "opaque"
+        ]
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.04,
+      "unit": "image",
+      "rules": [
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "2K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.06
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "4K"
+            }
+          ],
+          "effect": {
+            "kind": "usd",
+            "value": 0.12
+          }
+        }
+      ]
+    },
+    "tags": [
+      "text-to-image",
+      "image-to-image"
+    ],
+    "referenceUrl": "https://developer.ideogram.ai/v2/api-reference/images/generate/nano-banana-3"
+  },
+  {
     "id": "ideogram/nano-banana-pro",
     "provider": "ideogram",
     "displayName": "Nano Banana Pro (Ideogram)",
@@ -49328,7 +49976,7 @@ export const MODELS: ModelEntry[] = [
     "id": "kling/video-kling-v4-5-preview",
     "provider": "kling",
     "displayName": "Kling Video v4.5 Preview",
-    "description": "Kling 4.5 Preview text-to-video and first/last-frame image-to-video, 3-45 s, at 480p or 1080p, with native audio.",
+    "description": "Kling 4.5 Preview text-to-video, first/last-frame image-to-video, or up to 9 reference images, which the prompt names @image_1, @image_2; 3-45 s, at 480p or 1080p, with native audio.",
     "mediaType": "video",
     "output": "video",
     "task": "generate",
@@ -49365,13 +50013,23 @@ export const MODELS: ModelEntry[] = [
       "unlessReference": false,
       "defaultRole": "first_frame"
     },
-    "maxRefImages": 2,
+    "maxRefImages": 9,
     "refRoles": [
       {
         "name": "first_frame",
         "required": false,
         "min": 0,
         "max": 1
+      },
+      {
+        "name": "reference",
+        "required": false,
+        "min": 0,
+        "max": 9,
+        "notWith": [
+          "first_frame",
+          "last_frame"
+        ]
       },
       {
         "name": "last_frame",
@@ -49432,6 +50090,7 @@ export const MODELS: ModelEntry[] = [
     "tags": [
       "text-to-video",
       "image-to-video",
+      "reference-to-video",
       "premium",
       "preview"
     ],
@@ -54629,6 +55288,104 @@ export const MODELS: ModelEntry[] = [
     "referenceUrl": "https://docs.meshy.ai/api/v2/image-to-3d"
   },
   {
+    "id": "meshy/remesh",
+    "provider": "meshy",
+    "displayName": "Meshy Remesh",
+    "description": "Rebuilds any mesh at 100 to 300,000 faces, in triangles or mostly in quads. It keeps its size and comes back centred, as one mesh without its rig, animations and morph targets. A glb holds triangles alone: for quads ask for an fbx or obj.",
+    "mediaType": "model3d",
+    "output": "model3d",
+    "task": "remesh",
+    "capabilities": {
+      "textToImage": false,
+      "imageToImage": false,
+      "inpainting": false,
+      "textToVideo": false,
+      "imageToVideo": false,
+      "textTo3d": false,
+      "imageTo3d": false,
+      "multiviewTo3d": false,
+      "backgroundRemoval": false,
+      "nativePixelArt": false
+    },
+    "modalities": [],
+    "worksOn": "sourceModel",
+    "sizes": [],
+    "aspectRatios": [],
+    "maxRefImages": 0,
+    "refRoles": [],
+    "promptLimits": {
+      "required": false,
+      "maxLength": 0
+    },
+    "params": [
+      {
+        "name": "source_model",
+        "kind": "source_model",
+        "label": "Source mesh",
+        "description": "The mesh to rebuild: Meshy's own by its task id, anything else sent inline as a glb (at most 100 MB).",
+        "formats": [
+          "glb"
+        ],
+        "maxBytes": 100000000
+      },
+      {
+        "name": "target_polycount",
+        "kind": "int",
+        "default": 30000,
+        "min": 100,
+        "max": 300000,
+        "label": "Target polycount",
+        "description": "The faces to aim for. The result can differ, by the mesh's shape."
+      },
+      {
+        "name": "topology",
+        "kind": "string",
+        "enum": [
+          "triangle",
+          "quad"
+        ],
+        "default": "triangle",
+        "label": "Topology",
+        "description": "Quads come in the fbx and obj; the glb holds each as two triangles."
+      },
+      {
+        "name": "output_formats",
+        "kind": "string_array",
+        "enum": [
+          "glb",
+          "obj",
+          "fbx",
+          "stl",
+          "usdz"
+        ],
+        "default": [
+          "glb"
+        ],
+        "label": "Output formats",
+        "description": "litegen asks Meshy for its glb, for its own fbx or usdz when one is promised, and for its own obj of quads; it derives the rest.",
+        "returnedTogether": [
+          "glb",
+          "obj",
+          "fbx",
+          "stl",
+          "usdz"
+        ]
+      }
+    ],
+    "pricing": {
+      "baseCostUsd": 0.1,
+      "unit": "model3d",
+      "rules": []
+    },
+    "tags": [
+      "3d",
+      "remesh",
+      "meshy",
+      "3d-operation"
+    ],
+    "referenceUrl": "https://docs.meshy.ai/api/v2/remesh"
+  },
+  {
     "id": "meshy/rig",
     "provider": "meshy",
     "displayName": "Meshy Auto Rig",
@@ -55940,6 +56697,14 @@ export const MODELS: ModelEntry[] = [
             "kind": "addUsd",
             "value": 0.0988
           }
+        },
+        {
+          "when": [],
+          "effect": {
+            "kind": "addPerItem",
+            "value": 0.0000023,
+            "list": "prompt_tokens_over_1000"
+          }
         }
       ]
     },
@@ -56452,6 +57217,14 @@ export const MODELS: ModelEntry[] = [
           "effect": {
             "kind": "addUsd",
             "value": 0.13
+          }
+        },
+        {
+          "when": [],
+          "effect": {
+            "kind": "addPerItem",
+            "value": 0.0000023,
+            "list": "prompt_tokens_over_1000"
           }
         }
       ]
@@ -58307,6 +59080,30 @@ export const MODELS: ModelEntry[] = [
             "kind": "usd",
             "value": 0.1646
           }
+        },
+        {
+          "when": [],
+          "effect": {
+            "kind": "addPerItem",
+            "value": 0.012,
+            "list": "references.init"
+          }
+        },
+        {
+          "when": [],
+          "effect": {
+            "kind": "addPerItem",
+            "value": 0.012,
+            "list": "references.reference"
+          }
+        },
+        {
+          "when": [],
+          "effect": {
+            "kind": "addPerItem",
+            "value": 0.000005,
+            "list": "prompt_tokens_over_1000"
+          }
         }
       ]
     },
@@ -58607,6 +59404,30 @@ export const MODELS: ModelEntry[] = [
           "effect": {
             "kind": "usd",
             "value": 0.0738
+          }
+        },
+        {
+          "when": [],
+          "effect": {
+            "kind": "addPerItem",
+            "value": 0.012,
+            "list": "references.init"
+          }
+        },
+        {
+          "when": [],
+          "effect": {
+            "kind": "addPerItem",
+            "value": 0.012,
+            "list": "references.reference"
+          }
+        },
+        {
+          "when": [],
+          "effect": {
+            "kind": "addPerItem",
+            "value": 0.000005,
+            "list": "prompt_tokens_over_1000"
           }
         }
       ]
@@ -58910,6 +59731,30 @@ export const MODELS: ModelEntry[] = [
             "kind": "usd",
             "value": 0.0738
           }
+        },
+        {
+          "when": [],
+          "effect": {
+            "kind": "addPerItem",
+            "value": 0.012,
+            "list": "references.init"
+          }
+        },
+        {
+          "when": [],
+          "effect": {
+            "kind": "addPerItem",
+            "value": 0.012,
+            "list": "references.reference"
+          }
+        },
+        {
+          "when": [],
+          "effect": {
+            "kind": "addPerItem",
+            "value": 0.000005,
+            "list": "prompt_tokens_over_1000"
+          }
         }
       ]
     },
@@ -59199,6 +60044,30 @@ export const MODELS: ModelEntry[] = [
             "kind": "usd",
             "value": 0.0738
           }
+        },
+        {
+          "when": [],
+          "effect": {
+            "kind": "addPerItem",
+            "value": 0.012,
+            "list": "references.init"
+          }
+        },
+        {
+          "when": [],
+          "effect": {
+            "kind": "addPerItem",
+            "value": 0.012,
+            "list": "references.reference"
+          }
+        },
+        {
+          "when": [],
+          "effect": {
+            "kind": "addPerItem",
+            "value": 0.000005,
+            "list": "prompt_tokens_over_1000"
+          }
         }
       ]
     },
@@ -59486,6 +60355,30 @@ export const MODELS: ModelEntry[] = [
           "effect": {
             "kind": "usd",
             "value": 0.0738
+          }
+        },
+        {
+          "when": [],
+          "effect": {
+            "kind": "addPerItem",
+            "value": 0.012,
+            "list": "references.init"
+          }
+        },
+        {
+          "when": [],
+          "effect": {
+            "kind": "addPerItem",
+            "value": 0.012,
+            "list": "references.reference"
+          }
+        },
+        {
+          "when": [],
+          "effect": {
+            "kind": "addPerItem",
+            "value": 0.000005,
+            "list": "prompt_tokens_over_1000"
           }
         }
       ]
@@ -99014,14 +99907,14 @@ export const MODELS: ModelEntry[] = [
         "name": "source_model",
         "kind": "source_model",
         "label": "Source mesh",
-        "description": "The mesh to rig. GLB, FBX, OBJ or STL up to 150 MB and 100,000 faces; anything else litegen reads is converted.",
+        "description": "The mesh to rig. GLB, FBX, OBJ or STL up to 128 MiB and 100,000 faces; anything else litegen reads is converted.",
         "formats": [
           "glb",
           "fbx",
           "obj",
           "stl"
         ],
-        "maxBytes": 150000000,
+        "maxBytes": 134217728,
         "maxFaces": 100000
       },
       {
@@ -99121,14 +100014,14 @@ export const MODELS: ModelEntry[] = [
         "name": "source_model",
         "kind": "source_model",
         "label": "Source mesh",
-        "description": "The mesh to paint: Tripo's own by its task id, anything else uploaded. GLB, FBX, OBJ or STL up to 150 MB; anything else litegen reads is converted.",
+        "description": "The mesh to paint: Tripo's own by its task id, anything else uploaded. GLB, FBX, OBJ or STL up to 128 MiB; anything else litegen reads is converted.",
         "formats": [
           "glb",
           "fbx",
           "obj",
           "stl"
         ],
-        "maxBytes": 150000000
+        "maxBytes": 134217728
       },
       {
         "name": "pbr",
@@ -99238,14 +100131,14 @@ export const MODELS: ModelEntry[] = [
         "name": "source_model",
         "kind": "source_model",
         "label": "Source mesh",
-        "description": "The mesh to paint: Tripo's own by its task id, anything else uploaded. GLB, FBX, OBJ or STL up to 150 MB; anything else litegen reads is converted.",
+        "description": "The mesh to paint: Tripo's own by its task id, anything else uploaded. GLB, FBX, OBJ or STL up to 128 MiB; anything else litegen reads is converted.",
         "formats": [
           "glb",
           "fbx",
           "obj",
           "stl"
         ],
-        "maxBytes": 150000000
+        "maxBytes": 134217728
       },
       {
         "name": "pbr",
@@ -100188,6 +101081,24 @@ export const MODELS: ModelEntry[] = [
           ],
           "effect": {
             "kind": "addUsd",
+            "value": 0.04
+          }
+        },
+        {
+          "when": [
+            {
+              "fact": "resolution",
+              "is": "eq",
+              "value": "540p"
+            },
+            {
+              "fact": "duration_seconds",
+              "is": "eq",
+              "value": 1
+            }
+          ],
+          "effect": {
+            "kind": "usd",
             "value": 0.04
           }
         },

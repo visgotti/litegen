@@ -147,6 +147,35 @@ export function markdownExcerpt(md, { lang } = {}) {
   return blocks.join('\n\n') + '\n';
 }
 
+/** Markdown (and the tags its tables are written in) as plain text. */
+export const plainText = (s) =>
+  s
+    .replace(/\\+\n/g, ' ')
+    .replace(/<\/p>|<br\s*\/?>/g, ' ')
+    .replace(/<[^>]+>/g, '')
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\\([\\`*_{}[\]()#+\-.!|~<>$])/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+/** The rows of a JSX or HTML table, each a list of its cells' text; a cell that spans rows is on each. */
+export function htmlTableRows(html) {
+  const spans = [];
+  return [...html.matchAll(/<tr>([\s\S]*?)<\/tr>/g)].map(([, tr]) => {
+    const cells = [...tr.matchAll(/<t[dh]([^>]*)>([\s\S]*?)<\/t[dh]>/g)].map(([, attributes, body]) => ({
+      rows: Number(attributes.match(/rowSpan=["{](\d+)/)?.[1] ?? 1),
+      text: plainText(body),
+    }));
+    const row = [];
+    for (let c = 0; cells.length || spans[c]?.rows; c++) {
+      if (!spans[c]?.rows) spans[c] = cells.shift();
+      spans[c].rows--;
+      row.push(spans[c].text);
+    }
+    return row;
+  });
+}
+
 /**
  * Line-based pruning of prose keys from block-style YAML (no YAML dependency):
  * a `description:` / `example:` / … key is dropped with every deeper-indented

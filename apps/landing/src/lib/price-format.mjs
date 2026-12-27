@@ -107,13 +107,21 @@ export function conditionText(c, t, locale) {
   throw new Error(`a price condition the page cannot word: ${JSON.stringify(c)}`);
 }
 
-/** The `per_item` facts that count entries; any other is a measure (`source_seconds`). */
-const COUNTS = ['views', 'added_views', 'keyframes', 'animations', 'references'];
+/** Whether a `per_item` fact counts entries (`references.init`: the images of one role); any other is a measure (`source_seconds`). */
+const isCount = (/** @type {string} */ fact) => ['views', 'added_views', 'keyframes', 'animations', 'references'].includes(fact) || fact.startsWith('references.');
+
+/**
+ * The fact that counts a long prompt's tokens (pricing.rs `LONG_PROMPT_FACT`).
+ * A token costs a few millionths of a dollar, so its rate is given per million
+ * tokens, as the vendor's own page gives it.
+ */
+const LONG_PROMPT = 'prompt_tokens_over_1000';
 
 /**
  * A rule's one effect: a price (`$0.02`), a rate (`$1.50 per second`,
  * `$0.06 per entry in animations`, `$0.06 × source_seconds_started`), or an
- * adjustment (`× 2`, `+ $0.15`, `+ $0.01 × source_seconds`, `− $0.01`).
+ * adjustment (`× 2`, `+ $0.15`, `+ $0.01 × source_seconds`, `− $0.01`,
+ * `+ $5.00 per 1M tokens of the prompt past its first 1,000`).
  * @param {PriceEffect} e
  * @param {Translate} t
  * @param {string} locale
@@ -121,6 +129,9 @@ const COUNTS = ['views', 'added_views', 'keyframes', 'animations', 'references']
  */
 export function effectText(e, t, locale) {
   const price = formatUsd(Math.abs(e.value), locale);
+  if ('list' in e && e.list === LONG_PROMPT) {
+    return t(e.kind === 'perItem' ? 'effectPerPromptToken' : 'effectAddPerPromptToken', { price: formatUsd(e.value * 1e6, locale) });
+  }
   switch (e.kind) {
     case 'usd':
       return t('effectUsd', { price: formatUsd(e.value, locale) });
@@ -129,9 +140,9 @@ export function effectText(e, t, locale) {
     case 'perMegapixel':
       return t('effectPerMegapixel', { price: formatUsd(e.value, locale) });
     case 'perItem':
-      return t(COUNTS.includes(e.list) ? 'effectPerItem' : 'effectPerUnit', { price, fact: e.list });
+      return t(isCount(e.list) ? 'effectPerItem' : 'effectPerUnit', { price, fact: e.list });
     case 'addPerItem':
-      return t(COUNTS.includes(e.list) ? 'effectAddPerItem' : 'effectAddPerUnit', { price, fact: e.list });
+      return t(isCount(e.list) ? 'effectAddPerItem' : 'effectAddPerUnit', { price, fact: e.list });
     case 'multiply':
       return t('effectMultiply', { k: formatNumber(e.value, locale) });
     case 'multiplyPerMegapixelAbove':
@@ -157,15 +168,57 @@ export function ruleText(rule, t, locale) {
   return t('rule', { when, effect: effectText(rule.effect, t, locale) });
 }
 
+/** @typedef {{ pricing?: ModelPricing, params: { name: string, default?: unknown }[], refRoles: { name: string }[] }} Priced */
+
+/** The source clip a price is for, where it follows its source (`priceDefaultText`). */
+const SOURCE_SECONDS = 5;
+
 /**
- * A row head's price: `$0.003 / image`, `7,50 US$ / vídeo`.
- * @param {ModelPricing} pricing
+ * Whether the price of an operation follows the clip it is given (pricing.rs
+ * `priced_by_source`): it reads a fact of the source, or a length that is the source's.
+ * @param {Priced} m
+ * @returns {boolean}
+ */
+function bySource(m) {
+  const keepsItsLength = !m.params.some((p) => p.name === 'duration_seconds');
+  return m.params.some((p) => p.name === 'source_video') && (m.pricing?.rules ?? []).some((rule) =>
+    factsOf(rule).some((fact) => fact.startsWith('source_') || (keepsItsLength && fact === 'duration_seconds')),
+  );
+}
+
+/**
+ * What a rule reads of a request.
+ * @param {PriceRuleEntry} rule
+ * @returns {string[]}
+ */
+function factsOf({ when, effect }) {
+  return [...when.map((c) => c.fact), ...('list' in effect ? [effect.list] : []), ...(effect.kind === 'perSecond' ? ['duration_seconds'] : [])];
+}
+
+/**
+ * How long a clip the head price is for, where another length costs something
+ * else: one model is $1.23 with a default of 5 s and $7.38 with one of 30 s.
+ * @param {Priced} m
+ * @returns {number | undefined}
+ */
+function pricedSeconds(m) {
+  const own = m.params.find((p) => p.name === 'duration_seconds')?.default;
+  if (typeof own === 'number') return (m.pricing?.rules ?? []).some((rule) => factsOf(rule).includes('duration_seconds')) ? own : undefined;
+  return bySource(m) ? SOURCE_SECONDS : undefined;
+}
+
+/**
+ * A row head's price: `$0.003 / image`, `7,50 US$ / vídeo de 5 s`.
+ * @param {Priced} m
  * @param {Translate} t
  * @param {string} locale
  * @returns {string}
  */
-export function priceText(pricing, t, locale) {
-  return t('pricePer', { price: formatUsd(pricing.baseCostUsd, locale), unit: t(`priceUnit.${pricing.unit}`) });
+export function priceText(m, t, locale) {
+  if (!m.pricing) throw new Error('a model with no price has none to show');
+  const seconds = pricedSeconds(m);
+  const unit = seconds === undefined ? t(`priceUnit.${m.pricing.unit}`) : t('priceUnitSeconds', { n: formatNumber(seconds, locale) });
+  return t('pricePer', { price: formatUsd(m.pricing.baseCostUsd, locale), unit });
 }
 
 /**
@@ -175,25 +228,19 @@ export function priceText(pricing, t, locale) {
  * param at its default, plus one clip on an animate model, keyframes at 0 s
  * and 5 s on a keyframe model, and a 5 s source at 854×480 on an operation
  * whose price follows its source (pricing.rs `priced_by_source`).
- * @param {{ pricing?: ModelPricing, params: { name: string }[], refRoles: { name: string }[] }} m
+ * @param {Priced} m
  * @param {Translate} t
  * @param {string} locale
  * @returns {string}
  */
 export function priceDefaultText(m, t, locale) {
   if (!m.pricing) throw new Error('a model with no price has no default request price');
-  const values = { price: formatUsd(m.pricing.baseCostUsd, locale), unit: t(`priceUnit.${m.pricing.unit}`) };
+  if (bySource(m)) return t('priceDefaultSource', { price: formatUsd(m.pricing.baseCostUsd, locale), unit: t(`priceUnit.${m.pricing.unit}`) });
+  const head = { head: priceText(m, t, locale) };
   const clip = m.params.some((p) => p.name === 'animations');
   const keyframes = m.refRoles.some((r) => r.name === 'keyframe');
   if (clip && keyframes) throw new Error('no wording for a default request with both a clip and keyframes');
-  if (clip) return t('priceDefaultOneClip', values);
-  if (keyframes) return t('priceDefaultKeyframes', values);
-  const keepsItsLength = !m.params.some((p) => p.name === 'duration_seconds');
-  const bySource = m.params.some((p) => p.name === 'source_video') && m.pricing.rules.some(({ when, effect }) =>
-    [...when.map((c) => c.fact), 'list' in effect ? effect.list : '', effect.kind === 'perSecond' ? 'duration_seconds' : ''].some(
-      (fact) => fact.startsWith('source_') || (keepsItsLength && fact === 'duration_seconds'),
-    ),
-  );
-  if (bySource) return t('priceDefaultSource', values);
-  return t('priceDefault', values);
+  if (clip) return t('priceDefaultOneClip', head);
+  if (keyframes) return t('priceDefaultKeyframes', head);
+  return t('priceDefault', head);
 }

@@ -1,13 +1,18 @@
 use super::*;
+use crate::api::audit::audit;
+use crate::api::errors::{error, field_error};
+use crate::providers::{CancelOutcome, Failure, JobKey, Made, ProviderError};
 
 #[derive(Deserialize, utoipa::ToSchema)]
 pub struct CancelGenerationBody {
-    /// Target status; only `"cancelled"` is honored.
+    /// The status to give it. Only `"cancelled"` can be set: any other value is
+    /// a 400 `invalid_status`.
+    #[schema(max_length = 256)]
     pub status: String,
 }
 
-/// PATCH /v1/generations/{id} — Soft-cancel a generation.
-/// Live: `curl -X PATCH https://app.litegen.ai/api/v1/generations/{id} -H "Authorization: Bearer sk_live_..." -d '{"status":"cancelled"}'`
+/// PATCH /v1/generations/{id} — Cancel a generation, and give back what it was charged.
+/// Live: `curl -X PATCH https://app.litegen.ai/api/v1/generations/{id} -H "Authorization: Bearer sk_live_..." -H "Content-Type: application/json" -d '{"status":"cancelled"}'`
 #[utoipa::path(
     patch,
     path = "/v1/generations/{id}",
@@ -15,27 +20,33 @@ pub struct CancelGenerationBody {
     request_body = CancelGenerationBody,
     responses(
         (status = 200, description = "Cancelled generation, and whether its vendor took the cancel", body = crate::types::CancelledGeneration),
+        (status = 400, description = "`invalid_status`: `status` is not `cancelled`", body = ErrorResponse),
         (status = 403, description = "Forbidden", body = ErrorResponse),
         (status = 404, description = "Not found", body = ErrorResponse),
-        (status = 409, description = "Not in a cancellable state", body = ErrorResponse),
+        (status = 409, description = "`generation_finishing`: its vendor is done and litegen is storing the result, so read the generation again in a moment. `generation_finished`: it had ended already.", body = ErrorResponse),
     ),
     tag = "Generations"
 )]
 pub async fn cancel_generation(
     State(state): State<Arc<AppState>>,
     Extension(ctx): Extension<KeyContext>,
-    Path(id): Path<String>,
-    Json(_body): Json<CancelGenerationBody>,
+    ApiPath(id): ApiPath<String>,
+    ApiJson(body): ApiJson<CancelGenerationBody>,
 ) -> impl IntoResponse {
+    if body.status != "cancelled" {
+        let message = format!("status can only be set to 'cancelled', not '{}'", body.status);
+        return field_error(StatusCode::BAD_REQUEST, "invalid_status", &message, Some("status"));
+    }
     // Tenant scope: require an active org; a row in another org (or absent) → 404.
     let ctx_org = match ctx.org_id.as_deref() {
         Some(o) => o,
-        None => return forbidden_no_org(),
+        None => return no_active_org_response(),
     };
-    // First fetch the generation to verify it belongs to the caller's org.
-    let gen = match state.db.get_generation(&id).await {
+    // First fetch the generation to verify it belongs to the caller's org. What
+    // was asked for is in the answer, which has the row as it is by then.
+    let gen = match state.db.generation_without_request(&id).await {
         Ok(Some(g)) if g.org_id.as_deref() == Some(ctx_org) => g,
-        Ok(_) => return (StatusCode::NOT_FOUND, Json(error_response("Generation not found", 404))).into_response(),
+        Ok(_) => return error(StatusCode::NOT_FOUND, "generation_not_found", "Generation not found"),
         Err(e) => {
             return internal_error_response("Failed to get generation for cancel", &e);
         }
@@ -49,74 +60,99 @@ pub async fn cancel_generation(
         return resp;
     }
 
-    // Attempt the cancel — returns None if status wasn't pending/processing.
-    match state.db.cancel_generation(&id).await {
-        Ok(Some(updated)) => {
-            // Stop the job, don't just relabel the row. The router held the
-            // in-flight handle, so the next GET /v1/models3d/{id} (or /videos/)
-            // polled the provider anyway, saw `Completed`, re-hosted the assets
-            // and persisted `completed` OVER this cancel. Dropping the handle
-            // here is what makes cancellation actually stop an in-flight job;
-            // `get_3d_status`'s terminal-row read-through covers the poller-owned
-            // and racing-poll cases. Both are no-ops when nothing is tracked.
-            let tracked = state.router.forget_model3d_job(&id).await;
-            state.router.forget_video_job(&id).await;
-            // ...and stop it at the VENDOR, which otherwise keeps working on a
-            // job nobody will collect — and bills for it (L18). The answer says
-            // whether the vendor took it, so it waits briefly; a slow vendor is
-            // still asked, in the background, and reads as not cancelled.
-            let asked = tokio::spawn({
-                let (state, gen) = (state.clone(), gen.clone());
-                async move {
-                    match gen.media_type.as_str() {
-                        "model3d" => cancel_model3d_at_vendor(state, gen, tracked).await,
-                        "video" => cancel_video_at_vendor(state, gen).await,
-                        _ => None,
-                    }
-                }
-            });
-            let vendor_cancelled = matches!(
-                tokio::time::timeout(VENDOR_CANCEL_WAIT, asked).await,
-                Ok(Ok(Some(crate::providers::CancelOutcome::Requested)))
-            );
-            // A cancelled job leaves the poller's active window, so this is its
-            // only settlement: the `pending` request log (same id) takes the
-            // outcome, and what the job was billed goes back.
-            crate::proxy::poller::settle_terminal(&state.db, &id, "cancelled", None).await;
-            // Every other way a job ends sends the terminal webhook; so does this.
-            crate::proxy::poller::dispatch_terminal_webhook(
-                &state.db, &crate::proxy::webhook::webhook_client(state.mode), state.mode, updated.clone(),
-                Some(crate::access::present::Presenting::of(&state)),
-            ).await;
-            // The row as settled: a refunded job reads `cost_usd: 0`.
-            let updated = match state.db.get_generation(&id).await {
-                Ok(Some(row)) => row,
-                _ => updated,
-            };
-            log_audit(
-                state.db.clone(),
-                Some(&ctx),
-                "generation.cancel",
-                "generation",
-                &id,
-                None,
-                serde_json::to_value(&updated).ok(),
-            );
-            let answer = crate::types::CancelledGeneration { generation: updated, vendor_cancelled };
-            (StatusCode::OK, Json(serde_json::to_value(&answer).unwrap())).into_response()
-        }
-        Ok(None) => (StatusCode::CONFLICT, Json(error_response(
-            "Generation cannot be cancelled: not in pending or processing state", 409,
-        ))).into_response(),
-        Err(e) => {
-            internal_error_response("Failed to cancel generation", &e)
-        }
+    // From here on it runs to its end, whatever the caller does: the vendor is
+    // asked, and the audit row written, for a caller who hung up too.
+    match crate::shutdown::spawn_tracked(cancel_job(state, ctx, gen)).await {
+        Ok(answer) => answer,
+        Err(e) => internal_error_response("Failed to cancel generation", &e),
     }
+}
+
+/// Cancel `gen`, which the caller may cancel: end it, refunded, unless its
+/// vendor is done and its files are being stored; then ask its vendor to stop.
+async fn cancel_job(state: Arc<AppState>, ctx: KeyContext, gen: crate::types::Generation) -> axum::response::Response {
+    use crate::db::JobEnded;
+    use crate::proxy::poller::{finish_generation, Ending, Notify};
+    let id = gen.id.clone();
+    let (wh_client, presenting) = (crate::proxy::webhook::webhook_client(state.mode), crate::access::present::Presenting::of(&state));
+    let notify = Notify { wh_client: &wh_client, mode: state.mode, presenting: Some(&presenting) };
+    let cancelled = Ending { yields: true, ..Ending::without_result(GenerationStatus::Cancelled, None) };
+    let (row, refunded_usd) = match finish_generation(&state.db, &notify, &gen, cancelled).await {
+        Ok(JobEnded::Here { row, refunded_usd }) => (row, refunded_usd),
+        Ok(JobEnded::Busy) => {
+            return error(StatusCode::CONFLICT, "generation_finishing", &format!("generation {id} is finishing: its vendor is done and litegen is storing the result; read it again in a moment"));
+        }
+        Ok(JobEnded::Before(_)) => {
+            return error(StatusCode::CONFLICT, "generation_finished", "Generation cannot be cancelled: not in pending or processing state");
+        }
+        Ok(JobEnded::Missing) => return error(StatusCode::NOT_FOUND, "generation_not_found", "Generation not found"),
+        Err(e) => return internal_error_response("Failed to cancel generation", &e),
+    };
+    // This replica lets go of the job: a poll it is still making would see the
+    // vendor's work finish, for nobody.
+    let tracked = state.router.forget_model3d_job(&id).await;
+    state.router.forget_video_job(&id).await;
+    // And its vendor is asked to stop: it would work on, and bill, for a result
+    // nobody will collect (L18). The answer says whether the vendor took it, so
+    // it waits briefly; a slow vendor is still asked, and reads as not cancelled.
+    let asked = crate::shutdown::spawn_tracked({
+        let state = state.clone();
+        async move {
+            let (db, id, billed_to) = (state.db.clone(), gen.id.clone(), gen.metadata.clone());
+            let outcome = match gen.media_type.as_str() {
+                "model3d" => cancel_model3d_at_vendor(state, gen, tracked).await,
+                "video" => cancel_video_at_vendor(state, gen).await,
+                _ => None,
+            };
+            // The vendor says what it made of the job. What the row says of it is
+            // as old as the poller's last look, and it may have begun, or ended,
+            // since.
+            if outcome.is_some_and(|(_, made)| made == Made::Nothing) {
+                crate::management::enforce::let_go_by_its_vendor(&*db, billed_to.as_ref(), refunded_usd).await;
+            } else {
+                crate::management::enforce::say_undelivered_job(&id, billed_to.as_ref(), refunded_usd);
+            }
+            outcome.map(|(outcome, _)| outcome)
+        }
+    });
+    let answered = tokio::time::timeout(VENDOR_CANCEL_WAIT, asked).await;
+    let vendor_cancelled = matches!(answered, Ok(Ok(Some(outcome))) if outcome.accepted());
+    // What became of it, and nothing of what was asked for: a deletion takes that out of everywhere else.
+    let left = serde_json::json!({ "status": row.status, "cost_usd": row.cost_usd, "vendor_cancelled": vendor_cancelled });
+    audit(&state, &ctx, None, "generation.cancel", "generation", &id, Some(left));
+    let answer = crate::types::CancelledGeneration { generation: *row, vendor_cancelled };
+    (StatusCode::OK, Json(answer)).into_response()
 }
 
 /// How long `PATCH /v1/generations/{id}` waits on the vendor's cancel before
 /// answering `vendor_cancelled: false`.
 const VENDOR_CANCEL_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The vendor's answer to `cancel`, and what it made of the job by then. When it
+/// says that the job is over, or it has no way to stop one, the job may have
+/// failed since the poller last looked. So it is asked how the job stands,
+/// `look`, which gives the failure of one that did, and that says what it cost.
+async fn stopped(
+    cancel: impl std::future::Future<Output = Result<CancelOutcome, ProviderError>>,
+    look: impl std::future::Future<Output = Result<Option<Failure>, ProviderError>>,
+) -> Result<(CancelOutcome, Made), ProviderError> {
+    let outcome = cancel.await?;
+    let made = match outcome {
+        CancelOutcome::AlreadyFinished | CancelOutcome::Unsupported => look.await.ok().flatten().map_or(outcome.made(), |failure| failure.made()),
+        CancelOutcome::NeverRan | CancelOutcome::Requested | CancelOutcome::NotFound => outcome.made(),
+    };
+    Ok((outcome, made))
+}
+
+/// Looks at a cancelled job whose result nobody takes: nothing is downloaded.
+struct NobodyTakesIt;
+
+#[async_trait::async_trait]
+impl crate::providers::FetchGate for NobodyTakesIt {
+    async fn ask(&self) -> crate::providers::Fetch {
+        crate::providers::Fetch::StandAside
+    }
+}
 
 /// Ask a cancelled video generation's vendor to stop working on it, rebuilt
 /// from its row as the poller rebuilds it, on the key of the vendor account
@@ -125,7 +161,7 @@ const VENDOR_CANCEL_WAIT: std::time::Duration = std::time::Duration::from_secs(5
 async fn cancel_video_at_vendor(
     state: Arc<AppState>,
     gen: crate::types::Generation,
-) -> Option<crate::providers::CancelOutcome> {
+) -> Option<(CancelOutcome, Made)> {
     let creds = crate::proxy::poller::resolve_job_credential(&state.db, state.secrets_key, &gen).await;
     cancel_video_on(state, gen, None, creds).await
 }
@@ -140,7 +176,7 @@ async fn cancel_video_on(
     gen: crate::types::Generation,
     tracked: Option<(crate::providers::VideoGenerationHandle, Arc<dyn crate::providers::VideoProvider>)>,
     creds: crate::proxy::poller::JobCredential,
-) -> Option<crate::providers::CancelOutcome> {
+) -> Option<(CancelOutcome, Made)> {
     let (handle, provider) = match tracked {
         Some(job) => job,
         None => {
@@ -152,17 +188,21 @@ async fn cancel_video_on(
                     return None;
                 }
             };
-            let Some(provider) = state.router.registry.video_provider_for_request(&gen.provider, creds).await else {
+            let Some(provider) = state.router.registry.video_provider_for_job(&gen.provider, creds).await else {
                 tracing::warn!(generation_id = %gen.id, provider = %gen.provider, "video cancel: provider not configured, the vendor job is left running");
                 return None;
             };
-            (crate::providers::VideoGenerationHandle { provider_job_id, provider: gen.provider.clone(), model: gen.model.clone() }, provider)
+            (crate::providers::VideoGenerationHandle { provider_job_id, provider: gen.provider.clone(), model: gen.vendor_model().to_string() }, provider)
         }
     };
-    match provider.cancel(&handle).await {
-        Ok(outcome) => {
-            tracing::info!(generation_id = %gen.id, ?outcome, "video cancel: vendor answered");
-            Some(outcome)
+    let look = async {
+        let poll = provider.poll_status_gated(&handle, &NobodyTakesIt).await?;
+        Ok(poll.error.filter(|_| poll.status == GenerationStatus::Failed))
+    };
+    match JobKey::of_row(&gen).scope(stopped(provider.cancel(&handle), look)).await {
+        Ok((outcome, made)) => {
+            tracing::info!(generation_id = %gen.id, ?outcome, ?made, "video cancel: vendor answered");
+            Some((outcome, made))
         }
         Err(e) => {
             tracing::warn!(generation_id = %gen.id, error = %e, "video cancel: vendor call failed; the row stays cancelled");
@@ -184,7 +224,7 @@ async fn cancel_model3d_at_vendor(
     state: Arc<AppState>,
     gen: crate::types::Generation,
     tracked: Option<(crate::providers::Model3dGenerationHandle, Arc<dyn crate::providers::Model3dProvider>)>,
-) -> Option<crate::providers::CancelOutcome> {
+) -> Option<(CancelOutcome, Made)> {
     let creds = match tracked {
         // The instance that submitted it cancels it: no key is read.
         Some(_) => crate::proxy::poller::JobCredential::Platform,
@@ -201,7 +241,7 @@ async fn cancel_model3d_on(
     gen: crate::types::Generation,
     tracked: Option<(crate::providers::Model3dGenerationHandle, Arc<dyn crate::providers::Model3dProvider>)>,
     creds: crate::proxy::poller::JobCredential,
-) -> Option<crate::providers::CancelOutcome> {
+) -> Option<(CancelOutcome, Made)> {
     let (handle, provider) = match tracked {
         Some(job) => job,
         None => {
@@ -213,23 +253,27 @@ async fn cancel_model3d_on(
                     return None;
                 }
             };
-            let Some(provider) = state.router.registry.model3d_provider_for_request(&gen.provider, creds).await else {
+            let Some(provider) = state.router.registry.model3d_provider_for_job(&gen.provider, creds).await else {
                 tracing::warn!(generation_id = %gen.id, provider = %gen.provider, "3d cancel: provider not configured, the vendor job is left running");
                 return None;
             };
             let handle = crate::providers::Model3dGenerationHandle {
                 provider_job_id,
                 provider: gen.provider.clone(),
-                model: gen.model.clone(),
+                model: gen.vendor_model().to_string(),
                 stage_context: gen.metadata.as_ref().and_then(|m| m.get("stage_context").cloned()),
             };
             (handle, provider)
         }
     };
-    match provider.cancel(&handle).await {
-        Ok(outcome) => {
-            tracing::info!(generation_id = %gen.id, ?outcome, "3d cancel: vendor answered");
-            Some(outcome)
+    let look = async {
+        let poll = provider.poll_status_gated(&handle, &NobodyTakesIt).await?;
+        Ok(poll.error.filter(|_| poll.status == GenerationStatus::Failed))
+    };
+    match JobKey::of_row(&gen).scope(stopped(provider.cancel(&handle), look)).await {
+        Ok((outcome, made)) => {
+            tracing::info!(generation_id = %gen.id, ?outcome, ?made, "3d cancel: vendor answered");
+            Some((outcome, made))
         }
         Err(e) => {
             tracing::warn!(generation_id = %gen.id, error = %e, "3d cancel: vendor call failed; the row stays cancelled");
@@ -292,10 +336,10 @@ pub(crate) async fn stop_jobs_left_running(state: &Arc<AppState>, jobs: JobsLeft
 mod model3d_vendor_cancel_tests {
     //! A cancelled 3D generation is stopped at the vendor, not only relabelled
     //! here: a queued fal job nobody cancels still runs, and bills.
+    use crate::db::testing::TestStore;
     use super::*;
     use crate::providers::{
-        CancelOutcome, KeyCheck, Model3dExtras, Model3dGenerationHandle,
-        Model3dGenerationPollResult, Model3dProvider, ProviderError, ProviderInstanceConfig,
+        KeyCheck, Model3dExtras, Model3dGenerationHandle, Model3dGenerationPollResult, Model3dProvider, ProviderInstanceConfig,
     };
     use std::sync::Mutex;
 
@@ -322,13 +366,6 @@ mod model3d_vendor_cancel_tests {
         async fn poll_status(&self, _h: &Model3dGenerationHandle) -> Result<Model3dGenerationPollResult, ProviderError> {
             unreachable!("a cancelled job is never polled")
         }
-        async fn estimate_cost(
-            &self,
-            m: &crate::capabilities::ModelSchema,
-            _r: &Model3dGenerationRequest,
-        ) -> Result<CostEstimate, ProviderError> {
-            Ok(crate::providers::build_cost_estimate(m.pricing.base_cost_usd, 0.0, CostSource::Estimated, None))
-        }
         async fn check_key(&self) -> KeyCheck {
             KeyCheck::accepted("ok")
         }
@@ -353,25 +390,13 @@ mod model3d_vendor_cancel_tests {
             registry,
             Arc::new(crate::proxy::cache::GenerationCache::new(&crate::config::CacheGlobalConfig::default())),
             config,
-            Arc::new(crate::proxy::storage::LocalStore),
         ));
-        struct NoTemp;
-        #[async_trait::async_trait]
-        impl crate::proxy::materializer::TempStorage for NoTemp {
-            async fn put(&self, k: &str, _b: bytes::Bytes, _c: &str) -> Result<String, crate::proxy::materializer::MaterializeError> {
-                Ok(format!("local://{k}"))
-            }
-            async fn delete(&self, _k: &str) -> Result<(), crate::proxy::materializer::MaterializeError> { Ok(()) }
-        }
-        let mut models = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        models.pop();
-        models.push("models");
         Arc::new(AppState {
             router,
             db,
             master_key: None,
-            registry: Arc::new(crate::capabilities::CapabilityRegistry::from_dir(&models).unwrap()),
-            materializer: Arc::new(crate::proxy::materializer::Materializer::new(Arc::new(NoTemp), reqwest::Client::new())),
+            registry: Arc::new(crate::capabilities::CapabilityRegistry::shipped()),
+            materializer: Arc::new(crate::proxy::materializer::Materializer::new()),
             rate_limiter: Arc::new(crate::api::middleware::rate_limit::RateLimiter::new()),
             in_flight: Arc::new(crate::api::middleware::backpressure::InFlightLimit::new(8)),
             oauth: crate::auth::oauth::OAuthConfig::default(),
@@ -452,13 +477,6 @@ mod model3d_vendor_cancel_tests {
         async fn poll_status(&self, _h: &crate::providers::VideoGenerationHandle) -> Result<crate::providers::VideoGenerationPollResult, ProviderError> {
             unreachable!("a cancelled job is never polled")
         }
-        async fn estimate_cost(
-            &self,
-            m: &crate::capabilities::ModelSchema,
-            _r: &VideoGenerationRequest,
-        ) -> Result<CostEstimate, ProviderError> {
-            Ok(crate::providers::build_cost_estimate(m.pricing.base_cost_usd, 0.0, CostSource::Estimated, None))
-        }
         async fn check_key(&self) -> KeyCheck {
             KeyCheck::accepted("ok")
         }
@@ -503,6 +521,140 @@ mod model3d_vendor_cancel_tests {
         let answer = cancel_video_at_vendor(state, row_on("video", &format!("org:{org}"))).await;
         assert!(registered.cancelled.lock().unwrap().is_empty(), "cancelled on the gateway's key");
         assert!(answer.is_none(), "no vendor was asked, so none answered");
+    }
+
+    /// Its cancel finds the job over, and its poll hands over the clip itself, so
+    /// it asks first who takes that.
+    #[derive(Default)]
+    struct OverAtItsVendor {
+        told: Mutex<Vec<crate::providers::Fetch>>,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::providers::VideoProvider for OverAtItsVendor {
+        fn name(&self) -> &str { "mock" }
+        fn configure(&mut self, _config: ProviderInstanceConfig) {}
+        fn is_configured(&self) -> bool { true }
+        async fn generate(
+            &self,
+            _m: &crate::capabilities::ModelSchema,
+            _b: &BaseGenerationRequest,
+            _e: &VideoExtras,
+            _r: &crate::proxy::materializer::MaterializedRequest,
+        ) -> Result<crate::providers::VideoGenerationHandle, ProviderError> {
+            unreachable!("not submitted in these tests")
+        }
+        async fn poll_status(&self, _h: &crate::providers::VideoGenerationHandle) -> Result<crate::providers::VideoGenerationPollResult, ProviderError> {
+            unreachable!("it would download the clip")
+        }
+        async fn poll_status_gated(
+            &self,
+            _h: &crate::providers::VideoGenerationHandle,
+            gate: &dyn crate::providers::FetchGate,
+        ) -> Result<crate::providers::VideoGenerationPollResult, ProviderError> {
+            let told = gate.ask().await;
+            self.told.lock().unwrap().push(told);
+            Ok(crate::providers::video::standing_aside())
+        }
+        async fn check_key(&self) -> KeyCheck {
+            KeyCheck::accepted("ok")
+        }
+        async fn cancel(&self, _handle: &crate::providers::VideoGenerationHandle) -> Result<CancelOutcome, ProviderError> {
+            Ok(CancelOutcome::AlreadyFinished)
+        }
+    }
+
+    /// A job that was over when its cancel came is looked at once, to hear what
+    /// it cost. The clip of one that is done may be 2 GB, and nobody takes it, so
+    /// the adapter is told to leave it.
+    #[tokio::test]
+    async fn the_look_after_a_cancel_downloads_nothing() {
+        let vendor = Arc::new(OverAtItsVendor::default());
+        let state = state_with(Arc::new(RecordingProvider::default())).await;
+        let handle = crate::providers::VideoGenerationHandle { provider_job_id: "job".into(), provider: "mock".into(), model: "mock/video-gen".into() };
+        let answer = cancel_video_on(state, row_on("video", "platform"), Some((handle, vendor.clone())), crate::proxy::poller::JobCredential::Platform).await;
+        assert_eq!(answer, Some((CancelOutcome::AlreadyFinished, Made::Maybe)), "it is done, and billed");
+        assert_eq!(*vendor.told.lock().unwrap(), [crate::providers::Fetch::StandAside]);
+    }
+
+    /// A vendor that takes a cancel and never answers it.
+    #[derive(Default)]
+    struct SilentVendor {
+        asked: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::providers::VideoProvider for SilentVendor {
+        fn name(&self) -> &str { "mock" }
+        fn configure(&mut self, _config: ProviderInstanceConfig) {}
+        fn is_configured(&self) -> bool { true }
+        async fn generate(
+            &self,
+            _m: &crate::capabilities::ModelSchema,
+            _b: &BaseGenerationRequest,
+            _e: &VideoExtras,
+            _r: &crate::proxy::materializer::MaterializedRequest,
+        ) -> Result<crate::providers::VideoGenerationHandle, ProviderError> {
+            unreachable!("not submitted in these tests")
+        }
+        async fn poll_status(&self, _h: &crate::providers::VideoGenerationHandle) -> Result<crate::providers::VideoGenerationPollResult, ProviderError> {
+            unreachable!("a cancelled job is never polled")
+        }
+        async fn check_key(&self) -> KeyCheck {
+            KeyCheck::accepted("ok")
+        }
+        async fn cancel(&self, _handle: &crate::providers::VideoGenerationHandle) -> Result<CancelOutcome, ProviderError> {
+            self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            std::future::pending().await
+        }
+    }
+
+    /// A client that hangs up while litegen waits for the vendor's
+    /// answer still gets its money back. The refund came after that wait, in
+    /// the request's own future, which the server drops with the connection:
+    /// the row read `cancelled`, and the key stayed charged for good.
+    #[tokio::test]
+    async fn a_cancel_whose_client_leaves_is_refunded_all_the_same() {
+        let vendor = Arc::new(SilentVendor::default());
+        let registry = Arc::new(crate::proxy::registry::ProviderRegistry::new());
+        registry.register_mock_video(vendor.clone()).await;
+        let state = state_on(registry, None).await;
+        let key = state.db.create_api_key("left", "left-hash", "lg-x", Some(5.0), None, "generate", None).await.unwrap();
+        state.db.atomic_charge_tokens(&key.id, 0.5).await.unwrap();
+        state.db.log_request("litegen-vid-left", "mock/video-gen", "mock", "pending", "video", 0.5, 5, None, None, None, None).await.unwrap();
+        state.db.insert_generation("litegen-vid-left", Some(&key.id), "mock/video-gen", "mock", "video", Some("job"), 0.5, None, None).await.unwrap();
+
+        // The master key's context, in single-tenant mode.
+        let ctx = KeyContext {
+            key_id: None,
+            scopes: vec![crate::api::middleware::Scope::Generate],
+            rpm_limit: None,
+            quota_remaining: None,
+            webhook_url: None,
+            user: None,
+            permissions: vec![],
+            session_id: None,
+            org_id: Some(crate::api::middleware::DEFAULT_ORG_ID.into()),
+            app_id: Some(crate::api::middleware::DEFAULT_APP_ID.into()),
+            oauth_grant_id: None,
+            owner_user_id: None,
+        };
+        let body = ApiJson(CancelGenerationBody { status: "cancelled".into() });
+        let call = cancel_generation(State(state.clone()), Extension(ctx), ApiPath("litegen-vid-left".into()), body);
+        // The connection closes once the vendor has been asked.
+        tokio::select! {
+            _ = call => panic!("the vendor never answers, so the call was still waiting"),
+            _ = async { while vendor.asked.load(std::sync::atomic::Ordering::SeqCst) == 0 { tokio::time::sleep(std::time::Duration::from_millis(5)).await } } => {}
+        }
+        let row = state.db.get_generation("litegen-vid-left").await.unwrap().unwrap();
+        assert_eq!(row.status, GenerationStatus::Cancelled);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let used = async || state.db.get_api_key(&key.id).await.unwrap().unwrap().tokens_used;
+        while used().await != 0.0 && std::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(used().await, 0.0, "the key stays charged for a cancelled job");
+        assert_eq!(state.db.get_generation("litegen-vid-left").await.unwrap().unwrap().cost_usd, 0.0);
     }
 
     /// A job that ran on the gateway's key is cancelled on it, not on the

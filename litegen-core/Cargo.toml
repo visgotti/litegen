@@ -4,8 +4,8 @@ version = "0.1.0"
 edition = "2021"
 description = "LiteGen — The universal proxy for AI image and video generation. Like LiteLLM, but for multimedia."
 license = "MIT"
-repository = "https://github.com/litegen/litegen"
-readme = "README.md"
+repository = "https://github.com/visgotti/litegen"
+readme = "../README.md"
 keywords = ["ai", "image-generation", "video-generation", "proxy", "openai"]
 
 [[bin]]
@@ -31,7 +31,7 @@ hyper-util = { version = "0.1", features = ["server", "http1", "http2", "service
 
 # Serialization
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
 # Which field of a request body didn't read (`malformed_request` names it).
 # Already in the lock (axum's Json extractor uses it).
 serde_path_to_error = "0.1"
@@ -58,7 +58,6 @@ moka = { version = "0.12", features = ["future"] }
 
 # Configuration
 config = "0.14"
-dotenvy = "0.15"
 
 # Logging / Tracing
 tracing = "0.1"
@@ -125,30 +124,19 @@ gif = "0.14"
 # Multipart parsing
 multer = "3"
 futures = "0.3"
+# Finds a form's boundary in its bytes in time that grows with their number
+# alone (the hash of a keyed form). Already in the lock (multer uses it).
+memchr = "2"
 
 # Hex encoding
 hex = "0.4"
 
-# 3D mesh conversion (src/mesh). miniz_oxide is already compiled into the
-# binary through flate2/png, so naming it adds no code: DEFLATE for ZIP
-# entries (USDZ, 3MF) and FBX arrays. quick-xml reads 3MF and Collada, which
-# are uploaded input: 0.41 bounds the namespace declarations it stores per tag
-# (RUSTSEC-2026-0195) and checks duplicate attributes in linear time
-# (RUSTSEC-2026-0194). rust-s3 0.38 and its aws-creds use 0.41 too, so the
-# binary links one copy.
+# Reading, writing and converting 3D files: src/mesh, a crate of its own, so that a
+# change of the server compiles and tests none of it. Its manifest says what it takes.
+litegen-mesh = { path = "../packages/3d-converter/mesh" }
+# DEFLATE, for what litegen answers compressed. The 3D library, flate2 and png bring
+# the same one.
 miniz_oxide = "0.8"
-quick-xml = "0.41"
-# Draco geometry (glTF KHR_draco_mesh_compression), in src/mesh/draco.rs
-# only: pure Rust, `unsafe_code = "forbid"`, pinned exactly (an upgrade reruns
-# the Draco tests). Decoder only, with valence EdgeBreaker, which 10 of the 16
-# Khronos Draco samples use; point clouds and pre-2.2 streams stay refused.
-draco-core = { version = "=2.3.3", default-features = false, features = ["decoder", "edgebreaker_valence_decode"] }
-# Zstandard (KTX2 supercompression scheme 2), in src/mesh/ktx2.rs only: a pure
-# Rust decoder, pinned exactly (an upgrade reruns the Zstandard tests, the
-# reference-`zstd` corpus, Miri and `cargo audit`). With these features it
-# has no runtime dependencies. The output is capped at the level's exact
-# size, and a frame that names a dictionary is refused.
-ruzstd = { version = "=0.9.1", default-features = false, features = ["std"] }
 
 # CSV serialization
 csv = "1.3"
@@ -176,11 +164,34 @@ rustls-native-certs = "0.8"
 rustls = { version = "0.23", default-features = false, features = ["std", "aws-lc-rs"] }
 
 [dev-dependencies]
+# `start_paused` and `tokio::time::advance`: tests that let hours pass at once.
+tokio = { version = "1", features = ["test-util"] }
 jsonschema = "0.60"
-tokio-test = "0.4"
 tower = { version = "0.5", features = ["util"] }
-http-body-util = "0.1"
-axum-test = "16"
 tempfile = "3"
 # HTTP mocking for provider integration tests
 wiremock = "0.6"
+# The live tests' own keys, from litegen-core/.env
+dotenvy = "0.15"
+
+# The lines, for a panic's backtrace, and nothing that only a debugger reads: that
+# is half of what a build writes. To debug: CARGO_PROFILE_DEV_DEBUG=full.
+[profile.dev]
+debug = "line-tables-only"
+# The libraries, which are built once: optimized, they no longer take most of a
+# test's time (reading 683 models of YAML, SQLite, pictures).
+[profile.dev.package."*"]
+opt-level = 1
+debug = false
+# But for these two: the tests that time whether a large file's encoding or hash
+# holds everybody else up need one that takes a while.
+[profile.dev.package.base64]
+opt-level = 0
+[profile.dev.package.sha2]
+opt-level = 0
+# A password is hashed with Argon2 over 64 MiB. Less optimized that takes seconds,
+# and the test suites sign in hundreds of times.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3

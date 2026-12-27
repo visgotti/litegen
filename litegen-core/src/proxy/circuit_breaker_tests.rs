@@ -160,12 +160,37 @@ mod tests {
             self.0.lock().unwrap().push(format!("is_open {provider} {}ms", open_for.as_millis()));
             false
         }
-        async fn record_success(&self, provider: &str, open_for: Duration) {
+        async fn record_success(&self, provider: &str, open_for: Duration) -> bool {
             self.0.lock().unwrap().push(format!("success {provider} {}ms", open_for.as_millis()));
+            false
         }
-        async fn record_failure(&self, provider: &str, threshold: u32, open_for: Duration) {
+        async fn record_failure(&self, provider: &str, threshold: u32, open_for: Duration) -> Option<u32> {
             self.0.lock().unwrap().push(format!("failure {provider} {threshold} {}ms", open_for.as_millis()));
+            None
         }
+        async fn open(&self, open_for: Duration) -> Vec<(String, Duration)> {
+            self.0.lock().unwrap().push(format!("open {}ms", open_for.as_millis()));
+            Vec::new()
+        }
+    }
+
+    /// Whoever counts learns when a breaker opens, after how many failures, and
+    /// when one closes, and can ask which are open.
+    #[tokio::test]
+    async fn a_breaker_says_when_it_opens_and_closes_and_which_are_open() {
+        let cb = CircuitBreaker::new(2, Duration::from_millis(80));
+        assert_eq!((cb.record_failure("a").await, cb.record_failure("a").await), (None, Some(2)));
+        assert_eq!(cb.record_failure("a").await, None, "it is open already");
+        assert_eq!(cb.record_failure("b").await, None);
+        let open = cb.open().await;
+        assert!(open.len() == 1 && open[0].0 == "a" && open[0].1 <= Duration::from_millis(80), "{open:?}");
+        assert!(!cb.record_success("a").await, "from before it opened");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(cb.open().await.is_empty());
+        assert_eq!(cb.record_failure("a").await, Some(4), "the probe failed");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(cb.record_success("a").await && !cb.record_success("a").await, "it closes once");
+        assert!(!cb.record_success("b").await, "it never opened");
     }
 
     /// The breaker keeps nothing itself: every call goes to its store, with

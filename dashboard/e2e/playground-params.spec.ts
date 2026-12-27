@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 import type { APIRequestContext, Page } from '@playwright/test';
 import {
-  API_BASE, FIXTURE_DATA_URI, IMAGE_FIXTURE, MASTER_KEY, authHeaders, checkOf, checked, coloursOf, feature,
+  API_BASE, FIXTURE_DATA_URI, IMAGE_FIXTURE, MASTER_KEY, authHeaders, checkOf, checked, chooseModel, coloursOf, feature,
   generateAndCapture, gifFrames, nextCall, pixelsAt, rgb,
 } from './support';
 
@@ -27,10 +27,8 @@ async function authenticate(page: Page) {
 }
 
 async function openModel(page: Page, modelId: string) {
-  const select = page.getByTestId('playground-model');
-  await expect(select).toHaveValue(/.+/, { timeout: 30_000 });
-  await select.selectOption(modelId);
-  await expect(select).toHaveValue(modelId);
+  await expect(page.getByTestId('playground-model')).toHaveValue(/.+/, { timeout: 30_000 });
+  await chooseModel(page, modelId);
 }
 
 async function upload(page: Page, role: string) {
@@ -254,6 +252,9 @@ test.describe('Playground: structured params', () => {
     expect(data.map(d => [d.view, d.yaw_deg])).toEqual([['front', 0], ['back', 180]]);
     expect(data[0].b64_json, 'a different tint per view').not.toBe(data[1].b64_json);
     await expect(page.getByTestId('playground-image')).toHaveAttribute('src', firstImage(answer));
+    // Every side is shown, each under its name.
+    await expect(page.getByTestId('playground-image-1')).toHaveAttribute('src', `data:image/png;base64,${data[1].b64_json}`);
+    await expect(page.locator('.playground-image-area figcaption')).toHaveText(['front, 0°', 'back, 180°']);
   });
 });
 
@@ -305,7 +306,6 @@ test.describe('Playground: video', () => {
     const clip = await clipBase64(request, done!);
     const at = await page.evaluate(async ({ clip }) => {
       const bytes = Uint8Array.from(atob(clip), ch => ch.charCodeAt(0));
-      // @ts-expect-error WebCodecs ImageDecoder, in Chromium.
       const decoder = new ImageDecoder({ data: bytes, type: 'image/gif' });
       await decoder.tracks.ready;
       const centre = async (frameIndex: number) => {
@@ -336,6 +336,7 @@ test.describe('Playground: video', () => {
     await feature('Extend — 1 s more, forward');
     await openModel(page, 'mock/extend-video');
     await page.getByTestId('playground-prompt').fill('keep going');
+    await expect(page.getByTestId('pg-param-source_video-limits'), 'what the clip must be, before one is picked').toHaveText('gif · up to 60 s · up to 50 MB');
     const pick = page.getByTestId('pg-param-source_video-pick');
     await expect(pick.locator('option')).not.toHaveCount(1, { timeout: 15_000 });
     await pick.selectOption(made.id as string);
@@ -422,7 +423,7 @@ test.describe('Playground: 3D operations', () => {
     await page.getByTestId('pg-param-animations-preset-0').selectOption('mock:walk');
     await page.getByTestId('pg-param-animations-loop-0').check();
     const animate = await generateAndCapture(page, MESHES, MESH_POLL);
-    // Sent unnamed: the server names the clip (E11c), as the delivered `walk` shows.
+    // Sent unnamed: the server names the clip, as the delivered `walk` shows.
     expect(animate.wire.animations).toEqual([{ preset: 'mock:walk', loop: true }]);
 
     await feature('Animate — exactly one 1 s clip named walk, loop asked, shown in the inspector');
@@ -450,7 +451,7 @@ test.describe('Playground: segmentation', () => {
     await page.getByTestId('pg-param-prompts-add').click();
     // A text prompt selects every instance of what it names: never with a
     // point. Segmentation has no quote route to ask first, so the submit
-    // says so, in the server's words (E11b).
+    // says so, in the server's words.
     await page.getByTestId('pg-param-prompts-type-1').selectOption('text');
     await page.getByTestId('pg-param-prompts-text-1').fill('the square');
     const refused = nextCall(page, 'POST', /^\/v1\/images\/segmentations$/);
@@ -483,6 +484,10 @@ test.describe('Playground: segmentation', () => {
     expect(mask.at.map(p => p[0])).toEqual([255, 255, 0, 0]);
     await expect(page.getByTestId('playground-masks')).toBeVisible();
     await expect(page.getByTestId('playground-mask-0').locator('img')).toHaveAttribute('src', `data:image/png;base64,${masks[0].png_base64}`);
+    // litegen keeps no masks: saving one is the only way to have it tomorrow.
+    const saving = page.waitForEvent('download');
+    await page.getByTestId('playground-mask-0-download').click();
+    expect((await saving).suggestedFilename()).toMatch(/^segment-image-[0-9a-f]{8}\.png$/);
   });
 });
 
@@ -507,7 +512,7 @@ test.describe('Model detail drawer: catalog facts', () => {
     await page.goto('/models');
     await page.getByTestId('model-row-mock/rig-3d').click();
     await expect(page.getByTestId('model-detail-fact-task')).toContainText(rig.task as string);
-    await expect(page.getByTestId('param-source_model')).toContainText('by generation id or URL');
+    await expect(page.getByTestId('param-source_model')).toContainText('by generation id, URL or upload');
     await page.getByTestId('model-detail-close').click();
 
     await page.getByTestId('model-row-mock/sprite-video').click();
@@ -523,7 +528,7 @@ test.describe('Model detail drawer: catalog facts', () => {
     const list = ((await res.json()) as { data: Array<{ id: string; pricing?: { base_cost_usd: number } | null }> }).data;
     const price = list.find(m => m.id === id)!.pricing!.base_cost_usd;
     expect(price, 'a price with more than four decimals').toBe(0.2113536);
-    await page.goto('/models');
+    await page.goto('/models?all=1'); // its provider has no key here
     await expect(page.getByTestId(`model-row-${id}`)).toContainText('$0.2113536 / request');
     await page.getByTestId(`model-row-${id}`).click();
     await expect(page.getByTestId('model-detail-price')).toContainText('$0.2113536 / request');

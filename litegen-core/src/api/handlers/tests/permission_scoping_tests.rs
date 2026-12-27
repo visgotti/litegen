@@ -10,21 +10,10 @@ use crate::config::{AppConfig, CacheGlobalConfig};
 use crate::db::sqlite::SqliteDatabase;
 use crate::db::prelude::*;
 use crate::proxy::cache::GenerationCache;
-use crate::proxy::materializer::{Materializer, MaterializeError, TempStorage};
+use crate::proxy::materializer::Materializer;
 use crate::proxy::registry::ProviderRegistry;
 use crate::proxy::router::ProxyRouter;
-use crate::proxy::storage::LocalStore;
 use crate::types::{Role, Session, User};
-use bytes::Bytes;
-
-struct NoopStorage2;
-#[async_trait::async_trait]
-impl TempStorage for NoopStorage2 {
-    async fn put(&self, key: &str, _b: Bytes, _ct: &str) -> Result<String, MaterializeError> {
-        Ok(format!("local://{}", key))
-    }
-    async fn delete(&self, _k: &str) -> Result<(), MaterializeError> { Ok(()) }
-}
 
 async fn build_db() -> Arc<SqliteDatabase> {
     Arc::new(SqliteDatabase::connect("sqlite::memory:").await.expect("db"))
@@ -34,12 +23,9 @@ async fn build_state_with_key(db: Arc<SqliteDatabase>) -> Arc<AppState> {
     let registry = Arc::new(ProviderRegistry::new());
     let config = Arc::new(AppConfig::default());
     let cache = Arc::new(GenerationCache::new(&CacheGlobalConfig::default()));
-    let image_store = Arc::new(LocalStore);
-    let router = Arc::new(ProxyRouter::new(registry, cache, config, image_store));
-    let mat = Arc::new(Materializer::new(Arc::new(NoopStorage2), reqwest::Client::new()));
-    let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    p.pop(); p.push("models");
-    let cap_registry = Arc::new(CapabilityRegistry::from_dir(&p).expect("models"));
+    let router = Arc::new(ProxyRouter::new(registry, cache, config));
+    let mat = Arc::new(Materializer::new());
+    let cap_registry = Arc::new(CapabilityRegistry::shipped());
     Arc::new(AppState {
         router,
         db,
@@ -195,16 +181,18 @@ async fn a_key_whose_making_key_is_gone_is_refused() {
         org_id: Some(crate::api::middleware::DEFAULT_ORG_ID.to_string()),
         app_id: Some(crate::api::middleware::DEFAULT_APP_ID.to_string()),
         oauth_grant_id: None,
+        owner_user_id: None,
     };
     let request = CreateApiKeyRequest {
         name: "child".into(),
         token_quota: None,
         rpm_limit: None,
-        scopes: "generate,read".into(),
+        scopes: None,
         webhook_url: None,
         expires_at: None,
+        limits: None,
     };
-    let resp = create_api_key(State(state), OptionalKeyContext(Some(gone)), Json(request)).await.into_response();
+    let resp = create_api_key(State(state), OptionalKeyContext(Some(gone)), ApiJson(request)).await.into_response();
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
     assert!(db.list_api_keys().await.unwrap().is_empty(), "no ownerless key was left behind");
 }

@@ -56,7 +56,7 @@ def sync_detailed(
     org-scoped BYO credentials — so it does NOT gate readiness. No vendor is
     called: the body lists the providers configured with the gateway's own
     keys, by name, and `GET /health` checks them.
-    Returns 503 only when the DB is unreachable. No auth required.
+    Returns 503 only when the DB doesn't answer within 5 s. No auth required.
     Live: `curl https://app.litegen.ai/api/health/ready`
 
     Raises:
@@ -86,7 +86,7 @@ def sync(
     org-scoped BYO credentials — so it does NOT gate readiness. No vendor is
     called: the body lists the providers configured with the gateway's own
     keys, by name, and `GET /health` checks them.
-    Returns 503 only when the DB is unreachable. No auth required.
+    Returns 503 only when the DB doesn't answer within 5 s. No auth required.
     Live: `curl https://app.litegen.ai/api/health/ready`
 
     Raises:
@@ -112,7 +112,7 @@ async def asyncio_detailed(
     org-scoped BYO credentials — so it does NOT gate readiness. No vendor is
     called: the body lists the providers configured with the gateway's own
     keys, by name, and `GET /health` checks them.
-    Returns 503 only when the DB is unreachable. No auth required.
+    Returns 503 only when the DB doesn't answer within 5 s. No auth required.
     Live: `curl https://app.litegen.ai/api/health/ready`
 
     Raises:
@@ -140,7 +140,7 @@ async def asyncio(
     org-scoped BYO credentials — so it does NOT gate readiness. No vendor is
     called: the body lists the providers configured with the gateway's own
     keys, by name, and `GET /health` checks them.
-    Returns 503 only when the DB is unreachable. No auth required.
+    Returns 503 only when the DB doesn't answer within 5 s. No auth required.
     Live: `curl https://app.litegen.ai/api/health/ready`
 
     Raises:

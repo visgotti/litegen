@@ -59,6 +59,13 @@ async def pre_call(request):
             # No newline: leaked onto the protocol, it would corrupt the next answer.
             print("noise", end="")
             sys.stdout.flush()
+        elif action == "raise":
+            raise RuntimeError("no route to the policy server at 10.0.0.7")
+        elif action == "print-latin-1":
+            # What a native library or a subprocess may write: no UTF-8.
+            print("said about caller A")
+            sys.stdout.flush()
+            os.write(2, b"caf\xe9\n")
         elif action == "bad-shape":
             return 42
         elif action == "change-path":

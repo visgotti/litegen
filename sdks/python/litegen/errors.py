@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
+import httpx
+
 
 class LiteGenError(Exception):
     """Base class for all SDK errors."""
@@ -29,6 +31,15 @@ class LiteGenAPIError(LiteGenError):
     :func:`litegen.response_meta`). ``body`` is the error response's body
     parsed as JSON, when it was JSON (what the server answered with the
     status), else ``None``.
+
+    ``request_id`` is this request's id, from the answer's ``X-Request-Id``:
+    every line the server logged about it has the same one, so name it when you
+    ask whoever runs the gateway. ``generation_id`` is the generation the
+    request made, when it came as far as a vendor: its row is
+    ``logs.get(generation_id)``. On an image's 504 ``vendor_timeout`` whose job
+    runs on, it is the picture to come:
+    ``images.wait_for_completion(generation_id)``. Either is ``None`` when the
+    server didn't say.
     """
 
     def __init__(
@@ -45,6 +56,7 @@ class LiteGenAPIError(LiteGenError):
         retryable: bool | None = None,
         headers: Mapping[str, str] | None = None,
         body: Any = None,
+        generation_id: str | None = None,
     ) -> None:
         super().__init__(message)
         self.status = status
@@ -57,14 +69,26 @@ class LiteGenAPIError(LiteGenError):
         self.retryable = retryable
         self.headers = headers
         self.body = body
+        self.request_id = headers.get("x-request-id") if headers is not None else None
+        self.generation_id = generation_id
 
 
 class LiteGenValidationError(LiteGenAPIError):
-    """Raised on 400 responses where the server reports `type == "validation_error"`."""
+    """Raised when the server refuses the request as it stands: a 400, 404, 410
+    or 422 of ``type`` ``validation_error``. Sending it again won't help. Any
+    other status is a plain :class:`LiteGenAPIError`, whatever its type."""
+
+
+class LiteGenConnectionError(LiteGenError, httpx.TransportError):
+    """Raised when a request got no answer, or only the beginning of one: nobody
+    listens at ``base_url``, or the connection was cut. ``__cause__`` is what
+    httpx raised. A request cut off after it was sent may have run all the same.
+    """
 
 
 class LiteGenTimeoutError(LiteGenError):
-    """Raised when a request times out at the transport layer."""
+    """Raised when a request took longer than its ``timeout``. A billed one may
+    still finish on the server."""
 
 
 class LiteGenPollingTimeoutError(LiteGenError):

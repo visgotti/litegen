@@ -17,7 +17,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use litegen::capabilities::CapabilityRegistry;
-use litegen::proxy::materializer::{Cleanup, MaterializedRequest};
+use litegen::proxy::materializer::MaterializedRequest;
 use litegen::providers::{
     ImageExtras, ImageProvider, ProviderInstanceConfig, VideoExtras, VideoGenerationHandle,
     VideoProvider,
@@ -38,11 +38,7 @@ fn load_env() {
 }
 
 fn schema(id: &str) -> litegen::capabilities::ModelSchema {
-    let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    p.pop();
-    p.push("models");
-    CapabilityRegistry::from_dir(&p)
-        .expect("load models dir")
+    CapabilityRegistry::shipped()
         .get(id)
         .unwrap_or_else(|| panic!("model {id} not found in registry"))
         .clone()
@@ -96,7 +92,7 @@ fn vid_extras() -> VideoExtras {
 }
 
 fn empty_mat() -> MaterializedRequest {
-    MaterializedRequest { refs: vec![], cleanup: Cleanup::empty() }
+    MaterializedRequest { refs: vec![] }
 }
 
 fn api_key_cfg(key: &str) -> ProviderInstanceConfig {
@@ -266,7 +262,7 @@ fn xai_images(images: &[(&str, Option<f64>)]) -> MaterializedRequest {
             MaterializedRef { role: role.to_string(), form, time_s: *time_s }
         })
         .collect();
-    MaterializedRequest { refs, cleanup: Cleanup::empty() }
+    MaterializedRequest { refs }
 }
 
 /// The key, asked about for free; then each image model at 1K from text, from
@@ -591,10 +587,10 @@ async fn live_alibaba_videos() {
 
 /// The edits and extensions billed by the clip they are given: each vendor's
 /// cheapest, for every vendor whose key is set, on the clip `LITEGEN_LIVE_CLIP`
-/// names. For a 3 s clip at 480p, as `ffmpeg -f lavfi -i
-/// testsrc2=size=854x480:rate=24 -t 3 -pix_fmt yuv420p clip.mp4` makes: xAI
-/// $0.18 and $0.13, fal $0.09, BFL $0.09, Alibaba $0.30 and $0.25. xAI says what
-/// it charged, which also answers what its pages don't: whether an extension
+/// names. For a 4 s clip at 480p, as `ffmpeg -f lavfi -i
+/// testsrc2=size=854x480:rate=24 -t 4 -pix_fmt yuv420p clip.mp4` makes: xAI
+/// $0.24 and $0.14, fal $0.12 and $0.40, BFL $0.12, Alibaba $0.40 and $0.30. xAI
+/// says what it charged, which also answers what its pages don't: whether an extension
 /// bills the source's own seconds as video made.
 #[tokio::test]
 #[ignore = "live: set LITEGEN_LIVE_CLIP, and any of XAI_API_KEY, FAL_KEY, BFL_API_KEY, DASHSCOPE_API_KEY with DASHSCOPE_WORKSPACE"]
@@ -606,7 +602,7 @@ async fn live_clip_edits_and_extensions() {
     let bytes = std::fs::read(env("LITEGEN_LIVE_CLIP").unwrap()).expect("the clip");
     let media = litegen::proxy::video_probe::measure(&bytes).expect("a clip a price can be read from");
     let source = litegen::providers::VideoSource {
-        bytes: bytes.into(), content_type: "video/mp4".into(), duration_s: media.duration_s.unwrap(), fps: media.fps, width: media.width, height: media.height, vendor_job_id: None,
+        bytes: bytes.into(), content_type: "video/mp4".into(), duration_s: media.duration_s.unwrap(), fps: media.fps, width: media.width, height: media.height,
     };
     let mut asked: Vec<(Box<dyn VideoProvider>, &str, serde_json::Value)> = Vec::new();
     let configured = |mut p: Box<dyn VideoProvider>, cfg: ProviderInstanceConfig| {
@@ -619,7 +615,12 @@ async fn live_clip_edits_and_extensions() {
         }
     }
     if let Some(key) = env("FAL_KEY") {
-        asked.push((configured(Box::new(FalVideoProvider::new()), api_key_cfg(&key)), "fal/flux-3-edit-video", json!({})));
+        for (id, fields) in [
+            ("fal/flux-3-edit-video", json!({})),
+            ("fal/ltx-2.3-retake-video", json!({ "time_range": { "start_s": 1, "end_s": 3 }, "replace": "video" })),
+        ] {
+            asked.push((configured(Box::new(FalVideoProvider::new()), api_key_cfg(&key)), id, fields));
+        }
     }
     if let Some(key) = env("BFL_API_KEY") {
         asked.push((configured(Box::new(BflVideoProvider::new()), api_key_cfg(&key)), "bfl/flux-3-edit-video", json!({})));
@@ -692,7 +693,7 @@ async fn live_pixverse_v7_references() {
         .collect();
     let extras = VideoExtras { duration_seconds: 3.0, resolution: Some("480p".to_string()), ..vid_extras() };
     let h = p
-        .generate(&schema("pixverse/v7"), &base("the kite from image 1 circles the tower from image 2", "pixverse/v7"), &extras, &MaterializedRequest { refs, cleanup: Cleanup::empty() })
+        .generate(&schema("pixverse/v7"), &base("the kite from image 1 circles the tower from image 2", "pixverse/v7"), &extras, &MaterializedRequest { refs })
         .await
         .expect("pixverse v7 submit");
     assert!(drive_video(&p, h).await.is_some());

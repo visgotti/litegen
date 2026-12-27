@@ -1,13 +1,13 @@
 import type { components } from "./generated/schema";
-import { LiteGenAPIError, LiteGenTimeoutError } from "./errors";
+import { LiteGenAPIError, LiteGenConnectionError, LiteGenTimeoutError } from "./errors";
 import {
-  waitForCompletion,
-  waitForJob,
-  pollVideo,
-  poll3d,
-  waitForModel3d,
+  lastUpdate,
+  MODEL3D_KIND,
+  pollWithin,
+  withModel3dDefaults,
   type WaitForCompletionOptions,
 } from "./polling";
+import { newIdempotencyKey, pauseBeforeRetry, pauseWhileRunning, READ_RETRIES, sleep } from "./waits";
 
 type Schemas = components["schemas"];
 type ImageRequest = Schemas["ImageGenerationRequest"];
@@ -29,7 +29,6 @@ type ProxyStats = Schemas["ProxyStats"];
 type RequestLog = Schemas["RequestLog"];
 type ApiKeyInfo = Schemas["ApiKeyInfo"];
 type ApiKeyDetail = Schemas["ApiKeyDetail"];
-type ApiKeyListResponse = Schemas["ApiKeyListResponse"];
 type ApiKeyCreatedResponse = Schemas["ApiKeyCreatedResponse"];
 type RotatedKeyResponse = Schemas["RotatedKeyResponse"];
 type RevokeKeyResponse = Schemas["RevokeKeyResponse"];
@@ -72,6 +71,7 @@ type OrgView = Schemas["OrgView"];
 type OrgSummary = Schemas["OrgSummary"];
 type MemberView = Schemas["MemberView"];
 type Application = Schemas["Application"];
+type ListedApplication = Schemas["ListedApplication"];
 type ProviderCredentialInfo = Schemas["ProviderCredentialInfo"];
 type AppStorageInfo = Schemas["AppStorageInfo"];
 type PutAppStorageRequest = Schemas["PutAppStorageRequest"];
@@ -91,6 +91,7 @@ type EntityLimits = Schemas["EntityLimits"];
 type LimitsInput = Schemas["LimitsInput"];
 type LimitsListResponse = Schemas["LimitsListResponse"];
 type EntityType = Schemas["EntityType"];
+type OrgCapView = Schemas["OrgCapView"];
 type KeyActiveResponse = Schemas["KeyActiveResponse"];
 type DeletedResponse = Schemas["DeletedResponse"];
 type EndUserView = Schemas["EndUserView"];
@@ -100,6 +101,7 @@ type UpdateEndUserRequest = Schemas["UpdateEndUserRequest"];
 type SpendGroupBy = Schemas["SpendGroupBy"];
 type SpendReportResponse = Schemas["SpendReportResponse"];
 type SpendLogsResponse = Schemas["SpendLogsResponse"];
+type SpendLogEntry = Schemas["SpendLogEntry"];
 type AdminModelView = Schemas["AdminModelView"];
 type AdminModelListResponse = Schemas["AdminModelListResponse"];
 type ProviderConfigView = Schemas["ProviderConfigView"];
@@ -115,7 +117,10 @@ type RouteSpec = Schemas["RouteSpec"];
 type GatewaySettings = Schemas["GatewaySettings"];
 type GatewaySettingsView = Schemas["GatewaySettingsView"];
 
+/** The models an organization allows: its pool. */
 export interface OrgAllowedModels {
+  /** `all`: every model, those added later included. `select`: only `models`, so none while it is empty. */
+  mode: 'all' | 'select';
   models: string[];
 }
 
@@ -125,7 +130,14 @@ export interface AppModelAccess {
 }
 
 export interface SetOrgAllowedModelsRequest {
-  models: string[];
+  /**
+   * Left out, an empty `models` allows every model and any other allows only
+   * its own. `select` with an empty `models` allows none, on a gateway of this
+   * release: an older one doesn't know `mode`, and allows every model.
+   */
+  mode?: 'all' | 'select';
+  /** Needed unless `mode` is `all`. */
+  models?: string[];
 }
 
 export interface SetAppModelAccessRequest {
@@ -145,6 +157,12 @@ interface PaginatedLogs {
 
 export interface AuditLogEntry {
   id: string;
+  /**
+   * The account behind it: the person signed in, or the owner of the key that
+   * acted, whatever their address is by now. Null for the master key, for a key
+   * of the organization's own and for litegen itself.
+   */
+  actor_user_id?: string | null;
   actor_key_id: string | null;
   actor_label: string;
   action: string;
@@ -161,7 +179,15 @@ export interface AuditLogEntry {
    * no org); only the master key reads those.
    */
   org_id?: string | null;
+  /** In a list, what isn't here because it is over 16 KiB: `before_json` or `after_json`. `audit.get` has it. */
+  left_out?: string[];
 }
+
+/** Who a key is, and what it may do (`keys.current`). */
+export type KeyIdentity = Schemas["KeyIdentity"];
+
+/** What a vendor says of a key that is stored (`admin.providers.check`, `orgs.providerCredentials.check`). */
+export type StoredKeyCheck = Schemas["StoredKeyCheck"];
 
 export interface PaginatedResponse<T> {
   data: T[];
@@ -170,6 +196,17 @@ export interface PaginatedResponse<T> {
   per_page: number;
   total_pages: number;
 }
+
+/**
+ * One page of a list when awaited, and every row from that page on when gone
+ * through, each once, with the pages fetched as they are needed:
+ *
+ * ```ts
+ * const { data, total } = await client.generations.list({ per_page: 100 });
+ * for await (const generation of client.generations.list({ per_page: 100 })) { ... }
+ * ```
+ */
+export type PagedList<T, Page = PaginatedResponse<T>> = Promise<Page> & AsyncIterable<T>;
 
 /**
  * A DB-backed generation row (image, video, or 3D model). Mirrors the backend
@@ -207,6 +244,18 @@ export interface Generation {
   org_id?: string;
   /** Owning application. Absent for pre-tenancy / untenanted rows. */
   app_id?: string;
+  /** When LiteGen deleted its kept files. Absent while they are kept. */
+  files_deleted_at?: string | null;
+  /** Why: `retention` (the app keeps files only so long) or `deleted` (on request). */
+  files_deleted_reason?: string | null;
+  /** How many of them it could not delete, since no store it uses now holds them. Absent when there were none. */
+  files_left?: number | null;
+  /**
+   * In a list, what isn't here because it is large: `metadata.request` (what was
+   * asked for), all of `metadata`, or a long `error_message`, `result_url` or
+   * `provider_job_id`. `generations.get` has it.
+   */
+  left_out?: string[];
 }
 
 /** What `generations.cancel` resolves to: the row as settled, and whether the vendor took the cancel. */
@@ -219,13 +268,23 @@ export interface CancelledGeneration extends Generation {
   vendor_cancelled: boolean;
 }
 
+/** What a request sent and what came of it (`logs.getArtifact`). */
 export interface RequestArtifact {
   request_id: string;
+  /** The organization and the application it was made in. */
+  org_id?: string | null;
+  app_id?: string | null;
   media_type: string;
   prompt: string | null;
   negative_prompt: string | null;
   params_json: Record<string, unknown> | null;
   refs_meta_json: unknown[] | null;
+  /**
+   * What `output_value` holds: `b64`, the image (at most 2 MiB of it:
+   * `output_truncated`); `url`, a link to the output; `generation`, the id of
+   * the one a cached answer came from, which has the image. Or why it holds
+   * nothing: `not_kept`, `deleted`, or `error` (`error_message`).
+   */
   output_kind: string;
   output_value: string | null;
   output_mime: string | null;
@@ -260,6 +319,13 @@ export interface WebhookDelivery {
    * has the same one; `null` on attempts recorded before migration 029.
    */
   delivery_id: string | null;
+  /**
+   * In a list, what isn't here because it is over 16 KiB, or found no room on a
+   * page that brings 4 MiB of such texts: `payload_json` (then `""`),
+   * `response_body` or `error_message`. Or a `url` of more than 2,048
+   * characters, which is cut. `keys.getWebhookDelivery` has it.
+   */
+  left_out?: string[];
 }
 
 export interface TestWebhookResponse {
@@ -275,31 +341,53 @@ export interface TestWebhookResponse {
  */
 export interface PatchKeyBody {
   name?: string;
+  /** What the key may spend in all, in US dollars. */
   token_quota?: number | null;
+  /** How many requests it may make a minute. */
   rpm_limit?: number | null;
-  /** CSV string e.g. "generate,read,admin" */
-  scopes?: string;
+  /** `["generate", "read", "admin"]`, or a text with commas between them. */
+  scopes?: string | string[];
   webhook_url?: string | null;
   /** RFC 3339 date-time; `null` removes the expiry. */
   expires_at?: string | null;
-  /** `false` deactivates the key, `true` reactivates it. */
+  /**
+   * `false` blocks the key, `true` unblocks it, as `keys.block` and
+   * `keys.unblock` do. `true` is refused for a key that was revoked (409
+   * `key_revoked`), and for your own key when somebody else blocked it (403
+   * `blocked_by_another`), unless you are the organization's Owner.
+   */
   is_active?: boolean;
 }
 
 export interface CreateKeyBody {
   name: string;
+  /** What the key may spend in all, in US dollars. A budget that starts anew each month, say, goes into `limits`. */
   token_quota?: number;
+  /** How many requests it may make a minute. Reading a job's state is counted apart, by a bound ten times as high. */
   rpm_limit?: number;
-  /** CSV string e.g. "generate,read" */
-  scopes?: string;
+  /** `["generate", "read"]`, as when left out, or a text with commas between them. */
+  scopes?: string | string[];
   webhook_url?: string;
   expires_at?: string;
+  /** Its budget and limits, as `keys.limits.set` takes them: the key is made with them, or not at all. */
+  limits?: LimitsInput;
+}
+
+/** What `keys.list` looks for. */
+export interface ListKeysOptions {
+  /** In the name, the public id, or the beginning of the secret that is shown. */
+  q?: string;
+  status?: "active" | "blocked" | "expired" | "revoked";
 }
 
 export interface ListAuditLogOptions {
   page?: number;
   per_page?: number;
+  /** Who did it: a person's e-mail address, or an API key's id. */
+  actor?: string;
   actor_key_id?: string;
+  /** What it was done to, by its id: a key, an application, a person. */
+  target_id?: string;
   action?: string;
   from?: string;
   to?: string;
@@ -311,29 +399,73 @@ export interface ListAuditLogOptions {
   org_id?: string;
 }
 
-/** Filter options for `audit.exportCsv` (same filters as `audit.list`, sans pagination). */
-export type ExportAuditLogOptions = Omit<ListAuditLogOptions, "page" | "per_page">;
+/** What `audit.exportCsv` takes: the filters of `audit.list`, and which `page` of 10,000 rows (default 1, the newest). */
+export type ExportAuditLogOptions = Omit<ListAuditLogOptions, "per_page">;
 
 export interface GetLogsOptions {
   page?: number;
   per_page?: number;
+  /** One request, by its id: the generation's, when it made one. */
+  id?: string;
   model?: string;
   provider?: string;
+  /** `pending`, `completed`, `failed` or `cancelled`. */
   status?: string;
+  media_type?: Schemas["MediaType"];
+  /** Whose requests: an API key's, a person's, or one of your customers'. */
+  key_id?: string;
+  user_id?: string;
+  end_user?: string;
+  /** Only requests with this tag. */
+  tag?: string;
+  /** A day (`2026-12-01`) or a time, both included. */
   from?: string;
   to?: string;
+  /** The master key only: the organization whose requests to read. */
+  org_id?: string;
   /** Only requests whose `metadata` holds every pair (sent as `metadata.<key>`). */
   metadata?: Record<string, string>;
 }
 
 /** Filter options for `stats.get`. */
 export interface GetStatsOptions {
-  /** Only requests whose `metadata` holds every pair: spend per project or asset. */
+  /** How many days back to count, 1 to 365 (default 30). The answer's `since` is where it starts. */
+  days?: number;
+  /** Only requests whose `metadata` holds every pair: spend per project or asset, in those `days`. */
   metadata?: Record<string, string>;
+  /** The master key only: the organization whose requests to count. */
+  org_id?: string;
 }
 
-/** Filter options for `logs.exportCsv` (same filters as `logs.list`, sans pagination). */
-export type ExportLogsOptions = Omit<GetLogsOptions, "page" | "per_page">;
+/** Which page of `generations.list`, and what narrows it. */
+export interface ListGenerationsOptions {
+  page?: number;
+  per_page?: number;
+  status?: Generation["status"];
+  media_type?: Schemas["MediaType"];
+  model?: string;
+  key_id?: string;
+  /** One of your customers (`endUser` of the call that made it). */
+  end_user?: string;
+  /** A day (`2026-12-01`) or a time, both included. */
+  from?: string;
+  to?: string;
+  /** The master key only: the organization whose generations to read. */
+  org_id?: string;
+}
+
+/** What narrows `admin.models.list`. */
+export interface ListAdminModelsOptions {
+  provider?: string;
+  media_type?: Schemas["MediaType"];
+  /** `catalog`: litegen's own; `runtime`: added on this gateway. */
+  source?: Schemas["ModelSource"];
+  /** Only those switched off, or only those that aren't. */
+  disabled?: boolean;
+}
+
+/** What `logs.exportCsv` takes: the filters of `logs.list`, and which `page` of 10,000 rows (default 1, the newest). */
+export type ExportLogsOptions = Omit<GetLogsOptions, "per_page">;
 
 export interface ListWebhookDeliveriesOptions {
   page?: number;
@@ -342,7 +474,7 @@ export interface ListWebhookDeliveriesOptions {
 
 /** One field the dashboard must collect for a provider credential, per pool entry. */
 export interface CredentialFieldSpec {
-  /** JSON key within each pool entry (e.g. "key", "key_id", "key_secret", "region"). */
+  /** Its JSON key: within each pool entry for one of `fields` (e.g. "key", "key_id", "key_secret", "region"), beside the pool for one of `settings`. */
   key: string;
   /** Human-readable label for the input. */
   label: string;
@@ -364,6 +496,11 @@ export interface ProviderCatalogEntry {
   pool_field: string;
   /** Fields to collect per pool entry, besides the universal weight/label. */
   fields: CredentialFieldSpec[];
+  /**
+   * What stands once beside the keys, none of it secret: a region, a workspace, a bucket. At the top of the
+   * `credentials` an organization stores; in the gateway's own config, `region` or an entry of `credentials_extra`.
+   */
+  settings: CredentialFieldSpec[];
 }
 
 /** A request body sent as raw bytes rather than JSON. */
@@ -482,6 +619,13 @@ export interface ConvertModel3dOptions {
    */
   usdLightUnits?: "photometric" | "blender";
   /**
+   * Only when `to` is `fbx`: `binary` (the default), or `ascii`, the same model
+   * as text, for a person or a diff to read. Autodesk's programs, Unity, Unreal,
+   * Godot, three.js and Blender's importer since 4.5 read both; Blender's older
+   * importer refuses the text.
+   */
+  fbxEncoding?: "binary" | "ascii";
+  /**
    * Only when `to` is `dae`: how Collada's morph targets (blend shapes) are
    * written. `bake` (the default) applies the targets at each node's weights
    * and drops their weight animation, which every Collada reader opens. `keep`
@@ -517,9 +661,10 @@ export interface ConvertModel3dOptions {
   signal?: AbortSignal;
   /**
    * Milliseconds for the whole call (the upload, the conversion and the
-   * response headers) in place of the client-wide `timeoutMs`, 60 s unless
-   * set. A large file outlives that: 100 MB over a 10 Mbps uplink takes 80 s
-   * to upload alone, and the converter takes up to 128 MiB.
+   * download) in place of the client-wide `timeoutMs`,
+   * {@link DEFAULT_TIMEOUT_MS} unless set. A large file takes a while: 100 MB
+   * over a 10 Mbps uplink takes 80 s to upload alone, and the converter takes
+   * up to 128 MiB.
    */
   timeoutMs?: number;
 }
@@ -564,6 +709,10 @@ export interface ListModelsOptions {
    * so a generation would reach a vendor.
    */
   available?: boolean;
+  /** Only models that can do this, or all of these: `["transparent_background", "image_to_image"]`, the `supports_…` of `capabilities`. */
+  supports?: string | string[];
+  /** Only models that do this: `"generate"`, or an operation such as `"extend"` or `"rig"`. */
+  task?: Schemas["ModelTask"];
 }
 
 // ─── Lax-mode dropped params ─────────────────────────────────────────────────
@@ -608,6 +757,8 @@ export interface LiteGenResponseMeta {
   idempotentReplayed: boolean;
   /** `Retry-After`, in milliseconds (a 429 or 503). */
   retryAfterMs?: number;
+  /** `X-Request-Id`: this request's id, which every line the server logged about it carries. */
+  requestId?: string;
 }
 
 /** Read litegen's headers off a response's {@link Headers}. */
@@ -627,6 +778,7 @@ export function readResponseMeta(headers: Headers): LiteGenResponseMeta {
         : undefined,
     idempotentReplayed: headers.get("idempotent-replayed")?.trim().toLowerCase() === "true",
     retryAfterMs: parseRetryAfter(headers.get("retry-after")),
+    requestId: headers.get("x-request-id") ?? undefined,
   };
 }
 
@@ -649,13 +801,51 @@ export interface LiteGenResponseInfo {
  */
 export const DEFAULT_TIMEOUT_MS = 300_000 + 3 * 120_000 + 30_000;
 
+// ─── Node's own limits ───────────────────────────────────────────────────────
+
+interface Dispatcher {
+  dispatch(options: object, handler: unknown): boolean;
+}
+
+/**
+ * Node's `fetch` gives up on an answer that takes 300 s to begin, or pauses
+ * that long, whatever the request's signal allows. Its dispatcher takes both
+ * limits per request, so a request goes through the dispatcher `fetch` would
+ * use anyway (a proxy's, a test's) with them off: `timeoutMs` is the limit.
+ * Undefined where `fetch` has no such dispatcher: browsers, Deno and Bun.
+ */
+function withoutNodesLimits(): Dispatcher | undefined {
+  const { process } = globalThis as { process?: { versions?: Record<string, string | undefined> } };
+  const undici = Number.parseInt(process?.versions?.undici ?? "", 10);
+  if (Number.isNaN(undici)) return undefined;
+  // Node loads its fetch, and the dispatcher, on first use. A bundler drops a use that decides nothing.
+  if (typeof globalThis.Headers !== "function") return undefined;
+  // The slot this Node's own fetch reads. Another undici in the program may fill the other one.
+  const slot = Symbol.for(`undici.globalDispatcher.${undici >= 8 ? 2 : 1}`);
+  const node = (globalThis as unknown as Record<symbol, Dispatcher | undefined>)[slot];
+  if (typeof node?.dispatch !== "function") return undefined;
+  const lifted = Object.create(node) as Dispatcher;
+  lifted.dispatch = (options, handler) => node.dispatch({ ...options, headersTimeout: 0, bodyTimeout: 0 }, handler);
+  return lifted;
+}
+
 // ─── Client options ──────────────────────────────────────────────────────────
 
 export type FetchLike = typeof fetch;
 
 export interface LiteGenClientOptions {
+  /**
+   * Where LiteGen answers, with or without a `/v1` at its end. Left out:
+   * `LITEGEN_BASE_URL` of the environment, else `http://localhost:4000`. On a
+   * page that LiteGen's own origin serves, `""`.
+   */
   baseUrl?: string;
-  /** Static API key — set as Bearer token on every request. */
+  /**
+   * Static API key — set as Bearer token on every request. Left out:
+   * `LITEGEN_API_KEY` of the environment, unless the client acts for somebody
+   * who is signed in (`getAuthToken`, `getCsrfToken` or a `litegen_session`
+   * cookie), whom the server would take the key for.
+   */
   apiKey?: string;
   /** Dynamic API-key getter — called per-request; result set as Bearer when non-empty. */
   getAuthToken?: () => string | undefined;
@@ -667,13 +857,39 @@ export interface LiteGenClientOptions {
    */
   getCsrfToken?: () => Promise<string | undefined>;
   /**
-   * Called after a non-2xx response before the error is thrown.
-   * Receives HTTP status and the parsed body (or null).
+   * Called before the error of a non-2xx response is thrown, so not for one
+   * that is tried again. Receives HTTP status and the parsed body (or null).
    */
   onError?: (status: number, body: unknown) => void;
+  /**
+   * A `fetch` of your own. Its limits are yours to set: Node's gives up after
+   * 300 s without an answer, which this client lifts only on the built-in one.
+   */
   fetch?: FetchLike;
-  /** Milliseconds a request may take. Default {@link DEFAULT_TIMEOUT_MS}. */
+  /**
+   * Milliseconds a request may take, its answer read to the end. Default
+   * {@link DEFAULT_TIMEOUT_MS}. For a file being downloaded
+   * (`generations.downloadAsset` and `downloadSigned`, `logs.exportCsv`,
+   * `audit.exportCsv`) it is the longest silence instead: before the first
+   * byte, or between two pieces.
+   */
   timeoutMs?: number;
+  /**
+   * How often a request is sent again that failed for the moment: a 429, 502,
+   * 503 or 504, or a connection that was refused or cut. It waits as long as
+   * the server's `Retry-After` says, else half a second, then twice as long
+   * each time.
+   *
+   * Left out, a read or a price (`estimateCost`) is sent again, twice at most,
+   * and nothing else is. Set, it holds for what is billed too
+   * (`images.generate`, `submit` and `segment`, `videos.generate`,
+   * `models3d.generate`). Those then carry one `Idempotency-Key` for all their
+   * tries, yours or one made here, so each is made and billed once, and a try
+   * cut off in the middle is answered with what the server made of it. For
+   * that the server keeps a keyed answer for 24 hours. Every other change (a
+   * key made, a limit set) is sent once. 0 turns all of it off.
+   */
+  maxRetries?: number;
   defaultHeaders?: Record<string, string>;
   /**
    * Called with every response as it arrives — errors included, before they
@@ -687,6 +903,67 @@ export interface LiteGenClientOptions {
   activeAppId?: string;
 }
 
+/** An error body's own words: a proxy's web page says nothing its status doesn't. */
+function plainText(body: string, contentType: string | null): string {
+  if (contentType?.includes("html")) return "";
+  const text = body.trim();
+  return text.length > 500 ? `${text.slice(0, 500)}…` : text;
+}
+
+/** What one call may say of how it is sent. */
+export interface RequestOptions {
+  signal?: AbortSignal;
+  /**
+   * Milliseconds this call may take, its answer read to the end, in place of
+   * the client's `timeoutMs`. With `maxRetries`, each try has as long.
+   */
+  timeoutMs?: number;
+  /** Headers of this call alone, over the client's own: an `X-Request-Id` of yours, say, or a trace. */
+  headers?: Record<string, string>;
+  /** In place of the client's {@link LiteGenClientOptions.maxRetries}. */
+  maxRetries?: number;
+}
+
+/** What a request is sent with, beside its method and path. @internal */
+export interface SendOptions extends RequestOptions {
+  body?: unknown;
+  /** It costs money once it runs, whoever has stopped waiting for it. */
+  billed?: boolean;
+  /** The option that sets its `timeoutMs`, for the error to name. */
+  timeoutOption?: string;
+}
+
+interface Answer<T> {
+  body: T;
+  headers: Headers;
+}
+
+/** What a runtime says of a connection that failed. Node's reason is in `cause`, and has no message when it tried several addresses. */
+function reasonOf(err: unknown): string {
+  const { message, cause } = err as { message?: string; cause?: { message?: string; code?: string } };
+  return cause?.message || cause?.code || message || String(err);
+}
+
+/** A variable of the environment, where there is one that is set: not in a browser, nor in Deno without the permission to read it. */
+function fromEnvironment(name: string): string | undefined {
+  try {
+    return (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env?.[name] || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Whether a client sends the cookie of somebody signed in. */
+function sendsSession(headers: Record<string, string> = {}): boolean {
+  return Object.entries(headers).some(([name, value]) => name.toLowerCase() === "cookie" && /(?:^|;)\s*litegen_session=/.test(value));
+}
+
+/** `headers` with every header of `over` in place of its own, whatever case the two write it in. */
+function withHeaders(headers: Record<string, string>, over: Record<string, string> = {}): Record<string, string> {
+  const replaced = new Set(Object.keys(over).map((name) => name.toLowerCase()));
+  return { ...Object.fromEntries(Object.entries(headers).filter(([name]) => !replaced.has(name.toLowerCase()))), ...over };
+}
+
 // ─── Client ──────────────────────────────────────────────────────────────────
 
 export class LiteGenClient {
@@ -698,7 +975,9 @@ export class LiteGenClient {
   private readonly onError?: (status: number, body: unknown) => void;
   private readonly onResponse?: (response: LiteGenResponseInfo) => void;
   private readonly fetchImpl: FetchLike;
+  private readonly builtInFetch: boolean;
   private readonly timeoutMs: number;
+  private readonly maxRetries?: number;
   private readonly defaultHeaders: Record<string, string>;
   /** Active tenant context sent as `X-Litegen-Org-Id` / `X-Litegen-App-Id`. */
   private activeOrgId?: string;
@@ -735,15 +1014,21 @@ export class LiteGenClient {
   readonly oauth: OAuthNamespace;
 
   constructor(opts: LiteGenClientOptions = {}) {
-    this.baseUrl = (opts.baseUrl ?? "http://localhost:4000").replace(/\/$/, "");
-    this.apiKey = opts.apiKey;
+    // OpenAI's clients are given an address that ends in /v1, which every path
+    // here begins with. An empty one is a page's own origin.
+    this.baseUrl = (opts.baseUrl ?? fromEnvironment("LITEGEN_BASE_URL") ?? "http://localhost:4000").replace(/\/+$/, "").replace(/\/v1$/, "");
+    // The server reads a key before a session, and would act for the key.
+    const signedIn = opts.getAuthToken !== undefined || opts.getCsrfToken !== undefined || sendsSession(opts.defaultHeaders);
+    this.apiKey = opts.apiKey ?? (signedIn ? undefined : fromEnvironment("LITEGEN_API_KEY"));
     this.getAuthToken = opts.getAuthToken;
     this.credentials = opts.credentials ?? "same-origin";
     this.getCsrfToken = opts.getCsrfToken;
     this.onError = opts.onError;
     this.onResponse = opts.onResponse;
     this.fetchImpl = opts.fetch ?? globalThis.fetch.bind(globalThis);
+    this.builtInFetch = opts.fetch === undefined;
     this.timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    this.maxRetries = opts.maxRetries;
     this.defaultHeaders = opts.defaultHeaders ?? {};
 
     this.images = new ImagesNamespace(this);
@@ -798,18 +1083,15 @@ export class LiteGenClient {
   /**
    * Build the headers sent on every request — Bearer token, active-tenant
    * context (`X-Litegen-Org-Id` / `X-Litegen-App-Id`), and (for mutating
-   * methods) the CSRF token. Shared by {@link request} and {@link requestRaw}
+   * methods) the CSRF token. Shared by {@link request} and {@link requestBlob}
    * so non-JSON downloads (e.g. CSV export) are scoped to the same tenant.
+   * They come over `defaultHeaders`, and the call's own over all of them.
    */
   private async buildHeaders(
     method: string,
-    extra?: Record<string, string>,
+    own?: Record<string, string>,
   ): Promise<Record<string, string>> {
-    const headers: Record<string, string> = {
-      "Content-Type": "application/json",
-      ...this.defaultHeaders,
-      ...extra,
-    };
+    const headers: Record<string, string> = {};
 
     // Bearer token: static apiKey takes precedence, then dynamic getter.
     const token = this.apiKey ?? this.getAuthToken?.();
@@ -826,26 +1108,63 @@ export class LiteGenClient {
       if (csrf) headers["X-CSRF-Token"] = csrf;
     }
 
-    return headers;
+    const sent = [this.defaultHeaders, headers, own].reduce<Record<string, string>>(withHeaders, { "Content-Type": "application/json" });
+    // A value that no header can hold is the caller's mistake: said here, not taken for a connection's failure.
+    void new Headers(sent);
+    return sent;
   }
 
   /**
-   * Execute a fetch with the shared auth/tenant/CSRF headers, timeout, and
-   * abort wiring. Returns the raw {@link Response} (no JSON parsing) and throws
-   * {@link LiteGenAPIError} on non-2xx. Used by {@link request} and by raw
-   * binary/text downloads such as CSV export.
+   * Send a request with the shared auth/tenant/CSRF headers and `read` its
+   * answer, again while `maxRetries` allows it when it failed for the moment.
+   * Throws {@link LiteGenAPIError} on a non-2xx. Everything the client sends
+   * goes through here.
    * @internal
    */
-  async fetchOk(
+  async send<T>(
+    method: string,
+    asked: string,
+    read: (res: Response, restart: () => void) => Promise<T>,
+    options: SendOptions = {},
+  ): Promise<Answer<T>> {
+    const path = asked.replace(/\?$/, ""); // a list that nothing narrows has an empty query
+    const { signal, timeoutMs = this.timeoutMs, maxRetries = method === "GET" ? this.readRetries : 0, billed = false } = options;
+    let failures = 0;
+    let since = Date.now();
+    for (;;) {
+      try {
+        return await this.sendOnce(method, path, read, { ...options, timeoutMs });
+      } catch (err) {
+        let pause = maxRetries > 0 ? pauseWhileRunning(err, Date.now() - since, timeoutMs) : undefined;
+        if (pause !== undefined) {
+          await sleep(pause, signal);
+          continue;
+        }
+        pause = failures < maxRetries ? pauseBeforeRetry(err, ++failures, billed) : undefined;
+        if (pause === undefined) {
+          if (err instanceof LiteGenAPIError) this.onError?.(err.status, err.body ?? null);
+          throw err;
+        }
+        await sleep(pause, signal);
+        since = Date.now();
+      }
+    }
+  }
+
+  /** How often what costs nothing and changes nothing is sent again. @internal */
+  get readRetries(): number {
+    return this.maxRetries ?? READ_RETRIES;
+  }
+
+  /** One try of {@link send}, within the timeout and the caller's signal. `read` may start the timeout again, with `restart`. */
+  private async sendOnce<T>(
     method: string,
     path: string,
-    body?: unknown,
-    signal?: AbortSignal,
-    extraHeaders?: Record<string, string>,
-    timeoutMs: number = this.timeoutMs,
-  ): Promise<Response> {
+    read: (res: Response, restart: () => void) => Promise<T>,
+    { body, signal, headers: own, timeoutMs, billed, timeoutOption = "timeoutMs" }: SendOptions & { timeoutMs: number },
+  ): Promise<Answer<T>> {
     const url = `${this.baseUrl}${path}`;
-    const headers = await this.buildHeaders(method, extraHeaders);
+    const headers = await this.buildHeaders(method, own);
     // An abort listener added to an already-aborted signal never fires, so a
     // caller that cancelled before this point (or while the CSRF token was
     // fetched) would otherwise still send the request — for a submit, a paid
@@ -853,14 +1172,32 @@ export class LiteGenClient {
     if (signal?.aborted) throw new DOMException("Request aborted", "AbortError");
 
     const ctrl = new AbortController();
-    const timeout = setTimeout(() => ctrl.abort(), timeoutMs);
-    if (signal) {
-      signal.addEventListener("abort", () => ctrl.abort(), { once: true });
-    }
-
-    let res: Response;
+    const abort = () => ctrl.abort();
+    signal?.addEventListener("abort", abort, { once: true });
+    // A timer that is told to wait longer than it can count goes off at once.
+    const inTime = () => setTimeout(abort, Math.min(timeoutMs, 2 ** 31 - 1));
+    let timeout = inTime();
+    let begun = false;
+    const restart = () => {
+      clearTimeout(timeout);
+      timeout = inTime();
+      begun = true;
+    };
+    // `fetch` rejects with a TypeError when no answer comes, and each runtime words it in its own way.
+    const gaveNone = (err: unknown): never => {
+      if (ctrl.signal.aborted || (err as Error | undefined)?.name !== "TypeError") throw err;
+      throw new LiteGenConnectionError(`Can't reach LiteGen at ${this.baseUrl} (\`baseUrl\`): ${reasonOf(err)}`, { cause: err });
+    };
+    // Reading an answer that breaks off fails in any way a runtime likes: in
+    // Firefox it is an `AbortError` that nobody asked for. What came whole and
+    // isn't JSON is a SyntaxError.
+    const brokeOff = (err: unknown): never => {
+      if (ctrl.signal.aborted || err instanceof SyntaxError) throw err;
+      throw new LiteGenConnectionError(`LiteGen's answer to ${method} ${path.split("?")[0]} broke off: ${reasonOf(err)}`, { cause: err });
+    };
+    const dispatcher = this.builtInFetch ? withoutNodesLimits() : undefined;
     try {
-      res = await this.fetchImpl(url, {
+      const res = await this.fetchImpl(url, {
         method,
         headers,
         // Bytes (a file to convert) go as they are; everything else is JSON.
@@ -870,46 +1207,53 @@ export class LiteGenClient {
         body: body === undefined ? undefined : isRawBody(body) ? (body as BodyInit) : JSON.stringify(body),
         credentials: this.credentials,
         signal: ctrl.signal,
-      });
+        ...(dispatcher ? { dispatcher } : {}),
+      }).catch(gaveNone);
+      this.onResponse?.({ method, path, status: res.status, headers: res.headers, meta: readResponseMeta(res.headers) });
+      if (!res.ok) throw await this.apiError(res, ctrl.signal);
+      return { body: await read(res, restart).catch(brokeOff), headers: res.headers };
     } catch (err) {
-      if ((err as { name?: string }).name === "AbortError" && !signal?.aborted) {
-        throw new LiteGenTimeoutError();
+      if (ctrl.signal.aborted && !signal?.aborted && !(err instanceof LiteGenAPIError)) {
+        const waited = timeoutMs < 1000 ? `${timeoutMs} ms` : `${timeoutMs / 1000} s`;
+        const asked = `${method} ${path.split("?")[0]}`;
+        const what = begun ? `sent no more of its answer to ${asked} for` : `didn't answer ${asked} within`;
+        const madeAllTheSame = billed ? " It may still be made there, and billed: its row is in `logs.list()`." : "";
+        throw new LiteGenTimeoutError(`LiteGen ${what} ${waited} (\`${timeoutOption}\`).${madeAllTheSame}`);
       }
       throw err;
     } finally {
       clearTimeout(timeout);
+      signal?.removeEventListener("abort", abort);
     }
-    this.onResponse?.({ method, path, status: res.status, headers: res.headers, meta: readResponseMeta(res.headers) });
-
-    if (!res.ok) {
-      let detail: Schemas["ErrorDetail"] = {
-        message: res.statusText,
-        type: "http_error",
-        code: String(res.status),
-      };
-      let parsedBody: unknown = null;
-      try {
-        parsedBody = (await res.json()) as unknown;
-        const casted = parsedBody as { error?: Schemas["ErrorDetail"] };
-        if (casted?.error) detail = casted.error;
-      } catch {
-        // Non-JSON error body; keep the default detail.
-      }
-      this.onError?.(res.status, parsedBody);
-      throw new LiteGenAPIError(res.status, detail, parseRetryAfter(res.headers.get("retry-after")), res.headers, parsedBody ?? undefined);
-    }
-    return res;
   }
 
-  /** @internal */
-  async request<T>(
-    method: string,
-    path: string,
-    body?: unknown,
-    signal?: AbortSignal,
-    extraHeaders?: Record<string, string>,
-  ): Promise<T> {
-    return (await this.requestWithHeaders<T>(method, path, body, signal, extraHeaders)).body;
+  /** What a non-2xx answer says, as the error to throw. Its status alone, when the connection breaks off before the rest. */
+  private async apiError(res: Response, ended: AbortSignal): Promise<LiteGenAPIError> {
+    const text = await res.text().catch((err: unknown) => {
+      if (ended.aborted) throw err;
+      return "";
+    });
+    let parsedBody: unknown = null;
+    try {
+      parsedBody = JSON.parse(text) as unknown;
+    } catch {
+      // A framework's or a proxy's own answer.
+    }
+    const said = (parsedBody as { error?: unknown } | null)?.error;
+    const detail: Schemas["ErrorDetail"] = {
+      ...(said && typeof said === "object" ? (said as Schemas["ErrorDetail"]) : { type: "http_error", code: String(res.status), message: "" }),
+    };
+    // Never empty: people read it, and programs show it. HTTP/2 has no status text.
+    detail.message ||= plainText(text, res.headers.get("content-type")) || `HTTP ${res.status} ${res.statusText}`.trim();
+    return new LiteGenAPIError(res.status, detail, parseRetryAfter(res.headers.get("retry-after")), res.headers, parsedBody ?? undefined);
+  }
+
+  /**
+   * The parsed body of an answer.
+   * @internal
+   */
+  async request<T>(method: string, path: string, body?: unknown, how?: AbortSignal | SendOptions): Promise<T> {
+    return (await this.requestWithHeaders<T>(method, path, body, how)).body;
   }
 
   /**
@@ -918,26 +1262,55 @@ export class LiteGenClient {
    * `X-Litegen-Dropped-Params`.
    * @internal
    */
-  async requestWithHeaders<T>(
-    method: string,
-    path: string,
-    body?: unknown,
-    signal?: AbortSignal,
-    extraHeaders?: Record<string, string>,
-  ): Promise<{ body: T; headers: Headers }> {
-    const res = await this.fetchOk(method, path, body, signal, extraHeaders);
-    // 204 No Content and similar empty responses — return undefined cast to T.
-    if (res.status === 204 || res.headers.get("content-length") === "0") {
-      return { body: undefined as unknown as T, headers: res.headers };
-    }
-    return { body: (await res.json()) as T, headers: res.headers };
+  async requestWithHeaders<T>(method: string, path: string, body?: unknown, how?: AbortSignal | SendOptions): Promise<Answer<T>> {
+    const read = async (res: Response): Promise<T> => {
+      // 204 No Content and similar empty responses — return undefined cast to T.
+      if (res.status === 204 || res.headers.get("content-length") === "0") return undefined as unknown as T;
+      return (await res.json()) as T;
+    };
+    return this.send(method, path, read, { ...optionsOf(how), body });
+  }
+
+  /**
+   * Send a request that is billed once it runs: once, unless `maxRetries` asks
+   * for more. Every try then carries one `Idempotency-Key`, so that the server
+   * makes it once and gives each the same answer.
+   * @internal
+   */
+  async submit<T>(method: string, path: string, body: unknown, opts: SubmitOptions & Pick<SendOptions, "timeoutOption">): Promise<Answer<T>> {
+    const { signal, timeoutMs, timeoutOption, maxRetries = this.maxRetries ?? 0 } = opts;
+    const idempotencyKey = opts.idempotencyKey || (maxRetries > 0 ? newIdempotencyKey() : undefined);
+    const headers = {
+      ...attributionHeaders(opts),
+      ...(idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {}),
+      ...(opts.keepOutputs === false ? { "X-Litegen-Keep-Outputs": "false" } : {}),
+    };
+    return this.requestWithHeaders<T>(method, path, body, {
+      signal, timeoutMs, timeoutOption, maxRetries, billed: true, headers: withHeaders(headers, opts.headers),
+    });
+  }
+
+  /**
+   * The price of a request: a POST, though it changes nothing, so it is sent
+   * again as a read is.
+   * @internal
+   */
+  async quote(method: string, path: string, body: unknown, given?: AbortSignal | QuoteOptions): Promise<CostEstimate> {
+    const { signal, timeoutMs, headers, maxRetries = this.readRetries, ...attribution } = optionsOf<QuoteOptions>(given);
+    return this.request(method, path, body, { signal, timeoutMs, maxRetries, headers: withHeaders(attributionHeaders(attribution), headers) });
+  }
+
+  /** One read of a job's state, for a poll that has `leftMs`, and that reads again itself when this fails. @internal */
+  readState<T>(method: string, path: string, { signal, headers, requestTimeoutMs = this.timeoutMs }: PollOptions, leftMs: number): Promise<T> {
+    return this.request(method, path, undefined, { signal, headers, timeoutMs: Math.min(requestTimeoutMs, leftMs), maxRetries: 0 });
   }
 
   /**
    * Like {@link request} but returns the response body as a {@link Blob} —
    * for non-JSON downloads such as CSV export. Reuses the same auth +
    * active-tenant headers, so the download is scoped to the caller's active
-   * org/app rather than the server-side first-org fallback.
+   * org/app rather than the server-side first-org fallback. Its timeout is for
+   * a silence, and starts again with every piece that arrives.
    * @internal
    */
   async requestBlob(
@@ -945,8 +1318,19 @@ export class LiteGenClient {
     path: string,
     signal?: AbortSignal,
   ): Promise<Blob> {
-    const res = await this.fetchOk(method, path, undefined, signal);
-    return await res.blob();
+    const read = async (res: Response, restart: () => void): Promise<Blob> => {
+      restart();
+      // A `fetch` that streams no body shows no pieces: all of it has the one timeout.
+      if (typeof res.body?.getReader !== "function") return res.blob();
+      const body = res.body.getReader();
+      const pieces: BlobPart[] = [];
+      for (let next = await body.read(); !next.done; next = await body.read()) {
+        restart();
+        pieces.push(next.value);
+      }
+      return new Blob(pieces, { type: res.headers.get("content-type") ?? "" });
+    };
+    return (await this.send(method, path, read, { signal })).body;
   }
 }
 
@@ -955,7 +1339,8 @@ export class LiteGenClient {
  * within 24 hours gets the first response back (`Idempotent-Replayed: true`)
  * and is billed nothing; the same key with a different request is a 409
  * `idempotency_key_reused`. Use one key per logical request, e.g. a hash of
- * it, and send the same key when retrying it.
+ * it, and send the same key when retrying it: a failure that may pass
+ * (`retryable`) doesn't use it up.
  */
 export interface IdempotencyOptions {
   idempotencyKey?: string;
@@ -971,10 +1356,26 @@ export interface KeepOutputsOptions {
   keepOutputs?: false;
 }
 
-/** Options for `images.generate`. */
-export interface ImageGenerateOptions extends IdempotencyOptions, KeepOutputsOptions {
-  signal?: AbortSignal;
+/**
+ * Whom a request is for, among your own customers, and how it is tagged. A
+ * customer's budget, block and spend (`endUsers`, `spend.report`) hold only
+ * for the requests that name them.
+ */
+export interface AttributionOptions {
+  /** Your customer's id, in any alphabet (`X-Litegen-End-User`). litegen registers it when it first sees it. */
+  endUser?: string;
+  /** Labels to split spend by: `spend.report({ groupBy: "tag" })` (`X-Litegen-Tags`). */
+  tags?: string[];
 }
+
+/** Options for the three `estimateCost`. */
+export type QuoteOptions = RequestOptions & AttributionOptions;
+
+/** What every billed call takes. */
+type SubmitOptions = RequestOptions & IdempotencyOptions & KeepOutputsOptions & AttributionOptions;
+
+/** Options for `images.generate` and `images.segment`. */
+export interface ImageGenerateOptions extends RequestOptions, IdempotencyOptions, KeepOutputsOptions, AttributionOptions {}
 
 /**
  * Options for `images.submit` (docs/async-images.md): `waitSeconds` lets the
@@ -991,7 +1392,7 @@ export type ImageGenerationAccepted = Schemas["ImageGenerationAccepted"];
 /**
  * What `images.submit` answers: the image, when its job finished within the
  * wait (or the model's vendor answers at once), or the generation to come —
- * `generations.waitForCompletion(id)` waits for that one.
+ * `images.waitForCompletion(id)` waits for that one.
  */
 export type ImageSubmitResult = ImageResponse | ImageGenerationAccepted;
 
@@ -1000,23 +1401,42 @@ export function isAccepted(r: ImageSubmitResult): r is ImageGenerationAccepted {
   return (r as ImageGenerationAccepted).object === "image.generation";
 }
 
-/** Options for `videos.generate` and `models3d.generate`: polling, plus the submit's key and keep choice. */
-export type JobGenerateOptions = WaitForCompletionOptions & IdempotencyOptions & KeepOutputsOptions;
+/** An image generation and how far it is (`images.getStatus`): the picture as `images.generate` answers it, once there is one. */
+export type ImageGenerationState = Schemas["ImageGenerationState"];
 
-function idempotencyHeaders(opts?: IdempotencyOptions & KeepOutputsOptions): Record<string, string> | undefined {
-  const headers: Record<string, string> = {};
-  if (opts?.idempotencyKey) headers["Idempotency-Key"] = opts.idempotencyKey;
-  if (opts?.keepOutputs === false) headers["X-Litegen-Keep-Outputs"] = "false";
-  return Object.keys(headers).length > 0 ? headers : undefined;
+/** How the client waits for a job, and how it asks for its state. */
+export interface PollOptions extends WaitForCompletionOptions {
+  /** Headers of each request, over the client's own. */
+  headers?: Record<string, string>;
+  /** Milliseconds each request may take, in place of the client's `timeoutMs`: here, `timeoutMs` is how long to wait for the job. */
+  requestTimeoutMs?: number;
+}
+
+/** Options for `videos.generate` and `models3d.generate`: the wait for the job, and what its submit takes. */
+export type JobGenerateOptions = PollOptions & IdempotencyOptions & KeepOutputsOptions & AttributionOptions & Pick<RequestOptions, "maxRetries">;
+
+/** The options of a call that may be given a bare `AbortSignal` in their place, as it once took nothing else. */
+function optionsOf<O extends RequestOptions>(given: AbortSignal | O | undefined): Partial<O> {
+  return isAbortSignal(given) ? ({ signal: given } as Partial<O>) : (given ?? {});
+}
+
+/** Text for a header, which `fetch` takes as one character a byte: UTF-8, as litegen reads it. */
+const inUtf8 = (text: string) => Array.from(new TextEncoder().encode(text), (byte) => String.fromCharCode(byte)).join("");
+
+function attributionHeaders({ endUser, tags = [] }: AttributionOptions): Record<string, string> {
+  const split = tags.find((tag) => tag.includes(","));
+  if (split !== undefined) throw new TypeError(`The tag '${split}' holds a comma, which would make two of it`);
+  return {
+    ...(endUser ? { "X-Litegen-End-User": inUtf8(endUser) } : {}),
+    ...(tags.length > 0 ? { "X-Litegen-Tags": inUtf8(tags.join(",")) } : {}),
+  };
 }
 
 class ImagesNamespace {
   constructor(private readonly client: LiteGenClient) {}
   /** `opts` may also be a bare `AbortSignal`, as before the options object existed. */
-  generate(req: ImageRequest, opts?: AbortSignal | ImageGenerateOptions): Promise<ImageResponse> {
-    const o: ImageGenerateOptions =
-      typeof AbortSignal !== "undefined" && opts instanceof AbortSignal ? { signal: opts } : ((opts as ImageGenerateOptions) ?? {});
-    return this.client.request("POST", "/v1/images/generations", req, o.signal, idempotencyHeaders(o));
+  async generate(req: ImageRequest, opts?: AbortSignal | ImageGenerateOptions): Promise<ImageResponse> {
+    return (await this.client.submit<ImageResponse>("POST", "/v1/images/generations", req, optionsOf(opts))).body;
   }
   /**
    * Generate an image without waiting for a slow vendor job (`Prefer:
@@ -1024,22 +1444,25 @@ class ImagesNamespace {
    * else the generation it will be delivered to. A model whose vendor
    * answers at once, or a request that keeps nothing, is answered as by
    * `generate`.
+   *
+   * ```ts
+   * const r = await client.images.submit({ model: "bfl/flux-pro-1.1", prompt: "a lighthouse" });
+   * const image = isAccepted(r) ? await client.images.waitForCompletion(r.id) : r;
+   * console.log(image.data[0]?.url);
+   * ```
    */
-  submit(req: ImageRequest, opts: ImageSubmitOptions = {}): Promise<ImageSubmitResult> {
-    const wait = opts.waitSeconds === undefined ? undefined : Math.max(0, Math.floor(opts.waitSeconds));
-    const headers = {
-      ...(idempotencyHeaders(opts) ?? {}),
-      Prefer: wait === undefined ? "respond-async" : `respond-async, wait=${wait}`,
-    };
-    return this.client.request("POST", "/v1/images/generations", req, opts.signal, headers);
+  async submit(req: ImageRequest, opts: ImageSubmitOptions = {}): Promise<ImageSubmitResult> {
+    const wait = opts.waitSeconds === undefined ? "" : `, wait=${Math.max(0, Math.floor(opts.waitSeconds))}`;
+    const headers = withHeaders({ Prefer: `respond-async${wait}` }, opts.headers);
+    return (await this.client.submit<ImageSubmitResult>("POST", "/v1/images/generations", req, { ...opts, headers })).body;
   }
   /**
    * Quote an image request without running it (`POST /v1/images/cost`). It
    * runs the generation's own validation and calls no vendor: a request this
    * refuses, `generate` refuses too.
    */
-  estimateCost(req: ImageRequest, signal?: AbortSignal): Promise<CostEstimate> {
-    return this.client.request("POST", "/v1/images/cost", req, signal);
+  estimateCost(req: ImageRequest, opts?: AbortSignal | QuoteOptions): Promise<CostEstimate> {
+    return this.client.quote("POST", "/v1/images/cost", req, opts);
   }
   /**
    * Masks for what point, box or text prompts select (PixelGenie L7), answered
@@ -1047,8 +1470,20 @@ class ImagesNamespace {
    * no such name for instead of refusing it, and names it in
    * `X-Litegen-Dropped-Params` ({@link LiteGenClientOptions.onResponse}).
    */
-  segment(req: SegmentRequest, opts: ImageGenerateOptions = {}): Promise<SegmentResponse> {
-    return this.client.request("POST", "/v1/images/segmentations", req, opts.signal, idempotencyHeaders(opts));
+  async segment(req: SegmentRequest, opts: ImageGenerateOptions = {}): Promise<SegmentResponse> {
+    return (await this.client.submit<SegmentResponse>("POST", "/v1/images/segmentations", req, opts)).body;
+  }
+  /** An image that `submit` didn't wait for, or whose `generate` ran out of time, and how far it is (`GET /v1/images/{id}`). */
+  getStatus(id: string, signal?: AbortSignal): Promise<ImageGenerationState> {
+    return this.client.request("GET", `/v1/images/${encodeURIComponent(id)}`, undefined, signal);
+  }
+  /** Wait for such an image until it is there, failed or cancelled: one that failed is resolved to, with its `error`. */
+  waitForCompletion(id: string, opts?: PollOptions): Promise<ImageGenerationState> {
+    return lastUpdate(this.poll(id, opts));
+  }
+  /** The same wait, read by read: `for await (const update of client.images.poll(id)) { ... }`. */
+  poll(id: string, opts: PollOptions = {}): AsyncGenerator<ImageGenerationState, ImageGenerationState, void> {
+    return pollWithin(id, (image, leftMs) => this.client.readState<ImageGenerationState>("GET", `/v1/images/${encodeURIComponent(image)}`, opts, leftMs), opts, "image");
   }
 }
 
@@ -1068,14 +1503,16 @@ export interface JobSubmission<T> {
  * class under their own response type rather than copies of each other, so a
  * fix to how a job submits or polls lands in both.
  *
- * Awaitable (resolves to the final completed / failed / cancelled job) and
+ * A promise of the final completed / failed / cancelled job, and
  * async-iterable (yields every poll, including the terminal one). There's no
  * SSE on the wire — it submits then polls under the hood. Submission is lazy
  * and memoized: the POST fires on first use, exactly once.
  */
-export class GenerationJob<T extends { id: string }> implements PromiseLike<T>, AsyncIterable<T> {
+export class GenerationJob<T extends { id: string }> implements Promise<T>, AsyncIterable<T> {
+  readonly [Symbol.toStringTag] = "GenerationJob";
   private submission?: Promise<JobSubmission<T>>;
   private submittedBody?: Promise<T>;
+  private completion?: Promise<T>;
 
   /**
    * @internal Jobs come from `client.videos.generate` / `client.models3d.generate`;
@@ -1112,9 +1549,17 @@ export class GenerationJob<T extends { id: string }> implements PromiseLike<T>, 
 
   then<TResult1 = T, TResult2 = never>(
     onfulfilled?: ((value: T) => TResult1 | PromiseLike<TResult1>) | null,
-    onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null,
+    onrejected?: ((reason: any) => TResult2 | PromiseLike<TResult2>) | null,
   ): Promise<TResult1 | TResult2> {
-    return this.runToCompletion().then(onfulfilled, onrejected);
+    return this.completed().then(onfulfilled, onrejected);
+  }
+
+  catch<TResult = never>(onrejected?: ((reason: any) => TResult | PromiseLike<TResult>) | null): Promise<T | TResult> {
+    return this.completed().catch(onrejected);
+  }
+
+  finally(onfinally?: (() => void) | null): Promise<T> {
+    return this.completed().finally(onfinally);
   }
 
   async *[Symbol.asyncIterator](): AsyncGenerator<T, void, void> {
@@ -1122,12 +1567,20 @@ export class GenerationJob<T extends { id: string }> implements PromiseLike<T>, 
     yield* this.pollFn(job.id);
   }
 
-  private async runToCompletion(): Promise<T> {
-    const job = await this.submitted;
-    let last: T = job;
-    for await (const update of this.pollFn(job.id)) last = update;
-    return last;
+  /** The wait for the job, one for all who wait. After one that ran out of time, the next starts anew: the job runs on. */
+  private completed(): Promise<T> {
+    if (!this.completion) {
+      const completion = this.submitted.then((job) => lastUpdate(this.pollFn(job.id)));
+      this.completion = completion;
+      completion.catch(() => (this.completion = undefined));
+    }
+    return this.completion;
   }
+}
+
+/** A job's options as its submit takes them: `timeoutMs` is there how long to wait for the job. */
+function submitOptions({ requestTimeoutMs, ...opts }: JobGenerateOptions): SubmitOptions & Pick<SendOptions, "timeoutOption"> {
+  return { ...opts, timeoutMs: requestTimeoutMs, timeoutOption: "requestTimeoutMs" };
 }
 
 /** A generation POST's body, with its dropped-params header parsed alongside. */
@@ -1165,19 +1618,10 @@ class VideosNamespace {
    * {@link VideoJob} is awaitable (resolves to the finished job) and
    * async-iterable (streams progress).
    */
-  generate(req: VideoRequest, opts?: JobGenerateOptions): VideoJob {
+  generate(req: VideoRequest, opts: JobGenerateOptions = {}): VideoJob {
     return new VideoJob(
-      () =>
-        withDroppedParams(
-          this.client.requestWithHeaders<VideoResponse>(
-            "POST",
-            "/v1/videos/generations",
-            req,
-            opts?.signal,
-            idempotencyHeaders(opts),
-          ),
-        ),
-      (id) => pollVideo(id, (vid) => this.getStatus(vid, opts?.signal), opts),
+      () => withDroppedParams(this.client.submit<VideoResponse>("POST", "/v1/videos/generations", req, submitOptions(opts))),
+      (id) => this.poll(id, opts),
     );
   }
   /**
@@ -1185,14 +1629,15 @@ class VideosNamespace {
    * runs the generation's own validation and calls no vendor: a request this
    * refuses, `generate` refuses too.
    */
-  estimateCost(req: VideoRequest, signal?: AbortSignal): Promise<CostEstimate> {
-    return this.client.request("POST", "/v1/videos/cost", req, signal);
+  estimateCost(req: VideoRequest, opts?: AbortSignal | QuoteOptions): Promise<CostEstimate> {
+    return this.client.quote("POST", "/v1/videos/cost", req, opts);
   }
+  /** Current state of a video job (`GET /v1/videos/{id}`). */
   getStatus(id: string, signal?: AbortSignal): Promise<VideoResponse> {
     return this.client.request("GET", `/v1/videos/${encodeURIComponent(id)}`, undefined, signal);
   }
-  waitForCompletion(id: string, opts?: WaitForCompletionOptions): Promise<VideoResponse> {
-    return waitForCompletion(id, (videoId) => this.getStatus(videoId, opts?.signal), opts);
+  waitForCompletion(id: string, opts?: PollOptions): Promise<VideoResponse> {
+    return lastUpdate(this.poll(id, opts));
   }
   /**
    * Stream progress updates for a video job as an async iterable:
@@ -1200,11 +1645,8 @@ class VideosNamespace {
    * Yields each poll (incl. the terminal one); `update.progress` is the unified
    * 0–100 value.
    */
-  poll(
-    id: string,
-    opts?: WaitForCompletionOptions,
-  ): AsyncGenerator<VideoResponse, VideoResponse, void> {
-    return pollVideo(id, (videoId) => this.getStatus(videoId, opts?.signal), opts);
+  poll(id: string, opts: PollOptions = {}): AsyncGenerator<VideoResponse, VideoResponse, void> {
+    return pollWithin(id, (video, leftMs) => this.client.readState<VideoResponse>("GET", `/v1/videos/${encodeURIComponent(video)}`, opts, leftMs), opts, "video");
   }
 }
 
@@ -1241,19 +1683,10 @@ class Models3dNamespace {
    * format, too many formats for the model, a missing required reference
    * image — reject before the provider is called, so they cost nothing.
    */
-  generate(req: Model3dRequest, opts?: JobGenerateOptions): Model3dJob {
+  generate(req: Model3dRequest, opts: JobGenerateOptions = {}): Model3dJob {
     return new Model3dJob(
-      () =>
-        withDroppedParams(
-          this.client.requestWithHeaders<Model3dResponse>(
-            "POST",
-            "/v1/models3d/generations",
-            req,
-            opts?.signal,
-            idempotencyHeaders(opts),
-          ),
-        ),
-      (id) => poll3d(id, (jid) => this.getStatus(jid, opts?.signal), opts),
+      () => withDroppedParams(this.client.submit<Model3dResponse>("POST", "/v1/models3d/generations", req, submitOptions(opts))),
+      (id) => this.poll(id, opts),
     );
   }
   /**
@@ -1261,16 +1694,16 @@ class Models3dNamespace {
    * generation's own validation and calls no vendor: a request this refuses,
    * `generate` refuses too.
    */
-  estimateCost(req: Model3dRequest, signal?: AbortSignal): Promise<CostEstimate> {
-    return this.client.request("POST", "/v1/models3d/cost", req, signal);
+  estimateCost(req: Model3dRequest, opts?: AbortSignal | QuoteOptions): Promise<CostEstimate> {
+    return this.client.quote("POST", "/v1/models3d/cost", req, opts);
   }
   /** One poll of a 3D job (`GET /v1/models3d/{id}`). */
   getStatus(id: string, signal?: AbortSignal): Promise<Model3dResponse> {
     return this.client.request("GET", `/v1/models3d/${encodeURIComponent(id)}`, undefined, signal);
   }
   /** Poll a submitted 3D job until it is completed, failed or cancelled. */
-  waitForCompletion(id: string, opts?: WaitForCompletionOptions): Promise<Model3dResponse> {
-    return waitForModel3d(id, (jid) => this.getStatus(jid, opts?.signal), opts);
+  waitForCompletion(id: string, opts?: PollOptions): Promise<Model3dResponse> {
+    return lastUpdate(this.poll(id, opts));
   }
   /**
    * Stream progress updates for a 3D job as an async iterable:
@@ -1278,11 +1711,13 @@ class Models3dNamespace {
    * Yields each poll (incl. the terminal one); `update.progress` is the unified
    * 0–100 value. Cancel a job with `client.generations.cancel(id)`.
    */
-  poll(
-    id: string,
-    opts?: WaitForCompletionOptions,
-  ): AsyncGenerator<Model3dResponse, Model3dResponse, void> {
-    return poll3d(id, (jid) => this.getStatus(jid, opts?.signal), opts);
+  poll(id: string, opts: PollOptions = {}): AsyncGenerator<Model3dResponse, Model3dResponse, void> {
+    return pollWithin(
+      id,
+      (job, leftMs) => this.client.readState<Model3dResponse>("GET", `/v1/models3d/${encodeURIComponent(job)}`, opts, leftMs),
+      withModel3dDefaults(opts),
+      MODEL3D_KIND,
+    );
   }
   /**
    * Convert a mesh file you already have to another container
@@ -1292,6 +1727,9 @@ class Models3dNamespace {
    * ```ts
    * const { blob, filename } = await client.models3d.convert(glbBytes, { from: "glb", to: "stl" });
    * ```
+   *
+   * A model that comes with other files (an OBJ's `.mtl` and textures, a glTF's
+   * `.bin`) goes in as one zip of them, `from` being the model's own format.
    *
    * Rejects with `LiteGenAPIError` on a pair the converter does not support
    * (400 `format_unsupported`, `param` says which), a file that is not a `from`
@@ -1312,29 +1750,28 @@ class Models3dNamespace {
       ["ktx2_textures", opts.ktx2Textures],
       ["fbx_light_units", opts.fbxLightUnits],
       ["usd_light_units", opts.usdLightUnits],
+      ["fbx_encoding", opts.fbxEncoding],
       ["dae_morphs", opts.daeMorphs],
       ["usdz_root", opts.usdzRoot],
       ["usd_clips", opts.usdClips],
     ] as const) {
       if (value !== undefined) query.set(name, value);
     }
-    const res = await this.client.fetchOk(
-      "POST",
-      `/v1/utils/models3d/convert?${query.toString()}`,
-      input,
-      opts.signal,
-      { "Content-Type": "application/octet-stream" },
-      opts.timeoutMs,
-    );
+    const { body: blob, headers } = await this.client.send("POST", `/v1/utils/models3d/convert?${query.toString()}`, (res) => res.blob(), {
+      body: input,
+      signal: opts.signal,
+      headers: { "Content-Type": "application/octet-stream" },
+      timeoutMs: opts.timeoutMs,
+    });
     return {
-      blob: await res.blob(),
+      blob,
       format: opts.to,
       filename:
-        dispositionFilename(res.headers.get("content-disposition")) ??
+        dispositionFilename(headers.get("content-disposition")) ??
         (opts.package === "zip" ? `model.${opts.to}.zip` : `model.${opts.to}`),
       // Same comma-joined shape as the dropped-params header, so the same parser.
-      losses: parseDroppedParams(res.headers.get(CONVERSION_LOSSES_HEADER)),
-      warnings: (res.headers.get(CONVERSION_WARNINGS_HEADER) ?? "").split("; ").filter((w) => w.length > 0),
+      losses: parseDroppedParams(headers.get(CONVERSION_LOSSES_HEADER)),
+      warnings: (headers.get(CONVERSION_WARNINGS_HEADER) ?? "").split("; ").filter((w) => w.length > 0),
     };
   }
   /**
@@ -1358,6 +1795,11 @@ function isAbortSignal(v: unknown): v is AbortSignal {
   );
 }
 
+/** What narrows a list, and its signal, which may stand in the other's place: it did before there was anything to narrow by. */
+function narrowed<F extends object>(opts: AbortSignal | F | undefined, signal: AbortSignal | undefined): [Partial<F>, AbortSignal | undefined] {
+  return isAbortSignal(opts) ? [{}, opts] : [opts ?? {}, signal];
+}
+
 class ModelsNamespace {
   constructor(private readonly client: LiteGenClient) {}
   /**
@@ -1372,13 +1814,16 @@ class ModelsNamespace {
     opts?: ListModelsOptions | AbortSignal,
     signal?: AbortSignal,
   ): Promise<ModelInfo[]> {
-    const options: ListModelsOptions = isAbortSignal(opts) ? {} : (opts ?? {});
-    const sig = isAbortSignal(opts) ? opts : signal;
+    const [options, sig] = narrowed(opts, signal);
     const query = new URLSearchParams();
-    if (options.media_type) query.set("media_type", options.media_type);
-    if (options.provider) query.set("provider", options.provider);
-    if (options.all) query.set("all", "true");
-    if (options.available) query.set("available", "true");
+    addFilters(query, {
+      media_type: options.media_type,
+      provider: options.provider,
+      all: options.all || undefined,
+      available: options.available || undefined,
+      supports: options.supports && [options.supports].flat().join(","),
+      task: options.task,
+    });
     const qs = query.toString();
     const resp = qs
       ? await this.client.request<ModelListResponse>("GET", `/v1/models?${qs}`, undefined, sig)
@@ -1416,6 +1861,7 @@ function isHealthBody(body: unknown): body is HealthResponse {
   return typeof b?.status === "string" && Array.isArray(b.providers) && typeof b.cache === "object" && b.cache !== null;
 }
 
+/** How the server is right now: a question asked once, whatever `maxRetries` says. */
 class HealthNamespace {
   constructor(private readonly client: LiteGenClient) {}
   /**
@@ -1426,7 +1872,7 @@ class HealthNamespace {
    */
   async check(signal?: AbortSignal): Promise<HealthResponse> {
     try {
-      return await this.client.request<HealthResponse>("GET", "/health", undefined, signal);
+      return await this.client.request<HealthResponse>("GET", "/health", undefined, { signal, maxRetries: 0 });
     } catch (err) {
       // A provider that did not check healthy makes it a 503 with the same
       // body (`status: "degraded"`, each provider's answer): the report, not a
@@ -1441,7 +1887,7 @@ class HealthNamespace {
     return this.check(signal);
   }
   live(signal?: AbortSignal): Promise<LivenessResponse> {
-    return this.client.request("GET", "/health/live", undefined, signal);
+    return this.client.request("GET", "/health/live", undefined, { signal, maxRetries: 0 });
   }
   /**
    * The readiness probe (`GET /health/ready`, no auth): ready when the
@@ -1450,8 +1896,13 @@ class HealthNamespace {
    * Not ready is a 503, thrown as `LiteGenAPIError`.
    */
   ready(signal?: AbortSignal): Promise<ReadinessResponse> {
-    return this.client.request("GET", "/health/ready", undefined, signal);
+    return this.client.request("GET", "/health/ready", undefined, { signal, maxRetries: 0 });
   }
+}
+
+/** Append what is given of `filters`, each by its own name. */
+function addFilters(params: URLSearchParams, filters: Record<string, string | boolean | undefined>): void {
+  for (const [name, value] of Object.entries(filters)) if (value !== undefined && value !== "") params.set(name, String(value));
 }
 
 /** Append `metadata.<key>=<value>` for each pair a request's metadata must hold. */
@@ -1461,63 +1912,71 @@ function applyMetadataFilter(params: URLSearchParams, metadata?: Record<string, 
 
 class StatsNamespace {
   constructor(private readonly client: LiteGenClient) {}
-  /** Usage stats for the caller's org (and app), optionally narrowed by `metadata`. */
+  /** Usage stats for the caller's org (and app) over the last 30 days, or `days`, optionally narrowed by `metadata`. */
   get(opts?: GetStatsOptions, signal?: AbortSignal): Promise<ProxyStats>;
   /** The pre-filter form, kept so existing `get(signal)` calls compile. */
   get(signal?: AbortSignal): Promise<ProxyStats>;
   get(a?: GetStatsOptions | AbortSignal, b?: AbortSignal): Promise<ProxyStats> {
-    const [opts, signal] = a instanceof AbortSignal ? [{}, a] : [a ?? {}, b];
+    const [opts, signal] = narrowed(a, b);
     const params = new URLSearchParams();
+    if (opts.days !== undefined) params.set("days", String(opts.days));
+    addFilters(params, { org_id: opts.org_id });
     applyMetadataFilter(params, opts.metadata);
     return this.client.request("GET", `/v1/stats?${params.toString()}`, undefined, signal);
   }
 }
 
-/** Append the shared request-log filters (model/provider/status/from/to/metadata) to a query string. */
+/** The query of a list as a CSV file: page `page` of it, or the first. */
+function exportParams(page: number | undefined): URLSearchParams {
+  return new URLSearchParams({ format: "csv", ...(page ? { page: String(page) } : {}) });
+}
+
+/** Append the filters of the request log, for its list and its CSV export alike. */
 function applyLogFilters(params: URLSearchParams, opts: ExportLogsOptions): void {
-  if (opts.model) params.set("model", opts.model);
-  if (opts.provider) params.set("provider", opts.provider);
-  if (opts.status) params.set("status", opts.status);
-  if (opts.from) params.set("from", opts.from);
-  if (opts.to) params.set("to", opts.to);
+  const { id, model, provider, status, media_type, key_id, user_id, end_user, tag, from, to, org_id } = opts;
+  addFilters(params, { id, model, provider, status, media_type, key_id, user_id, end_user, tag, from, to, org_id });
   applyMetadataFilter(params, opts.metadata);
 }
 
-/** Append the shared audit-log filters (actor_key_id/action/from/to/org_id) to a query string. */
-function applyAuditFilters(params: URLSearchParams, opts: ExportAuditLogOptions): void {
-  if (opts.actor_key_id) params.set("actor_key_id", opts.actor_key_id);
-  if (opts.action) params.set("action", opts.action);
-  if (opts.from) params.set("from", opts.from);
-  if (opts.to) params.set("to", opts.to);
-  if (opts.org_id) params.set("org_id", opts.org_id);
+/** Append the filters of the audit log, for its list and its CSV export alike. */
+function applyAuditFilters(params: URLSearchParams, { actor, actor_key_id, target_id, action, from, to, org_id }: ExportAuditLogOptions): void {
+  addFilters(params, { actor, actor_key_id, target_id, action, from, to, org_id });
 }
 
 class LogsNamespace {
   constructor(private readonly client: LiteGenClient) {}
-  list(
-    opts: GetLogsOptions = {},
-    signal?: AbortSignal,
-  ): Promise<PaginatedResponse<RequestLog>> {
-    const { page = 1, per_page = 50 } = opts;
-    const params = new URLSearchParams({ page: String(page), per_page: String(per_page) });
-    applyLogFilters(params, opts);
-    return this.client.request(
-      "GET",
-      `/v1/logs?${params.toString()}`,
-      undefined,
-      signal,
-    );
+  list(opts: GetLogsOptions = {}, signal?: AbortSignal): PagedList<RequestLog> {
+    const { per_page = 50 } = opts;
+    return pagedList((page) => {
+      const params = new URLSearchParams({ page: String(page), per_page: String(per_page) });
+      applyLogFilters(params, opts);
+      return this.client.request<PaginatedResponse<RequestLog>>("GET", `/v1/logs?${params.toString()}`, undefined, signal);
+    }, opts.page, (log) => log.id);
   }
   /**
    * Download the request logs as CSV for the given filters. Hits the same
    * `/v1/logs` endpoint with `format=csv` and returns the body as a {@link Blob}.
    * Reuses the client's auth + active-tenant headers, so the export is scoped
    * to the caller's active org/app (not the server-side first-org fallback).
+   * A file holds 10,000 rows, `page` 1 the newest. One that isn't all of them
+   * says so in the answer's `X-Litegen-Truncated` header (`10000 of 12345`),
+   * which the client's `onResponse` sees. The client's `timeoutMs` bounds each
+   * silence of the download, not its length.
    */
   exportCsv(opts: ExportLogsOptions = {}, signal?: AbortSignal): Promise<Blob> {
-    const params = new URLSearchParams({ format: "csv" });
+    const params = exportParams(opts.page);
     applyLogFilters(params, opts);
     return this.client.requestBlob("GET", `/v1/logs?${params.toString()}`, signal);
+  }
+  /**
+   * One request's row, as `list` shows it. Its id is the generation's when the
+   * request made one. The master key names another organization with `org_id`.
+   */
+  get(id: string, opts?: AbortSignal | Pick<GetLogsOptions, "org_id">, signal?: AbortSignal): Promise<RequestLog> {
+    const [{ org_id }, sig] = narrowed(opts, signal);
+    const params = new URLSearchParams();
+    addFilters(params, { org_id });
+    return this.client.request("GET", `/v1/logs/${encodeURIComponent(id)}?${params.toString()}`, undefined, sig);
   }
   getArtifact(id: string, signal?: AbortSignal): Promise<RequestArtifact> {
     return this.client.request(
@@ -1562,14 +2021,16 @@ class KeysNamespace {
     const reqBody = typeof body === "string" ? { name: body } : body;
     return this.client.request("POST", "/v1/keys", reqBody, signal);
   }
-  async list(signal?: AbortSignal): Promise<ApiKeyInfo[]> {
-    const resp = await this.client.request<ApiKeyListResponse>(
-      "GET",
-      "/v1/keys",
-      undefined,
-      signal,
-    );
-    return resp.data;
+  /** Every key of the application one acts in, newest first, or those a search leaves. */
+  list(opts?: AbortSignal | ListKeysOptions, signal?: AbortSignal): Promise<ApiKeyInfo[]> {
+    const [{ q, status }, sig] = narrowed(opts, signal);
+    const params = new URLSearchParams();
+    addFilters(params, { q, status });
+    return everyRow(this.client, `/v1/keys?${params.toString()}`, (key) => key.id, sig);
+  }
+  /** The key this client acts with: whose it is, where it acts and what it may do (`GET /v1/auth/key`). */
+  current(signal?: AbortSignal): Promise<KeyIdentity> {
+    return this.client.request("GET", "/v1/auth/key", undefined, signal);
   }
   /** One key's detail (`GET /v1/keys/{id}`). */
   get(id: string, signal?: AbortSignal): Promise<ApiKeyDetail> {
@@ -1584,10 +2045,12 @@ class KeysNamespace {
   }
   /**
    * Edit a key (`PATCH /v1/keys/{id}`). A 400 names an unknown scope or is
-   * `invalid_webhook_url`; a 403 `forbidden` says the caller may not edit this
-   * key or grant a scope it lists, or the key's owner can't hold one (`admin`
-   * unless their role can grant it, `generate` for a Viewer), since a key acts
-   * for its owner. The key is unchanged after either.
+   * `invalid_webhook_url`; a 403 `forbidden_permission` says the caller may not
+   * edit this key, and a 403 `forbidden` that they may not grant a scope it
+   * lists, or that the key's owner can't hold one (`admin` unless their role
+   * can grant it, `generate` for a Viewer), since a key acts for its owner.
+   * {@link PatchKeyBody.is_active} has two refusals more. The key is unchanged
+   * after any of them.
    */
   patch(id: string, body: PatchKeyBody, signal?: AbortSignal): Promise<ApiKeyDetail> {
     // Server returns ApiKeyDetail (key_prefix; no public_id/app_id) — not ApiKeyInfo.
@@ -1613,19 +2076,26 @@ class KeysNamespace {
     return this.client.request("POST", `/v1/keys/${encodeURIComponent(id)}/test-webhook`, undefined, signal);
   }
   /**
-   * The key's webhook deliveries, a page at a time
+   * The key's webhook deliveries, newest first
    * (`GET /v1/keys/{id}/webhook-deliveries`). What `payload_json` holds
    * depends on the reader: see {@link WebhookDelivery}.
    */
-  listWebhookDeliveries(
-    id: string,
-    opts: ListWebhookDeliveriesOptions = {},
-    signal?: AbortSignal,
-  ): Promise<PaginatedResponse<WebhookDelivery>> {
-    const { page = 1, per_page = 20 } = opts;
+  listWebhookDeliveries(id: string, opts: ListWebhookDeliveriesOptions = {}, signal?: AbortSignal): PagedList<WebhookDelivery> {
+    const { per_page = 20 } = opts;
+    return pagedList((page) => this.client.request<PaginatedResponse<WebhookDelivery>>(
+      "GET", `/v1/keys/${encodeURIComponent(id)}/webhook-deliveries?page=${page}&per_page=${per_page}`, undefined, signal,
+    ), opts.page, (attempt) => attempt.id);
+  }
+  /**
+   * One attempt of a webhook delivery, all of it
+   * (`GET /v1/keys/{id}/webhook-deliveries/{attempt_id}`): what its row in
+   * {@link listWebhookDeliveries} leaves out because it is long, and names in
+   * `left_out`. `attemptId` is the row's own `id`, not its `delivery_id`.
+   */
+  getWebhookDelivery(id: string, attemptId: string, signal?: AbortSignal): Promise<WebhookDelivery> {
     return this.client.request(
       "GET",
-      `/v1/keys/${encodeURIComponent(id)}/webhook-deliveries?page=${page}&per_page=${per_page}`,
+      `/v1/keys/${encodeURIComponent(id)}/webhook-deliveries/${encodeURIComponent(attemptId)}`,
       undefined,
       signal,
     );
@@ -1700,24 +2170,8 @@ class AuthNamespace {
   oauthGithubStart(signal?: AbortSignal): Promise<void> {
     return this.client.request("GET", "/v1/auth/oauth/github/start", undefined, signal);
   }
-  oauthGithubCallback(code: string, state: string, signal?: AbortSignal): Promise<void> {
-    return this.client.request(
-      "GET",
-      `/v1/auth/oauth/github/callback?code=${encodeURIComponent(code)}&state=${encodeURIComponent(state)}`,
-      undefined,
-      signal,
-    );
-  }
   oauthGoogleStart(signal?: AbortSignal): Promise<void> {
     return this.client.request("GET", "/v1/auth/oauth/google/start", undefined, signal);
-  }
-  oauthGoogleCallback(code: string, state: string, signal?: AbortSignal): Promise<void> {
-    return this.client.request(
-      "GET",
-      `/v1/auth/oauth/google/callback?code=${encodeURIComponent(code)}&state=${encodeURIComponent(state)}`,
-      undefined,
-      signal,
-    );
   }
   getInvitation(token: string, signal?: AbortSignal): Promise<InvitationView> {
     return this.client.request(
@@ -1741,7 +2195,7 @@ class UsersNamespace {
   constructor(private readonly client: LiteGenClient) {}
 
   list(signal?: AbortSignal): Promise<PublicUser[]> {
-    return this.client.request("GET", "/v1/users", undefined, signal);
+    return everyRow(this.client, "/v1/users", (user) => user.id, signal);
   }
   invite(req: InviteRequest, signal?: AbortSignal): Promise<InviteResponse> {
     return this.client.request("POST", "/v1/users", req, signal);
@@ -1770,17 +2224,52 @@ class UsersNamespace {
   }
 }
 
+/**
+ * The account of the person signed in. An API key gets a 403
+ * `session_required` here, as on `auth.me` and `orgs.list`: it belongs to an
+ * organization, not to somebody's sign-in, so nobody was signed out.
+ */
 class AccountNamespace {
   constructor(private readonly client: LiteGenClient) {}
 
   get(signal?: AbortSignal): Promise<AccountUser> {
     return this.client.request("GET", "/v1/account", undefined, signal);
   }
+  /**
+   * Change the password (`new_password`), the address one signs in with
+   * (`email`), or both. Every other session of the account ends, and its apps'
+   * sign-ins with it; this one stays. A 409 `email_taken`: another account has
+   * this address.
+   */
   patch(req: PatchAccountRequest, signal?: AbortSignal): Promise<AccountUser> {
     return this.client.request("PATCH", "/v1/account", req, signal);
   }
+  /**
+   * Connect GitHub or Google to the account, to sign in with it from then on.
+   * Send the browser that made this call to `authorize_url` within ten
+   * minutes: the answer set the cookies it needs there.
+   */
+  connect(provider: "github" | "google", signal?: AbortSignal): Promise<{ authorize_url: string }> {
+    return this.client.request("POST", `/v1/account/connections/${encodeURIComponent(provider)}`, undefined, signal);
+  }
+  /**
+   * Take GitHub or Google off the account, which ends its other sign-ins. A
+   * 404 is `not_connected`; a 409, `last_sign_in_method`: the account has no
+   * other way to sign in.
+   */
+  disconnect(provider: "github" | "google", signal?: AbortSignal): Promise<void> {
+    return this.client.request("DELETE", `/v1/account/connections/${encodeURIComponent(provider)}`, undefined, signal);
+  }
+  /**
+   * Join the organization an invitation is for, with this account and no
+   * password. A 403 `email_mismatch`: it is for another address. Someone
+   * without an account uses `auth.acceptInvitation`.
+   */
+  acceptInvitation(token: string, signal?: AbortSignal): Promise<OrgSummary> {
+    return this.client.request("POST", `/v1/account/invitations/${encodeURIComponent(token)}/accept`, undefined, signal);
+  }
   listSessions(signal?: AbortSignal): Promise<SessionInfo[]> {
-    return this.client.request("GET", "/v1/account/sessions", undefined, signal);
+    return everyRow(this.client, "/v1/account/sessions", (session) => session.id, signal);
   }
   revokeSession(id: string, signal?: AbortSignal): Promise<void> {
     return this.client.request(
@@ -1804,7 +2293,7 @@ class OAuthNamespace {
   listGrants(opts: { userId?: string } = {}, signal?: AbortSignal): Promise<ConnectedApp[]> {
     const params = new URLSearchParams();
     if (opts.userId) params.set("user_id", opts.userId);
-    return this.client.request("GET", `/v1/oauth/grants?${params.toString()}`, undefined, signal);
+    return everyRow(this.client, `/v1/oauth/grants?${params.toString()}`, (app) => app.id, signal);
   }
   /** Disconnect an app: its tokens stop working at once. */
   revokeGrant(id: string, signal?: AbortSignal): Promise<RevokedGrant> {
@@ -1825,25 +2314,35 @@ class OAuthNamespace {
 class AuditNamespace {
   constructor(private readonly client: LiteGenClient) {}
 
-  list(opts: ListAuditLogOptions = {}, signal?: AbortSignal): Promise<PaginatedResponse<AuditLogEntry>> {
-    const { page = 1, per_page = 50 } = opts;
-    const params = new URLSearchParams({ page: String(page), per_page: String(per_page) });
+  list(opts: ListAuditLogOptions = {}, signal?: AbortSignal): PagedList<AuditLogEntry> {
+    const { per_page = 50 } = opts;
+    return pagedList((page) => {
+      const params = new URLSearchParams({ page: String(page), per_page: String(per_page) });
+      applyAuditFilters(params, opts);
+      return this.client.request<PaginatedResponse<AuditLogEntry>>("GET", `/v1/audit?${params.toString()}`, undefined, signal);
+    }, opts.page, (entry) => entry.id);
+  }
+  /**
+   * One entry, all of it. In a list, what is over 16 KiB is left out, and
+   * `left_out` names it. The master key names the organization the entry is
+   * filed under, as in `list`.
+   */
+  get(id: string, opts: Pick<ListAuditLogOptions, "org_id"> = {}, signal?: AbortSignal): Promise<AuditLogEntry> {
+    const params = new URLSearchParams();
     applyAuditFilters(params, opts);
-    return this.client.request(
-      "GET",
-      `/v1/audit?${params.toString()}`,
-      undefined,
-      signal,
-    );
+    return this.client.request("GET", `/v1/audit/${encodeURIComponent(id)}?${params.toString()}`, undefined, signal);
   }
   /**
    * Download the audit log as CSV for the given filters. Hits the same
    * `/v1/audit` endpoint with `format=csv` and returns the body as a {@link Blob}.
    * Reuses the client's auth + active-tenant headers, so the export is scoped
    * to the caller's active org/app (not the server-side first-org fallback).
+   * Its pages, and the header of one that isn't all of the log, are those of
+   * {@link LogsNamespace.exportCsv}. The client's `timeoutMs` bounds each
+   * silence of the download, not its length.
    */
   exportCsv(opts: ExportAuditLogOptions = {}, signal?: AbortSignal): Promise<Blob> {
-    const params = new URLSearchParams({ format: "csv" });
+    const params = exportParams(opts.page);
     applyAuditFilters(params, opts);
     return this.client.requestBlob("GET", `/v1/audit?${params.toString()}`, signal);
   }
@@ -1885,8 +2384,9 @@ class UploadsNamespace {
    */
   async put(link: Pick<UploadLink, "id" | "upload_url">, file: RawBody, signal?: AbortSignal): Promise<Upload> {
     const query = new URL(link.upload_url).search.slice(1);
-    return this.client.request("PUT", `/v1/uploads/${encodeURIComponent(link.id)}?${query}`, file, signal, {
-      "Content-Type": "application/octet-stream",
+    return this.client.request("PUT", `/v1/uploads/${encodeURIComponent(link.id)}?${query}`, file, {
+      signal,
+      headers: { "Content-Type": "application/octet-stream" },
     });
   }
 }
@@ -1894,17 +2394,12 @@ class UploadsNamespace {
 class GenerationsNamespace {
   constructor(private readonly client: LiteGenClient) {}
 
-  list(
-    opts: { page?: number; per_page?: number } = {},
-    signal?: AbortSignal,
-  ): Promise<PaginatedResponse<Generation>> {
-    const { page = 1, per_page = 25 } = opts;
-    return this.client.request(
-      "GET",
-      `/v1/generations?page=${page}&per_page=${per_page}`,
-      undefined,
-      signal,
-    );
+  list({ page: first, per_page = 25, ...filters }: ListGenerationsOptions = {}, signal?: AbortSignal): PagedList<Generation> {
+    return pagedList((page) => {
+      const params = new URLSearchParams({ page: String(page), per_page: String(per_page) });
+      addFilters(params, filters);
+      return this.client.request<PaginatedResponse<Generation>>("GET", `/v1/generations?${params.toString()}`, undefined, signal);
+    }, first, (generation) => generation.id);
   }
 
   /**
@@ -1913,20 +2408,18 @@ class GenerationsNamespace {
    * can simply mean the row has not been persisted yet.
    */
   get(id: string, signal?: AbortSignal): Promise<Generation> {
-    return this.client.request(
-      "GET",
-      `/v1/generations/${encodeURIComponent(id)}`,
-      undefined,
-      signal,
-    );
+    return this.client.request("GET", `/v1/generations/${encodeURIComponent(id)}`, undefined, signal);
   }
 
   /**
-   * Poll one generation until it is completed, failed or cancelled — a late
-   * image from `images.submit`, or any other kind.
+   * Poll one generation's row until it is completed, failed or cancelled,
+   * whatever it makes. The picture, clip or mesh itself is what the
+   * `waitForCompletion` of `images`, `videos` and `models3d` resolves to.
    */
-  waitForCompletion(id: string, opts?: WaitForCompletionOptions): Promise<Generation> {
-    return waitForJob<Generation>(id, (g) => this.get(g, opts?.signal), opts, "generation");
+  waitForCompletion(id: string, opts: PollOptions = {}): Promise<Generation> {
+    return lastUpdate(
+      pollWithin(id, (row, leftMs) => this.client.readState<Generation>("GET", `/v1/generations/${encodeURIComponent(row)}`, opts, leftMs), opts, "generation"),
+    );
   }
 
   /**
@@ -1947,6 +2440,7 @@ class GenerationsNamespace {
   /**
    * The bytes of one kept file (`GET /v1/generations/{id}/assets/{index}`),
    * with only a litegen key. `index` is the asset's `index` in {@link assets}.
+   * The client's `timeoutMs` bounds each silence of the download, not its length.
    */
   downloadAsset(id: string, index: number, signal?: AbortSignal): Promise<Blob> {
     return this.client.requestBlob(
@@ -1954,6 +2448,15 @@ class GenerationsNamespace {
       `/v1/generations/${encodeURIComponent(id)}/assets/${index}`,
       signal,
     );
+  }
+
+  /**
+   * The same picture small, for the row of a list: at most 96 pixels wide and
+   * high, a JPEG, or a PNG where part of it is transparent. What has none (a
+   * clip, a mesh, a picture as small already) comes as it is.
+   */
+  downloadThumbnail(id: string, index: number, signal?: AbortSignal): Promise<Blob> {
+    return this.client.requestBlob("GET", `/v1/generations/${encodeURIComponent(id)}/assets/${index}?thumbnail=true`, signal);
   }
 
   /**
@@ -2006,7 +2509,8 @@ class GenerationsNamespace {
    * The bytes behind a link litegen signed
    * (`GET /v1/generations/{id}/assets/{index}/signed?…`): it needs no
    * credentials. `query` is the link's own query string (`expires`, `issued`,
-   * `signature`), as it came.
+   * `signature`), as it came. The client's `timeoutMs` bounds each silence of
+   * the download, not its length.
    */
   downloadSigned(id: string, index: number, query: string, signal?: AbortSignal): Promise<Blob> {
     return this.client.requestBlob(
@@ -2023,12 +2527,7 @@ class OrgMembersNamespace {
   constructor(private readonly client: LiteGenClient) {}
 
   list(orgId: string, signal?: AbortSignal): Promise<MemberView[]> {
-    return this.client.request(
-      "GET",
-      `/v1/orgs/${encodeURIComponent(orgId)}/members`,
-      undefined,
-      signal,
-    );
+    return everyRow(this.client, `/v1/orgs/${encodeURIComponent(orgId)}/members`, (member) => member.user_id, signal);
   }
   /**
    * Invite someone to the org (`POST /v1/orgs/{id}/members`). litegen sends no
@@ -2071,7 +2570,7 @@ class OrgInvitationsNamespace {
 
   /** The org's invitations not yet accepted or expired, newest first, without their tokens (`member:invite`). */
   list(orgId: string, signal?: AbortSignal): Promise<PendingInvitation[]> {
-    return this.client.request("GET", `/v1/orgs/${encodeURIComponent(orgId)}/invitations`, undefined, signal);
+    return everyRow(this.client, `/v1/orgs/${encodeURIComponent(orgId)}/invitations`, (invitation) => invitation.id, signal);
   }
   /** Revoke an invitation, so its link opens nothing (`invitation:revoke`). */
   revoke(orgId: string, invitationId: string, signal?: AbortSignal): Promise<void> {
@@ -2096,6 +2595,10 @@ class OrgProviderCredentialsNamespace {
   delete(orgId: string, provider: string, signal?: AbortSignal): Promise<void> {
     return this.client.request("DELETE", `/v1/orgs/${encodeURIComponent(orgId)}/provider-credentials/${encodeURIComponent(provider)}`, undefined, signal);
   }
+  /** Ask the vendor whether it takes the key the organization stored, as {@link AdminProvidersNamespace.check} asks about the gateway's. */
+  check(orgId: string, provider: string, signal?: AbortSignal): Promise<StoredKeyCheck> {
+    return this.client.request("POST", `/v1/orgs/${encodeURIComponent(orgId)}/provider-credentials/${encodeURIComponent(provider)}/check`, undefined, signal);
+  }
 }
 
 class OrgAllowedModelsNamespace {
@@ -2110,6 +2613,11 @@ class OrgAllowedModelsNamespace {
     );
   }
 
+  /**
+   * Replace the organization's models. To allow none, `{ mode: "select",
+   * models: [] }`, the gateway must be of this release: an older one takes the
+   * empty list for every model, and its answer has no `mode`.
+   */
   set(orgId: string, req: SetOrgAllowedModelsRequest, signal?: AbortSignal): Promise<OrgAllowedModels> {
     return this.client.request(
       'PUT',
@@ -2123,13 +2631,8 @@ class OrgAllowedModelsNamespace {
 class OrgAppsNamespace {
   constructor(private readonly client: LiteGenClient) {}
 
-  list(orgId: string, signal?: AbortSignal): Promise<Application[]> {
-    return this.client.request(
-      "GET",
-      `/v1/orgs/${encodeURIComponent(orgId)}/apps`,
-      undefined,
-      signal,
-    );
+  list(orgId: string, signal?: AbortSignal): Promise<ListedApplication[]> {
+    return everyRow(this.client, `/v1/orgs/${encodeURIComponent(orgId)}/apps`, (app) => app.id, signal);
   }
   create(orgId: string, req: CreateAppRequest, signal?: AbortSignal): Promise<Application> {
     return this.client.request(
@@ -2194,7 +2697,7 @@ class OrgsNamespace {
   }
 
   list(signal?: AbortSignal): Promise<OrgSummary[]> {
-    return this.client.request("GET", "/v1/orgs", undefined, signal);
+    return everyRow(this.client, "/v1/orgs", (org) => org.id, signal);
   }
   create(req: CreateOrgRequest, signal?: AbortSignal): Promise<OrgView> {
     return this.client.request("POST", "/v1/orgs", req, signal);
@@ -2370,18 +2873,82 @@ export interface ListLimitsOptions {
   orgId?: string;
 }
 
+/** Which page of a list to read, and how many rows it holds (at most 500, as when left out). */
+export interface PageOptions {
+  page?: number;
+  perPage?: number;
+}
+
+function pageParams(params: URLSearchParams, { page, perPage }: PageOptions): string {
+  if (page !== undefined) params.set("page", String(page));
+  if (perPage !== undefined) params.set("per_page", String(perPage));
+  return params.toString();
+}
+
+/** What of a page the way through a list needs. */
+type PageOf<T> = Pick<PaginatedResponse<T>, "data" | "total_pages">;
+
+/**
+ * Every row of a list the server answers in pages, from `page` on, whose first
+ * is `first`. Rows are told apart by `idOf`: one made meanwhile moves the
+ * others down, so one could come twice.
+ */
+async function* eachRow<T>(first: Promise<PageOf<T>>, read: (page: number) => Promise<PageOf<T>>, idOf: (row: T) => string, page = 1): AsyncGenerator<T, void, void> {
+  const seen = new Set<string>();
+  for (let answer = await first; ; answer = await read(page)) {
+    for (const row of answer.data) {
+      if (seen.has(idOf(row))) continue;
+      seen.add(idOf(row));
+      yield row;
+    }
+    // A gateway from before the pages answers every row at once.
+    if (++page > (answer.total_pages ?? 1)) return;
+  }
+}
+
+/** A page of a list, asked for now, and the way through the rest. */
+function pagedList<T, Page extends PageOf<T>>(read: (page: number) => Promise<Page>, page = 1, idOf: (row: T) => string): PagedList<T, Page> {
+  const first = read(page);
+  return Object.assign(first, { [Symbol.asyncIterator]: () => eachRow<T>(first, read, idOf, page) });
+}
+
+/** Every row of such a list at once. */
+async function everyPage<T>(read: (at: PageOptions) => Promise<PageOf<T>>, idOf: (row: T) => string): Promise<T[]> {
+  const rows: T[] = [];
+  for await (const row of eachRow(read({}), (page) => read({ page }), idOf)) rows.push(row);
+  return rows;
+}
+
+/**
+ * Every row of a list whose answer has nothing but rows. It brings 10,000 at
+ * once unless it is asked for fewer, and says while there are more
+ * (`X-Litegen-Truncated: 10000 of 12345`): those are its next pages.
+ */
+function everyRow<T>(client: LiteGenClient, path: string, idOf: (row: T) => string, signal?: AbortSignal): Promise<T[]> {
+  const [route, query] = path.split("?");
+  return everyPage(async ({ page }) => {
+    const params = new URLSearchParams(query);
+    if (page) params.set("page", String(page));
+    const { body, headers } = await client.requestWithHeaders<T[] | { data: T[] }>("GET", `${route}?${params.toString()}`, undefined, signal);
+    const total = Number(headers.get("x-litegen-truncated")?.split(" of ")[1] ?? 0);
+    return { data: Array.isArray(body) ? body : body.data, total_pages: Math.ceil(total / 10_000) };
+  }, idOf);
+}
+
 class LimitsNamespace {
   constructor(private readonly client: LiteGenClient) {}
-  /** Every limits row in the active org, optionally of one entity type. */
-  async list(opts: ListLimitsOptions = {}, signal?: AbortSignal): Promise<EntityLimits[]> {
+  /** Every limits row in the active org, optionally of one entity type: page after page. */
+  list(opts: ListLimitsOptions = {}, signal?: AbortSignal): Promise<EntityLimits[]> {
+    return everyPage((at) => this.listPage({ ...opts, ...at }, signal), (row) => `${row.entity_type} ${row.entity_id}`);
+  }
+  /** One page of `list`, with the totals. */
+  listPage(opts: ListLimitsOptions & PageOptions = {}, signal?: AbortSignal): Promise<PaginatedResponse<EntityLimits>> {
     const params = new URLSearchParams();
     if (opts.entityType) params.set("entity_type", opts.entityType);
     if (opts.orgId) params.set("org_id", opts.orgId);
-    const qs = params.toString();
-    const resp = await this.client.request<LimitsListResponse>("GET", `/v1/limits?${qs}`, undefined, signal);
-    return resp.data;
+    return this.client.request("GET", `/v1/limits?${pageParams(params, opts)}`, undefined, signal);
   }
-  /** The limits that apply to the caller: its key, org, app and member rows. */
+  /** The limits that apply to the caller: its key, org, app and member rows, and what the gateway's operator lets its org use (`org_cap`). */
   async me(signal?: AbortSignal): Promise<EntityLimits[]> {
     const resp = await this.client.request<LimitsListResponse>("GET", "/v1/limits/me", undefined, signal);
     return resp.data;
@@ -2403,6 +2970,12 @@ class EndUserLimitsNamespace {
   get(endUserId: string, opts?: EndUserOptions, signal?: AbortSignal): Promise<EntityLimits> {
     return this.client.request("GET", `/v1/end-users/${encodeURIComponent(endUserId)}/limits?${orgQuery(opts)}`, undefined, signal);
   }
+  /**
+   * Set them, every field replaced. They take the place of the gateway's default
+   * budget for end users, so while there is one, say what of the budget:
+   * `max_budget_usd`, a number, or `null` for no bound at all (400
+   * `invalid_limits` without it).
+   */
   set(endUserId: string, limits: LimitsInput, opts?: EndUserOptions, signal?: AbortSignal): Promise<EntityLimits> {
     return this.client.request("PUT", `/v1/end-users/${encodeURIComponent(endUserId)}/limits?${orgQuery(opts)}`, limits, signal);
   }
@@ -2419,10 +2992,16 @@ class EndUsersNamespace {
   constructor(private readonly client: LiteGenClient) {
     this.limits = new EndUserLimitsNamespace(client);
   }
-  async list(opts?: EndUserOptions, signal?: AbortSignal): Promise<EndUserView[]> {
-    const resp = await this.client.request<EndUserListResponse>("GET", `/v1/end-users?${orgQuery(opts)}`, undefined, signal);
-    return resp.data;
+  /** Every end user of the org, newest first: page after page. */
+  list(opts: EndUserOptions = {}, signal?: AbortSignal): Promise<EndUserView[]> {
+    return everyPage((at) => this.listPage({ ...opts, ...at }, signal), (user) => user.id);
   }
+  /** One page of `list`, with the totals. */
+  listPage(opts: EndUserOptions & PageOptions = {}, signal?: AbortSignal): Promise<PaginatedResponse<EndUserView>> {
+    const params = new URLSearchParams(orgQuery(opts));
+    return this.client.request("GET", `/v1/end-users?${pageParams(params, opts)}`, undefined, signal);
+  }
+  /** Register one before its first request. What its `limits` have to say, {@link EndUserLimitsNamespace.set} says. */
   create(req: CreateEndUserRequest, opts?: EndUserOptions, signal?: AbortSignal): Promise<EndUserView> {
     return this.client.request("POST", `/v1/end-users?${orgQuery(opts)}`, req, signal);
   }
@@ -2459,6 +3038,8 @@ export interface SpendFilterOptions {
   model?: string;
   provider?: string;
   tag?: string;
+  /** `pending`, `completed`, `failed` or `cancelled`. */
+  status?: string;
 }
 
 export interface SpendReportOptions extends SpendFilterOptions {
@@ -2467,31 +3048,37 @@ export interface SpendReportOptions extends SpendFilterOptions {
 }
 
 export interface SpendLogsOptions extends SpendFilterOptions {
+  /** One request, by its id. */
+  id?: string;
   page?: number;
   perPage?: number;
 }
 
 function spendParams(opts: SpendFilterOptions): URLSearchParams {
   const p = new URLSearchParams();
-  const set = (k: string, v: string | undefined) => {
-    if (v) p.set(k, v);
-  };
-  set("from", opts.from);
-  set("to", opts.to);
-  set("org_id", opts.orgId);
-  set("app_id", opts.appId);
-  set("key_id", opts.keyId);
-  set("user_id", opts.userId);
-  set("end_user", opts.endUser);
-  set("model", opts.model);
-  set("provider", opts.provider);
-  set("tag", opts.tag);
+  addFilters(p, {
+    from: opts.from,
+    to: opts.to,
+    org_id: opts.orgId,
+    app_id: opts.appId,
+    key_id: opts.keyId,
+    user_id: opts.userId,
+    end_user: opts.endUser,
+    model: opts.model,
+    provider: opts.provider,
+    tag: opts.tag,
+    status: opts.status,
+  });
   return p;
 }
 
 class SpendNamespace {
   constructor(private readonly client: LiteGenClient) {}
-  /** Spend and request counts grouped by one dimension (day, model, key, end_user, tag, …). */
+  /**
+   * Spend and request counts grouped by one dimension (hour, day, model, key,
+   * end_user, tag, …). `truncated` says there are more groups than the 1,000
+   * an answer holds: it has the latest hours or days, or the dearest others.
+   */
   report(opts: SpendReportOptions = {}, signal?: AbortSignal): Promise<SpendReportResponse> {
     const params = spendParams(opts);
     if (opts.groupBy) params.set("group_by", opts.groupBy);
@@ -2499,20 +3086,25 @@ class SpendNamespace {
     return this.client.request("GET", `/v1/spend/report?${qs}`, undefined, signal);
   }
   /** The attributed request log (key, user, end user, tags), newest first. */
-  logs(opts: SpendLogsOptions = {}, signal?: AbortSignal): Promise<SpendLogsResponse> {
-    const params = spendParams(opts);
-    if (opts.page) params.set("page", String(opts.page));
-    if (opts.perPage) params.set("per_page", String(opts.perPage));
-    const qs = params.toString();
-    return this.client.request("GET", `/v1/spend/logs?${qs}`, undefined, signal);
+  logs(opts: SpendLogsOptions = {}, signal?: AbortSignal): PagedList<SpendLogEntry, SpendLogsResponse> {
+    return pagedList((page) => {
+      const params = spendParams(opts);
+      addFilters(params, { id: opts.id });
+      params.set("page", String(page));
+      if (opts.perPage) params.set("per_page", String(opts.perPage));
+      return this.client.request<SpendLogsResponse>("GET", `/v1/spend/logs?${params.toString()}`, undefined, signal);
+    }, opts.page, (log) => log.id);
   }
 }
 
 class AdminModelsNamespace {
   constructor(private readonly client: LiteGenClient) {}
-  /** Every model, catalog and runtime, enabled or not. */
-  async list(signal?: AbortSignal): Promise<AdminModelView[]> {
-    const resp = await this.client.request<AdminModelListResponse>("GET", "/v1/admin/models", undefined, signal);
+  /** Every model, catalog and runtime, enabled or not, or those the filters leave. */
+  async list(opts?: AbortSignal | ListAdminModelsOptions, signal?: AbortSignal): Promise<AdminModelView[]> {
+    const [filters, sig] = narrowed(opts, signal);
+    const params = new URLSearchParams();
+    addFilters(params, { ...filters });
+    const resp = await this.client.request<AdminModelListResponse>("GET", `/v1/admin/models?${params.toString()}`, undefined, sig);
     return resp.data;
   }
   get(id: string, signal?: AbortSignal): Promise<AdminModelView> {
@@ -2574,6 +3166,15 @@ class AdminProvidersNamespace {
   importKeys(what: ImportProviderKeysRequest = {}, signal?: AbortSignal): Promise<ImportProviderKeysResponse> {
     return this.client.request("POST", "/v1/admin/providers/import-keys", what, signal);
   }
+  /**
+   * Ask the vendor whether it takes the gateway's own key for it
+   * (`POST /v1/admin/providers/{name}/check`), with a request that costs
+   * nothing: `accepted`, `refused`, or `unknown` when it couldn't be asked.
+   * Of a pool of keys each is asked about. Nothing changes.
+   */
+  check(name: string, signal?: AbortSignal): Promise<StoredKeyCheck> {
+    return this.client.request("POST", `/v1/admin/providers/${encodeURIComponent(name)}/check`, undefined, signal);
+  }
   /** Drop the runtime config; the provider falls back to its env/YAML config. */
   reset(name: string, signal?: AbortSignal): Promise<ProviderConfigView> {
     return this.client.request("DELETE", `/v1/admin/providers/${encodeURIComponent(name)}`, undefined, signal);
@@ -2600,9 +3201,69 @@ class AdminSettingsNamespace {
   get(signal?: AbortSignal): Promise<GatewaySettingsView> {
     return this.client.request("GET", "/v1/admin/settings", undefined, signal);
   }
-  /** Replace the gateway settings; an omitted field is cleared. */
+  /**
+   * Replace the gateway settings; an omitted field is cleared, except `encrypt_provider_credentials` and the default
+   * budgets with their windows (`default_org_…`, `default_end_user_…`), which keep their stored values: `null` takes one off.
+   */
   update(settings: GatewaySettings, signal?: AbortSignal): Promise<GatewaySettingsView> {
     return this.client.request("PUT", "/v1/admin/settings", settings, signal);
+  }
+}
+
+/**
+ * What the gateway lets each organization use. Its people can read these
+ * limits (`limits.list`, `limits.me`: `entity_type` is `org_cap`) and not
+ * change them; the ones they set themselves are `orgs.limits`.
+ */
+class AdminOrgLimitsNamespace {
+  constructor(private readonly client: LiteGenClient) {}
+  /**
+   * One page of every organization, newest first (500 a page unless you say, as
+   * many as there can be), each with its limits: its own, the gateway's default
+   * (`follows_default`), or `null` when nothing holds it.
+   */
+  listPage(opts: PageOptions = {}, signal?: AbortSignal): Promise<PaginatedResponse<OrgCapView>> {
+    return this.client.request("GET", `/v1/admin/orgs/limits?${pageParams(new URLSearchParams(), opts)}`, undefined, signal);
+  }
+  get(orgId: string, signal?: AbortSignal): Promise<EntityLimits> {
+    return this.client.request("GET", `/v1/admin/orgs/${encodeURIComponent(orgId)}/limits`, undefined, signal);
+  }
+  /**
+   * Set them, every field replaced. They take the place of the gateway's
+   * default, so while there is one, say what of the budget: `max_budget_usd`, a
+   * number, or `null` for no bound at all (400 `invalid_limits` without it). That
+   * budget counts only what the organization runs on the gateway's own vendor
+   * keys: with 0 it can use only the models it has keys of its own for.
+   */
+  set(orgId: string, limits: LimitsInput, signal?: AbortSignal): Promise<EntityLimits> {
+    return this.client.request("PUT", `/v1/admin/orgs/${encodeURIComponent(orgId)}/limits`, limits, signal);
+  }
+  /** Take them away. The gateway's default, if there is one, holds from then on. */
+  delete(orgId: string, signal?: AbortSignal): Promise<DeletedResponse> {
+    return this.client.request("DELETE", `/v1/admin/orgs/${encodeURIComponent(orgId)}/limits`, undefined, signal);
+  }
+  /** Zero what was spent in the current window. */
+  resetSpend(orgId: string, signal?: AbortSignal): Promise<EntityLimits> {
+    return this.client.request("POST", `/v1/admin/orgs/${encodeURIComponent(orgId)}/limits/reset`, undefined, signal);
+  }
+}
+
+/** Stopping an organization without deleting it. */
+class AdminOrgsNamespace {
+  constructor(private readonly client: LiteGenClient) {}
+  /**
+   * Its keys and its people are refused whatever makes or changes something
+   * (403 `org_suspended`, with your `reason`). They go on reading and
+   * downloading what it has, and its running jobs finish. Resolves to the
+   * organization. The one the deployment runs on can't be (409
+   * `cannot_suspend_default_org`).
+   */
+  suspend(orgId: string, why: { reason?: string } = {}, signal?: AbortSignal): Promise<OrgView> {
+    return this.client.request("POST", `/v1/admin/orgs/${encodeURIComponent(orgId)}/suspend`, why, signal);
+  }
+  /** Let it go on. */
+  resume(orgId: string, signal?: AbortSignal): Promise<OrgView> {
+    return this.client.request("POST", `/v1/admin/orgs/${encodeURIComponent(orgId)}/resume`, undefined, signal);
   }
 }
 
@@ -2611,11 +3272,15 @@ class AdminNamespace {
   readonly providers: AdminProvidersNamespace;
   readonly routes: AdminRoutesNamespace;
   readonly settings: AdminSettingsNamespace;
+  readonly orgLimits: AdminOrgLimitsNamespace;
+  readonly orgs: AdminOrgsNamespace;
   constructor(private readonly client: LiteGenClient) {
     this.models = new AdminModelsNamespace(client);
     this.providers = new AdminProvidersNamespace(client);
     this.routes = new AdminRoutesNamespace(client);
     this.settings = new AdminSettingsNamespace(client);
+    this.orgLimits = new AdminOrgLimitsNamespace(client);
+    this.orgs = new AdminOrgsNamespace(client);
   }
 
   /**
@@ -2624,5 +3289,12 @@ class AdminNamespace {
    */
   revokeLinks(signal?: AbortSignal): Promise<LinksRevoked> {
     return this.client.request("POST", "/v1/admin/revoke-links", undefined, signal);
+  }
+  /**
+   * Send a test alert to the `alert_webhook_url` of the gateway's settings, and
+   * hear what its receiver answered. A 400 `no_alert_webhook`: there is none.
+   */
+  testAlert(signal?: AbortSignal): Promise<TestWebhookResponse> {
+    return this.client.request("POST", "/v1/admin/alerts/test", undefined, signal);
   }
 }

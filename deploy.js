@@ -11,31 +11,99 @@
  *   node deploy.js all         provision -> proxy -> web -> landing  (full redeploy).
  *
  * Flags:  --dry-run            Print intended actions; make no real API/SSH/registry calls.
- *         --deploy-env=<file>  Load this deploy env file instead of .env.deploy.
+ *         --deploy-env <file>  Load this deploy env file instead of .env.deploy.
  *
- * Config comes from .env.deploy (gitignored). See .env.deploy.template.
+ * Run `npm ci` in this folder once first. Config comes from .env.deploy
+ * (gitignored). See .env.deploy.template.
  * LITEGEN_SHARED_STACK in that file switches on shared-host mode (deploy/shared-host.js).
  */
 
 const { execSync, spawnSync } = require('child_process');
-const { NodeSSH } = require('node-ssh');
+const { createHash, randomBytes } = require('crypto');
 const path = require('path');
 const fs = require('fs');
 const net = require('net');
 const sharedHost = require('./deploy/shared-host');
 
 const ROOT = __dirname;
-// Which deploy-config file to load. Defaults to .env.deploy (the litegen.ai
-// instance). Set LITEGEN_DEPLOY_ENV=.env.deploy.<name> to drive a SEPARATE,
-// isolated instance (own droplet, domain, secrets) without touching the default.
-// --deploy-env=<file> does the same from the command line and wins over both.
-const DEPLOY_ENV_FLAG = '--deploy-env=';
-const deployEnvArg = process.argv.slice(2).find((a) => a.startsWith(DEPLOY_ENV_FLAG));
-const ENV_FILE = path.resolve(
-  ROOT,
-  deployEnvArg ? deployEnvArg.slice(DEPLOY_ENV_FLAG.length) : process.env.LITEGEN_DEPLOY_ENV || '.env.deploy',
-);
-const DRY_RUN = process.argv.includes('--dry-run');
+
+function packages(name) {
+  try {
+    return require(name);
+  } catch (err) {
+    if (err.code !== 'MODULE_NOT_FOUND') throw err;
+    console.error(`✖ ${name} isn't installed. Run \`npm ci\` in ${__dirname} first.`);
+    process.exit(1);
+  }
+}
+
+// ── Command line ───────────────────────────────────────────────────────────
+// Read whole before anything else happens: an argument this script doesn't know
+// must not turn a dry run, or a deploy meant for another instance, into a real
+// deploy of production.
+const TARGETS = {
+  provision: 'Create/reuse the DigitalOcean droplet (proxy + db)',
+  proxy: 'Build amd64 image → push GHCR → droplet pulls + runs',
+  web: 'Build dashboard + landing → ship dist + Caddyfile → compose up Caddy web tier',
+  landing: 'Static-export the Next.js site → Cloudflare Pages',
+  all: 'provision → proxy → web → landing  (full redeploy)',
+};
+const TARGET_NAMES = Object.keys(TARGETS);
+
+function usageError(problem) {
+  console.error(`✖ ${problem}\n  Usage: node deploy.js <${TARGET_NAMES.join('|')}> [--dry-run] [--deploy-env <file>]`);
+  process.exit(2);
+}
+
+function parseArgs(argv) {
+  const args = { target: '', dryRun: false, envFile: '', help: false };
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '--dry-run') args.dryRun = true;
+    else if (arg === '-h' || arg === '--help') args.help = true;
+    else if (arg === '--deploy-env' || arg.startsWith('--deploy-env=')) {
+      args.envFile = arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : argv[++i] || '';
+      if (!args.envFile || args.envFile.startsWith('-')) usageError('--deploy-env needs a file');
+    } else if (arg.startsWith('-')) usageError(`unknown flag: ${arg}`);
+    else if (args.target) usageError(`one target at a time, not ${args.target} and ${arg}`);
+    else if (!TARGET_NAMES.includes(arg)) usageError(`unknown target: ${arg}`);
+    else args.target = arg;
+  }
+  return args;
+}
+
+const ARGS = parseArgs(process.argv.slice(2));
+const DRY_RUN = ARGS.dryRun;
+if (!ARGS.target || ARGS.help) {
+  console.log(`
+  Usage: node deploy.js <target> [--dry-run] [--deploy-env <file>]
+
+  Targets:
+${TARGET_NAMES.map((name) => `    ${name.padEnd(11)} ${TARGETS[name]}`).join('\n')}
+
+  Config: .env.deploy (see .env.deploy.template)
+`);
+  process.exit(0);
+}
+const { NodeSSH } = packages('node-ssh');
+
+// ── Which instance ─────────────────────────────────────────────────────────
+// .env.deploy is litegen.ai's. --deploy-env <file>, or LITEGEN_DEPLOY_ENV, names
+// the file of another instance, with a droplet, domain and secrets of its own.
+const DEFAULT_ENV_FILE = path.join(ROOT, '.env.deploy');
+const NAMED_ENV_FILE = ARGS.envFile || process.env.LITEGEN_DEPLOY_ENV || '';
+const ENV_FILE = NAMED_ENV_FILE ? path.resolve(ROOT, NAMED_ENV_FILE) : DEFAULT_ENV_FILE;
+const ENV_NAME = path.relative(ROOT, ENV_FILE);
+
+// What makes an instance this one and no other. litegen.ai's own values stand in
+// for blanks in .env.deploy alone: any other instance that left one out would
+// take over production's droplet, address, site or Pages project.
+const LITEGEN_AI = {
+  DROPLET_NAME: 'litegen-proxy',
+  APP_URL: 'https://app.litegen.ai',
+  LITEGEN_CADDYFILE: 'Caddyfile',
+  CF_PAGES_PROJECT: 'litegen-landing',
+};
 
 // This machine trusts a system/corporate CA that Node's bundled store lacks,
 // so global fetch() (the DigitalOcean API) can fail with "fetch failed".
@@ -49,45 +117,170 @@ if (!process.execArgv.includes('--use-system-ca') && !process.env.__LITEGEN_REEX
   process.exit(r.status === null ? 1 : r.status);
 }
 
-// A named file that is missing must not fall through to whatever the real env holds.
-if (deployEnvArg && !fs.existsSync(ENV_FILE)) {
+// A named file that is missing must not fall through to litegen.ai's settings.
+if (NAMED_ENV_FILE && !fs.existsSync(ENV_FILE)) {
   console.error(`✖ Deploy env file not found: ${ENV_FILE}`);
   process.exit(1);
 }
 
-// ── Load .env.deploy (real env always wins) ──────────────────────────────
-if (fs.existsSync(ENV_FILE)) {
-  for (const line of fs.readFileSync(ENV_FILE, 'utf8').split('\n')) {
+// ── Load the env file ─────────────────────────────────────────────────────
+// `export` before a name is no part of it. A value ends where Compose ends one:
+// at its closing quote, or a bare one at a blank followed by a #.
+const ENV_LINE = /^\s*(?:export\s+)?([A-Za-z_][\w.-]*)\s*=(.*)$/;
+const inFile = new Map();
+const lineOf = new Map();
+const HAS_ENV_FILE = fs.existsSync(ENV_FILE);
+if (HAS_ENV_FILE) {
+  for (const [i, line] of fs.readFileSync(ENV_FILE, 'utf8').split('\n').entries()) {
     const t = line.trim();
     if (!t || t.startsWith('#')) continue;
-    const eq = t.indexOf('=');
-    if (eq === -1) continue;
-    const key = t.slice(0, eq).trim();
-    const val = t.slice(eq + 1).trim().replace(/^["']|["']$/g, '');
-    if (!process.env[key]) process.env[key] = val;
+    const [, key, value = ''] = ENV_LINE.exec(t) || [];
+    const quoted = /^\s*(["'])(.*?)\1\s*(?:#.*)?$/.exec(value);
+    if (!key || (!quoted && /^\s*["']/.test(value))) {
+      // Its number alone: what stands there may be a piece of a secret.
+      console.error(`✖ Line ${i + 1} of ${ENV_NAME} ${key ? "opens a quote that doesn't end its value: a value is all on one line" : "isn't NAME=value"}.`);
+      process.exit(1);
+    }
+    const says = quoted ? quoted[2] : value.replace(/\s+#.*$/, '').trim();
+    // A blank one, as the template has for each of its names, says nothing.
+    if (inFile.get(key) && !says) continue;
+    if (inFile.get(key) && inFile.get(key) !== says) {
+      console.error(`✖ ${key} has two values: on lines ${lineOf.get(key)} and ${i + 1} of ${ENV_NAME}. Take one out.`);
+      process.exit(1);
+    }
+    inFile.set(key, says);
+    lineOf.set(key, i + 1);
   }
 }
+// For what this script uses itself, a value in the real environment wins. The
+// file's go no further than this script: `process.env` is what every install and
+// build is started with.
+const given = Object.fromEntries([...inFile, ...Object.entries(process.env).filter(([, value]) => value)]);
 
 // Shared-host mode: null unless the env file sets LITEGEN_SHARED_STACK. With it
 // null, REMOTE_DIR is /opt/litegen and every remote command is the single-host one.
 let SHARED;
 try {
-  SHARED = sharedHost.resolveSharedConfig(process.env);
+  SHARED = sharedHost.resolveSharedConfig(given);
 } catch (err) {
   console.error(`✖ ${err.message}`);
   process.exit(1);
 }
 const REMOTE_DIR = SHARED ? SHARED.remoteDir : '/opt/litegen';
 
-// ── Helpers ───────────────────────────────────────────────────────────────
-function env(key) { return process.env[key] || ''; }
+// ── Settings ──────────────────────────────────────────────────────────────
+// Everything this script itself reads, which never goes to the server. env()
+// takes no name that isn't here, so a new one of this script's can't be sent
+// along by mistake.
+const OWN_SETTINGS = new Set([
+  'DO_API_KEY', 'DO_REGION', 'DO_SIZE', 'DO_IMAGE', 'DO_DROPLET_IP',
+  'DO_SSH_KEY_PATH', 'DO_SSH_USER', 'DO_SSH_PASSPHRASE', 'DO_SSH_HOST_KEY',
+  'GHCR_USER', 'GHCR_TOKEN', 'PROXY_BUILD',
+  'CLOUDFLARE_API_TOKEN', 'CLOUDFLARE_ACCOUNT_ID',
+  'NEXT_PUBLIC_SITE_URL', 'NEXT_PUBLIC_BASE_PATH', 'LITEGEN_SYNC_KEEP_COMMITTED', 'LITEGEN_DEPLOY_CONVERTER', // for the landing site's build
+  'POSTGRES_PASSWORD',
+  'LITEGEN_DEPLOY_ENV', 'LITEGEN_SHARED_STACK', 'LITEGEN_SHARED_DNS_TOKEN_ENV', 'LITEGEN_NIGHTLY_BACKUP',
+  ...Object.keys(LITEGEN_AI),
+]);
+
+// What litegen reads, which does (serverSettings). Its own names begin with
+// LITEGEN__, but for a few families; the vendors' are those of the one list there
+// is, in the checkout this script deploys. The rest are read by what litegen is
+// built with, as by many programs on this machine: the AWS credential chain,
+// tracing, the log, the proxy it calls out through and the certificates it trusts.
+const VENDOR_SETTINGS = new Set(vendorSettings());
+const isAnybodys = (key) => /^(OTEL|AWS)_|^(RUST_LOG|(HTTPS?|ALL|NO)_PROXY|SSL_CERT_(FILE|DIR))$/.test(key);
+const isLitegens = (key) => /^LITEGEN__|^LITEGEN_(ASSET|CONFIG|CORS|DATABASE|DB|FAIL_CLOSED|MODELS|REDIS|S3)_/.test(key) || VENDOR_SETTINGS.has(key);
+// Where its database is, which the stack says itself.
+const isDatabases = (key) => /^LITEGEN_(DB|DATABASE)_|^LITEGEN__DATABASE_URL$/.test(key);
+
+function vendorSettings() {
+  const file = 'litegen-core/src/config/mod.rs';
+  const [, list = ''] = /const VENDOR_VARIABLES: [^=]+= &\[\n(.*?)\n\];/s.exec(fs.readFileSync(path.join(ROOT, file), 'utf8')) || [];
+  const names = [...list.matchAll(/^ {4}\("([A-Z0-9_]+)", "/gm)].map((m) => m[1]);
+  if (names.length) return names;
+  console.error(`✖ Can't read the names of the vendors' settings in ${file} (VENDOR_VARIABLES).`);
+  return process.exit(1);
+}
+
+// Its settings that only this shell has, from its last run here perhaps: named
+// in a deploy, which sends none of them.
+const onlyInShell = Object.keys(process.env).filter((key) => !inFile.has(key) && !OWN_SETTINGS.has(key) && isLitegens(key)).sort();
+
+function env(key) {
+  if (!OWN_SETTINGS.has(key)) throw new Error(`${key} is missing from OWN_SETTINGS`);
+  return given[key] || '';
+}
+
+const listOf = (names) => new Intl.ListFormat('en').format(names);
 
 function required(key) {
   const v = env(key);
-  if (!v) { console.error(`✖ Missing required env var: ${key} (set it in .env.deploy)`); process.exit(1); }
+  if (!v) { console.error(`✖ Missing required env var: ${key} (set it in ${ENV_NAME})`); process.exit(1); }
   return v;
 }
 
+function instance(key) {
+  const v = env(key) || (ENV_FILE === DEFAULT_ENV_FILE ? LITEGEN_AI[key] : '');
+  if (!v) { console.error(`✖ ${key} is blank in ${ENV_NAME}. Only .env.deploy falls back to litegen.ai's own.`); process.exit(1); }
+  return v;
+}
+
+// 'ghcr'      → build+push locally, droplet pulls. Needs clean TLS to registries
+//               + crates.io (fails behind a TLS-intercepting corporate proxy).
+// 'ondroplet' → build natively on the droplet (clean network, native amd64).
+const proxyBuild = () => env('PROXY_BUILD') || 'ghcr';
+
+/** Whether the server saves its database every night: unless the env file says off. */
+function nightlyBackup() {
+  const says = env('LITEGEN_NIGHTLY_BACKUP').toLowerCase() || 'on';
+  if (says !== 'on' && says !== 'off') throw new Error(`LITEGEN_NIGHTLY_BACKUP is on or off, not ${says}.`);
+  return says === 'on';
+}
+
+// The shell's settings would be sent this once: the next deploy finds the file
+// that this one saves its droplet and its secrets in, and sends what is there.
+function requireEnvFile() {
+  if (!HAS_ENV_FILE) throw new Error(`there is no ${ENV_NAME}. Copy .env.deploy.template to it and fill it in: a deploy takes litegen's settings from there.`);
+}
+
+/**
+ * What litegen itself is started with, by name: what the env file says of it, and that alone. Anything wrong with it throws,
+ * so ask for it before anything is made or built.
+ */
+function serverSettings() {
+  requireEnvFile();
+  const names = [...inFile.keys()].filter((key) => !OWN_SETTINGS.has(key) && inFile.get(key));
+  // A shell that has run litegen here holds settings of its own, down to a sample
+  // master key out of a guide. None may take the place of what the file says, be
+  // it that a secret, blank there or not there, is to be made.
+  const settled = new Set([...[...inFile.keys()].filter((key) => !OWN_SETTINGS.has(key) && !isAnybodys(key)), ...Object.keys(NEW_SECRETS)]);
+  const two = [...settled].filter((key) => process.env[key] && process.env[key] !== inFile.get(key));
+  if (two.length) throw new Error(`${two.join(' and ')}: this shell has another value than ${ENV_NAME}. Run \`unset ${two.join(' ')}\`, or put the shell's into the file.`);
+  if (inFile.get('LITEGEN__COOKIE_INSECURE_DEV') === 'true') {
+    throw new Error(`LITEGEN__COOKIE_INSECURE_DEV is for plain HTTP on your own machine: here it would send sign-in cookies unencrypted. Take it out of ${ENV_NAME}.`);
+  }
+  // A name litegen doesn't read has no business on the server, where its hooks see
+  // it and every backup keeps it.
+  const strangers = names.filter((key) => !isLitegens(key) && !isAnybodys(key));
+  if (strangers.length) {
+    const [are, them] = strangers.length > 1 ? ['are no settings', 'them'] : ['is no setting', 'it'];
+    const meant = strangers.some((key) => key.startsWith('LITEGEN_')) ? ' Most of its own begin with LITEGEN__, two underscores.' : '';
+    throw new Error(`${strangers.join(' and ')} in ${ENV_NAME} ${are} of litegen's, and a deploy would put ${them} on the server. Take ${them} out.${meant}`);
+  }
+  const elsewhere = names.find(isDatabases);
+  if (elsewhere) throw new Error(`${elsewhere} is set, but this stack runs its own Postgres, the one a deploy backs up. Take it out of ${ENV_NAME}.`);
+  return {
+    // The site puts all of /api on the internet, the metrics too.
+    LITEGEN__OBSERVABILITY__METRICS_REQUIRE_AUTH: 'true',
+    // Read with jq, or by whatever collects it (docs/monitoring.md).
+    LITEGEN__OBSERVABILITY__JSON_LOGS: 'true',
+    RUST_LOG: 'info',
+    ...Object.fromEntries(names.map((key) => [key, inFile.get(key)])),
+  };
+}
+
+// ── Helpers ───────────────────────────────────────────────────────────────
 function resolvePath(p) {
   if (!p) return p;
   if (p.startsWith('~')) return path.join(process.env.HOME, p.slice(1));
@@ -96,16 +289,29 @@ function resolvePath(p) {
 
 const NODE_BIN_DIR = path.dirname(process.execPath);
 
+// What a command here is started with: this shell's environment, less every
+// setting of this script's and of litegen's, and whatever else is named after it:
+// docker-compose.yml takes the master key as LITEGEN_MASTER_KEY. An install runs
+// the scripts of some 800 packages, and needs none of them. What a command does
+// need, it is given by name.
+function plainEnv(also = {}) {
+  const shell = Object.fromEntries(Object.entries(process.env).filter(([key]) => !OWN_SETTINGS.has(key) && !key.startsWith('LITEGEN_') && !isLitegens(key)));
+  return { ...shell, PATH: `${NODE_BIN_DIR}:${process.env.PATH || ''}`, ...also };
+}
+
 function run(cmd, opts = {}) {
   console.log(`  $ ${cmd}`);
   if (DRY_RUN) return '';
-  const mergedEnv = { ...process.env, ...(opts.env || {}) };
-  mergedEnv.PATH = `${NODE_BIN_DIR}:${mergedEnv.PATH || ''}`;
-  return execSync(cmd, { cwd: ROOT, stdio: 'inherit', ...opts, env: mergedEnv });
+  return execSync(cmd, { cwd: ROOT, stdio: 'inherit', ...opts, env: plainEnv(opts.env) });
+}
+
+// A folder's packages, exactly as its lock file names them.
+function installPackages(dir) {
+  run('npm ci --no-audit --no-fund', { cwd: path.join(ROOT, dir) });
 }
 
 function runCapture(cmd) {
-  return execSync(cmd, { cwd: ROOT, encoding: 'utf8' }).trim();
+  return execSync(cmd, { cwd: ROOT, encoding: 'utf8', env: plainEnv() }).trim();
 }
 
 // Log in to a registry WITHOUT printing the token (run() would echo it to logs).
@@ -115,36 +321,40 @@ function dockerLogin(registry, user, token) {
   execSync(`docker login ${registry} -u ${user} --password-stdin`, {
     input: token,
     stdio: ['pipe', 'inherit', 'inherit'],
-    env: { ...process.env, PATH: `${NODE_BIN_DIR}:${process.env.PATH || ''}` },
+    env: plainEnv(),
   });
 }
 
-// Persist (update-or-append) a single KEY=value line in .env.deploy so re-runs
-// are stable (droplet IP, generated secrets).
+// Persist (update-or-append) a single KEY=value line in the env file so re-runs
+// are stable (droplet IP, host key, generated secrets).
 function persistEnvVar(key, value) {
-  process.env[key] = value;
+  given[key] = value;
+  if (inFile.get(key) === value) { fs.chmodSync(ENV_FILE, 0o600); return; } // as `cp` made it, others may read it
+  inFile.set(key, value);
   let lines = fs.existsSync(ENV_FILE) ? fs.readFileSync(ENV_FILE, 'utf8').split('\n') : [];
   let found = false;
   lines = lines.map((line) => {
-    const t = line.trim();
-    if (t.startsWith('#') || !t.includes('=')) return line;
-    if (t.slice(0, t.indexOf('=')).trim() === key) { found = true; return `${key}=${value}`; }
-    return line;
+    if (ENV_LINE.exec(line.trim())?.[1] !== key) return line;
+    found = true;
+    return `${line.slice(0, line.indexOf('='))}=${value}`;
   });
   if (!found) {
     if (lines.length && lines[lines.length - 1] === '') lines.splice(lines.length - 1, 1);
     lines.push(`${key}=${value}`);
   }
-  fs.writeFileSync(ENV_FILE, lines.join('\n').replace(/\n*$/, '\n'), { mode: 0o600 });
+  // Whole or not at all: it holds the only copy of the stack's secrets.
+  const next = `${fs.existsSync(ENV_FILE) ? fs.realpathSync(ENV_FILE) : ENV_FILE}.next`;
+  fs.rmSync(next, { force: true });
+  fs.writeFileSync(next, lines.join('\n').replace(/\n*$/, '\n'), { mode: 0o600 });
+  fs.renameSync(next, next.slice(0, -'.next'.length));
 }
 
 let _keychainLoaded = false;
-async function sshConnect(host) {
-  const ssh = new NodeSSH();
+function sshConfig(host) {
   const keyPath = resolvePath(env('DO_SSH_KEY_PATH') || path.join(process.env.HOME, '.ssh', 'id_ed25519'));
   const cfg = {
     host,
-    username: process.env.DO_SSH_USER || 'root',
+    username: env('DO_SSH_USER') || 'root',
     keepaliveInterval: 20_000,
     keepaliveCountMax: 30,
   };
@@ -164,20 +374,95 @@ async function sshConnect(host) {
   } else if (!process.env.SSH_AUTH_SOCK) {
     cfg.privateKeyPath = keyPath; // assume unencrypted when no agent/passphrase
   }
-  await ssh.connect(cfg);
+  return cfg;
+}
+
+// The server is sent every secret there is, so it must be the server and not
+// something between here and there. Its host key says which it is, and ssh2 takes
+// any key unless it is told what to look for. DO_SSH_HOST_KEY holds the key's
+// fingerprint, or several.
+async function sshConnect(host) {
+  const known = env('DO_SSH_HOST_KEY').split(/[\s,]+/).filter(Boolean);
+  const ssh = new NodeSSH();
+  let shown = '';
+  try {
+    await ssh.connect({
+      ...sshConfig(host),
+      hostVerifier: (key) => { shown = fingerprintOf(key); return known.includes(shown); },
+    });
+  } catch (err) {
+    if (!shown || known.includes(shown)) throw err;
+    throw new Error(known.length
+      ? `${host} shows another SSH host key than the saved one, so nothing was sent to it.\n` +
+        `  Saved: ${known.join(', ')}\n  Shown: ${shown}\n` +
+        `  If the server was rebuilt, check the new key on it (ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub)\n` +
+        `  and put it in ${ENV_NAME} as DO_SSH_HOST_KEY. If not, something else is answering for it.`
+      : `The SSH host key of ${host} isn't saved, so this could be any server: nothing was sent to it.\n` +
+        `  Compare the key it shows with the one \`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub\` prints on the\n` +
+        `  server (the droplet's web console), or with what this machine knows: ssh-keygen -l -F ${host}\n` +
+        `  If they match, add this line to ${ENV_NAME} and run it again:\n\nDO_SSH_HOST_KEY=${shown}`);
+  }
   return ssh;
 }
 
-async function sshExec(ssh, cmd, label) {
+/** A host key's fingerprint, as `ssh-keygen -l` prints it. */
+function fingerprintOf(key) {
+  return `SHA256:${createHash('sha256').update(key).digest('base64').replace(/=+$/, '')}`;
+}
+
+// A droplet made a minute ago is the one server whose key is taken on sight:
+// nobody has seen it before. The connection ends before it sends anything.
+async function saveHostKey(host) {
+  const ssh = new NodeSSH();
+  let shown = '';
+  try {
+    await ssh.connect({ ...sshConfig(host), hostVerifier: (key) => { shown = fingerprintOf(key); return false; } });
+  } catch (err) {
+    if (!shown) throw err;
+  } finally {
+    try { ssh.dispose(); } catch { /* ignore */ }
+  }
+  persistEnvVar('DO_SSH_HOST_KEY', shown);
+  console.log(`  Saved its SSH host key in ${ENV_NAME}: ${shown}`);
+}
+
+async function sshExec(ssh, cmd, label, stdin) {
   console.log(`  [ssh] ${label || cmd.split('\n')[0]}`);
   if (DRY_RUN) return { code: 0, stdout: '', stderr: '' };
-  const result = await ssh.execCommand(cmd);
+  const result = await ssh.execCommand(cmd, stdin === undefined ? {} : { stdin });
   if (result.stdout) console.log(result.stdout);
   if (result.stderr) console.error(result.stderr);
-  if (result.code !== 0 && result.code !== null) {
-    throw new Error(`SSH command failed (exit ${result.code}): ${label || cmd}`);
+  if (result.code !== 0) {
+    // No exit code: it was killed, or cut off with the connection. What it was to
+    // do isn't done.
+    const how = result.code !== null ? `failed (exit ${result.code})` : result.signal ? `was killed (${result.signal})` : 'never finished: the connection to the server closed';
+    throw new Error(`SSH command ${how}: ${label || cmd}`);
   }
   return result;
+}
+
+// Write a file on the server, whole or not at all. The body goes over stdin: in
+// a command, any process there could read it from the process list.
+async function writeRemote(ssh, remotePath, body, label) {
+  await sshExec(ssh, `cat > ${remotePath}.next && mv -f ${remotePath}.next ${remotePath}`, label, body);
+}
+
+// The same for secrets: never readable by anyone but root, not for a moment.
+async function writeRemoteSecret(ssh, remotePath, body, label) {
+  await sshExec(ssh, `umask 077; cat > ${remotePath}.next && mv -f ${remotePath}.next ${remotePath}`, label, body);
+}
+
+// Send a file. SFTP says no more of a failure than "Failure", on a full disk too: so
+// the file is named, and the server asked for the space left where it goes.
+async function sendFile(ssh, local, remotePath) {
+  console.log(`  [scp] ${local} -> ${remotePath}`);
+  if (DRY_RUN) return;
+  try {
+    await ssh.putFile(local, remotePath);
+  } catch (err) {
+    const space = await ssh.execCommand(`df -h ${path.posix.dirname(remotePath)}`).then((r) => r.stdout, () => ''); // '' with the connection gone
+    throw new Error(`couldn't send ${local} to ${remotePath}: ${err.message}${space && `\n  The space the server has there:\n${space}`}`);
+  }
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -195,7 +480,7 @@ function assertNoLocalhostInBundle(dir, label) {
   // never become the effective endpoint and would otherwise block every deploy.
   let raw = '';
   try {
-    raw = execSync(`grep -rIohE '.{0,24}localhost:[0-9]+' ${JSON.stringify(abs)}`, { encoding: 'utf8' });
+    raw = execSync(`grep -rIohE '.{0,24}localhost:[0-9]+' ${JSON.stringify(abs)}`, { encoding: 'utf8', env: plainEnv() });
   } catch (err) {
     if (err.status === 1) raw = '';
     else throw new Error(`${label}: localhost guard grep failed (exit ${err.status}): ${err.message}`);
@@ -296,9 +581,6 @@ async function waitForSsh(host, tries = 40) {
 }
 
 // ── Target: provision ──────────────────────────────────────────────────────
-// Droplet name is env-driven so a second instance (e.g. DROPLET_NAME=litegen-visgotti)
-// provisions its OWN droplet instead of reusing the default litegen.ai box.
-const DROPLET_NAME = env('DROPLET_NAME') || 'litegen-proxy';
 const DROPLET_TAG = 'litegen';
 
 async function provision() {
@@ -307,13 +589,15 @@ async function provision() {
   if (SHARED) {
     throw new Error(`shared stack ${SHARED.stack} runs on an existing host; set DO_DROPLET_IP instead of provisioning`);
   }
+  requireEnvFile();
   required('DO_API_KEY');
+  const dropletName = instance('DROPLET_NAME');
   console.log('\n=== Provisioning DigitalOcean droplet ===');
 
   // Idempotent: reuse an existing tagged droplet instead of creating a second.
   if (!DRY_RUN) {
     const { droplets = [] } = await doApi('GET', `/droplets?tag_name=${DROPLET_TAG}&per_page=200`);
-    const existing = droplets.find((d) => d.name === DROPLET_NAME);
+    const existing = droplets.find((d) => d.name === dropletName);
     if (existing) {
       const ip = publicIpv4(existing);
       console.log(`  Reusing existing droplet ${existing.id} (${ip || 'no public IP yet'}).`);
@@ -329,7 +613,7 @@ async function provision() {
   console.log(`  Creating ${size} / ${region} / ${image} ...`);
 
   const { droplet } = await doApi('POST', '/droplets', {
-    name: DROPLET_NAME,
+    name: dropletName,
     region, size, image,
     ssh_keys: [fingerprint],
     tags: [DROPLET_TAG],
@@ -352,6 +636,7 @@ async function provision() {
   console.log(`  Droplet active at ${ip}.`);
   persistEnvVar('DO_DROPLET_IP', ip);
   await waitForSsh(ip);
+  await saveHostKey(ip);
   return ip;
 }
 
@@ -361,29 +646,136 @@ function ghcrImageRef() {
   return `ghcr.io/${repoOwner}/litegen`;
 }
 
-async function deployProxy() {
-  const host = required('DO_DROPLET_IP');
-  required('LITEGEN__MASTER_KEY');
-  required('POSTGRES_PASSWORD');
+// What the Dockerfile copies into the server's image: its whole build context.
+const IMAGE_FILES = [
+  'Dockerfile', 'litegen-core/Cargo.toml', 'litegen-core/Cargo.lock', 'litegen-core/build.rs', 'litegen-core/src', 'litegen-core/migrations', 'models',
+  'packages/3d-converter/Cargo.toml', 'packages/3d-converter/mesh',
+];
 
+// The commit, and a hash of the files when they differ from it: a build is
+// skipped when the server has an image of that tag, so no tag may ever name two
+// different images.
+function imageTag() {
   const sha = runCapture('git rev-parse HEAD');
+  if (!runCapture(`git status --porcelain -- ${IMAGE_FILES.join(' ')}`)) return sha;
+  const hash = createHash('sha256');
+  const add = (file) => {
+    const at = fs.statSync(path.join(ROOT, file), { throwIfNoEntry: false });
+    if (at && at.isDirectory()) fs.readdirSync(path.join(ROOT, file)).sort().forEach((name) => add(`${file}/${name}`));
+    else if (at) hash.update(`${file}\0${at.size}\0`).update(fs.readFileSync(path.join(ROOT, file)));
+  };
+  IMAGE_FILES.forEach(add);
+  return `${sha}-${hash.digest('hex').slice(0, 12)}`;
+}
+
+const COMPOSE_PROJECT = SHARED ? SHARED.stack : 'litegen';
+const COMPOSE = SHARED ? sharedHost.composeCommand(SHARED) : 'docker compose --env-file .env -f docker-compose.prod.yml';
+const STACK = { remoteDir: REMOTE_DIR, project: COMPOSE_PROJECT, compose: COMPOSE };
+
+// Hex, so that nothing anywhere has to escape them.
+const NEW_SECRETS = {
+  LITEGEN__MASTER_KEY: () => randomBytes(32).toString('hex'),
+  POSTGRES_PASSWORD: () => randomBytes(24).toString('hex'),
+  LITEGEN__SECRETS_KEY: () => randomBytes(32).toString('base64'), // the form litegen takes it in
+  LITEGEN__OBSERVABILITY__METRICS_TOKEN: () => randomBytes(32).toString('hex'),
+};
+
+// Those that litegen runs without: it can't store provider keys then, or its metrics
+// open to the master key alone. A server that has one is not to lose it.
+const DOES_WITHOUT = ['LITEGEN__SECRETS_KEY', 'LITEGEN__OBSERVABILITY__METRICS_TOKEN'];
+
+// Those that a deploy can't change on a server that has a database: the service that
+// is given each, and what no other value does.
+const KEPT_SECRETS = {
+  POSTGRES_PASSWORD: ['db', 'opens its database'],
+  LITEGEN__SECRETS_KEY: ['litegen', 'reads the provider keys in its database'],
+};
+
+// Blank secrets are made for a new stack. A server that has a database already was
+// given others: made-up or changed ones would lock litegen out of it.
+async function settleSecrets(ssh, host) {
+  const blank = Object.keys(NEW_SECRETS).filter((key) => !given[key]);
+  if (DRY_RUN) {
+    if (blank.length) console.log(`  [dry-run] would make ${blank.join(', ')} for a server with no database yet.`);
+    return;
+  }
+  const volumes = await ssh.execCommand('if command -v docker >/dev/null 2>&1; then docker volume ls -q; fi');
+  if (volumes.code !== 0) throw new Error(`couldn't list the volumes on ${host}: ${volumes.stderr}`);
+  if (volumes.stdout.split('\n').includes(`${COMPOSE_PROJECT}_litegen_db`)) {
+    const there = await settingsOf(ssh, host);
+    const needed = blank.filter((key) => !DOES_WITHOUT.includes(key) || there[key]);
+    if (needed.length) throw new Error(`${needed.join(' and ')} blank in ${ENV_NAME}, but ${host} already has a database, made with others. Put those back: they are in ${REMOTE_DIR} there, in .env or litegen.env.`);
+    for (const [key, [service, does]] of Object.entries(KEPT_SECRETS)) {
+      if (!there[key] || there[key] === given[key]) continue;
+      throw new Error(`${key} in ${ENV_NAME} isn't the one ${host} runs with, and no other ${does}.\n` +
+        `  If it has a $ or a quote in it: older deploys sent it unquoted, and Docker Compose changed it on the way.\n` +
+        `  Put in ${ENV_NAME}, in single quotes, what this prints on the server:\n\n` +
+        `cd ${REMOTE_DIR} && ${COMPOSE} exec ${service} printenv ${key}\n\n` +
+        `  To give the server another one, change it there first.`);
+    }
+    sayWhatGoes(there, host);
+    return;
+  }
+  if (!blank.length) return;
+  for (const key of blank) persistEnvVar(key, NEW_SECRETS[key]());
+  console.log(`  Made ${blank.join(', ')} for this stack and saved them in ${ENV_NAME}. Keep a copy of that file: the server's data can't be read without them.`);
+}
+
+// An older copy of the env file than the one the server was last deployed from
+// lacks what was added since. Going without it can be meant, so it is only said.
+function sayWhatGoes(there, host) {
+  const settings = serverSettings();
+  const compose = fs.readFileSync(path.join(ROOT, 'deploy/docker-compose.prod.yml'), 'utf8');
+  const gone = Object.keys(there).filter((key) => there[key] && !settings[key] && !isDatabases(key) && !compose.includes(` ${key}:`)).sort();
+  if (gone.length) console.log(`\n  ${host} runs with ${listOf(gone)}, which ${ENV_NAME} doesn't have. After this deploy it won't.`);
+}
+
+/** What a server's stack runs with, as Compose reads its files. Its values are never printed. */
+async function settingsOf(ssh, host) {
+  const { code, stdout, stderr } = await ssh.execCommand(sharedHost.stackSettingsCommand(STACK));
+  if (code !== 0) throw new Error(`couldn't read what ${host} runs with: ${stderr}`);
+  if (!stdout) return {};
+  const { db, litegen } = JSON.parse(stdout.replaceAll('$$', '$')).services; // Compose prints a $ as $$
+  return { ...db.environment, ...litegen.environment };
+}
+
+async function deployProxy() {
+  serverSettings();
+  const nightly = nightlyBackup();
+  if (onlyInShell.length) {
+    console.log(`\n  This shell also has ${listOf(onlyInShell)}. Not in ${ENV_NAME}, ${onlyInShell.length > 1 ? 'they do' : 'it does'}n't go to the server.`);
+  }
+  const host = required('DO_DROPLET_IP');
+  const appUrl = instance('APP_URL');
+
   const image = ghcrImageRef();
-  const imageSha = `${image}:${sha}`;
+  const tag = imageTag();
+  const imageSha = `${image}:${tag}`;
   const imageLatest = `${image}:latest`;
   const ghUser = env('GHCR_USER') || runCapture('git remote get-url origin').match(/github\.com[:/]([^/]+)/)[1];
-  // 'ghcr'      → build+push locally, droplet pulls. Needs clean TLS to registries
-  //               + crates.io (fails behind a TLS-intercepting corporate proxy).
-  // 'ondroplet' → build natively on the droplet (clean network, native amd64).
-  const mode = env('PROXY_BUILD') || 'ghcr';
+  const mode = proxyBuild();
+
+  // The server is reached, and what it will be given put together, before
+  // anything is built: what is wrong with either shows in seconds.
+  const first = DRY_RUN ? null : await sshConnect(host);
+  try { await settleSecrets(first, host); } finally { if (first) first.dispose(); }
+  const settings = serverSettings();
+  const litegenEnv = sharedHost.envFileBody(settings);
+  const composeEnv = sharedHost.envFileBody({
+    LITEGEN_IMAGE: imageSha,
+    POSTGRES_PASSWORD: env('POSTGRES_PASSWORD'),
+    ...(SHARED ? { LITEGEN_EDGE_ALIAS: SHARED.apiAlias } : {}),
+  });
 
   if (mode === 'ghcr') {
     const ghToken = required('GHCR_TOKEN');
     console.log(`\n=== Building + pushing proxy image ${imageSha} (mode: ghcr) ===`);
     // Cross-build for the amd64 droplet (Mac is arm64). docker-container driver
-    // is required for --push.
+    // is required for --push. `server` is the image without the dashboard,
+    // which Caddy serves here (Dockerfile).
     run(`docker buildx inspect litegen-builder >/dev/null 2>&1 || docker buildx create --name litegen-builder --driver docker-container --bootstrap`);
     dockerLogin('ghcr.io', ghUser, ghToken);
-    run(`docker buildx build --builder litegen-builder --platform linux/amd64 --push -t ${imageSha} -t ${imageLatest} .`);
+    run(`docker buildx build --builder litegen-builder --platform linux/amd64 --push --target server --build-arg LITEGEN_COMMIT=${tag} -t ${imageSha} -t ${imageLatest} .`);
   }
 
   console.log(`\n=== Deploying proxy + db to ${host} (build mode: ${mode}) ===`);
@@ -401,60 +793,33 @@ async function deployProxy() {
       if (!DRY_RUN) { try { ssh.dispose(); } catch { /* ignore */ } ssh = await sshConnect(host); }
     } else {
       // Droplet must authenticate to pull the (private) GHCR image.
-      const ghToken = required('GHCR_TOKEN');
-      await sshExec(ssh, `echo ${ghToken} | docker login ghcr.io -u ${ghUser} --password-stdin`, 'ghcr login (droplet)');
+      await sshExec(ssh, `docker login ghcr.io -u ${ghUser} --password-stdin`, 'ghcr login (droplet)', required('GHCR_TOKEN'));
     }
 
-    await sshExec(ssh, `mkdir -p ${REMOTE_DIR}`, `mkdir ${REMOTE_DIR}`);
+    // The new version's files wait in a folder of their own until the database is
+    // backed up: a deploy that stops before that leaves the ones the server runs with.
+    const next = `${REMOTE_DIR}/next`;
+    await sshExec(ssh, `mkdir -p ${REMOTE_DIR} && rm -rf ${next} && mkdir -m 700 ${next}`, `mkdir ${next}`);
+    const composeFiles = ['docker-compose.prod.yml', ...(SHARED ? ['docker-compose.shared.yml'] : [])];
+    for (const name of composeFiles) await writeRemote(ssh, `${next}/${name}`, fs.readFileSync(path.join(ROOT, 'deploy', name), 'utf8'), `write ${name}`);
+    // .env is what Compose fills the compose file in with; litegen.env is what
+    // litegen itself is started with.
+    await writeRemoteSecret(ssh, `${next}/.env`, composeEnv, 'write droplet .env');
+    await writeRemoteSecret(ssh, `${next}/litegen.env`, litegenEnv, `write litegen's settings: ${Object.keys(settings).join(', ')}`);
 
-    // Compose file (quoted heredoc — no shell expansion of ${...}).
-    const composeBody = fs.readFileSync(path.join(ROOT, 'deploy', 'docker-compose.prod.yml'), 'utf8');
-    await sshExec(ssh, `cat > ${REMOTE_DIR}/docker-compose.prod.yml << 'COMPOSEEOF'\n${composeBody}\nCOMPOSEEOF`, 'write compose');
-    if (SHARED) {
-      const overlayBody = fs.readFileSync(path.join(ROOT, 'deploy', 'docker-compose.shared.yml'), 'utf8');
-      await sshExec(ssh, `cat > ${REMOTE_DIR}/docker-compose.shared.yml << 'COMPOSEEOF'\n${overlayBody}\nCOMPOSEEOF`, 'write shared compose overlay');
-    }
-
-    // Substitution .env beside the compose. Provider keys passed through if set.
-    const envLines = [
-      `LITEGEN_IMAGE=${imageSha}`,
-      `LITEGEN__MASTER_KEY=${env('LITEGEN__MASTER_KEY')}`,
-      `POSTGRES_PASSWORD=${env('POSTGRES_PASSWORD')}`,
-    ];
-    for (const k of [
-      'LITEGEN_CORS_ORIGINS',
-      // The public origin 3D asset URLs are minted from (https://app.litegen.ai/api).
-      'LITEGEN__SERVER__PUBLIC_BASE_URL',
-      // Hosted multi-tenant mode: open signup creates orgs, master key is platform-admin,
-      // SECRETS_KEY enables per-app BYO provider-credential encryption. COOKIE_INSECURE_DEV
-      // lets session cookies work over plain http until TLS is fronted.
-      'LITEGEN__MODE', 'LITEGEN__SECRETS_KEY', 'LITEGEN__COOKIE_INSECURE_DEV',
-      // OAuth-only auth (Google + GitHub; no password). CALLBACK_BASE includes the
-      // /api prefix so the constructed redirect_uri is https://app.litegen.ai/api/auth/redirect.
-      'LITEGEN__AUTH__ALLOW_PASSWORD', 'LITEGEN__OAUTH__CALLBACK_BASE',
-      'LITEGEN__OAUTH__GOOGLE__CLIENT_ID', 'LITEGEN__OAUTH__GOOGLE__CLIENT_SECRET',
-      'LITEGEN__OAUTH__GITHUB__CLIENT_ID', 'LITEGEN__OAUTH__GITHUB__CLIENT_SECRET',
-      // Object storage: Scaleway S3 (S3-compatible) for generated-image artifacts.
-      'LITEGEN__IMAGE_STORAGE__BACKEND', 'LITEGEN_S3_BUCKET', 'LITEGEN_S3_REGION',
-      'LITEGEN_S3_ENDPOINT_URL', 'LITEGEN_S3_ACCESS_KEY_ID', 'LITEGEN_S3_SECRET_ACCESS_KEY',
-      'OPENAI_API_KEY', 'REPLICATE_API_TOKEN', 'GOOGLE_API_KEY', 'FAL_KEY',
-    ]) {
-      if (env(k)) envLines.push(`${k}=${env(k)}`);
-    }
-    if (SHARED) envLines.push(`LITEGEN_EDGE_ALIAS=${SHARED.apiAlias}`);
-    await sshExec(ssh,
-      `cat > ${REMOTE_DIR}/.env << 'ENVEOF'\n${envLines.join('\n')}\nENVEOF\nchmod 600 ${REMOTE_DIR}/.env`,
-      'write droplet .env');
-
-    // ondroplet: image is already local — skip the registry pull.
-    const composeCmd = SHARED ? sharedHost.composeCommand(SHARED) : 'docker compose --env-file .env -f docker-compose.prod.yml';
-    const pullStep = mode === 'ghcr'
-      ? `${composeCmd} pull && `
-      : '';
     if (SHARED) await sshExec(ssh, sharedHost.noPublishedPortsCheck(SHARED), 'refuse any published host port');
-    await sshExec(ssh,
-      `cd ${REMOTE_DIR} && ${pullStep}${composeCmd} up -d`,
-      'compose up');
+    // ondroplet: image is already local — skip the registry pull.
+    if (mode === 'ghcr') await sshExec(ssh, `cd ${next} && ${COMPOSE} pull`, 'compose pull');
+
+    // The script stays on the server, for cron.
+    const dump = sharedHost.dumpName(Date.now());
+    await writeRemote(ssh, `${REMOTE_DIR}/backup.sh`, sharedHost.databaseBackupScript(STACK), 'write backup.sh');
+    try {
+      await sshExec(ssh, sharedHost.backupCommand(STACK, dump), 'back up the database');
+    } catch (err) {
+      throw new Error(`couldn't back up the database, so the new version was not started: ${err.message}`);
+    }
+    await sshExec(ssh, sharedHost.startScript(STACK, [...composeFiles, '.env', 'litegen.env'], dump), 'put the new files in place and start the new version');
 
     // Health check.
     console.log('\n  Waiting for proxy health (/health/live)...');
@@ -467,25 +832,49 @@ async function deployProxy() {
       }
       if (!healthy) {
         console.error('  ✗ Health check did not pass within 120s — dumping logs:');
-        await sshExec(ssh, `cd ${REMOTE_DIR} && ${SHARED ? composeCmd : 'docker compose -f docker-compose.prod.yml'} logs --tail 80`, 'compose logs');
+        await sshExec(ssh, `cd ${REMOTE_DIR} && ${COMPOSE} logs --tail 80`, 'compose logs');
         // Abort with a non-zero exit instead of falsely reporting success. In
         // `deployAll` this also stops the subsequent web/landing steps from
         // shipping a fresh dashboard bundle pointed at a backend that is down.
-        throw new Error('proxy failed its /health/live check — aborting deploy');
+        throw new Error('proxy failed its /health/live check — aborting deploy (docs/RUNBOOK.md, "Rolling a deploy back")');
       }
       console.log('  Proxy is healthy.');
     }
+    await sayWhatRuns(ssh, tag);
 
-    if (SHARED) {
-      await sshExec(ssh, sharedHost.imageCleanupCommand(image, Date.now()), 'remove old images of this repository');
-      console.log(`\n  Proxy live on the edge network as ${SHARED.apiAlias}:4000`);
-    } else {
-      await sshExec(ssh, 'docker image prune -af --filter "until=168h" >/dev/null 2>&1 || true', 'prune old images');
-      console.log(`\n  Proxy live at http://${host}:4000  (Authorization: Bearer <LITEGEN__MASTER_KEY>)`);
+    try {
+      await sshExec(ssh, sharedHost.nightlyBackupScript(STACK, nightly), nightly ? 'have the database backed up every night' : 'no backup every night');
+    } catch (err) {
+      // The new version runs, and was backed up. The next deploy tries again.
+      console.error(`  ⚠ The nightly backup isn't set up: ${err.message}`);
     }
+
+    try {
+      await sshExec(ssh, sharedHost.imageCleanupCommand({ remoteDir: REMOTE_DIR, imageRepo: SHARED ? image : '' }, Date.now()), 'remove old images');
+    } catch (err) {
+      // The new version runs. The next deploy removes them.
+      console.error(`  ⚠ Old images may be left on the server: ${err.message}`);
+    }
+    console.log(SHARED
+      ? `\n  Proxy live on the edge network as ${SHARED.apiAlias}:4000`
+      : `\n  Proxy live. The public reaches it at ${appUrl}/api, which \`node deploy.js web\` serves.`);
   } finally {
     if (ssh) ssh.dispose();
   }
+}
+
+// The server's own word for what it runs now. One that a container of the last deploy
+// gives is another than what was sent, and a version from before it could say so gives none.
+async function sayWhatRuns(ssh, sent) {
+  const cmd = `cd ${REMOTE_DIR} && ${COMPOSE} exec -T litegen /app/litegen --version`;
+  if (DRY_RUN) { console.log(`  [dry-run] ssh$ ${cmd}`); return; }
+  const says = await ssh.execCommand(cmd);
+  const [version, commit] = /^litegen \S+ \(([0-9a-f]+(?:-[0-9a-f]+)?)\)$/m.exec(says.stdout) || [];
+  if (!version) return;
+  console.log(`  It runs ${version}.`);
+  // As litegen-core/build.rs shortens it.
+  const short = sent.replace(/^([0-9a-f]{7})[0-9a-f]{33}/, '$1');
+  if (commit !== short) console.error(`  ⚠ That is commit ${commit}, not ${short}, which this deploy sent: is an old container still there?`);
 }
 
 // Read a remote file via a FRESH short-lived SSH connection (resilient to the
@@ -521,8 +910,9 @@ async function buildOnDroplet(ssh, host, imageSha, imageLatest) {
     // adopt it: poll for the image instead of starting a competing build.
     // The `[d]ocker` char-class keeps this pattern from matching the shell that
     // runs the pgrep itself (whose argv literally contains the pattern string),
-    // which would otherwise always report a phantom "build already running".
-    const running = await ssh.execCommand(`pgrep -f "[d]ocker build -t ${imageSha}" >/dev/null 2>&1 && echo yes || echo no`);
+    // which would otherwise always report a phantom "build already running". The
+    // space ends the tag: a changed tree's starts with its commit's.
+    const running = await ssh.execCommand(`pgrep -f "[d]ocker build .*-t ${imageSha} " >/dev/null 2>&1 && echo yes || echo no`);
     if (running.stdout.trim() === 'yes') {
       console.log('  A build for this image is already running on the droplet — waiting for it.');
       return await waitForImage(host, ssh, imageSha);
@@ -535,18 +925,18 @@ async function buildOnDroplet(ssh, host, imageSha, imageLatest) {
     `[ -f /swapfile ] || (fallocate -l 2G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile && echo '/swapfile none swap sw 0 0' >> /etc/fstab)`,
     'ensure 2G swap');
 
-  // Pack only what the Dockerfile COPYs (never litegen-core/target/).
+  // Never litegen-core/target/.
   const ctx = '/tmp/litegen-ctx.tgz';
-  run(`COPYFILE_DISABLE=1 tar czf ${ctx} -C ${JSON.stringify(ROOT)} Dockerfile litegen-core/Cargo.toml litegen-core/Cargo.lock litegen-core/src litegen-core/migrations models`);
+  run(`COPYFILE_DISABLE=1 tar czf ${ctx} -C ${JSON.stringify(ROOT)} ${IMAGE_FILES.join(' ')}`);
   await sshExec(ssh, `rm -rf ${REMOTE_DIR}/build && mkdir -p ${REMOTE_DIR}/build`, 'reset build dir');
-  console.log('  [scp] uploading build context...');
-  if (!DRY_RUN) { await ssh.putFile(ctx, `${REMOTE_DIR}/ctx.tgz`); fs.unlinkSync(ctx); }
+  await sendFile(ssh, ctx, `${REMOTE_DIR}/ctx.tgz`);
+  if (!DRY_RUN) fs.unlinkSync(ctx);
   await sshExec(ssh, `tar xzf ${REMOTE_DIR}/ctx.tgz -C ${REMOTE_DIR}/build`, 'extract build context');
 
   // Detached build (survives SSH drops); status + log land in the build dir.
   await sshExec(ssh,
     `cd ${REMOTE_DIR}/build && rm -f build.status build.log && \
-     setsid sh -c 'docker build -t ${imageSha} -t ${imageLatest} . > build.log 2>&1; echo $? > build.status' < /dev/null > /dev/null 2>&1 &`,
+     setsid sh -c 'docker build --target server --build-arg LITEGEN_COMMIT=${imageSha.slice(imageSha.lastIndexOf(':') + 1)} -t ${imageSha} -t ${imageLatest} . > build.log 2>&1; echo $? > build.status' < /dev/null > /dev/null 2>&1 &`,
     'start detached build');
   if (DRY_RUN) return;
   await waitForImage(host, ssh, imageSha);
@@ -585,15 +975,59 @@ async function waitForImage(host, ssh, imageSha) {
   throw new Error('On-droplet build timed out after ~45 minutes.');
 }
 
+/** Whether `web` puts the 3D converter's page (apps/3d-converter) into the site, at /3d-converter/. */
+function deploysConverter() {
+  const says = env('LITEGEN_DEPLOY_CONVERTER').toLowerCase() || 'false';
+  if (says !== 'true' && says !== 'false') throw new Error(`LITEGEN_DEPLOY_CONVERTER is true or false, not ${says}.`);
+  return says === 'true';
+}
+
+// The converter's page, on the converter as it is in this checkout.
+function buildConverter() {
+  console.log('\n=== Building the 3D converter (packages/3d-converter/js → apps/3d-converter/dist) ===');
+  installPackages('packages/3d-converter/js');
+  run('npm run build', { cwd: path.join(ROOT, 'packages', '3d-converter', 'js') });
+  installPackages('packages/3d-viewer');
+  installPackages('apps/3d-converter');
+  run('npm run build', { cwd: path.join(ROOT, 'apps', '3d-converter') });
+}
+
+/** The converter's page as part of the landing export `out`, or the one an earlier deploy left there taken out. */
+function placeConverter(out, wanted) {
+  if (DRY_RUN) return;
+  fs.rmSync(path.join(out, '3d-converter'), { recursive: true, force: true });
+  if (wanted) fs.cpSync(path.join(ROOT, 'apps', '3d-converter', 'dist'), path.join(out, '3d-converter'), { recursive: true });
+}
+
+// What the landing site's build is given, wherever the site goes. `converter`:
+// whether its page goes with it, for the site to link.
+//
+// NEXT_DIST_DIR must be `out`, the folder that is shipped: with `output: 'export'`
+// in next.config.ts, `distDir` IS where the export goes. This used to be
+// `.next-prod`: the export landed there, `out/` kept what an earlier build had
+// left, and a month-old site went over the live one (2026-08-16). It doesn't keep
+// this build off a running `next dev`: Next compiles every production export in
+// `.next`, so stop `next dev` before deploying from the same checkout.
+const landingBuild = ({ converter = false } = {}) => ({
+  NODE_ENV: 'production',
+  NEXT_DIST_DIR: 'out',
+  NEXT_PUBLIC_SITE_URL: env('NEXT_PUBLIC_SITE_URL'),
+  NEXT_PUBLIC_BASE_PATH: env('NEXT_PUBLIC_BASE_PATH'),
+  LITEGEN_SYNC_KEEP_COMMITTED: env('LITEGEN_SYNC_KEEP_COMMITTED'),
+  ...(converter ? { NEXT_PUBLIC_CONVERTER: 'true' } : {}),
+});
+
 // ── Target: web (build dashboard + landing -> ship dist + Caddyfile -> compose up web tier) ─
 //
 // Caddy (the `web` service) terminates TLS via automatic Let's Encrypt and serves
-//   litegen.ai      → the static Next.js landing export   (/srv/landing)
+//   litegen.ai      → the static Next.js landing export   (/srv/landing), with the
+//                     3D converter's page in it when LITEGEN_DEPLOY_CONVERTER is true
 //   app.litegen.ai  → the dashboard SPA (/srv/app) + the API reverse-proxied under /api
 async function deployWeb() {
   const host = required('DO_DROPLET_IP');
-  const appUrl = env('APP_URL') || 'https://app.litegen.ai';
+  const appUrl = instance('APP_URL');
   const apiBase = `${appUrl}/api`;
+  const caddyfile = instance('LITEGEN_CADDYFILE');
 
   const dashboardDir = path.join(ROOT, 'dashboard');
   const dashboardTgz = '/tmp/litegen-dashboard-dist.tgz';
@@ -601,25 +1035,31 @@ async function deployWeb() {
 
   const landingDir = path.join(ROOT, 'apps', 'landing');
   const landingOut = path.join(landingDir, 'out');
-  const landingFallbackDir = '/tmp/litegen-landing-fallback';
   const landingTgz = '/tmp/litegen-landing-dist.tgz';
   const remoteLandingTgz = `${REMOTE_DIR}/litegen-landing-dist.tgz`;
 
   // Rendered before the builds: a Caddyfile shared mode cannot carry fails in
   // seconds instead of after a full dashboard + landing build.
-  const sharedSiteCaddyfile = SHARED
-    ? sharedHost.renderSiteCaddyfile(
-      fs.readFileSync(path.join(ROOT, 'deploy', env('LITEGEN_CADDYFILE') || 'Caddyfile'), 'utf8'),
-      SHARED,
-    )
-    : null;
+  const site = SHARED || sharedHost.ownSite(REMOTE_DIR);
+  const caddyfileSource = fs.readFileSync(path.join(ROOT, 'deploy', caddyfile), 'utf8');
+  const siteCaddyfile = SHARED ? sharedHost.renderSiteCaddyfile(caddyfileSource, SHARED) : caddyfileSource;
+  const converter = deploysConverter();
+
+  // Its WebAssembly needs tools few computers have: without them it fails here, in seconds.
+  if (converter) buildConverter();
 
   // ── Build dashboard (Vite SPA → dashboard/dist) ──
   console.log(`\n=== Building dashboard (VITE_API_URL=${apiBase}) ===`);
   if (!DRY_RUN) {
+    // It is built on the SDK's dist/, which git doesn't hold: what lies there
+    // may be older than this checkout, or not there at all.
+    installPackages('sdks/typescript');
+    run('npm run build', { cwd: path.join(ROOT, 'sdks', 'typescript') });
+    installPackages('packages/3d-viewer');
+    installPackages('dashboard');
     run(`npm run build`, {
       cwd: dashboardDir,
-      env: { ...process.env, VITE_API_URL: apiBase },
+      env: { VITE_API_URL: apiBase },
     });
     assertNoLocalhostInBundle('dashboard/dist', 'dashboard');
   } else {
@@ -627,45 +1067,26 @@ async function deployWeb() {
   }
 
   // ── Build landing (Next.js static export → apps/landing/out) ──
-  // If the landing build fails (e.g. due to in-progress edits to apps/landing),
-  // don't abort the whole web deploy — ship a minimal valid placeholder so
-  // litegen.ai still returns valid HTML.
-  const landingSrcDir = landingOut; // what we tar up (a failed build aborts the deploy)
+  // A failed build aborts the deploy.
   console.log('\n=== Building landing (Next.js static export → apps/landing/out) ===');
   if (!DRY_RUN) {
+    installPackages('apps/landing');
     const buildStartedAt = Date.now();
     try {
       run(`npm run build`, {
         cwd: landingDir,
-        // NEXT_DIST_DIR must be `out` — the directory we tar up below.
-        //
-        // With `output: 'export'` in next.config.ts, `distDir` IS the export
-        // destination. This used to be `.next-prod`, which meant the export
-        // landed in apps/landing/.next-prod while `out/` kept whatever an
-        // earlier build left there. The existence check below still passed, so
-        // the deploy silently shipped a stale `out/` — and because the remote
-        // unpack deletes before extracting, that overwrites the live site with
-        // old content. Observed 2026-08-16: a successful build left `out/` a
-        // month stale, still advertising models the vendor had retired.
-        //
-        // NEXT_DIST_DIR does not keep this build off a running `next dev`:
-        // Next compiles every production export in `.next` whatever distDir
-        // says (build/index.js resets config.distDir to '.next' when it is
-        // the export folder). Stop `next dev` before deploying from the same
-        // checkout.
-        env: { ...process.env, NODE_ENV: 'production', NEXT_DIST_DIR: 'out' },
+        env: landingBuild({ converter }),
       });
       assertFreshExport(landingOut, buildStartedAt);
+      placeConverter(landingOut, converter);
       // NOTE: no localhost guard here — the landing is a marketing/docs site that
       // intentionally shows `http://localhost:4000` in API code-examples. The guard
       // is for the dashboard, whose wired API base must never be localhost.
       console.log('  Landing build OK.');
     } catch (err) {
-      // Do NOT substitute a placeholder and continue. The remote unpack is
-      // destructive (`find landing-dist -mindepth 1 -delete` before extracting),
-      // so shipping a placeholder would WIPE the live litegen.ai and replace it
-      // with "Coming soon". Abort instead — the running site stays untouched and
-      // the operator gets a non-zero exit to fix the build and re-run.
+      // Do NOT substitute a placeholder and continue: it would replace the live
+      // site. Abort instead — the running site stays untouched and the operator
+      // gets a non-zero exit to fix the build and re-run.
       console.error(`\n  ✗ Landing build FAILED: ${err.message}`);
       throw new Error('landing build failed — aborting deploy so the live site is not overwritten');
     }
@@ -683,76 +1104,30 @@ async function deployWeb() {
   if (!DRY_RUN) {
     // Tar the chosen source dir's contents under a single top-level component so
     // the remote `--strip-components=1` extraction lands the files at the root.
-    const landingBase = path.basename(landingSrcDir);
-    run(`COPYFILE_DISABLE=1 tar -C ${JSON.stringify(path.dirname(landingSrcDir))} -czf ${landingTgz} ${JSON.stringify(landingBase)}`);
+    run(`COPYFILE_DISABLE=1 tar -C ${JSON.stringify(landingDir)} -czf ${landingTgz} ${JSON.stringify(path.basename(landingOut))}`);
   }
 
-  console.log(`\n=== Shipping dashboard-dist + landing-dist + Caddyfile + web compose to ${host} ===`);
+  console.log(`\n=== Shipping the dashboard, the landing and deploy/${caddyfile} to ${host} ===`);
   let ssh = DRY_RUN ? null : await sshConnect(host);
   try {
-    if (SHARED) {
-      // No compose and no per-stack Caddy here: the edge Caddy serves the site.
-      await sshExec(ssh, `mkdir -p ${REMOTE_DIR} ${SHARED.siteDir}`, `mkdir ${REMOTE_DIR} ${SHARED.siteDir}`);
-      console.log(`  [scp] ${dashboardTgz} -> ${remoteDashboardTgz}`);
-      if (!DRY_RUN) { await ssh.putFile(dashboardTgz, remoteDashboardTgz); }
-      console.log(`  [scp] ${landingTgz} -> ${remoteLandingTgz}`);
-      if (!DRY_RUN) { await ssh.putFile(landingTgz, remoteLandingTgz); }
-      await sshExec(ssh,
-        `cat > ${SHARED.siteDir}/Caddyfile.next << 'SITEEOF'\n${sharedSiteCaddyfile}SITEEOF`,
-        'write candidate site Caddyfile');
-      await sshExec(ssh,
-        sharedHost.sitePublishScript(SHARED, { dashboardTgz: remoteDashboardTgz, landingTgz: remoteLandingTgz }),
-        'validate + reload edge Caddy, then swap in static files');
-      console.log(`\n  Site published to ${SHARED.siteDir}  (dashboard API base ${apiBase})`);
-      return;
+    await sshExec(ssh, `mkdir -p ${REMOTE_DIR} ${site.siteDir}`, `mkdir ${REMOTE_DIR} ${site.siteDir}`);
+    await sendFile(ssh, dashboardTgz, remoteDashboardTgz);
+    await sendFile(ssh, landingTgz, remoteLandingTgz);
+    if (!SHARED) {
+      await writeRemote(ssh, `${REMOTE_DIR}/docker-compose.web.yml.next`, fs.readFileSync(path.join(ROOT, 'deploy', 'docker-compose.web.yml'), 'utf8'), 'write candidate web compose');
     }
-
-    await sshExec(ssh, 'mkdir -p /opt/litegen', 'mkdir /opt/litegen');
-
-    console.log(`  [scp] ${dashboardTgz} -> ${remoteDashboardTgz}`);
-    if (!DRY_RUN) { await ssh.putFile(dashboardTgz, remoteDashboardTgz); }
-
-    console.log(`  [scp] ${landingTgz} -> ${remoteLandingTgz}`);
-    if (!DRY_RUN) { await ssh.putFile(landingTgz, remoteLandingTgz); }
-
-    // Caddyfile is selectable so a second instance can serve its own domain
-    // (e.g. LITEGEN_CADDYFILE=Caddyfile.visgotti for litegen.visgotti.com).
-    const caddyfile = path.join(ROOT, 'deploy', env('LITEGEN_CADDYFILE') || 'Caddyfile');
-    console.log(`  [scp] ${caddyfile} -> /opt/litegen/Caddyfile`);
-    if (!DRY_RUN) { await ssh.putFile(caddyfile, '/opt/litegen/Caddyfile'); }
-
-    const webCompose = path.join(ROOT, 'deploy', 'docker-compose.web.yml');
-    console.log(`  [scp] ${webCompose} -> /opt/litegen/docker-compose.web.yml`);
-    if (!DRY_RUN) { await ssh.putFile(webCompose, '/opt/litegen/docker-compose.web.yml'); }
-
-    // Clear contents IN PLACE (not rm+mkdir): the Caddy container bind-mounts these
-    // dirs, and replacing the directory inode (rm -rf + mkdir) leaves the running
-    // container pointed at the old, deleted inode → empty mount → 404s until restart.
-    // Emptying the existing dir preserves the inode so the live mount keeps serving.
+    await writeRemote(ssh, `${site.siteDir}/Caddyfile.next`, siteCaddyfile, 'write candidate site Caddyfile');
     await sshExec(ssh,
-      `cd /opt/litegen && \
-       mkdir -p dashboard-dist landing-dist && \
-       find dashboard-dist -mindepth 1 -delete && \
-       tar -C dashboard-dist --strip-components=1 -xzf litegen-dashboard-dist.tgz && \
-       find landing-dist -mindepth 1 -delete && \
-       tar -C landing-dist --strip-components=1 -xzf litegen-landing-dist.tgz && \
-       docker compose -f docker-compose.prod.yml -f docker-compose.web.yml --env-file .env up -d`,
-      'unpack dashboard + landing dists (in place) + compose up web (Caddy)');
+      sharedHost.sitePublishScript(site, { dashboardTgz: remoteDashboardTgz, landingTgz: remoteLandingTgz }),
+      'validate the Caddyfile, reload Caddy with it, then swap in static files');
+    if (!SHARED) await sshExec(ssh, `cd ${REMOTE_DIR} && ${site.compose} ps`, 'compose ps');
 
-    if (!DRY_RUN) {
-      await sshExec(ssh,
-        'cd /opt/litegen && docker compose -f docker-compose.prod.yml -f docker-compose.web.yml ps',
-        'compose ps');
-    }
-
-    console.log(`\n  Landing live at https://litegen.ai/`);
-    console.log(`  Dashboard live at ${appUrl}/  (API at ${apiBase})`);
+    console.log(`\n  Site published to ${site.siteDir}. Dashboard: ${appUrl}/  API: ${apiBase}`);
   } finally {
     if (ssh) { try { ssh.dispose(); } catch { /* ignore */ } }
     if (!DRY_RUN) {
       try { fs.unlinkSync(dashboardTgz); } catch { /* ignore */ }
       try { fs.unlinkSync(landingTgz); } catch { /* ignore */ }
-      try { fs.rmSync(landingFallbackDir, { recursive: true, force: true }); } catch { /* ignore */ }
     }
   }
 }
@@ -761,10 +1136,9 @@ async function deployWeb() {
 function deployLanding() {
   required('CLOUDFLARE_API_TOKEN');
   required('CLOUDFLARE_ACCOUNT_ID');
-  const project = env('CF_PAGES_PROJECT') || 'litegen-landing';
+  const project = instance('CF_PAGES_PROJECT');
   const outDir = 'apps/landing/out';
   const cfEnv = {
-    ...process.env,
     CLOUDFLARE_API_TOKEN: env('CLOUDFLARE_API_TOKEN'),
     CLOUDFLARE_ACCOUNT_ID: env('CLOUDFLARE_ACCOUNT_ID'),
     // wrangler talks to the CF API over Node fetch — trust the OS CA store.
@@ -772,17 +1146,12 @@ function deployLanding() {
   };
 
   console.log('\n=== Building landing (static export) ===');
-  run('npm --prefix apps/landing install', { stdio: 'inherit' });
-  // NEXT_DIST_DIR must be `out`, the folder deployed below: with `output:
-  // 'export'` it IS the export folder (see deployWeb). This used to be
-  // `.next-prod`, so the export landed there and Cloudflare got whatever an
-  // earlier build had left in `out`. It does not keep the build off a running
-  // `next dev` (port 8019): a production export compiles in `.next` either
-  // way, so stop `next dev` first.
+  installPackages('apps/landing');
   const buildStartedAt = Date.now();
-  run('npm --prefix apps/landing run build', { env: { ...process.env, NODE_ENV: 'production', NEXT_DIST_DIR: 'out' } });
+  run('npm --prefix apps/landing run build', { env: landingBuild() });
   if (!DRY_RUN) {
     assertFreshExport(path.join(ROOT, outDir), buildStartedAt);
+    placeConverter(path.join(ROOT, outDir), false);
     // NOTE: no localhost guard here, as in deployWeb — the landing is a
     // marketing/docs site that intentionally shows `http://localhost:4000` in
     // its SDK code examples. The guard is for the dashboard, whose wired API
@@ -803,15 +1172,14 @@ function deployLanding() {
   console.log(`\n  Landing deployed → https://${project}.pages.dev`);
 }
 
-// ── CLI ─────────────────────────────────────────────────────────────────
-const TARGETS = {
-  provision: { fn: provision,    desc: 'Create/reuse the DigitalOcean droplet (proxy + db)' },
-  proxy:     { fn: deployProxy,  desc: 'Build amd64 image → push GHCR → droplet pulls + runs' },
-  web:       { fn: deployWeb,    desc: 'Build dashboard + landing → ship dist + Caddyfile → compose up Caddy web tier' },
-  landing:   { fn: deployLanding, desc: 'Static-export the Next.js site → Cloudflare Pages' },
-};
-
+// ── The targets ───────────────────────────────────────────────────────────
 async function deployAll() {
+  // Asked for now, not after a build of a quarter of an hour, or a new server.
+  sharedHost.envFileBody({ ...serverSettings(), POSTGRES_PASSWORD: env('POSTGRES_PASSWORD') });
+  Object.keys(LITEGEN_AI).filter((key) => !(SHARED && key === 'DROPLET_NAME')).forEach(instance);
+  if (proxyBuild() === 'ghcr') required('GHCR_TOKEN');
+  required('CLOUDFLARE_API_TOKEN');
+  required('CLOUDFLARE_ACCOUNT_ID');
   if (!SHARED) await provision();
   await deployProxy();
   await deployWeb();
@@ -819,29 +1187,10 @@ async function deployAll() {
 }
 
 async function main() {
-  const target = process.argv.slice(2).find((a) => !a.startsWith(DEPLOY_ENV_FLAG));
-  if (!target || target === '-h' || target === '--help') {
-    console.log(`
-  Usage: node deploy.js <target> [--dry-run] [--deploy-env=<file>]
-
-  Targets:
-    provision   ${TARGETS.provision.desc}
-    proxy       ${TARGETS.proxy.desc}
-    web         ${TARGETS.web.desc}
-    landing     ${TARGETS.landing.desc}
-    all         provision → proxy → web → landing  (full redeploy)
-
-  Config: .env.deploy (see .env.deploy.template)
-`);
-    process.exit(0);
-  }
+  const { target } = ARGS;
   if (DRY_RUN) console.log('▷ DRY RUN — no real API/SSH/registry calls will be made.\n');
-
-  if (target === 'all') { await deployAll(); return; }
-  const entry = TARGETS[target];
-  if (!entry) { console.error(`Unknown target "${target}". Use: provision, proxy, web, landing, all`); process.exit(1); }
-  console.log(`Deploying: ${target} → ${entry.desc}`);
-  await entry.fn();
+  if (target !== 'all') console.log(`Deploying: ${target} → ${TARGETS[target]}`);
+  await { provision, proxy: deployProxy, web: deployWeb, landing: deployLanding, all: deployAll }[target]();
 }
 
 main().catch((err) => { console.error('\n✖ Deploy failed:', err.message); process.exit(1); });

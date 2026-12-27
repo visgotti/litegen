@@ -8,9 +8,11 @@ T = TypeVar("T", bound="BaseGenerationRequestMetadataType0")
 
 @_attrs_define
 class BaseGenerationRequestMetadataType0:
-    """Your own labels for the job (PixelGenie L17): a map of string values,
-    keys of letters, digits, `_`, `.` and `-`, at most 1 KB as JSON. Kept on
-    the generation, echoed on every answer and webhook, and filters
+    """Your own labels for the job: a map of string values,
+    keys of letters, digits, `_`, `.` and `-`, at most 1 KB as JSON. Sent
+    back as `metadata` on the answers to this request and its polls, kept on
+    the generation as `metadata.request.metadata` (in `GET
+    /v1/generations/{id}` and in the key's webhook), and filters
     `GET /v1/logs` and `GET /v1/stats` as `metadata.<key>=<value>`.
 
     """

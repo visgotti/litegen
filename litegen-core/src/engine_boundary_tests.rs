@@ -44,6 +44,7 @@ const ENGINE_PROXY_FILES: &[&str] = &[
     "model3d_source.rs",
     "circuit_breaker.rs",
     "circuit_breaker_tests.rs",
+    "key_rests.rs",
     "ref_publish.rs",
     "segmentation.rs",
     "video_probe.rs",
@@ -57,7 +58,6 @@ const SERVER_PROXY_FILES: &[&str] = &[
     "router/",
     "cache.rs",
     "storage.rs",
-    "model3d_stages.rs",
     "delivery_lease.rs",
     "config_conformance.rs",
     "webhook.rs",
@@ -148,7 +148,7 @@ fn module_of(rel: &Path) -> Vec<String> {
 /// literals blanked unless `keep_strings`. Newlines stay, so an offset still
 /// maps to its line. A `//` in a string (a URL) is no comment, and a path in
 /// a string or in a `/* */` comment is no code.
-fn code_of(src: &str, keep_strings: bool) -> String {
+pub(crate) fn code_of(src: &str, keep_strings: bool) -> String {
     let s: Vec<char> = src.chars().collect();
     let inside = |c: char| if keep_strings || c == '\n' { c } else { ' ' };
     let mut out = String::with_capacity(src.len());

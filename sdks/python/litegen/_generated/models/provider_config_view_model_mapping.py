@@ -8,7 +8,10 @@ T = TypeVar("T", bound="ProviderConfigViewModelMapping")
 
 @_attrs_define
 class ProviderConfigViewModelMapping:
-    """ """
+    """The vendor's own name for a model, by the model's id, where it isn't the
+    part of the id after `<provider>/`.
+
+    """
 
     additional_properties: Dict[str, str] = _attrs_field(init=False, factory=dict)
 

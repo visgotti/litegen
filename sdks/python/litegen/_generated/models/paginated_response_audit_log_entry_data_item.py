@@ -33,9 +33,19 @@ class PaginatedResponseAuditLogEntryDataItem:
         actor_key_id (Union[None, Unset, str]): The API key that acted. Null for the master key, a signed-in person
             (a browser session, or an app signed in with OAuth) and litegen
             itself.
+        actor_user_id (Union[None, Unset, str]): The account behind it: the signed-in person, or the owner of the API
+            key
+            that acted. It stays the same when their address changes. Null for the
+            master key, for a key of the organization's own and for litegen itself,
+            and in an entry from before litegen wrote it down.
         after_json (Union[None, Unset, str]): JSON snapshot of the entity state *after* the action (None on
             delete/revoke).
         before_json (Union[None, Unset, str]): JSON snapshot of the entity state *before* the action (None on create).
+        left_out (Union[Unset, List[str]]): In a list, what isn't in this entry because it is over 16 KiB, or found
+            no room on a page that brings 4 MiB of such texts: `before_json` or
+            `after_json`. Or an `actor_label` or `target_id` of more than 256
+            characters, which is cut. `GET /v1/audit/{id}` has it. Absent when nothing
+            was left out.
         org_id (Union[None, Unset, str]): The organization this entry is filed under: the one whose object the
             action changed, else the one the caller acted in. Absent for an entry
             filed under no org: in hosted mode, the master key's changes to the
@@ -50,8 +60,10 @@ class PaginatedResponseAuditLogEntryDataItem:
     target_id: str
     target_type: str
     actor_key_id: Union[None, Unset, str] = UNSET
+    actor_user_id: Union[None, Unset, str] = UNSET
     after_json: Union[None, Unset, str] = UNSET
     before_json: Union[None, Unset, str] = UNSET
+    left_out: Union[Unset, List[str]] = UNSET
     org_id: Union[None, Unset, str] = UNSET
     additional_properties: Dict[str, Any] = _attrs_field(init=False, factory=dict)
 
@@ -74,6 +86,12 @@ class PaginatedResponseAuditLogEntryDataItem:
         else:
             actor_key_id = self.actor_key_id
 
+        actor_user_id: Union[None, Unset, str]
+        if isinstance(self.actor_user_id, Unset):
+            actor_user_id = UNSET
+        else:
+            actor_user_id = self.actor_user_id
+
         after_json: Union[None, Unset, str]
         if isinstance(self.after_json, Unset):
             after_json = UNSET
@@ -85,6 +103,10 @@ class PaginatedResponseAuditLogEntryDataItem:
             before_json = UNSET
         else:
             before_json = self.before_json
+
+        left_out: Union[Unset, List[str]] = UNSET
+        if not isinstance(self.left_out, Unset):
+            left_out = self.left_out
 
         org_id: Union[None, Unset, str]
         if isinstance(self.org_id, Unset):
@@ -106,10 +128,14 @@ class PaginatedResponseAuditLogEntryDataItem:
         )
         if actor_key_id is not UNSET:
             field_dict["actor_key_id"] = actor_key_id
+        if actor_user_id is not UNSET:
+            field_dict["actor_user_id"] = actor_user_id
         if after_json is not UNSET:
             field_dict["after_json"] = after_json
         if before_json is not UNSET:
             field_dict["before_json"] = before_json
+        if left_out is not UNSET:
+            field_dict["left_out"] = left_out
         if org_id is not UNSET:
             field_dict["org_id"] = org_id
 
@@ -139,6 +165,15 @@ class PaginatedResponseAuditLogEntryDataItem:
 
         actor_key_id = _parse_actor_key_id(d.pop("actor_key_id", UNSET))
 
+        def _parse_actor_user_id(data: object) -> Union[None, Unset, str]:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            return cast(Union[None, Unset, str], data)
+
+        actor_user_id = _parse_actor_user_id(d.pop("actor_user_id", UNSET))
+
         def _parse_after_json(data: object) -> Union[None, Unset, str]:
             if data is None:
                 return data
@@ -157,6 +192,8 @@ class PaginatedResponseAuditLogEntryDataItem:
 
         before_json = _parse_before_json(d.pop("before_json", UNSET))
 
+        left_out = cast(List[str], d.pop("left_out", UNSET))
+
         def _parse_org_id(data: object) -> Union[None, Unset, str]:
             if data is None:
                 return data
@@ -174,8 +211,10 @@ class PaginatedResponseAuditLogEntryDataItem:
             target_id=target_id,
             target_type=target_type,
             actor_key_id=actor_key_id,
+            actor_user_id=actor_user_id,
             after_json=after_json,
             before_json=before_json,
+            left_out=left_out,
             org_id=org_id,
         )
 

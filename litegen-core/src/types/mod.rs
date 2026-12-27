@@ -1,3 +1,4 @@
+pub mod free_json;
 pub mod generation;
 
 use serde::{Deserialize, Serialize};
@@ -16,13 +17,13 @@ pub const DEFAULT_MODEL3D_FORMAT: &str = "glb";
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct BaseGenerationRequest {
-    /// Whether a prompt is required is decided per model, by its
-    /// `prompt.required` in `GET /v1/models/{id}` — never by the wire format.
-    /// Omitting it is the same as sending `""`, which an image-to-3D model
-    /// with no prompt field (TRELLIS, Hunyuan3D v2) accepts and a text model
-    /// answers with `prompt_required`.
+    /// What to make, in words. Whether a model needs a prompt is its
+    /// `prompt.required` in `GET /v1/models/{id}`: one left out is the same as
+    /// `""`, which an image-to-3D model with no prompt field (TRELLIS, Hunyuan3D
+    /// v2) accepts and a text model answers with `prompt_required`.
     #[serde(default)]
     pub prompt: String,
+    /// The model's id, as `GET /v1/models` lists it: `openai/gpt-image-2.6-flare`.
     pub model: String,
     /// One image, video or mesh per request: more than 1 is refused
     /// (`param_out_of_range`); send several requests for several. 0 is the
@@ -30,10 +31,16 @@ pub struct BaseGenerationRequest {
     #[serde(default = "default_n")]
     #[schema(maximum = 1)]
     pub n: u32,
+    /// What to keep out of the result, in words, on a model that takes it.
     #[serde(default)]
     pub negative_prompt: Option<String>,
+    /// A number to start from, on a model that takes one: the same request with
+    /// the same seed gives a like result.
     #[serde(default)]
     pub seed: Option<i64>,
+    /// Images the model works from: one to edit, a mask, a style, the first
+    /// frame of a clip. How many it takes, and in which roles, is its
+    /// `ref_inputs` in `GET /v1/models/{id}`.
     #[serde(default)]
     pub reference_images: Vec<ReferenceImage>,
     /// `true` (the default) refuses a field the request has no such name for,
@@ -53,12 +60,15 @@ pub struct BaseGenerationRequest {
     /// Strict mode refuses any other key (`extra_key_unsupported`); `strict:
     /// false` drops it and names it in `X-Litegen-Dropped-Params`. Where a
     /// job's result is sent or stored, and whether the vendor publishes it,
-    /// are litegen's: it polls every job and fires your key's webhook.
+    /// are litegen's: it polls every job and fires your key's webhook. At most
+    /// 64 KiB as JSON.
     #[serde(default)]
     pub extra: Option<serde_json::Value>,
-    /// Your own labels for the job (PixelGenie L17): a map of string values,
-    /// keys of letters, digits, `_`, `.` and `-`, at most 1 KB as JSON. Kept on
-    /// the generation, echoed on every answer and webhook, and filters
+    /// Your own labels for the job: a map of string values,
+    /// keys of letters, digits, `_`, `.` and `-`, at most 1 KB as JSON. Sent
+    /// back as `metadata` on the answers to this request and its polls, kept on
+    /// the generation as `metadata.request.metadata` (in `GET
+    /// /v1/generations/{id}` and in the key's webhook), and filters
     /// `GET /v1/logs` and `GET /v1/stats` as `metadata.<key>=<value>`.
     #[serde(default)]
     #[schema(value_type = Option<std::collections::HashMap<String, String>>)]
@@ -80,13 +90,32 @@ impl Generation {
     pub fn request_metadata(&self) -> Option<RequestMetadata> {
         serde_json::from_value(self.metadata.as_ref()?.get("request")?.get("metadata")?.clone()).ok()
     }
+
+    /// This without what was asked for, which may be megabytes, but for the
+    /// `metadata` that the caller gets back: for whoever holds it while a vendor
+    /// is asked about the job.
+    pub fn while_it_is_asked_about(mut self) -> Self {
+        let kept = self.metadata.as_ref().and_then(|m| m.get("request")?.get("metadata").cloned());
+        if let Some(metadata) = self.metadata.as_mut().and_then(serde_json::Value::as_object_mut) {
+            metadata.remove("request");
+            metadata.extend(kept.map(|kept| ("request".to_string(), serde_json::json!({ "metadata": kept }))));
+        }
+        self
+    }
+
+    /// The model its vendor is asked about the job by. Another than `model`,
+    /// which the caller asked for, when a model route's deployment ran one of
+    /// its own (`metadata.vendor_model`).
+    pub fn vendor_model(&self) -> &str {
+        self.metadata.as_ref().and_then(|m| m.get("vendor_model")).and_then(|v| v.as_str()).unwrap_or(&self.model)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct ImageGenerationRequest {
     #[serde(flatten)]
     pub base: BaseGenerationRequest,
-    /// Edit only this rectangle of the `init` image (3D doc §4). A box-native
+    /// Edit only this rectangle of the `init` image. A box-native
     /// model receives it as its own box; a mask-only one receives it drawn as
     /// the mask. With a `mask` too, the edit area is where they overlap.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -96,19 +125,18 @@ pub struct ImageGenerationRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<Vec<ImageView>>)]
     pub views: Option<Vec<String>>,
-    /// Grow the init image's canvas by this many pixels a side (3D doc §4);
+    /// Grow the init image's canvas by this many pixels a side;
     /// the model's `expand` spec says how much and whether it only centres.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expand: Option<Expand>,
-    /// Boxes for a text-to-image canvas (3D doc §4): objects and words
+    /// Boxes for a text-to-image canvas: objects and words
     /// placed by fractions of the canvas.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layout: Option<Vec<LayoutItem>>,
-    /// The area an edit replaces, named in text rather than drawn as a mask
-    /// (3D doc §4).
+    /// The area an edit replaces, named in text rather than drawn as a mask.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mask_prompt: Option<String>,
-    /// Paste the init image's pixels back outside the edit area (3D doc §4),
+    /// Paste the init image's pixels back outside the edit area,
     /// so they come back byte-identical from any vendor. Needs a mask or a
     /// region, a lossless container and an output the init's size.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -118,11 +146,11 @@ pub struct ImageGenerationRequest {
     /// default; at most 256).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub feather_px: Option<u32>,
-    /// Colours as `#rrggbb` (PixelGenie L16): every pixel one of them on a
+    /// Colours as `#rrggbb`: every pixel one of them on a
     /// model whose palette is forced, a hint elsewhere.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub palette: Option<Vec<String>>,
-    /// A character in 4 or 8 facings, one labelled image each (PixelGenie L16).
+    /// A character in 4 or 8 facings, one labelled image each.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub directions: Option<u32>,
     /// Grow the edit area outward by this many pixels: the vendor's own
@@ -130,7 +158,7 @@ pub struct ImageGenerationRequest {
     /// dilates the mask itself. Default 0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mask_grow_px: Option<u32>,
-    /// The image container to return (PixelGenie L9): one of the model's
+    /// The image container to return: one of the model's
     /// `capabilities.output_formats`. Omitted means the vendor's default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<ImageOutputFormat>)]
@@ -140,7 +168,10 @@ pub struct ImageGenerationRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<ImageBackground>)]
     pub background: Option<String>,
+    /// Width by height in pixels, `1024x1024`, as the model's `params.size` allows.
+    /// `auto`, which OpenAI's clients send, is the same as none.
     #[serde(default)] pub size: Option<String>,
+    /// Width to height, `16:9`: one of the model's `params.aspect_ratio` values.
     #[serde(default)] pub aspect_ratio: Option<String>,
     /// The output tier, on a model that has tiers: one of its
     /// `params.resolution` values, on one scale for every vendor (`0.5K`,
@@ -149,13 +180,34 @@ pub struct ImageGenerationRequest {
     /// size). An exact `size` wins where a model takes both.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolution: Option<String>,
+    /// One of the model's `params.quality` values, such as `high`. The price
+    /// often goes by it.
     #[serde(default)] pub quality: Option<String>,
+    /// One of the model's `params.style` values.
     #[serde(default)] pub style: Option<String>,
+    /// How many denoising steps to take, within the model's range. More take longer.
     #[serde(default)] pub steps: Option<u32>,
+    /// How closely to follow the prompt, within the model's range: higher is closer.
     #[serde(default)] pub guidance_scale: Option<f64>,
+    /// How far to go from the `init` image, within the model's range: near 0
+    /// keeps it, near 1 makes it anew.
     #[serde(default)] pub strength: Option<f64>,
+    /// What the answer's images hold. `url` (the default): a link to the kept
+    /// file, with its bytes in `b64_json` beside it when litegen has no object
+    /// storage to answer from; a request that keeps nothing has no link, and
+    /// gets `b64_json` alone. `b64_json`: the bytes, and the link too where
+    /// object storage holds the image.
     #[serde(default = "default_response_format")]
+    #[schema(value_type = ImageResponseFormat, default = "url")]
     pub response_format: String,
+}
+
+/// What an image answer holds (`response_format`).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageResponseFormat {
+    Url,
+    B64Json,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -170,11 +222,15 @@ pub struct VideoGenerationRequest {
     #[serde(default)]
     #[schema(exclusive_minimum = 0)]
     pub duration_seconds: Option<f64>,
+    /// Width to height, `16:9`: one of the model's `params.aspect_ratio` values.
     #[serde(default)] pub aspect_ratio: Option<String>,
+    /// The clip's size, `720p` or `1080p`: one of the model's
+    /// `params.resolution` values. The price often goes by it.
     #[serde(default)] pub resolution: Option<String>,
+    /// Frames a second, as the model's `params.fps` allows.
     #[serde(default)] pub fps: Option<u32>,
     /// `fixed` for a still camera, where the model takes one
-    /// (`supports_fixed_camera`, PixelGenie L10).
+    /// (`supports_fixed_camera`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<VideoCamera>)]
     pub camera: Option<String>,
@@ -185,9 +241,9 @@ pub struct VideoGenerationRequest {
     /// `true` for a clip whose last frame is its first (`supports_loop`).
     #[serde(default, rename = "loop", skip_serializing_if = "Option::is_none")]
     pub r#loop: Option<bool>,
-    /// The clip an operation (`extend`, `retake`, `video_edit`) works on (3D
-    /// doc §5): a litegen generation id, an upload, a URL or base64, as
-    /// `source_model`. A model may price by it: see `POST /v1/videos/cost`.
+    /// The clip an operation (`extend`, `retake`, `video_edit`) works on: a
+    /// litegen generation id, an upload, a URL or base64, as `source_model`. A
+    /// model may price by it: see `POST /v1/videos/cost`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_video: Option<SourceRef>,
     /// An `extend`: add before (`backward`) or after (`forward`) the source.
@@ -201,7 +257,7 @@ pub struct VideoGenerationRequest {
     pub replace: Option<String>,
 }
 
-/// A video's camera (PixelGenie L10): `fixed` holds the shot still.
+/// A video's camera: `fixed` holds the shot still.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum VideoCamera {
@@ -209,7 +265,7 @@ pub enum VideoCamera {
     Auto,
 }
 
-/// What a finished video is, read from its bytes (PixelGenie L10).
+/// What a finished video is, read from its bytes.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct VideoMedia {
     pub duration_s: Option<f64>,
@@ -229,7 +285,7 @@ impl VideoMedia {
     }
 }
 
-/// An image container litegen asks a vendor for (PixelGenie L9).
+/// An image container litegen asks a vendor for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ImageOutputFormat {
@@ -250,7 +306,7 @@ impl ImageOutputFormat {
     }
 }
 
-/// An image's background (PixelGenie L9): `transparent` is a real alpha channel.
+/// An image's background: `transparent` is a real alpha channel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ImageBackground {
@@ -259,24 +315,27 @@ pub enum ImageBackground {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(expecting = r#"an object: {"type": "url", "value": "https://…", "role": "init"}"#)]
 pub struct ReferenceImage {
     /// Where the image comes from. `generation`: a stored litegen image, by its
     /// generation id; this is how to edit or animate one litegen just made.
     /// `upload`: a file you sent to a `POST /v1/uploads` link, by the upload's
-    /// id. `url`: a public http(s) URL. `base64`: the image itself. `blob`: a
-    /// part of a multipart request.
+    /// id. `url`: a public http(s) URL; a `data:` URI is read as `base64`.
+    /// `base64`: the image itself, with or without a `data:` URI's head. `blob`: a
+    /// file sent in this same request, which is then `multipart/form-data`:
+    /// this JSON in a part named `request`, and each file in a part of its own.
     #[serde(rename = "type")]
     pub kind: RefImageKind,
     /// The generation id, upload id, URL, base64 data or part name that `type`
-    /// says it is.
+    /// says it is. All but the data have at most 8,192 characters.
     pub value: String,
     /// What the model uses the image for, such as `init` (the image to edit),
     /// `mask` or `first_frame`: one of the model's `ref_inputs.roles`. Left
     /// out, the model's default role.
     #[serde(default)]
     pub role: Option<String>,
-    /// Seconds from the start of the clip, on a `keyframe` reference (3D doc
-    /// §5): the video shows this image at that time.
+    /// Seconds from the start of the clip, on a `keyframe` reference: the video
+    /// shows this image at that time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub time_s: Option<f64>,
 }
@@ -301,7 +360,8 @@ fn default_true() -> bool { true }
 /// A single generated image in the response.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct ImageResult {
-    /// URL of the generated image (if response_format=url).
+    /// Where the image is kept: always with `response_format: url`, unless the
+    /// request keeps nothing; otherwise when object storage holds it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
     /// When a signed link stops working (`docs/storage-access.md`); read the
@@ -309,7 +369,8 @@ pub struct ImageResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<String>, format = DateTime)]
     pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
-    /// Base64-encoded image data (if response_format=b64_json).
+    /// The image itself, base64-encoded: always with `response_format:
+    /// b64_json`, and with `url` too when litegen has no object storage.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub b64_json: Option<String>,
     /// Revised prompt (if provider modified the prompt, e.g. DALL-E 3).
@@ -323,7 +384,7 @@ pub struct ImageResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub yaw_deg: Option<f64>,
     /// The facing this image shows, from a `directions` request: `south`
-    /// (towards the viewer), `south-east`, `east`, … (PixelGenie L16).
+    /// (towards the viewer), `south-east`, `east`, …
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub direction: Option<String>,
     /// Content type of the image (e.g. "image/png").
@@ -365,6 +426,37 @@ pub struct ImageGenerationResponse {
     pub metadata: Option<RequestMetadata>,
 }
 
+/// An image generation as it stands (`GET /v1/images/{id}`): what its call
+/// answers, and how far it has come.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ImageGenerationState {
+    pub id: String,
+    pub status: GenerationStatus,
+    pub model: String,
+    /// The provider that took it.
+    pub provider: String,
+    /// The images, once it is `completed`: each by the URL of the file litegen
+    /// kept, and never inline. Which `view` or `direction` one shows is in the
+    /// call's own answer alone. Empty until then, and for good where nothing was
+    /// kept or the files were deleted.
+    pub data: Vec<ImageResult>,
+    /// 0 to 100. Vendors mostly say no more than that a job runs, which is 50.
+    pub progress: u8,
+    /// Why it failed, when it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// What was charged: 0 once a generation that failed or was cancelled has
+    /// been refunded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<UsageInfo>,
+    /// Unix seconds when it was asked for.
+    pub created: i64,
+    /// The request's `metadata`, as sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<std::collections::HashMap<String, String>>)]
+    pub metadata: Option<RequestMetadata>,
+}
+
 // ─── Video Generation ─────────────────────────────────────────────────────
 
 /// Video generation can be async — this is the initial response.
@@ -396,11 +488,11 @@ pub struct VideoGenerationResponse {
     pub usage: Option<UsageInfo>,
     /// Unix timestamp.
     pub created: i64,
-    /// What came back, read from the finished video (PixelGenie L10).
+    /// What came back, read from the finished video.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub media: Option<VideoMedia>,
-    /// An operation's clip, stretch by stretch: from the source or generated
-    /// (3D doc §5). Absent on a plain generation.
+    /// An operation's clip, stretch by stretch: from the source or generated.
+    /// Absent on a plain generation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub segments: Option<Vec<VideoSegment>>,
     /// The request's `metadata`, as sent.
@@ -536,7 +628,7 @@ impl Model3dSymmetry {
     }
 }
 
-/// The skeleton a rig is built for (`skeleton`, 3D doc §3B): Tripo's
+/// The skeleton a rig is built for (`skeleton`): Tripo's
 /// `rig_type` values, with its `biped` named `humanoid`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "lowercase")]
@@ -610,6 +702,18 @@ pub enum Model3dLightUnits {
     /// Blender as bright as the glTF does. FBX stores 100 × that energy and
     /// USD the values Blender's USD exporter writes for it.
     Blender,
+}
+
+/// How an `fbx` litegen writes is spelled (`fbx_encoding`). Either holds the
+/// same scene.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Model3dFbxEncoding {
+    /// The binary form, which everything that reads FBX reads. The default.
+    #[default]
+    Binary,
+    /// The text form, for a person or a `diff` to read.
+    Ascii,
 }
 
 /// How a Collada (`dae`) file litegen writes stores a mesh's morph targets
@@ -703,7 +807,7 @@ impl Model3dKtx2Textures {
     }
 }
 
-/// The joint names a rig is delivered with (`joint_naming`, 3D doc §3B).
+/// The joint names a rig is delivered with (`joint_naming`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Model3dJointNaming {
@@ -739,7 +843,7 @@ impl Model3dJointNaming {
     }
 }
 
-/// The canonical animation presets (`animations[].preset`, 3D doc §3C). A
+/// The canonical animation presets (`animations[].preset`). A
 /// model maps the ones it plays onto its own preset ids; a request may name
 /// either.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -796,7 +900,7 @@ impl Model3dAnimationPreset {
     }
 }
 
-/// A side of the subject a view shows (3D doc §3E). Its `yaw_deg` is the
+/// A side of the subject a view shows. Its `yaw_deg` is the
 /// camera's position around +Y, measured from the subject's front (+Z)
 /// towards +X — and glTF puts the subject's left at +X — so `front` is 0,
 /// `left` 90, `back` 180 and `right` 270. `top` and `bottom` have no yaw.
@@ -864,21 +968,23 @@ impl ImageView {
     }
 }
 
-/// The smallest and largest output edge, in pixels (PixelGenie L16).
+/// The smallest and largest output edge, in pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct PixelSize {
     pub min: u32,
     pub max: u32,
 }
 
-/// A window of a clip, in seconds from its start (3D doc §5).
+/// A window of a clip, in seconds from its start.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct TimeRange {
+    /// Where it begins.
     pub start_s: f64,
+    /// Where it ends, after `start_s`.
     pub end_s: f64,
 }
 
-/// Where a stretch of a finished clip came from (3D doc §5).
+/// Where a stretch of a finished clip came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum SegmentOrigin {
@@ -898,37 +1004,50 @@ pub struct VideoSegment {
 /// origin): the output's size may not be known yet.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct LayoutBox {
+    /// Its left edge.
     pub x: f64,
+    /// Its top edge.
     pub y: f64,
+    /// Its width.
     pub w: f64,
+    /// Its height.
     pub h: f64,
 }
 
-/// One box of a text-to-image layout (3D doc §4). Boxes guide the layout;
+/// One box of a text-to-image layout. Boxes guide the layout;
 /// no vendor clips to them.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct LayoutItem {
+    /// Where on the canvas.
     #[serde(rename = "box")]
     pub bounds: LayoutBox,
+    /// What it holds: an `object`, or `text` to render. The model says which it
+    /// lays out (`layout_kinds`).
     pub kind: crate::capabilities::LayoutKind,
     /// What goes there: required for an `object` box.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(max_length = 4000)]
     pub prompt: Option<String>,
     /// The words to render: required for a `text` box.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(max_length = 4000)]
     pub text: Option<String>,
 }
 
-/// Pixels to add to each side of the init image's canvas (3D doc §4): the
+/// Pixels to add to each side of the init image's canvas: the
 /// result is the whole canvas, with the source at (`left`, `top`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ToSchema)]
 pub struct Expand {
+    /// Pixels added on the left.
     #[serde(default)]
     pub left: u32,
+    /// Pixels added at the top.
     #[serde(default)]
     pub top: u32,
+    /// Pixels added on the right.
     #[serde(default)]
     pub right: u32,
+    /// Pixels added at the bottom.
     #[serde(default)]
     pub bottom: u32,
 }
@@ -938,9 +1057,13 @@ pub struct Expand {
 /// disagree on axis order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct Region {
+    /// Its left edge.
     pub x: u32,
+    /// Its top edge.
     pub y: u32,
+    /// Its width, at least 1.
     pub w: u32,
+    /// Its height, at least 1.
     pub h: u32,
 }
 
@@ -955,15 +1078,30 @@ pub enum SegmentationPrompt {
     /// A spot on the object (`label: 1`, the default) or one to leave out
     /// of it (`label: 0`).
     Point {
+        /// Pixels from the left.
         x: u32,
+        /// Pixels from the top.
         y: u32,
+        /// 1 for a spot on the object, 0 for one to leave out of it.
         #[serde(default = "point_on")]
         label: u8,
     },
     /// A box around the object; ends exclusive, as `Region`.
-    Box { x: u32, y: u32, w: u32, h: u32 },
+    Box {
+        /// Its left edge.
+        x: u32,
+        /// Its top edge.
+        y: u32,
+        /// Its width, at least 1.
+        w: u32,
+        /// Its height, at least 1.
+        h: u32,
+    },
     /// What to select, named.
-    Text { text: String },
+    Text {
+        /// Its name: `the red car`, say.
+        text: String,
+    },
 }
 
 fn point_on() -> u8 {
@@ -981,7 +1119,7 @@ impl SegmentationPrompt {
     }
 }
 
-/// `POST /v1/images/segmentations` (PixelGenie L7). Answered at once.
+/// `POST /v1/images/segmentations`. Answered at once.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct ImageSegmentationRequest {
     /// A model whose `task` is `segment`.
@@ -991,7 +1129,7 @@ pub struct ImageSegmentationRequest {
     /// What to select. Point and box prompts together select one object;
     /// a text prompt selects every instance of what it names.
     pub prompts: Vec<SegmentationPrompt>,
-    /// Your own labels for the call, as on a generation (L17).
+    /// Your own labels for the call, as on a generation.
     #[serde(default)]
     #[schema(value_type = Option<std::collections::HashMap<String, String>>)]
     pub metadata: Option<serde_json::Value>,
@@ -1036,7 +1174,7 @@ pub struct SegmentationMask {
     pub bounds: Region,
 }
 
-/// One clip an `animate` request asks for (3D doc §3C).
+/// One clip an `animate` request asks for.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct AnimationRequest {
     /// The clip's name in the delivered file: unique within the request, 1–64
@@ -1054,6 +1192,7 @@ pub struct AnimationRequest {
     pub preset: Option<String>,
     /// Text-to-motion, where the model offers it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(max_length = 4000)]
     pub prompt: Option<String>,
     /// A prompt clip's length in seconds, within the model's
     /// `text_to_motion` range.
@@ -1153,17 +1292,17 @@ pub struct Model3dGenerationRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<Model3dJointNaming>)]
     pub joint_naming: Option<String>,
-    /// The delivered mesh's height in metres (3D doc §3D): litegen scales
+    /// The delivered mesh's height in metres: litegen scales
     /// any mesh it delivers to it, and a rig model whose vendor takes a
     /// height gets it too. At most 10,000 m, or within a model's own
     /// `height_m` range.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub height_m: Option<f64>,
-    /// Put the mesh's lowest point at y = 0 (3D doc §3D). litegen applies it
+    /// Put the mesh's lowest point at y = 0. litegen applies it
     /// on delivery, to any model's mesh.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ground: Option<bool>,
-    /// Centre the mesh's bounds on x and z (3D doc §3D). litegen applies it
+    /// Centre the mesh's bounds on x and z. litegen applies it
     /// on delivery, to any model's mesh.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub center: Option<bool>,
@@ -1192,6 +1331,17 @@ pub struct Model3dGenerationRequest {
     /// Colours are in `fbx_color_space` either way.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fbx_light_units: Option<Model3dLightUnits>,
+    /// How the `fbx` litegen writes for this request is spelled (a vendor FBX
+    /// delivered as it is keeps the vendor's; `format_source: glb` has litegen
+    /// write it): `binary` (the default), which everything that reads FBX
+    /// reads, or `ascii`, its text form, for a person or a `diff` to read.
+    /// Either holds the same scene. The Autodesk SDK (Maya, 3ds Max,
+    /// MotionBuilder, Unity, Unreal), Godot, assimp, three.js and Blender's
+    /// importer since 4.5 read the text; Blender's older importer refuses it.
+    /// A request that keeps nothing (`keep_outputs: false`) can't ask for
+    /// `ascii`: `option_needs_keeping`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fbx_encoding: Option<Model3dFbxEncoding>,
     /// The units USD light strengths are stored in, when litegen reads the
     /// vendor's `usdz`, `usda` or `usdc` or writes one for this request (one delivered
     /// as it is keeps the vendor's units): `photometric` (the default;
@@ -1289,14 +1439,18 @@ pub struct Model3dGenerationRequest {
 /// Where an operation's input comes from: a stored litegen generation, or a
 /// file of your own (an upload, a URL or its bytes).
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(expecting = r#"an object: {"type": "url", "value": "https://…", "format": "mp4"}"#)]
 pub struct SourceRef {
+    /// How `value` is to be read.
     #[serde(rename = "type")]
     pub kind: SourceKind,
     /// The generation id, the upload id, the URL, or the base64 bytes (a
-    /// `data:` URI prefix is allowed).
+    /// `data:` URI prefix is allowed). A URL has at most 8,192 characters.
     pub value: String,
     /// The container: a clip's (`mp4`) or a mesh's (`glb`). Required for
-    /// `upload`, `url` and `base64`; a generation's is known.
+    /// `upload`, `url` and `base64`; a generation's is known. A mesh of
+    /// several files (an OBJ with its `.mtl` and textures, a `.gltf` with its
+    /// `.bin`) comes as one zip of them, under the mesh's own container.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<SourceFormat>)]
     pub format: Option<String>,
@@ -1333,7 +1487,7 @@ pub enum SourceFormat {
 pub enum SourceKind {
     /// A litegen generation id the caller can read (`GET /v1/generations/{id}`).
     Generation,
-    /// A public http(s) URL litegen downloads.
+    /// A public http(s) URL litegen downloads. A `data:` URI is read as `base64`.
     Url,
     /// The file's bytes, base64-encoded.
     Base64,
@@ -1375,7 +1529,8 @@ pub struct Upload {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub format: Option<String>,
     pub size_bytes: u64,
-    /// An image's width in pixels.
+    /// An image's width in pixels. Absent for one that says no size, and where
+    /// litegen was too busy to measure it: the upload is as good without.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub width: Option<u32>,
     /// An image's height in pixels.
@@ -1489,7 +1644,7 @@ pub struct Model3dAsset {
     pub kept: bool,
 }
 
-/// What litegen measured in a delivered mesh (3D doc §3D). Every delivered
+/// What litegen measured in a delivered mesh. Every delivered
 /// mesh is in glTF's conventions: metres, +Y up, the subject facing +Z with
 /// its right side at −X.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -1541,8 +1696,8 @@ pub struct ScenePart {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct SceneBounds {
-    pub min: [f32; 3],
-    pub max: [f32; 3],
+    pub min: [f64; 3],
+    pub max: [f64; 3],
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -1579,7 +1734,7 @@ pub struct SceneSkin {
 pub struct SceneAnimation {
     pub name: String,
     /// Measured from the keys.
-    pub duration_s: f32,
+    pub duration_s: f64,
     /// Measured: the root ends within 1 cm of where it started, horizontally.
     pub in_place: bool,
     /// `vendor` (arrived in place), `litegen` (litegen removed the root's
@@ -1587,7 +1742,7 @@ pub struct SceneAnimation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub in_place_by: Option<String>,
     /// The root's world displacement, first key to last, in metres.
-    pub root_travel_m: [f32; 3],
+    pub root_travel_m: [f64; 3],
     /// Whether the request asked for a loop (a hint; glTF has no loop flag).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loop_requested: Option<bool>,
@@ -1629,7 +1784,7 @@ pub struct GenerationAsset {
     /// Videos: frames per second, when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fps: Option<f64>,
-    /// Whether a video carries an audio track (PixelGenie L10).
+    /// Whether a video carries an audio track.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub has_audio: Option<bool>,
     /// `false` when litegen kept no copy (`keep_outputs: false`,
@@ -1678,7 +1833,7 @@ pub struct Model3dGenerationResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     /// The cost charged: quoted at submit, and 0 once a failed or cancelled
-    /// generation has been refunded (L18).
+    /// generation has been refunded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<UsageInfo>,
     /// Unix seconds when the generation was submitted.
@@ -1774,11 +1929,12 @@ impl std::fmt::Display for GenerationStatus {
 /// Cost / usage information for a generation.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct UsageInfo {
-    /// Provider cost in USD.
+    /// What the request was charged, in USD: the price of its model for what
+    /// it asked, and the gateway's markup. A quote's `total_cost_usd`.
     pub cost_usd: f64,
     /// Internal token cost.
     pub tokens: u64,
-    /// Cost source: "dynamic" (from API) or "estimated" (from pricing table).
+    /// `estimated`: from the model's price rules, as every charge is.
     pub cost_source: CostSource,
 }
 
@@ -1794,8 +1950,14 @@ pub enum CostSource {
 /// A model available through LiteGen.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct ModelInfo {
-    /// Unique model ID (e.g. "openai/dall-e-3").
+    /// The model's id, as a request names it: `openai/gpt-image-2.6-flare`.
     pub id: String,
+    /// Always `model`. OpenAI's clients read this and the next two fields.
+    pub object: String,
+    /// Always 0: litegen doesn't know when a vendor made a model.
+    pub created: i64,
+    /// The provider, by OpenAI's name for it: the same as `provider`.
+    pub owned_by: String,
     /// Human-readable name.
     pub name: String,
     /// Description.
@@ -1806,10 +1968,18 @@ pub struct ModelInfo {
     /// Media type this model produces.
     pub media_type: MediaType,
     /// Whether a generation with this model would reach a vendor for this
-    /// caller (L14): through a deployment of the model route that serves it,
-    /// when one does, else through the model's own provider.
+    /// caller: through a deployment of the model route that serves it,
+    /// when one does, else through the model's own provider. Not where the key
+    /// lacks what the model needs beside it (`needs_setting`), nor on the
+    /// gateway's key for an organization whose budget there is 0.
     pub is_available: bool,
-    /// Where the model is in its vendor's lifecycle (L14).
+    /// What the model needs beside its provider's key, by the name
+    /// `GET /v1/providers` lists it under (`settings`): a bucket
+    /// (`s3_output_uri`) or a workspace (`workspace_id`). Absent: the key is
+    /// enough.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub needs_setting: Option<String>,
+    /// Where the model is in its vendor's lifecycle.
     pub status: crate::capabilities::ModelStatus,
     /// When the vendor deprecated it (`YYYY-MM-DD`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1839,6 +2009,26 @@ pub enum MediaType {
     Model3d,
 }
 
+impl From<crate::capabilities::MediaType> for MediaType {
+    fn from(of_a_model: crate::capabilities::MediaType) -> Self {
+        match of_a_model {
+            crate::capabilities::MediaType::Image => Self::Image,
+            crate::capabilities::MediaType::Video => Self::Video,
+            crate::capabilities::MediaType::Model3d => Self::Model3d,
+        }
+    }
+}
+
+impl MediaType {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Image => "image",
+            Self::Video => "video",
+            Self::Model3d => "model3d",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct ModelCapabilities {
     /// What the model does: `generate`, or an operation on an existing asset
@@ -1853,8 +2043,9 @@ pub struct ModelCapabilities {
     pub supports_inpainting: bool,
     #[serde(default)]
     pub supported_sizes: Vec<String>,
-    /// The most reference images one request may carry. Kept under its old
-    /// name too: `max_images` is this same number (L14).
+    /// The most reference images one request may carry: 0 on a model that
+    /// takes none, which refuses a request with one. Kept under its old name
+    /// too: `max_images` is this same number.
     #[serde(default = "default_max_images")]
     pub max_reference_images: u32,
     #[serde(default = "default_max_images")]
@@ -1894,16 +2085,15 @@ pub struct ModelCapabilities {
     /// Takes the `rig` param.
     #[serde(default)]
     pub supports_rig: bool,
-    /// Takes `animations`: one clip per entry, whatever the task (3D doc
-    /// §3C) — a rig or generate model that returns clips in the same call
-    /// as well as an `animate` one.
+    /// Takes `animations`: one clip per entry, whatever the task — a rig or
+    /// generate model that returns clips in the same call as well as an
+    /// `animate` one.
     #[serde(default)]
     pub supports_animation: bool,
-    /// Takes `skeleton`; `params.skeleton.enum_values` lists what it rigs
-    /// (3D doc §3B).
+    /// Takes `skeleton`; `params.skeleton.enum_values` lists what it rigs.
     #[serde(default)]
     pub supports_skeleton: bool,
-    /// Takes `joint_naming` (3D doc §3B).
+    /// Takes `joint_naming`.
     #[serde(default)]
     pub supports_joint_naming: bool,
     /// Takes the `texture` param.
@@ -1921,7 +2111,7 @@ pub struct ModelCapabilities {
     /// Upper bound of the model's `target_polycount` param, when it takes one.
     #[serde(default)]
     pub max_polycount: Option<u32>,
-    /// Takes `keyframe` references, each pinned at its `time_s` (3D doc §5).
+    /// Takes `keyframe` references, each pinned at its `time_s`.
     #[serde(default)]
     pub supports_keyframes: bool,
     /// The most `keyframe` references one request may carry.
@@ -1931,7 +2121,7 @@ pub struct ModelCapabilities {
     /// clip, start and end included.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keyframe_timing: Option<crate::capabilities::KeyframeTiming>,
-    /// Takes `region` (3D doc §4).
+    /// Takes `region`.
     #[serde(default)]
     pub supports_region_edit: bool,
     /// How the model receives a `region`: `box` (its own box) or `mask`
@@ -1946,7 +2136,7 @@ pub struct ModelCapabilities {
     /// takes a mask, whatever its vendor reads — litegen converts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mask_convention: Option<crate::capabilities::MaskConvention>,
-    /// Takes `camera: fixed` (PixelGenie L10).
+    /// Takes `camera: fixed`.
     #[serde(default)]
     pub supports_fixed_camera: bool,
     /// Takes `audio: false` (or `true`) to leave audio out (or in).
@@ -1959,14 +2149,14 @@ pub struct ModelCapabilities {
     /// takes its range.
     #[serde(default)]
     pub duration_values: Vec<f64>,
-    /// Takes `background: transparent` (PixelGenie L9).
+    /// Takes `background: transparent`.
     #[serde(default)]
     pub supports_transparent_background: bool,
     /// Returns only lossy containers (no PNG).
     #[serde(default)]
     pub lossy_only: bool,
     /// Takes one `init` image and returns it as an RGBA PNG with its
-    /// background removed (PixelGenie L8).
+    /// background removed.
     #[serde(default)]
     pub supports_background_removal: bool,
     /// The map sizes a `texture` model paints at (`texture_resolution`);
@@ -1980,30 +2170,30 @@ pub struct ModelCapabilities {
     /// mesh it delivers: true on every 3D model.
     #[serde(default)]
     pub supports_placement: bool,
-    /// Takes `expand` (3D doc §4).
+    /// Takes `expand`.
     #[serde(default)]
     pub supports_expand: bool,
-    /// Takes `layout` (3D doc §4).
+    /// Takes `layout`.
     #[serde(default)]
     pub supports_layout: bool,
     /// What its layout boxes may hold; empty when it takes no layout.
     #[serde(default)]
     pub layout_kinds: Vec<crate::capabilities::LayoutKind>,
-    /// Takes `mask_prompt` (3D doc §4).
+    /// Takes `mask_prompt`.
     #[serde(default)]
     pub supports_mask_prompt: bool,
     /// Takes `preserve_unmasked`, which litegen applies to any model taking a
-    /// mask or a region (3D doc §4).
+    /// mask or a region.
     #[serde(default)]
     pub supports_preserve_unmasked: bool,
     /// Takes `mask_grow_px`: litegen widens the mask or region of any model
-    /// taking one, or asks a vendor that grows its own (3D doc §4).
+    /// taking one, or asks a vendor that grows its own.
     #[serde(default)]
     pub supports_mask_grow: bool,
-    /// Works on a `source_video` (3D doc §5).
+    /// Works on a `source_video`.
     #[serde(default)]
     pub supports_source_video: bool,
-    /// Draws native pixel art (PixelGenie L16).
+    /// Draws native pixel art.
     #[serde(default)]
     pub native_pixel_art: bool,
     /// A native pixel-art model's output edge, in pixels.
@@ -2024,7 +2214,7 @@ pub struct ModelCapabilities {
     /// Takes `time_range`.
     #[serde(default)]
     pub supports_time_range: bool,
-    /// Serves `POST /v1/images/segmentations` (PixelGenie L7).
+    /// Serves `POST /v1/images/segmentations`.
     #[serde(default)]
     pub supports_segmentation: bool,
     /// The prompt types it segments by: `point`, `box`, `text`. Empty when it
@@ -2045,6 +2235,18 @@ pub struct ModelPricing {
     /// price that starts at `base_cost_usd` (see `PriceRule`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub variable_pricing: Vec<crate::capabilities::PriceRule>,
+    /// A video model that costs so much a second: what a second costs, at the
+    /// model's defaults, so that `usd_per_second` times `default_seconds` is
+    /// `base_cost_usd`. On an edit that is as long as its source, a second of
+    /// the source. Absent where the price doesn't follow the length evenly, or
+    /// at all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usd_per_second: Option<f64>,
+    /// How many seconds of video `base_cost_usd` is for: what a request that
+    /// names no length gets. Absent where every length costs the same, and on
+    /// an edit that is as long as its source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_seconds: Option<f64>,
 }
 
 // ─── Cost Estimation ────────────────────────────────────────────────────────
@@ -2062,36 +2264,13 @@ pub struct CostEstimate {
     pub tokens_required: u64,
     /// Where the cost data came from.
     pub cost_source: CostSource,
-    /// Breakdown details.
+    /// `model`: the model the price is of. On a model route it is the one that
+    /// the deployment a request would go to first runs.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub breakdown: Option<serde_json::Value>,
 }
 
 // ─── Routing / Config Types ─────────────────────────────────────────────────
-
-/// Configuration for a provider deployment.
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
-pub struct ProviderConfig {
-    /// Provider name (e.g. "openai", "recraft", "replicate").
-    pub provider: String,
-    /// API key(s) with optional weights.
-    pub api_keys: Vec<ApiKeyEntry>,
-    /// Base URL override.
-    #[serde(default)]
-    pub api_base: Option<String>,
-    /// Model ID mapping: internal ID → provider's model ID.
-    #[serde(default)]
-    pub model_mapping: std::collections::HashMap<String, String>,
-    /// Extra headers.
-    #[serde(default)]
-    pub extra_headers: std::collections::HashMap<String, String>,
-    /// Provider-specific options.
-    #[serde(default)]
-    pub options: Option<serde_json::Value>,
-    /// Whether this provider config is enabled.
-    #[serde(default = "default_true")]
-    pub enabled: bool,
-}
 
 /// An API key with weight for round-robin distribution.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -2136,7 +2315,8 @@ pub struct CredentialEntry {
 /// entry. Returned as part of [`ProviderCatalogEntry`].
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct CredentialFieldSpec {
-    /// JSON key within each pool entry (e.g. "key", "key_id", "key_secret", "region").
+    /// Its JSON key: within each pool entry for one of `fields` (e.g. "key",
+    /// "key_id", "key_secret", "region"), beside the pool for one of `settings`.
     pub key: String,
     /// Human-readable label for the input.
     pub label: String,
@@ -2154,7 +2334,7 @@ pub struct CredentialFieldSpec {
 pub struct ProviderCatalogEntry {
     /// Provider id (e.g. "openai", "bedrock").
     pub name: String,
-    /// Which media this provider serves — any of "image", "video".
+    /// Which media this provider serves: any of "image", "video", "model3d".
     pub modalities: Vec<String>,
     /// Coarse auth scheme: "api_key" | "aws_sigv4" | "tencent_tc3".
     pub auth_scheme: String,
@@ -2163,84 +2343,11 @@ pub struct ProviderCatalogEntry {
     pub pool_field: String,
     /// Fields to collect per pool entry, besides the universal `weight`/`label`.
     pub fields: Vec<CredentialFieldSpec>,
-}
-
-/// Routing configuration for a model, with fallbacks and weights.
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
-pub struct ModelRoute {
-    /// The model ID pattern (e.g. "dall-e-3", "openai/*").
-    pub model: String,
-    /// Ordered list of provider deployments to try.
-    pub deployments: Vec<Deployment>,
-    /// Routing strategy.
-    #[serde(default)]
-    pub strategy: RoutingStrategy,
-    /// Cache settings for this model.
-    #[serde(default)]
-    pub cache: Option<CacheConfig>,
-}
-
-/// A single deployment in a routing chain.
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
-pub struct Deployment {
-    /// Provider config name/id.
-    pub provider: String,
-    /// Weight for weighted routing.
-    #[serde(default = "default_weight")]
-    pub weight: u32,
-    /// Max retries before falling to next deployment.
-    #[serde(default = "default_retries")]
-    pub max_retries: u32,
-    /// Timeout in seconds.
-    #[serde(default = "default_timeout")]
-    pub timeout_seconds: u64,
-    /// Rate limit (requests per minute). 0 = unlimited.
-    #[serde(default)]
-    pub rpm_limit: u32,
-    /// Whether to skip this deployment on health check failure.
-    #[serde(default = "default_true")]
-    pub respect_health: bool,
-}
-
-fn default_retries() -> u32 {
-    2
-}
-fn default_timeout() -> u64 {
-    120
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum RoutingStrategy {
-    /// Try deployments in order, fall back on failure.
-    #[default]
-    Fallback,
-    /// Distribute by weight.
-    WeightedRoundRobin,
-    /// Pick the cheapest provider.
-    LowestCost,
-    /// Pick the fastest provider (by latency history).
-    LowestLatency,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
-pub struct CacheConfig {
-    /// Enable caching for this model.
-    #[serde(default)]
-    pub enabled: bool,
-    /// Cache TTL in seconds.
-    #[serde(default = "default_cache_ttl")]
-    pub ttl_seconds: u64,
-    /// Max cached items.
-    #[serde(default = "default_cache_max")]
-    pub max_items: u64,
-}
-
-fn default_cache_ttl() -> u64 {
-    3600
-}
-fn default_cache_max() -> u64 {
-    1000
+    /// What stands once beside the keys, none of it secret: a region, a
+    /// workspace, a bucket. It goes at the top of the `credentials` an
+    /// organization stores; in the gateway's own config it is `region`, or an
+    /// entry of `credentials_extra`.
+    pub settings: Vec<CredentialFieldSpec>,
 }
 
 // ─── Health & Stats ─────────────────────────────────────────────────────────
@@ -2251,15 +2358,79 @@ pub struct ProviderHealth {
     /// What this entry checked: `image`, `video` or `model3d`. A provider
     /// that serves several has one entry for each.
     pub modality: MediaType,
-    /// Whether the vendor took the gateway's key (`key` is `accepted`).
+    /// Whether the vendor takes a key of the gateway's, on an account that can
+    /// pay. It says nothing of any one model: see `circuits` and `recent`.
     pub healthy: bool,
-    /// What the vendor said about the key. `unknown`: it couldn't be asked, or
-    /// didn't say (an outage, a timeout, a proxy that doesn't route the
-    /// check), so the key may well be good.
+    /// What the vendor said about the key, of several the best. `unknown`: it
+    /// couldn't be asked, or didn't say (an outage, a timeout, a proxy that
+    /// doesn't route the check), so the key may well be good.
     pub key: crate::providers::key_check::KeyVerdict,
+    /// The vendor takes the key, and its account can't pay: nothing is made on
+    /// it until somebody tops it up.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub no_credit: bool,
     pub message: Option<String>,
+    /// How long the vendor took to answer the check.
     pub latency_ms: Option<u64>,
     pub last_checked: Option<chrono::DateTime<chrono::Utc>>,
+    /// Each of the gateway's keys at the provider.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub keys: Vec<KeyHealth>,
+    /// What came of the last minutes' requests that this provider was to serve
+    /// in this modality. Null when the request log can't be read.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub recent: Option<RecentRequests>,
+}
+
+/// One of the gateway's keys at a provider, in `GET /health`.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct KeyHealth {
+    /// Its label, or `…` and its last four characters.
+    pub name: String,
+    /// What the vendor said about it.
+    pub key: crate::providers::key_check::KeyVerdict,
+    /// The vendor takes it, and its account can't pay.
+    pub no_credit: bool,
+    pub message: String,
+    /// Null, unless requests go out on the provider's other keys for now, since
+    /// the vendor turned one down on this.
+    #[schema(required = true)]
+    pub left_alone: Option<KeyLeftAlone>,
+}
+
+/// Why a key is left alone while another will do, and for how long yet.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct KeyLeftAlone {
+    pub why: crate::providers::KeyTrouble,
+    /// How many seconds yet.
+    pub for_seconds: u64,
+}
+
+/// How many requests there were lately, and how many of them failed, for
+/// whatever reason: a prompt the vendor refused is one too. Answers from the
+/// cache don't count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct RecentRequests {
+    /// How many minutes back they were made.
+    pub minutes: u32,
+    pub requests: u64,
+    pub failed: u64,
+}
+
+/// What is left alone for a while because it kept failing (its circuit breaker
+/// is open), in `GET /health`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct OpenCircuit {
+    pub provider: String,
+    /// The model that is sent nothing there. Null: every one, for requests on
+    /// the gateway's own key; an organization's own goes on being served.
+    #[schema(required = true)]
+    pub model: Option<String>,
+    /// How long it stays so.
+    pub for_seconds: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -2269,9 +2440,13 @@ pub struct RequestLog {
     pub provider: String,
     pub status: GenerationStatus,
     pub media_type: MediaType,
+    /// What it was charged.
     pub cost_usd: f64,
+    /// How long the caller waited for the result: for a video or a 3D model, until
+    /// the job was done.
     pub latency_ms: u64,
     pub created_at: chrono::DateTime<chrono::Utc>,
+    /// Why it failed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2282,28 +2457,71 @@ pub struct RequestLog {
     #[serde(default)]
     #[schema(required = true)]
     pub cache_hit: bool,
+    /// The API key it was made with. Null when it was made signed in, or with
+    /// the master key.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub key_id: Option<String>,
+    /// That key's name. Null when there is no such key any more, or when the
+    /// caller may not read it (`GET /v1/keys`).
+    #[serde(default)]
+    #[schema(required = true)]
+    pub key_name: Option<String>,
+    /// The person who made it: signed in, or whose key it was. Null for the
+    /// master key, and for a key that belongs to its organization.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub user_id: Option<String>,
+    /// That person's e-mail address. Null when they are no member any more, or
+    /// when the caller may not read the members.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub user_email: Option<String>,
+    /// The end user it was for (`X-Litegen-End-User`), if it named one.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub end_user: Option<String>,
+    /// Its tags (`X-Litegen-Tags`).
+    #[serde(default)]
+    #[schema(required = true)]
+    pub tags: Vec<String>,
+    /// In a list, what isn't in this row because it is over 16 KiB, or found no
+    /// room on a page that brings 4 MiB of such texts: `error` or `metadata`.
+    /// `GET /v1/logs/{id}` has it. Absent when nothing was left out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_out: Vec<String>,
 }
 
 /// Latency percentiles for the last N minutes.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct LatencyPercentiles {
+    /// Half of the requests took no longer than this.
     pub p50_ms: f64,
+    /// 95 of 100 took no longer than this.
     pub p95_ms: f64,
+    /// 99 of 100 took no longer than this.
     pub p99_ms: f64,
+    /// How many requests that comes from.
     pub sample_count: u64,
+    /// How many minutes back they were made.
     pub window_minutes: i64,
 }
 
 /// Aggregate stats for the dashboard.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct ProxyStats {
+    /// The requests counted were made from this time on.
+    pub since: chrono::DateTime<chrono::Utc>,
     pub total_requests: u64,
     pub successful_requests: u64,
     pub failed_requests: u64,
     pub total_cost_usd: f64,
     pub avg_latency_ms: f64,
+    /// The last minute's requests.
     pub requests_per_minute: f64,
+    /// The models asked for most, the first the most.
     pub models_used: Vec<ModelUsageStat>,
+    /// The providers asked most, the first the most.
     pub providers_used: Vec<ProviderUsageStat>,
     pub latency_percentiles: LatencyPercentiles,
 }
@@ -2323,20 +2541,6 @@ pub struct ProviderUsageStat {
     pub failures: u64,
     pub cost_usd: f64,
     pub avg_latency_ms: f64,
-}
-
-// ─── Log Filters ─────────────────────────────────────────────────────────────
-
-/// Optional filters for `get_request_logs_filtered`.
-#[derive(Debug, Clone, Default)]
-pub struct LogFilters {
-    pub model: Option<String>,
-    pub provider: Option<String>,
-    pub status: Option<String>,
-    /// ISO 8601 lower bound (inclusive).
-    pub from: Option<String>,
-    /// ISO 8601 upper bound (inclusive).
-    pub to: Option<String>,
 }
 
 // ─── Pagination ─────────────────────────────────────────────────────────────
@@ -2364,17 +2568,19 @@ pub struct ErrorDetail {
     /// The error's family, e.g. `validation_error`, `authentication_error`,
     /// `quota_exceeded`, `provider_not_configured`.
     pub r#type: String,
-    /// Machine-readable reason within the family, e.g. `param_unsupported`,
-    /// `param_enum_mismatch`, `prompt_required`, `ref_role_required`.
+    /// What went wrong, to match on: `param_unsupported`, `prompt_required`,
+    /// `budget_exceeded`, `vendor_timeout`… docs/errors.md lists every code.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub code: Option<String>,
-    /// The vendor's own answer, on `vendor_rejected` and `vendor_error`
-    /// (PixelGenie L15).
+    /// The vendor's own answer, on `vendor_rejected` and `vendor_error`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_error: Option<VendorError>,
-    /// Whether the same request may work later: a vendor's 5xx, 429 or
-    /// timeout, or a model route whose deployments were passed over (an open
-    /// circuit breaker), but not a refusal.
+    /// Whether the same request may be sent again, as it is: on every 429, 503 and
+    /// failed generation. `true` where it was turned away for now: a limit, a
+    /// vendor's 5xx or 429, an open circuit breaker. `false` after a refusal, and
+    /// wherever a vendor may have made what was asked for, or be making it, and
+    /// bills it: after a `vendor_timeout`, say. The header `x-should-retry` says the
+    /// same, and is on every error.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retryable: Option<bool>,
     /// The request field that failed validation — `output_formats`, `prompt`,
@@ -2391,8 +2597,10 @@ pub struct ErrorDetail {
     /// not record).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vendor_job_id: Option<String>,
-    /// On an image `vendor_timeout` whose job the vendor is still running:
-    /// the generation litegen delivers it to when it finishes
+    /// On a generation that failed: its id in the request log
+    /// (`GET /v1/logs/{id}`), to quote when asking why. With `status:
+    /// processing`, on an image's `vendor_timeout`, the vendor still runs the
+    /// job, and litegen delivers it to this generation when it finishes
     /// (`GET /v1/generations/{id}`, the key's webhook; docs/async-images.md).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generation_id: Option<String>,
@@ -2422,7 +2630,7 @@ pub struct ImageGenerationAccepted {
     pub created: i64,
 }
 
-/// What a vendor said when it refused or failed a request (PixelGenie L15):
+/// What a vendor said when it refused or failed a request:
 /// its HTTP status (none when it never answered), its own error code and its
 /// message.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -2435,14 +2643,16 @@ pub struct VendorError {
 // ─── Generations (DB-backed polling) ───────────────────────────────────────
 
 /// `PATCH /v1/generations/{id}`'s answer: the cancelled generation as
-/// settled, and whether its vendor took the cancel (L18).
+/// settled, and whether its vendor took the cancel.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct CancelledGeneration {
     #[serde(flatten)]
     pub generation: Generation,
     /// True when the vendor accepted the cancel, so a queued job will not run;
     /// false when it has no cancel, had already finished, or did not answer
-    /// within 5 seconds. The job is `cancelled` and refunded either way.
+    /// within 5 seconds. The job is `cancelled` and refunded either way; only
+    /// what the gateway's operator lets the organization use (`org_cap`) goes on
+    /// counting one that its vendor may still bill.
     pub vendor_cancelled: bool,
 }
 
@@ -2467,6 +2677,7 @@ pub struct Generation {
     pub created_at: chrono::DateTime<chrono::Utc>,
     pub completed_at: Option<chrono::DateTime<chrono::Utc>>,
     /// Arbitrary JSON metadata.
+    #[serde(serialize_with = "crate::store::hand_out")]
     pub metadata: Option<serde_json::Value>,
     /// Owning tenant (organization). None for pre-tenancy / untenanted rows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2474,20 +2685,37 @@ pub struct Generation {
     /// Owning application. None for pre-tenancy / untenanted rows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_id: Option<String>,
-    /// When litegen deleted this generation's kept files: after its app's
-    /// `retention_days`, or on request. The record stays. Absent while they
+    /// When litegen deleted this generation's kept files:
+    /// `files_deleted_reason` says why. The record stays. Absent while they
     /// are kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<String>, format = DateTime)]
     pub files_deleted_at: Option<chrono::DateTime<chrono::Utc>>,
-    /// Why they were deleted: `retention` or `deleted`.
+    /// Why they were deleted. `deleted`: on request. `retention`: after the
+    /// `retention_days` somebody set, for the app, the gateway or in
+    /// `litegen.yaml`. `local_store`: nobody set one, and litegen's own disk
+    /// had kept them for its days (`local_store_days` in the app's access
+    /// settings).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub files_deleted_reason: Option<String>,
+    /// How many of its kept files litegen couldn't delete with the rest,
+    /// because no store it uses now holds them: they are in a bucket the app
+    /// has given up, say, and stay there. Absent when there were none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files_left: Option<u32>,
+    /// In a list, what isn't in this row because it is large:
+    /// `metadata.request` (what was asked for) over 16 KiB, all of `metadata`
+    /// when the rest of it is over 32 KiB, or `error_message`, `result_url` or
+    /// `provider_job_id` over 16 KiB. Or it found no room on a page, which
+    /// brings 4 MiB of them. `GET /v1/generations/{id}` has it. Absent when
+    /// nothing was left out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_out: Vec<String>,
 }
 
 // ─── Tenancy (Organizations / Applications / Members / Credentials) ─────────
 
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Organization {
     pub id: String,
     pub name: String,
@@ -2496,6 +2724,18 @@ pub struct Organization {
     pub status: String,
     pub created_at: chrono::DateTime<chrono::Utc>,
     pub updated_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// That the gateway's operator suspended an organization. It goes on reading
+/// and downloading what it has, and its running jobs finish; it makes and
+/// changes nothing (403 `org_suspended`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct Suspension {
+    /// Since when.
+    #[schema(value_type = String, format = DateTime)]
+    pub at: chrono::DateTime<chrono::Utc>,
+    /// Why, in the operator's words to its people. Null when they gave none.
+    pub reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -2509,7 +2749,24 @@ pub struct Application {
     pub updated_at: chrono::DateTime<chrono::Utc>,
 }
 
+/// An application as a list has it.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ListedApplication {
+    #[serde(flatten)]
+    pub application: Application,
+    /// `name` or `slug`, where it has more than 256 characters: it is cut here,
+    /// and ends in `…`. Absent when neither is.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_out: Vec<String>,
+}
+
+impl From<Listed<Application>> for ListedApplication {
+    fn from(a: Listed<Application>) -> Self {
+        Self { application: a.row, left_out: a.left_out }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OrganizationMember {
     pub org_id: String,
     pub user_id: String,
@@ -2522,8 +2779,14 @@ pub struct OrganizationMember {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct ProviderCredentialInfo {
     pub provider: String,
+    /// The key's last 4 characters, e.g. `…a1b2`. Never the secret.
     pub display_hint: Option<String>,
     pub created_at: chrono::DateTime<chrono::Utc>,
+    /// What is stored beside the keys, of the `settings` that
+    /// `GET /v1/providers` lists for the provider. Storing keys again replaces
+    /// these too: send along the ones to keep.
+    #[serde(default)]
+    pub settings: std::collections::BTreeMap<String, String>,
 }
 
 /// Internal row for per-app BYO storage config (DB → resolution/handlers).
@@ -2594,19 +2857,27 @@ pub struct AppStorageUpsert {
 /// Public view of per-app BYO storage config — NEVER includes the secret.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct AppStorageInfo {
+    /// Whether the app keeps its files in a bucket of its own. False: in litegen's
+    /// store.
     pub configured: bool,
+    /// `s3`: any store that speaks S3.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub backend: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bucket_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub region: Option<String>,
+    /// The store's S3 address, when it isn't AWS's own.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub endpoint_url: Option<String>,
+    /// An address that serves the bucket to the public: the files' links begin with
+    /// it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub custom_public_url: Option<String>,
+    /// The folder of the bucket that the files are kept in.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path_prefix: Option<String>,
+    /// The access key ID's last 4 characters, e.g. `…a1b2`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub access_key_id_hint: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2615,6 +2886,7 @@ pub struct AppStorageInfo {
     /// `assume_role` (a cross-account IAM role).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub credential_mode: Option<String>,
+    /// The role litegen takes on, with `assume_role`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub role_arn: Option<String>,
     /// The external ID the role's trust policy must require. litegen assigns
@@ -2633,28 +2905,80 @@ pub struct AppStorageInfo {
 
 // ─── Model Allowlists ───────────────────────────────────────────────────────
 
+/// The models an organization allows: its pool.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct OrgAllowedModels {
+    /// `all`: every model, those added later included. `select`: only
+    /// `models`, so none at all while that is empty.
+    pub mode: String,
+    /// The ids of the models that `select` allows.
     pub models: Vec<String>,
+}
+
+impl Default for OrgAllowedModels {
+    fn default() -> Self {
+        Self { mode: "all".into(), models: Vec::new() }
+    }
+}
+
+impl OrgAllowedModels {
+    /// Whether the pool limits anything.
+    pub fn limits(&self) -> bool {
+        self.mode == "select"
+    }
+
+    pub fn allows(&self, model_id: &str) -> bool {
+        !self.limits() || self.models.iter().any(|m| m == model_id)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct AppModelAccess {
     /// "all" = inherit everything in the org pool. "select" = only `models`.
     pub mode: String,
+    /// The ids of the models that `select` allows.
     pub models: Vec<String>,
+}
+
+impl Default for AppModelAccess {
+    fn default() -> Self {
+        Self { mode: "all".into(), models: Vec::new() }
+    }
+}
+
+impl AppModelAccess {
+    /// Whether it leaves out any of the org's.
+    pub fn limits(&self) -> bool {
+        self.mode == "select"
+    }
+
+    pub fn allows(&self, model_id: &str) -> bool {
+        !self.limits() || self.models.iter().any(|m| m == model_id)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct SetOrgAllowedModelsRequest {
-    pub models: Vec<String>,
+    /// `all` allows every model; `select` allows only `models`, so none when
+    /// it is empty. Left out, an empty `models` allows every model and any
+    /// other allows only its own.
+    #[serde(default)]
+    #[schema(max_length = 256)]
+    pub mode: Option<String>,
+    /// The models to allow. Needed unless `mode` is `all`.
+    #[serde(default)]
+    #[schema(max_length = 256)]
+    pub models: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct SetAppModelAccessRequest {
-    /// Must be "all" or "select".
+    /// `all`: every model the organization allows. `select`: only `models`.
+    #[schema(max_length = 256)]
     pub mode: String,
+    /// The models to allow, by id, with `select`.
     #[serde(default)]
+    #[schema(max_length = 256)]
     pub models: Vec<String>,
 }
 
@@ -2687,6 +3011,36 @@ pub struct ApiKey {
     pub app_id: Option<String>,
     /// Public key id shown to customers, e.g. "pk_live_…". None for legacy lg- keys.
     pub public_id: Option<String>,
+    /// When it was revoked, which nothing undoes. None while it isn't.
+    pub revoked_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+/// Whether an API key works, and why not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum KeyStatus {
+    /// It works, while whoever made it is an active member of its org.
+    Active,
+    /// Switched off until someone unblocks it.
+    Blocked,
+    /// Past its `expires_at`.
+    Expired,
+    /// Off for good.
+    Revoked,
+}
+
+impl ApiKey {
+    pub fn status(&self) -> KeyStatus {
+        if self.revoked_at.is_some() {
+            KeyStatus::Revoked
+        } else if !self.is_active {
+            KeyStatus::Blocked
+        } else if self.expires_at.is_some_and(|at| at < chrono::Utc::now()) {
+            KeyStatus::Expired
+        } else {
+            KeyStatus::Active
+        }
+    }
 }
 
 /// Full key detail for GET /v1/keys/{id} and PATCH /v1/keys/{id} responses.
@@ -2694,16 +3048,47 @@ pub struct ApiKey {
 pub struct ApiKeyDetail {
     pub id: Uuid,
     pub name: String,
+    /// How its secret begins, to tell it by.
     pub key_prefix: String,
     pub created_at: chrono::DateTime<chrono::Utc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// False once it is blocked or revoked. `status` says which, and whether it has
+    /// expired.
     pub is_active: bool,
+    pub status: KeyStatus,
+    /// When the key was revoked, which nothing undoes; `null` while it isn't.
+    pub revoked_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// The most it may spend, in USD. Null: no limit.
     pub token_quota: Option<f64>,
+    /// What it has spent since it was made, in USD.
     pub tokens_used: f64,
+    /// How many requests a minute it may make. Null: no limit.
     pub rpm_limit: Option<u32>,
+    /// What it may do, separated by commas, such as `generate,read`.
     pub scopes: String,
+    /// Where litegen reports its finished jobs. Null: nowhere.
     pub webhook_url: Option<String>,
+}
+
+impl From<ApiKey> for ApiKeyDetail {
+    fn from(k: ApiKey) -> Self {
+        Self {
+            status: k.status(),
+            id: k.id,
+            name: k.name,
+            key_prefix: k.key_prefix,
+            created_at: k.created_at,
+            expires_at: k.expires_at,
+            is_active: k.is_active,
+            revoked_at: k.revoked_at,
+            token_quota: k.token_quota,
+            tokens_used: k.tokens_used,
+            rpm_limit: k.rpm_limit,
+            scopes: k.scopes,
+            webhook_url: k.webhook_url,
+        }
+    }
 }
 
 /// Request body for PATCH /v1/keys/{id}, a JSON merge patch: a field left
@@ -2712,31 +3097,94 @@ pub struct ApiKeyDetail {
 /// `is_active` can't be cleared: `null` leaves them as they are.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct UpdateApiKeyRequest {
+    /// A name to tell the key by.
+    #[schema(max_length = 256)]
     pub name: Option<String>,
     /// USD budget cap; `null` removes it (no cap).
     #[serde(default, deserialize_with = "patch_field", skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<f64>)]
     pub token_quota: Option<Option<f64>>,
     /// Requests-per-minute cap, at least 1 (`400 invalid_limits` for 0: to
-    /// stop a key, block it); `null` removes it (no limit).
+    /// stop a key, block it); `null` removes it (no limit). Asking how a job is
+    /// doing doesn't count: a key may do that ten times as often.
     #[serde(default, deserialize_with = "patch_field", skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<u32>, minimum = 1)]
     pub rpm_limit: Option<Option<u32>>,
-    /// Replace the key's scopes: the same values and the same privilege check
-    /// as on create (an unknown scope is a 400, one the caller may not grant a
-    /// 403).
+    /// Replace the key's scopes ([`key_scopes`]).
+    #[serde(default, deserialize_with = "key_scopes")]
+    #[schema(schema_with = edited_key_scopes, required = false)]
     pub scopes: Option<String>,
     /// The key's webhook URL, held to the same address rules as on create;
     /// `null` or `""` removes it (the key then shows `webhook_url: null`).
     #[serde(default, deserialize_with = "patch_field", skip_serializing_if = "Option::is_none")]
-    #[schema(value_type = Option<String>)]
+    #[schema(value_type = Option<String>, max_length = 2048)]
     pub webhook_url: Option<Option<String>>,
     /// When the key stops working; `null` removes the expiry (it never
     /// expires).
     #[serde(default, deserialize_with = "patch_field", skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<chrono::DateTime<chrono::Utc>>)]
     pub expires_at: Option<Option<chrono::DateTime<chrono::Utc>>>,
+    /// `false` blocks the key, `true` unblocks it, as `POST
+    /// /v1/keys/{id}/block` and `POST /v1/keys/{id}/unblock` do: a revoked key stays off (`409
+    /// key_revoked`), and you can't lift a block somebody else made on your
+    /// own key (`403 blocked_by_another`), unless you are the organization's
+    /// Owner.
     pub is_active: Option<bool>,
+}
+
+/// The scopes a request gives an API key, as the key keeps them:
+/// `generate,read`. They may be sent so, or as a list; `null` says nothing.
+pub fn key_scopes<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    struct Scopes;
+    impl<'de> serde::de::Visitor<'de> for Scopes {
+        type Value = Option<String>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a list of scopes, or a text with commas between them")
+        }
+
+        fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<Self::Value, E> {
+            Ok(Some(text.to_string()))
+        }
+
+        fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut list: A) -> Result<Self::Value, A::Error> {
+            let mut scopes = Vec::new();
+            while let Some(scope) = list.next_element::<String>()? {
+                scopes.push(scope);
+            }
+            Ok(Some(scopes.join(",")))
+        }
+    }
+    d.deserialize_any(Scopes)
+}
+
+/// What [`key_scopes`] reads, for the OpenAPI document. `said` is its description.
+fn key_scopes_schema(said: &str) -> utoipa::openapi::schema::OneOfBuilder {
+    use utoipa::openapi::schema::{ArrayBuilder, ObjectBuilder, OneOfBuilder, Type};
+    let scope = ObjectBuilder::new().schema_type(Type::String).enum_values(Some(["generate", "read", "admin"]));
+    let text = ObjectBuilder::new().schema_type(Type::String).max_length(Some(256));
+    OneOfBuilder::new().item(ArrayBuilder::new().items(scope)).item(text).description(Some(said))
+}
+
+/// The scopes of a new key.
+pub fn new_key_scopes() -> utoipa::openapi::schema::OneOfBuilder {
+    key_scopes_schema(
+        "What the key may do: `[\"generate\", \"read\"]`, or as text, `generate,read`, which it is when left out. `generate`: create \
+         generations, quote costs, and read the model catalog and every generation of the key's app, prompts included, so a `generate` key is an AI-only key. `read`: read \
+         the catalog, generations, request logs, stats, spend, limits and end users. `admin`: manage keys, budgets, end users and settings. A \
+         key gets only scopes its creator may grant.",
+    )
+}
+
+fn edited_key_scopes() -> utoipa::openapi::schema::OneOfBuilder {
+    key_scopes_schema(
+        "Replace the key's scopes, as a list or as text, `generate,read`: the same values and the same check as on create (an unknown scope is a \
+         400, one the caller may not grant a 403).",
+    )
 }
 
 /// A field of a JSON merge patch, with `#[serde(default, deserialize_with =
@@ -2759,12 +3207,16 @@ pub struct RotatedKeyResponse {
     pub public_id: String,
     /// The new secret, e.g. "sk_live_…". Shown only at rotation time.
     pub key: String,
+    /// How the new secret begins, to tell the key by.
     pub prefix: String,
     pub name: String,
     /// CSV of scopes carried over from the rotated key.
     pub scopes: String,
+    /// The most it may spend, in USD, as before. Null: no limit.
     pub token_quota: Option<f64>,
+    /// How many requests a minute it may make, as before. Null: no limit.
     pub rpm_limit: Option<u32>,
+    /// Where litegen reports its finished jobs, as before. Null: nowhere.
     pub webhook_url: Option<String>,
     pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
 }
@@ -2780,13 +3232,15 @@ pub struct LivenessResponse {
 /// Response for `GET /health/ready`.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct ReadinessResponse {
-    /// "ready" or "not_ready"
+    /// "ready"; "not_ready" when the database doesn't answer; or "stopping"
+    /// once this replica was told to stop.
     pub status: String,
     pub checks: ReadinessChecks,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct ReadinessChecks {
+    /// Whether the database answers.
     pub db: bool,
     /// The providers configured with the gateway's own keys, by name, each
     /// once. Readiness doesn't call them; `GET /health` checks each one.
@@ -2797,14 +3251,33 @@ pub struct ReadinessChecks {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct CacheStatus {
     pub enabled: bool,
+    /// How many answers it holds, on this replica.
     pub entries: u64,
+}
+
+/// A version of litegen, and what it was built from.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct VersionInfo {
+    #[schema(example = "0.1.0")]
+    pub version: String,
+    /// The commit, shortened, or "unknown" where the build wasn't told.
+    #[schema(example = "b18f578")]
+    pub commit: String,
 }
 
 /// Response for `GET /health`.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct HealthResponse {
+    /// `healthy`, or `degraded`: a provider isn't healthy, or something is left
+    /// alone (`circuits`).
     pub status: String,
     pub providers: Vec<ProviderHealth>,
+    /// What litegen sends nothing to now, on any replica that shares its Redis.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub circuits: Vec<OpenCircuit>,
+    /// Which litegen this replica is.
+    pub version: VersionInfo,
     pub cache: CacheStatus,
 }
 
@@ -2813,8 +3286,49 @@ pub struct HealthResponse {
 pub struct ModelListResponse {
     pub object: String,
     pub data: Vec<ModelInfo>,
-    /// Changes whenever any served model's field does (L14).
+    /// Changes whenever any served model's field does.
     pub catalog_version: String,
+}
+
+/// A row of a list, and the names of what the list cut or left out of it.
+#[derive(Debug, Clone)]
+pub struct Listed<T> {
+    pub row: T,
+    pub left_out: Vec<String>,
+}
+
+impl<T> std::ops::Deref for Listed<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.row
+    }
+}
+
+/// A key as a list has it: with when a generation was last asked for with it.
+#[derive(Debug, Clone)]
+pub struct ListedApiKey {
+    pub key: Listed<ApiKey>,
+    pub last_used_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+impl std::ops::Deref for ListedApiKey {
+    type Target = ApiKey;
+
+    fn deref(&self) -> &ApiKey {
+        &self.key.row
+    }
+}
+
+/// Whose key it is: whoever made it, or got its secret at its last rotation. It
+/// ends with their membership.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct ApiKeyOwner {
+    pub user_id: String,
+    /// Null when they are no member of the organization any more, and the key
+    /// has ended with that.
+    #[schema(required = true)]
+    pub email: Option<String>,
 }
 
 /// Public view of an API key (no hash).
@@ -2822,18 +3336,72 @@ pub struct ModelListResponse {
 pub struct ApiKeyInfo {
     pub id: Uuid,
     pub name: String,
+    /// How its secret begins, to tell it by.
     pub prefix: String,
     pub created_at: chrono::DateTime<chrono::Utc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// False once it is blocked or revoked. `status` says which, and whether it has
+    /// expired.
     pub is_active: bool,
+    pub status: KeyStatus,
+    /// When the key was revoked, which nothing undoes; `null` while it isn't.
+    pub revoked_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// The most it may spend, in USD. Null: no limit.
     pub token_quota: Option<f64>,
+    /// What it has spent since it was made, in USD.
     pub tokens_used: f64,
+    /// How many requests a minute it may make. Null: no limit.
     pub rpm_limit: Option<u32>,
+    /// What it may do, separated by commas, such as `generate,read`.
     pub scopes: String,
+    /// Where litegen reports its finished jobs. Null: nowhere.
     pub webhook_url: Option<String>,
+    /// Its public id, such as `pk_live_…`: no secret.
     pub public_id: Option<String>,
+    /// The application it works in.
     pub app_id: Option<String>,
+    /// Null for a key that belongs to its organization: one made with the master
+    /// key.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub owner: Option<ApiKeyOwner>,
+    /// When a generation was last asked for with it, as far back as the request
+    /// log goes. Null when none was. What only reads leaves no trace here.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub last_used_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// In a list, which texts of this row are cut because they are long: a
+    /// `name` or `scopes` over 256 characters, a `webhook_url` over 2,048. They
+    /// end in `…`, and `GET /v1/keys/{id}` has them whole. Absent when none is.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_out: Vec<String>,
+}
+
+impl ApiKeyInfo {
+    /// `k`, whose owner is `owner`.
+    pub fn of(ListedApiKey { key: Listed { row: k, left_out }, last_used_at }: ListedApiKey, owner: Option<ApiKeyOwner>) -> Self {
+        Self {
+            status: k.status(),
+            id: k.id,
+            name: k.name,
+            prefix: k.key_prefix,
+            created_at: k.created_at,
+            expires_at: k.expires_at,
+            is_active: k.is_active,
+            revoked_at: k.revoked_at,
+            token_quota: k.token_quota,
+            tokens_used: k.tokens_used,
+            rpm_limit: k.rpm_limit,
+            scopes: k.scopes,
+            webhook_url: k.webhook_url,
+            public_id: k.public_id,
+            app_id: k.app_id,
+            owner,
+            last_used_at,
+            left_out,
+        }
+    }
 }
 
 /// Response for `GET /v1/keys`.
@@ -2846,13 +3414,20 @@ pub struct ApiKeyListResponse {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct ApiKeyCreatedResponse {
     pub id: Uuid,
+    /// The secret, such as `sk_live_…`. Shown this once: litegen keeps only a hash
+    /// of it.
     pub key: String,
+    /// How the secret begins, to tell the key by.
     pub prefix: String,
+    /// Its public id, such as `pk_live_…`: no secret.
     pub public_id: String,
     pub name: String,
     pub created_at: chrono::DateTime<chrono::Utc>,
+    /// The most it may spend, in USD. Null: no limit.
     pub token_quota: Option<f64>,
+    /// How many requests a minute it may make. Null: no limit.
     pub rpm_limit: Option<u32>,
+    /// What it may do, separated by commas, such as `generate,read`.
     pub scopes: String,
 }
 
@@ -2878,6 +3453,11 @@ pub struct AuditLogEntry {
     /// (a browser session, or an app signed in with OAuth) and litegen
     /// itself.
     pub actor_key_id: Option<String>,
+    /// The account behind it: the signed-in person, or the owner of the API key
+    /// that acted. It stays the same when their address changes. Null for the
+    /// master key, for a key of the organization's own and for litegen itself,
+    /// and in an entry from before litegen wrote it down.
+    pub actor_user_id: Option<String>,
     /// Who acted: a signed-in person's email, an API key's id (as in
     /// `actor_key_id`), `master-key` for the master key, or `system` for
     /// litegen itself (a budget alert). Since 2026-11-15 an account's email
@@ -2907,17 +3487,13 @@ pub struct AuditLogEntry {
     /// to no org. Only the master key reads those.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub org_id: Option<String>,
-}
-
-/// Filters for `list_audit_log`.
-#[derive(Debug, Clone, Default)]
-pub struct AuditLogFilter {
-    pub actor_key_id: Option<String>,
-    pub action: Option<String>,
-    /// ISO 8601 lower bound (inclusive).
-    pub from: Option<String>,
-    /// ISO 8601 upper bound (inclusive).
-    pub to: Option<String>,
+    /// In a list, what isn't in this entry because it is over 16 KiB, or found
+    /// no room on a page that brings 4 MiB of such texts: `before_json` or
+    /// `after_json`. Or an `actor_label` or `target_id` of more than 256
+    /// characters, which is cut. `GET /v1/audit/{id}` has it. Absent when nothing
+    /// was left out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_out: Vec<String>,
 }
 
 // ─── Webhook Delivery Log ────────────────────────────────────────────────────
@@ -2932,22 +3508,29 @@ pub struct RequestArtifact {
     pub prompt: Option<String>,
     pub negative_prompt: Option<String>,
     pub params_json: Option<serde_json::Value>,
+    /// Its reference images: the `role`, the `kind` and a word on the source of
+    /// each, not the image.
     pub refs_meta_json: Option<serde_json::Value>,
     /// What `output_value` holds:
-    /// - `b64`: the image, base64 (at most 2 MiB; `output_truncated` says
-    ///   when it was cut);
-    /// - `url`: a link to the output, when the request had one (a job's
+    /// - `url`: a link to the output, the file that litegen kept of it (a job's
     ///   output is on its generation);
+    /// - `b64`: the image, base64, where no file of it could be kept, and of a
+    ///   request that an older version logged (at most 2 MiB;
+    ///   `output_truncated` says when it was cut);
     /// - `generation`: a cache hit's: the id of the generation whose answer
     ///   it was served, which holds the image (no copy here);
     /// - `not_kept`: nothing: the request kept nothing (`keep_outputs: false`);
-    /// - `deleted`: nothing: the output's files were deleted (retention); the
-    ///   prompt and params stay;
+    /// - `deleted`: nothing: the output's files were deleted; the prompt and
+    ///   params stay;
     /// - `error`: nothing: the request failed (`error_message`).
     pub output_kind: String,
+    /// What `output_kind` says. Null where that holds nothing.
     pub output_value: Option<String>,
+    /// The output's type, such as `image/png`.
     pub output_mime: Option<String>,
+    /// Whether `output_value` was cut.
     pub output_truncated: bool,
+    /// Why the request failed.
     pub error_message: Option<String>,
     pub created_at: chrono::DateTime<chrono::Utc>,
     pub org_id: Option<String>,
@@ -2958,17 +3541,22 @@ pub struct RequestArtifact {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct WebhookDelivery {
     pub id: String,
+    /// The key whose webhook it is.
     pub key_id: String,
     pub generation_id: String,
     pub url: String,
+    /// Which attempt of its delivery it is, from 1.
     pub attempt_number: i32,
+    /// What the endpoint answered. Null when no answer came.
     pub status_code: Option<i32>,
     /// Whether this attempt was successful (HTTP 2xx).
     pub success: bool,
     /// The first 16 KiB of the endpoint's reply, cut at a character boundary.
     /// The rest is never read.
     pub response_body: Option<String>,
+    /// What went wrong. Null when nothing did.
     pub error_message: Option<String>,
+    /// The body that was sent.
     pub payload_json: String,
     pub created_at: chrono::DateTime<chrono::Utc>,
     /// The delivery this attempt belongs to, `whd-` and a UUID: the
@@ -2976,6 +3564,13 @@ pub struct WebhookDelivery {
     /// delivery has the same one. `null` on attempts recorded before
     /// migration 029.
     pub delivery_id: Option<String>,
+    /// In a list, what isn't in this row because it is over 16 KiB, or found no
+    /// room on a page that brings 4 MiB of such texts: `payload_json` (then
+    /// `""`), `response_body` or `error_message`. Or a `url` of more than 2,048
+    /// characters, which is cut. `GET /v1/keys/{id}/webhook-deliveries/{attempt_id}`
+    /// has it. Absent when nothing was left out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_out: Vec<String>,
 }
 
 // ─── User / Session / Invitation / PasswordReset ────────────────────────────

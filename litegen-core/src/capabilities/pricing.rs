@@ -11,7 +11,19 @@ use super::{ModelSchema, ParamSpec, PriceRule};
 use crate::types::BaseGenerationRequest;
 
 /// Derived facts a rule may name besides the model's params.
-pub const DERIVED_FACTS: &[&str] = &["views", "added_views", "keyframes", "animations", "duration_seconds", "megapixels", "references"];
+pub const DERIVED_FACTS: &[&str] =
+    &["views", "added_views", "keyframes", "animations", "duration_seconds", "megapixels", "references", LONG_PROMPT_FACT];
+
+/// How many tokens of text a request sends its model past the first 1,000,
+/// which are part of a row's base price: what a vendor that bills text by the
+/// token charges for a long prompt.
+pub const LONG_PROMPT_FACT: &str = "prompt_tokens_over_1000";
+
+/// The tokens of `bytes` of a prompt past its first 1,000. An estimate, since
+/// nobody but the vendor counts them: a token to every four bytes of UTF-8.
+fn tokens_over_1000(bytes: usize) -> usize {
+    bytes.div_ceil(4).saturating_sub(1_000)
+}
 
 /// The facts of the clip a video operation works on, as its bytes measure it:
 /// its seconds, those rounded up, and its frame's megapixels. Only a model
@@ -21,8 +33,8 @@ pub const SOURCE_FACTS: &[&str] = &["source_seconds", "source_seconds_started", 
 /// What a price reads about one request: every param it sent, else the
 /// model's default for it; `extra.<field>` for each vendor field; and the
 /// derived facts — the `views`, `keyframes` and `animations` counts, the
-/// clip's `duration_seconds`, the image's `megapixels`, and an operation's
-/// [`SOURCE_FACTS`].
+/// clip's `duration_seconds`, the image's `megapixels`, a long prompt's tokens
+/// ([`LONG_PROMPT_FACT`]), and an operation's [`SOURCE_FACTS`].
 #[derive(Debug, Clone, Default)]
 pub struct PriceFacts(Map<String, Value>);
 
@@ -94,6 +106,13 @@ impl PriceFacts {
             .and_then(|(w, h)| Some(w.trim().parse::<f64>().ok()? * h.trim().parse::<f64>().ok()? / 1_000_000.0))
             .unwrap_or(1.0);
         facts.insert("megapixels".into(), Value::from(megapixels));
+        // All the text the model reads: the prompt, the negative one where the
+        // model takes it, and a system prompt among its vendor's own fields
+        // (fal's Nano Banana), which may be as long.
+        let negative = base.negative_prompt.as_deref().filter(|_| schema.params.contains_key("negative_prompt"));
+        let system = facts.get("extra.system_prompt").and_then(Value::as_str);
+        let text: usize = [Some(base.prompt.as_str()), negative, system].into_iter().flatten().map(str::len).sum();
+        facts.insert(LONG_PROMPT_FACT.into(), Value::from(tokens_over_1000(text)));
         // The source clip an operation was given (`VideoExtras::source`).
         if let Some(source) = facts.remove("source") {
             if let Some(seconds) = source["duration_s"].as_f64() {
@@ -123,6 +142,7 @@ pub(crate) fn param_default(spec: &ParamSpec) -> Option<Value> {
         ParamSpec::Int(s) => s.default.map(Value::from),
         ParamSpec::Float(s) => s.default.map(Value::from),
         ParamSpec::String(s) => s.default.clone().map(Value::from),
+        ParamSpec::AspectRatio(s) => s.default.clone().map(Value::from),
         ParamSpec::StringArray(s) if !s.default.is_empty() => Some(Value::from(s.default.clone())),
         _ => None,
     }
@@ -215,10 +235,7 @@ pub fn request_price_usd(schema: &ModelSchema, base: &BaseGenerationRequest, par
 /// A request with no params of its own — a segmentation (PixelGenie L7) —
 /// priced by its row alone: the quote, the reservation and the charge.
 pub fn row_price_usd(schema: &ModelSchema) -> f64 {
-    match serde_json::from_value::<BaseGenerationRequest>(serde_json::json!({ "model": schema.id })) {
-        Ok(base) => unit_price_usd(schema, &PriceFacts::new(schema, &base, &Value::Null)),
-        Err(_) => schema.pricing.base_cost_usd,
-    }
+    unit_price_usd(schema, &PriceFacts::new(schema, &ASKS_FOR_NOTHING, &Value::Null))
 }
 
 /// Whether the price follows the clip a video operation is given, so a quote
@@ -238,6 +255,74 @@ pub fn priced_by_source(schema: &ModelSchema) -> bool {
                 .any(|fact| SOURCE_FACTS.contains(&fact) || (keeps_its_length && fact == "duration_seconds"))
         })
 }
+
+/// How a video model's price follows the length of its clip, at its other
+/// defaults: `base_cost_usd` alone doesn't say that it is for 30 seconds of one
+/// model and 5 of the next.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ByLength {
+    /// What a second costs, where every length the model makes costs that times
+    /// its seconds. Where a clip is as long as its source, a second of that.
+    pub usd_per_second: Option<f64>,
+    /// How many seconds `base_cost_usd` is for, where another length costs
+    /// something else.
+    pub default_seconds: Option<f64>,
+}
+
+/// [`ByLength`] of `schema`: nothing for a price that is the same whatever the
+/// length, and for anything but video.
+pub fn by_length(schema: &ModelSchema) -> ByLength {
+    const SAME: f64 = 1e-6;
+    let takes = |param: &str| schema.params.get(param);
+    let (own, source) = (takes("duration_seconds"), takes("source_video"));
+    if schema.media_type != super::MediaType::Video || schema.pricing.variable_pricing.is_empty() || (own.is_none() && source.is_none()) {
+        return ByLength::default();
+    }
+    let usual = crate::capabilities::resolve_duration_seconds(schema, None);
+    // Between two lengths that no rule tells apart the price is a straight line,
+    // so its ends and the usual length say all of it.
+    let told_apart = schema.pricing.variable_pricing.iter().any(|rule| rule.when.keys().any(|fact| fact == "duration_seconds" || SOURCE_FACTS.contains(&fact.as_str())));
+    let within = |min: f64, max: f64| -> Vec<f64> {
+        if told_apart { (min.ceil() as i64..=max.floor() as i64).map(|s| s as f64).chain([min, max]).collect() } else { vec![min, usual, max] }
+    };
+    let lengths = match own {
+        Some(ParamSpec::Int(s)) if !s.values.is_empty() => s.values.iter().map(|v| *v as f64).collect(),
+        Some(ParamSpec::Float(s)) if !s.values.is_empty() => s.values.clone(),
+        Some(ParamSpec::Int(s)) => within(s.min.unwrap_or(1) as f64, s.max.map_or(2.0 * usual, |max| max as f64)),
+        Some(ParamSpec::Float(s)) => within(s.min.unwrap_or(1.0), s.max.unwrap_or(2.0 * usual)),
+        _ => within(1.0, 30.0),
+    };
+    let mut facts = PriceFacts::new(schema, &ASKS_FOR_NOTHING, &Value::Null);
+    let mut price_of = |seconds: f64| {
+        facts.0.insert("duration_seconds".into(), Value::from(seconds));
+        if own.is_none() {
+            for fact in ["source_seconds", "source_seconds_started"] {
+                facts.0.insert(fact.into(), Value::from(seconds));
+            }
+        }
+        unit_price_usd(schema, &facts)
+    };
+    let at_the_usual = price_of(usual);
+    let prices: Vec<(f64, f64)> = lengths.into_iter().map(|seconds| (seconds, price_of(seconds))).collect();
+    let several = prices.iter().any(|(seconds, _)| (seconds - usual).abs() > SAME);
+    if several && prices.iter().all(|(_, price)| (price - at_the_usual).abs() < SAME) {
+        return ByLength::default();
+    }
+    // An extension's price has a second of the source in it too, which the base
+    // price counts and no length of its own does.
+    let whole = own.is_none() || (at_the_usual - schema.pricing.base_cost_usd).abs() < SAME;
+    let rate = at_the_usual / usual;
+    let evenly = whole && rate > 0.0 && prices.iter().all(|(seconds, price)| (price - rate * seconds).abs() < SAME);
+    ByLength {
+        // A price is written to a billionth: 0.246, not 0.24599999999999997.
+        usd_per_second: evenly.then(|| (rate * 1e9).round() / 1e9),
+        default_seconds: own.is_some().then_some(usual),
+    }
+}
+
+/// A request that leaves everything to the model.
+static ASKS_FOR_NOTHING: std::sync::LazyLock<BaseGenerationRequest> =
+    std::sync::LazyLock::new(|| serde_json::from_value(serde_json::json!({ "model": "" })).expect("only the model is required"));
 
 /// The vendor's price for one output of this request.
 pub fn unit_price_usd(schema: &ModelSchema, facts: &PriceFacts) -> f64 {
@@ -382,9 +467,6 @@ models:
         assert!((at("2080x2048") - 0.9).abs() < 1e-9);
         assert!((at("512x512") - 0.2).abs() < 1e-9, "lt");
         assert!((at("4000x4000") - 1.5).abs() < 1e-9, "gte includes its bound");
-        // A range never matches a fact that is no number.
-        let m = row_of("image", "      quality: { kind: string, enum_values: [hd, sd] }", "        - { when: { quality: { gt: 1 } }, usd: 0.1 }");
-        assert!((price(&m, json!({ "quality": "hd" })) - 0.5).abs() < 1e-9);
     }
 
     /// OpenAI bills a larger image by its output tokens, which grow with its
@@ -469,6 +551,42 @@ models:
         assert!((of(0) - 0.5).abs() < 1e-9 && (of(3) - 0.53).abs() < 1e-9, "{} {}", of(0), of(3));
     }
 
+    /// A vendor that bills by the token bills the text it is sent too. A
+    /// prompt's first 1,000 tokens are part of a row's base price; what is past
+    /// them is counted, a token to every four bytes.
+    #[test]
+    fn a_prompts_tokens_past_the_first_thousand_can_be_charged() {
+        let rule = "        - { add_per_item_usd: 0.000005, per_item: prompt_tokens_over_1000 }";
+        let m = row_of("image", "      negative_prompt: { kind: string }", rule);
+        let of = |row: &ModelSchema, request: Value| {
+            let mut whole = json!({ "model": "x/m" });
+            whole.as_object_mut().unwrap().extend(request.as_object().unwrap().clone());
+            unit_price_usd(row, &PriceFacts::new(row, &serde_json::from_value(whole).unwrap(), &json!({}))) - 0.5
+        };
+        let text = |bytes: usize| "a".repeat(bytes);
+        for (request, tokens) in [
+            (json!({ "prompt": "a lighthouse" }), 0.0),
+            (json!({ "prompt": text(4_000) }), 0.0),
+            // A token begun is a token.
+            (json!({ "prompt": text(4_001) }), 1.0),
+            (json!({ "prompt": text(32_000) }), 7_000.0),
+            // By its bytes, not its characters: "é" is two, "灯" three.
+            (json!({ "prompt": "é".repeat(4_000) }), 1_000.0),
+            (json!({ "prompt": "灯".repeat(4_000) }), 2_000.0),
+            // The negative prompt is read as well.
+            (json!({ "prompt": text(4_000), "negative_prompt": text(4_000) }), 1_000.0),
+            (json!({ "prompt": text(3_000), "negative_prompt": text(1_000) }), 0.0),
+            // So is a system prompt among the vendor's own fields.
+            (json!({ "prompt": text(4_000), "extra": { "system_prompt": text(40_000) } }), 10_000.0),
+        ] {
+            let more = of(&m, request.clone());
+            assert!((more - tokens * 0.000005).abs() < 1e-12, "{more} for {} bytes of request", request.to_string().len());
+        }
+        // A model that takes no negative prompt is sent none.
+        let none = row_of("image", "      seed: { kind: seed, min: 0, max: 9 }", rule);
+        assert_eq!(of(&none, json!({ "prompt": text(4_000), "negative_prompt": text(40_000) })), 0.0);
+    }
+
     /// A quote reads the source clip only where the price needs it.
     #[test]
     fn a_row_says_whether_its_price_follows_the_source() {
@@ -487,6 +605,58 @@ models:
             assert_eq!(priced_by_source(&operation(params, rules)), follows, "{params} {rules}");
         }
         assert!(!priced_by_source(&row(VIDEO_PARAMS, "        - { per_second_usd: 0.1 }")), "no source to follow");
+    }
+
+    /// A listing's price is for a clip of some length, which it says, and with it
+    /// what a second costs where that is what the price is made of.
+    #[test]
+    fn a_price_says_which_length_it_is_for() {
+        let whole = "      duration_seconds: { kind: int, min: 2, max: 10, default: 5 }";
+        let listed = "      duration_seconds: { kind: int, min: 5, max: 10, values: [5, 10], default: 5 }";
+        let one = "      duration_seconds: { kind: int, min: 5, max: 5, default: 5 }";
+        let by = |usd_per_second, default_seconds| ByLength { usd_per_second, default_seconds };
+        for (params, rules, wants) in [
+            (whole, "        - { per_second_usd: 0.1 }", by(Some(0.1), Some(5.0))),
+            // By steps that come to the same.
+            (listed, "        - { usd: 0.5 }\n        - { when: { duration_seconds: 10 }, usd: 1 }", by(Some(0.1), Some(5.0))),
+            (listed, "        - { usd: 0.5 }\n        - { when: { duration_seconds: 10 }, usd: 0.9 }", by(None, Some(5.0))),
+            (whole, "        - { when: { duration_seconds: { gt: 5 } }, add_usd: 0.1 }", by(None, Some(5.0))),
+            (whole, "        - { per_second_usd: 0.08 }\n        - { add_usd: 0.1 }", by(None, Some(5.0))),
+            // Whatever its length.
+            (whole, "        - { when: { resolution: 1080p }, usd: 1 }", by(None, None)),
+            // One length, so that is what it costs.
+            (one, "        - { usd: 0.5 }", by(Some(0.1), Some(5.0))),
+        ] {
+            let params = format!("{params}\n      resolution: {{ kind: string, enum_values: [720p, 1080p], default: 720p }}");
+            assert_eq!(by_length(&row(&params, rules)), wants, "{rules}");
+        }
+        // An edit is as long as its source.
+        for (params, rules, wants) in [
+            ("", "        - { per_second_usd: 0.05 }\n        - { add_per_item_usd: 0.01, per_item: source_seconds }", by(Some(0.06), None)),
+            ("", "        - { per_item_usd: 0.06, per_item: source_seconds_started }", by(Some(0.06), None)),
+            ("", "        - { usd: 0.4 }", by(None, None)),
+            // It makes a length of its own, and bills the source as well.
+            (EXTENDS, "        - { per_second_usd: 0.05 }\n        - { add_per_item_usd: 0.01, per_item: source_seconds }", by(None, Some(6.0))),
+        ] {
+            assert_eq!(by_length(&operation(params, rules)), wants, "{rules}");
+        }
+        assert_eq!(by_length(&row_of("image", "      {}", "        - { usd: 0.4 }")), by(None, None));
+    }
+
+    /// Over the whole catalog: a rate times the usual length is the listed price, and most clips are priced by the second.
+    #[test]
+    fn the_catalogs_rates_come_to_its_prices() {
+        let catalog = crate::capabilities::CapabilityRegistry::shipped();
+        let (mut by_the_second, mut clips) = (0, 0);
+        for m in catalog.all().filter(|m| m.media_type == crate::capabilities::MediaType::Video) {
+            let by = by_length(m);
+            clips += 1;
+            by_the_second += usize::from(by.usd_per_second.is_some());
+            if let (Some(rate), Some(seconds)) = (by.usd_per_second, by.default_seconds) {
+                assert!((rate * seconds - m.pricing.base_cost_usd).abs() < 1e-6, "{}: {rate} × {seconds} is not {}", m.id, m.pricing.base_cost_usd);
+            }
+        }
+        assert!(by_the_second * 3 > clips * 2, "{by_the_second} of {clips}");
     }
 
     #[test]

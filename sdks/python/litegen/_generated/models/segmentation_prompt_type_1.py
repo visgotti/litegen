@@ -13,11 +13,11 @@ class SegmentationPromptType1:
     """A box around the object; ends exclusive, as `Region`.
 
     Attributes:
-        h (int):
+        h (int): Its height, at least 1.
         type (SegmentationPromptType1Type):
-        w (int):
-        x (int):
-        y (int):
+        w (int): Its width, at least 1.
+        x (int): Its left edge.
+        y (int): Its top edge.
     """
 
     h: int

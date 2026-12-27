@@ -1,4 +1,4 @@
-//! Shared harness for the `model3d` HTTP integration suite (`tests/model3d_api.rs`).
+//! Shared harness for the `model3d` HTTP integration suite (`tests/api/model3d_api.rs`).
 //!
 //! Builds the REAL route table (`litegen::api::create_router`) over an
 //! in-memory SQLite DB, so generation rows persist across the submit/poll
@@ -21,36 +21,35 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use tower::ServiceExt;
 
-use bytes::Bytes;
 use litegen::api::middleware::AppState;
 use litegen::capabilities::CapabilityRegistry;
 use litegen::config::{AppConfig, CacheGlobalConfig, Mode};
 use litegen::db::sqlite::SqliteDatabase;
 use litegen::db::DatabaseStore;
 use litegen::proxy::cache::GenerationCache;
-use litegen::proxy::materializer::{MaterializeError, Materializer, TempStorage};
+use litegen::proxy::materializer::Materializer;
 use litegen::proxy::registry::ProviderRegistry;
 use litegen::proxy::router::ProxyRouter;
-use litegen::proxy::storage::{ImageStore, LocalStore};
 use litegen::shared::SharedRedis;
+
+/// Whether the file at `address` is a generation's `name`, such as `model`, with the ending `ext`. Between the two stands what
+/// nobody works out from the generation's id (`store::FileNames`).
+pub fn is_called(address: &str, name: &str, ext: &str) -> bool {
+    let path = address.split('?').next().unwrap_or(address);
+    let file = path.rsplit('/').next().unwrap_or(path);
+    let tag = file.strip_prefix(name).and_then(|rest| rest.strip_prefix('-')).and_then(|rest| rest.strip_suffix(&format!(".{ext}")));
+    tag.is_some_and(|tag| tag.len() == 24 && tag.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// The one file with the ending `ext` that generation `id` has on litegen's own disk, `dir`, under `medium` (`litegen/3d`).
+pub fn kept_file(dir: &std::path::Path, medium: &str, id: &str, ext: &str) -> Option<std::path::PathBuf> {
+    let files = std::fs::read_dir(dir.join(medium).join(id)).ok()?.flatten().map(|file| file.path());
+    files.filter(|file| file.extension().is_some_and(|its| its == ext)).last()
+}
 
 pub async fn json_body(resp: axum::response::Response) -> serde_json::Value {
     let bytes = axum::body::to_bytes(resp.into_body(), 10 * 1024 * 1024).await.unwrap();
     serde_json::from_slice(&bytes).unwrap()
-}
-
-// ─── Materializer temp storage (mirrors tests/multitenant_api.rs) ──────────
-
-struct NoopStorage;
-
-#[async_trait::async_trait]
-impl TempStorage for NoopStorage {
-    async fn put(&self, key: &str, _bytes: Bytes, _ct: &str) -> Result<String, MaterializeError> {
-        Ok(format!("local://{}", key))
-    }
-    async fn delete(&self, _key: &str) -> Result<(), MaterializeError> {
-        Ok(())
-    }
 }
 
 /// Full app with the mock image/video/3d providers and an in-memory sqlite DB.
@@ -92,7 +91,7 @@ pub async fn app_over_with(
     master_key: Option<&str>,
     mode: Mode,
 ) -> Router {
-    build_app_in(db, asset_dir, tweak, master_key, Vec::new(), Arc::new(LocalStore), mode, None).await.0
+    build_app_in(db, asset_dir, tweak, master_key, Vec::new(), mode, None).await.0
 }
 
 /// [`app_over_with`], with the state behind it (the router's in-memory jobs).
@@ -103,7 +102,7 @@ pub async fn app_and_state_in(
     master_key: Option<&str>,
     mode: Mode,
 ) -> (Router, Arc<AppState>) {
-    build_app_in(db, asset_dir, tweak, master_key, Vec::new(), Arc::new(LocalStore), mode, None).await
+    build_app_in(db, asset_dir, tweak, master_key, Vec::new(), mode, None).await
 }
 
 /// [`app_over`], with the state behind it: what a background task (the
@@ -119,19 +118,6 @@ pub async fn app_and_state_over_with(
     tweak: impl FnOnce(&mut AppConfig),
 ) -> (Router, Arc<AppState>) {
     build_app_and_state(db, asset_dir, tweak, None, Vec::new()).await
-}
-
-/// The full app behind `master_key` whose image store (the S3 image store's
-/// seat) is `image_store`, with the config adjusted first.
-pub async fn app_with_image_store(
-    asset_dir: &std::path::Path,
-    master_key: Option<&str>,
-    image_store: Arc<dyn ImageStore>,
-    tweak: impl FnOnce(&mut AppConfig),
-) -> (Router, Arc<SqliteDatabase>) {
-    let db = Arc::new(SqliteDatabase::connect("sqlite::memory:").await.expect("in-memory sqlite"));
-    let app = build_app_and_state_with(db.clone(), asset_dir, tweak, master_key, Vec::new(), image_store).await.0;
-    (app, db)
 }
 
 /// The full app behind `master_key`, with these generation call hooks. Hook
@@ -172,18 +158,7 @@ async fn build_app_and_state(
     master_key: Option<&str>,
     hooks: Vec<litegen::hooks::HookConfig>,
 ) -> (Router, Arc<AppState>) {
-    build_app_and_state_with(db, asset_dir, tweak, master_key, hooks, Arc::new(LocalStore)).await
-}
-
-async fn build_app_and_state_with(
-    db: Arc<SqliteDatabase>,
-    asset_dir: &std::path::Path,
-    tweak: impl FnOnce(&mut AppConfig),
-    master_key: Option<&str>,
-    hooks: Vec<litegen::hooks::HookConfig>,
-    image_store: Arc<dyn ImageStore>,
-) -> (Router, Arc<AppState>) {
-    build_app_in(db, asset_dir, tweak, master_key, hooks, image_store, Mode::SingleTenant, None).await
+    build_app_in(db, asset_dir, tweak, master_key, hooks, Mode::SingleTenant, None).await
 }
 
 /// What a replica of a deployment is wired with beyond the plain harness app:
@@ -200,7 +175,6 @@ async fn build_app_in(
     tweak: impl FnOnce(&mut AppConfig),
     master_key: Option<&str>,
     hooks: Vec<litegen::hooks::HookConfig>,
-    image_store: Arc<dyn ImageStore>,
     mode: Mode,
     replica: Option<ReplicaWiring>,
 ) -> (Router, Arc<AppState>) {
@@ -216,7 +190,7 @@ async fn build_app_in(
     let provider_registry = Arc::new(ProviderRegistry::new());
     provider_registry.init_from_config(&app_config).await;
 
-    let max_in_flight = app_config.backpressure.max_in_flight;
+    app_config.hooks = hooks;
     // As main.rs decodes it: app buckets and stored credentials need it.
     let secrets_key = app_config
         .secrets_key
@@ -226,7 +200,7 @@ async fn build_app_in(
     let config = Arc::new(app_config);
     let cache = Arc::new(GenerationCache::new(&CacheGlobalConfig::default()));
     let public_base_url = config.server.public_base_url();
-    let router = ProxyRouter::new(provider_registry, cache, config.clone(), image_store);
+    let router = ProxyRouter::new(provider_registry, cache, config.clone());
     // A replica is wired in main's order: the signing key every replica reads
     // from the database, then the Redis they share.
     let router = match &replica {
@@ -243,17 +217,14 @@ async fn build_app_in(
     let router = Arc::new(router);
 
     let materializer = Arc::new(
-        Materializer::new(Arc::new(NoopStorage), reqwest::Client::new()).with_publisher(Arc::new(
-            litegen::proxy::ref_publish::RefPublisher::new(router.model3d_store.clone(), public_base_url),
+        Materializer::new().with_publisher(Arc::new(
+            litegen::proxy::ref_publish::RefPublisher::new(router.model3d_store.clone(), public_base_url, Arc::new(litegen::proxy::tenant_files::FileQueue(db.clone()))),
         )),
     );
 
     // Shipped capability registry lives at <repo>/models, i.e. CARGO_MANIFEST_DIR
     // (litegen-core) with the last component popped, then `models`.
-    let mut models_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    models_dir.pop();
-    models_dir.push("models");
-    let cap_registry = Arc::new(CapabilityRegistry::from_dir(&models_dir).expect("load shipped models"));
+    let cap_registry = Arc::new(CapabilityRegistry::shipped());
 
     let rate_limiter = match replica.as_ref().and_then(|w| w.shared.clone()) {
         Some(shared) => litegen::api::middleware::rate_limit::RateLimiter::with_shared(shared),
@@ -266,15 +237,12 @@ async fn build_app_in(
         registry: cap_registry,
         materializer,
         rate_limiter: Arc::new(rate_limiter),
-        in_flight: Arc::new(litegen::api::middleware::backpressure::InFlightLimit::with_body_timeout(
-            max_in_flight,
-            config.server.request_body_timeout(),
-        )),
+        in_flight: Arc::new(litegen::api::middleware::backpressure::InFlightLimit::of(&config)),
         oauth: litegen::auth::oauth::OAuthConfig::default(),
         mode,
         secrets_key,
         dev,
-        allow_password: true,
+        allow_password: config.auth.allow_password,
     });
 
     if let Some(wiring) = &replica {
@@ -287,9 +255,7 @@ async fn build_app_in(
     }
 
     let fixtures = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/hooks");
-    let hooks = litegen::hooks::HookSet::start(&hooks, &fixtures, max_in_flight, state.router.config.server.request_body_timeout())
-        .await
-        .expect("hooks start");
+    let hooks = litegen::hooks::HookSet::start(&config.hooks, &fixtures, litegen::hooks::HookLimits::of(&config)).await.expect("hooks start");
     (litegen::api::create_router_with_hooks(state.clone(), hooks), state)
 }
 
@@ -360,7 +326,7 @@ pub async fn replica(
     tweak(&mut config);
     let (master_key, mode) = (config.master_key.clone(), config.mode);
     let wiring = ReplicaWiring { shared, subscribe: opts.subscribe };
-    build_app_in(db, asset_dir, move |c| *c = config, master_key.as_deref(), Vec::new(), Arc::new(LocalStore), mode, Some(wiring)).await
+    build_app_in(db, asset_dir, move |c| *c = config, master_key.as_deref(), Vec::new(), mode, Some(wiring)).await
 }
 
 pub async fn submit(app: &Router, model: &str, prompt: &str) -> String {

@@ -83,6 +83,14 @@ describe("models3d.convert", () => {
     expect(seen[2]!.url).toBe("https://litegen.test/v1/utils/models3d/convert?from=glb&to=fbx");
   });
 
+  it("passes the encoding of a written FBX only when set", async () => {
+    const { client, seen } = clientReturning(() => objResponse());
+    await client.models3d.convert(GLB, { from: "glb", to: "fbx", fbxEncoding: "ascii" });
+    await client.models3d.convert(GLB, { from: "glb", to: "fbx" });
+    expect(seen[0]!.url).toBe("https://litegen.test/v1/utils/models3d/convert?from=glb&to=fbx&fbx_encoding=ascii");
+    expect(seen[1]!.url).toBe("https://litegen.test/v1/utils/models3d/convert?from=glb&to=fbx");
+  });
+
   it("passes the Collada morph choice only when set", async () => {
     const { client, seen } = clientReturning(() => objResponse());
     await client.models3d.convert(GLB, { from: "glb", to: "dae", daeMorphs: "keep" });

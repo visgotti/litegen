@@ -130,7 +130,9 @@
 //!   (`buildGeometryData`: `startIndex = array.length - sourceStride - 1`
 //!   converts the previous vertex's alpha, then R and G, and never B). Written
 //!   in `<vertices>`, the scene's linear colours reach all three exactly; read
-//!   anywhere, a `COLOR` is linear.
+//!   anywhere, a `COLOR` is linear. SceneKit draws its alpha too, whatever the
+//!   material, so [`prepare`] writes the alpha glTF draws: 1 unless the material
+//!   blends, or 0 where a MASK one cuts the vertex out.
 //!
 //! - **Material colours are sRGB-encoded.** three.js converts `<diffuse>`,
 //!   `<emission>` and `<specular>` colours from sRGB to linear
@@ -352,7 +354,7 @@
 //! stays; a hard-edged spot is softened instead (`Light::soften_hard_edge`).
 //! An instance whose url names no light or camera is warned, and its node
 //! kept. A light or camera that no node instances is dropped, and named
-//! (Ruling R13). A node keeps its first light and its first camera. An
+//! (Ruling R13); so are the meshes no node draws, in one warning. A node keeps its first light and its first camera. An
 //! `<ambient>` light is dropped, named with its colour (Ruling R15).
 //!
 //! three.js r183's `ColladaLoader` is not an authority for lights and
@@ -400,22 +402,26 @@
 //!
 //! @see <https://www.khronos.org/files/collada_spec_1_4.pdf>
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::{self, Write as _};
 use std::rc::Rc;
 
+use super::ancestry::Ancestry;
+use super::budget::{Budget, Cost};
+use super::corners::Corners;
 use super::glb;
 use super::ir::Mesh;
 use super::math::{self, Mat4};
+use super::names::{clip, quoted, FreeNames};
 use super::package::{self, NoSidecars, Package, PackageFile, Sidecars};
 use super::polygon::{triangulate, Triangulation, MAX_EAR_CLIP};
-use super::pose;
+use super::pose::{self, Moved};
 use super::scene::{
     AlphaMode, AnimPath, Animation, Camera, Capabilities, Channel, Filter, Image, ImageFormat, Interpolation,
     LayerSupport, Light, LightKind, Loss, LossKind, Material, MaterialSupport, MorphTarget, Node, Primitive, Projection,
-    Sampler, Scene, SceneMesh, Skin,
-    SkinWeights, Texture, TextureRef, TextureSlot, Topology, Transform, Wrap, MAX_ANIMATION_KEYS, MAX_JOINTS,
-    MAX_MORPH_TARGETS, MAX_NODES, MAX_SCENE_INDICES, MAX_SCENE_VERTICES,
+    Sampler, Scene, SceneMesh, Skin, SkinWeights, Texture, TextureRef, TextureSlot, Topology, Transform, Wrap,
+    MAX_JOINTS, MAX_MORPH_TARGETS, MAX_NODES, MAX_SCENE_VERTICES,
 };
 use super::xml::Element;
 use super::{DaeMorphs, MeshError, MeshFormat, SceneRead, WriteOptions};
@@ -441,15 +447,12 @@ pub const UV_SETS: usize = 8;
 /// sets are reported and dropped.
 const MAX_READ_UV_SETS: usize = 8;
 
+/// The vertex inputs a scene has a place for.
+const CARRIED: [&str; 4] = ["POSITION", "NORMAL", "TEXCOORD", "COLOR"];
+
 /// Joint influences kept per vertex (the glTF reader's ceiling too); the
 /// strongest survive and the rest are reported.
 const MAX_INFLUENCES: usize = 32;
-
-/// Ceiling on numbers parsed from the document's arrays, for the same reason
-/// as glb's `MAX_DECODED_VALUES`: every array is bounded by the input, but the
-/// budget is what keeps the parse proportionate (each array is parsed once and
-/// cached, so references cannot multiply it). 48M is ~192 MB of `f32`.
-const MAX_PARSED_VALUES: usize = 48_000_000;
 
 /// Node nesting depth, counting `instance_node` expansion, beyond which the
 /// file is refused. Real hierarchies are a few dozen deep; the scene's own
@@ -540,35 +543,31 @@ fn unsupported(detail: impl fmt::Display) -> MeshError {
     MeshError::Unsupported(format!("collada: {}", clip(&detail.to_string(), MAX_DETAIL)))
 }
 
-/// At most `max` characters of `s`. Ids and names come from the file, and an
-/// error message must never quote an unbounded amount of it.
-fn clip(s: &str, max: usize) -> String {
-    match s.char_indices().nth(max) {
-        Some((i, _)) => format!("{}…", &s[..i]),
-        None => s.to_string(),
-    }
+/// The children of `e`, to look through. What refers to `e` is written in a
+/// line of the file, and `e` may have most of the rest of it in it, so each
+/// look is paid for: past the cap nothing more is found, and the read is
+/// refused ([`Budget::spend`]). What many refer to is kept, all the same.
+fn children<'a>(budget: &Budget, e: &'a Element) -> std::slice::Iter<'a, Element> {
+    let paid = budget.spend(Cost::Visits, e.children.len(), "collada: the elements looked through");
+    if paid { e.children.iter() } else { <&[Element]>::default().iter() }
 }
 
-/// A file-supplied identifier, quoted and bounded for a message.
-fn q(s: &str) -> String {
-    format!("{:?}", clip(s, 60))
-}
-
-/// Children of `e` with this local name, borrowing from the document rather
-/// than from the name.
-fn kids<'a, 'n>(e: &'a Element, name: &'n str) -> impl Iterator<Item = &'a Element> + 'n
+/// Those with this local name, borrowing from the document rather than from
+/// the name.
+fn kids<'a, 'n>(budget: &Budget, e: &'a Element, name: &'n str) -> impl Iterator<Item = &'a Element> + 'n
 where
     'a: 'n,
 {
-    e.children.iter().filter(move |c| c.name == name)
+    children(budget, e).filter(move |c| c.name == name)
 }
 
-fn kid<'a>(e: &'a Element, name: &str) -> Option<&'a Element> {
-    e.children.iter().find(|c| c.name == name)
+/// The first of them.
+fn kid<'a>(budget: &Budget, e: &'a Element, name: &str) -> Option<&'a Element> {
+    children(budget, e).find(|c| c.name == name)
 }
 
 fn parse_count(v: &str, what: &str) -> Result<usize, MeshError> {
-    v.trim().parse::<usize>().map_err(|_| malformed(format!("{what} is {}, which is not a count", q(v))))
+    v.trim().parse::<usize>().map_err(|_| malformed(format!("{what} is {}, which is not a count", quoted(v))))
 }
 
 fn attr_count(e: &Element, name: &str, what: &str) -> Result<Option<usize>, MeshError> {
@@ -736,9 +735,19 @@ pub fn prepare(scene: &Scene, opts: WriteOptions) -> Result<Scene, MeshError> {
             }
         }
     }
-    for p in s.meshes.iter_mut().flat_map(|m| m.primitives.iter_mut()) {
+    let Scene { meshes, materials, .. } = &mut s;
+    for p in meshes.iter_mut().flat_map(|m| m.primitives.iter_mut()) {
         // Tangents only serve normal maps, which profile_COMMON cannot carry.
         p.tangents = None;
+        // The alpha a vertex colour is drawn with, by the material as the scene
+        // has it: SceneKit draws whatever alpha the file holds, under a
+        // material that is opaque too, and glTF ignores or tests it (§3.9.4).
+        let material = p.material.and_then(|m| materials.get(m));
+        if material.is_none_or(|m| m.alpha_mode != AlphaMode::Blend) {
+            for c in p.colors.iter_mut().flatten() {
+                c[3] = material.map_or(1.0, |m| m.drawn_alpha_over(c[3]));
+            }
+        }
         if opts.dae_morphs == DaeMorphs::Keep {
             kept_target_normals(p);
         }
@@ -926,8 +935,15 @@ fn reduce_material(m: &mut Material) {
 pub fn extra_losses(scene: &Scene, opts: WriteOptions) -> Vec<Loss> {
     let mut out = Vec::new();
     let mut push = |kind: LossKind, what: String, why: &str| out.push(Loss::new(kind, what, format!("dae {why}")));
-    if scene.meshes.iter().flat_map(|m| &m.primitives).any(|p| p.colors.as_ref().is_some_and(|c| c.iter().any(|c| c[3] < 1.0))) {
-        push(LossKind::Alpha, "vertex colour alpha".into(), "readers draw vertex colour as RGB; Collada's transparency is a material's");
+    // Only a BLEND material draws it; the alpha others test or ignore is
+    // written as they draw it (`prepare`).
+    let blends = |p: &Primitive| p.material.and_then(|m| scene.materials.get(m)).is_some_and(|m| m.alpha_mode == AlphaMode::Blend);
+    if scene.meshes.iter().flat_map(|m| &m.primitives).any(|p| blends(p) && p.colors.as_ref().is_some_and(|c| c.iter().any(|c| c[3] < 1.0))) {
+        push(
+            LossKind::Alpha,
+            "vertex colour alpha".into(),
+            "has transparency on materials alone; SceneKit draws a vertex colour's alpha too, and other readers its RGB",
+        );
     }
     // Materials matching `f`, named (by scene index when unnamed).
     let pick = |f: &dyn Fn(&Material) -> bool| -> Vec<String> {
@@ -1132,7 +1148,7 @@ fn inner_cone(outer_cone: f64, exponent: f64) -> f64 {
 /// quoted and cut short ([`q`]).
 fn labelled(kind: &str, el: &Element) -> String {
     match el.attr("name").filter(|n| !n.is_empty()).or_else(|| el.attr("id").filter(|i| !i.is_empty())) {
-        Some(n) => format!("{kind} {}", q(n)),
+        Some(n) => format!("{kind} {}", quoted(n)),
         None => format!("{kind} with no name or id"),
     }
 }
@@ -1145,25 +1161,25 @@ fn numbers(e: &Element, n: usize) -> Result<Vec<f64>, String> {
         let held = if tokens.len() > n { format!("more than {n} values") } else { format!("{} value(s)", tokens.len()) };
         return Err(format!("holds {held}, not {n}"));
     }
-    tokens.iter().map(|t| t.parse::<f64>().map_err(|_| format!("holds {}, which is not a number", q(t)))).collect()
+    tokens.iter().map(|t| t.parse::<f64>().map_err(|_| format!("holds {}, which is not a number", quoted(t)))).collect()
 }
 
 /// The number `e`'s child `<name>` holds; `None` when `e` has no such child.
-fn optional_number(e: &Element, name: &str) -> Result<Option<f64>, String> {
-    kid(e, name).map(|c| numbers(c, 1).map(|v| v[0]).map_err(|why| format!("its <{name}> {why}"))).transpose()
+fn optional_number(budget: &Budget, e: &Element, name: &str) -> Result<Option<f64>, String> {
+    kid(budget, e, name).map(|c| numbers(c, 1).map(|v| v[0]).map_err(|why| format!("its <{name}> {why}"))).transpose()
 }
 
 /// The litegen technique of the first of `extras` that has one.
-fn litegen_technique<'e>(mut extras: impl Iterator<Item = &'e Element>) -> Option<&'e Element> {
-    extras.find_map(|x| x.children.iter().find(|t| t.name == "technique" && t.attr("profile") == Some(LITEGEN_PROFILE)))
+fn litegen_technique<'e>(budget: &Budget, mut extras: impl Iterator<Item = &'e Element>) -> Option<&'e Element> {
+    extras.find_map(|x| children(budget, x).find(|t| t.name == "technique" && t.attr("profile") == Some(LITEGEN_PROFILE)))
 }
 
 /// The scene's own name of a light or camera, as its litegen technique
 /// holds it (`<gltf_name>`, which the writer leaves out for one with no
 /// name): `None` without one, as every value the technique leaves out is
 /// unset, whatever the `name` attribute, an NCName, says.
-fn exact_name(t: &Element) -> Option<String> {
-    kid(t, "gltf_name").map(|n| n.text.clone()).filter(|n| !n.is_empty())
+fn exact_name(budget: &Budget, t: &Element) -> Option<String> {
+    kid(budget, t, "gltf_name").map(|n| n.text.clone()).filter(|n| !n.is_empty())
 }
 
 /// A `<light>` as the scene's light, with what reading it should warn of
@@ -1172,17 +1188,15 @@ fn exact_name(t: &Element) -> Option<String> {
 /// The litegen technique gives the light exactly when it reads
 /// ([`exact_light`]); otherwise the common technique gives it by the
 /// documented mapping (module docs, "What is read").
-fn read_light(el: &Element, meter: f64) -> Result<(Light, Vec<String>), String> {
-    let common = kid(el, "technique_common").ok_or("it has no <technique_common>")?;
-    let shape = common
-        .children
-        .iter()
+fn read_light(budget: &Budget, el: &Element, meter: f64) -> Result<(Light, Vec<String>), String> {
+    let common = kid(budget, el, "technique_common").ok_or("it has no <technique_common>")?;
+    let shape = children(budget, common)
         .find(|c| matches!(c.name.as_str(), "ambient" | "directional" | "point" | "spot"))
         .ok_or("its <technique_common> holds no <directional>, <point>, <spot> or <ambient>")?;
     if shape.name == "ambient" {
-        let colour = match kid(shape, "color").map(|c| (numbers(c, 3), c)) {
+        let colour = match kid(budget, shape, "color").map(|c| (numbers(c, 3), c)) {
             Some((Ok(v), _)) => format!("({}, {}, {})", v[0], v[1], v[2]),
-            Some((Err(_), c)) => q(&c.text),
+            Some((Err(_), c)) => quoted(&c.text),
             None => "unstated".into(),
         };
         return Err(format!(
@@ -1196,20 +1210,20 @@ fn read_light(el: &Element, meter: f64) -> Result<(Light, Vec<String>), String> 
         _ => LightKind::Spot { inner_cone: 0.0, outer_cone: 0.0 },
     };
     let mut notes = Vec::new();
-    if let Some(t) = litegen_technique(kids(el, "extra")) {
-        match exact_light(t, kind, meter) {
-            Ok((light, more)) => return Ok((Light { name: exact_name(t), ..light }, more)),
+    if let Some(t) = litegen_technique(budget, kids(budget, el, "extra")) {
+        match exact_light(budget, t, kind, meter) {
+            Ok((light, more)) => return Ok((Light { name: exact_name(budget, t), ..light }, more)),
             Err(why) => notes.push(format!("has a litegen <extra> that does not read ({why}), so its common technique was read")),
         }
     }
     // Linear colour times intensity (Ruling R17).
-    let colour = numbers(kid(shape, "color").ok_or("it has no <color>")?, 3).map_err(|why| format!("its <color> {why}"))?;
+    let colour = numbers(kid(budget, shape, "color").ok_or("it has no <color>")?, 3).map_err(|why| format!("its <color> {why}"))?;
     let linear = [colour[0], colour[1], colour[2]];
     // A point or spot light's brightness at 1 m: Dist is in the document's
     // unit, so 1 m is 1 / meter of them.
     let mut at_one_metre = 1.0;
     if kind != LightKind::Directional {
-        let term = |n: &str, default: f64| optional_number(shape, n).map(|v| v.unwrap_or(default));
+        let term = |n: &str, default: f64| optional_number(budget, shape, n).map(|v| v.unwrap_or(default));
         let (k, l, q) = (term("constant_attenuation", 1.0)?, term("linear_attenuation", 0.0)?, term("quadratic_attenuation", 0.0)?);
         at_one_metre = k + l / meter + q / (meter * meter);
         if !(at_one_metre > 0.0 && at_one_metre.is_finite()) {
@@ -1226,8 +1240,8 @@ fn read_light(el: &Element, meter: f64) -> Result<(Light, Vec<String>), String> 
         // The full cone (Ruling R23): the default 180 is a hemisphere. A
         // wider one lights nearly every way, past glTF's bound on a spot's
         // outer cone (`Light::check`), so it is a point light (Ruling R32).
-        let angle = optional_number(shape, "falloff_angle")?.unwrap_or(180.0);
-        let exponent = optional_number(shape, "falloff_exponent")?.unwrap_or(0.0);
+        let angle = optional_number(budget, shape, "falloff_angle")?.unwrap_or(180.0);
+        let exponent = optional_number(budget, shape, "falloff_exponent")?.unwrap_or(0.0);
         if !(exponent >= 0.0) {
             return Err(format!("its falloff exponent {exponent} is not a number of 0 or more"));
         }
@@ -1250,11 +1264,11 @@ fn read_light(el: &Element, meter: f64) -> Result<(Light, Vec<String>), String> 
 /// range and cones, as the writer wrote them, with lengths in the
 /// document's `<unit>`. `kind` comes from the common technique, which the
 /// technique's cones must fit.
-fn exact_light(t: &Element, kind: LightKind, meter: f64) -> Result<(Light, Vec<String>), String> {
-    let need = |n: &str| optional_number(t, n)?.ok_or_else(|| format!("it has no <{n}>"));
-    let c = numbers(kid(t, "gltf_color").ok_or("it has no <gltf_color>")?, 3).map_err(|why| format!("its <gltf_color> {why}"))?;
+fn exact_light(budget: &Budget, t: &Element, kind: LightKind, meter: f64) -> Result<(Light, Vec<String>), String> {
+    let need = |n: &str| optional_number(budget, t, n)?.ok_or_else(|| format!("it has no <{n}>"));
+    let c = numbers(kid(budget, t, "gltf_color").ok_or("it has no <gltf_color>")?, 3).map_err(|why| format!("its <gltf_color> {why}"))?;
     let intensity = need("gltf_intensity")?;
-    let range = optional_number(t, "gltf_range")?;
+    let range = optional_number(budget, t, "gltf_range")?;
     let kind = match kind {
         LightKind::Spot { .. } => LightKind::Spot {
             inner_cone: need("gltf_inner_cone_angle")? as f32,
@@ -1280,24 +1294,22 @@ fn exact_light(t: &Element, kind: LightKind, meter: f64) -> Result<(Light, Vec<S
 /// projection exactly when it reads ([`exact_projection`]); otherwise the
 /// common technique gives it, every combination the spec allows (module
 /// docs, "What is read").
-fn read_camera(el: &Element, meter: f64) -> Result<(Camera, Vec<String>), String> {
-    let optics = kid(el, "optics").ok_or("it has no <optics>")?;
-    let common = kid(optics, "technique_common").ok_or("its <optics> has no <technique_common>")?;
-    let shape = common
-        .children
-        .iter()
+fn read_camera(budget: &Budget, el: &Element, meter: f64) -> Result<(Camera, Vec<String>), String> {
+    let optics = kid(budget, el, "optics").ok_or("it has no <optics>")?;
+    let common = kid(budget, optics, "technique_common").ok_or("its <optics> has no <technique_common>")?;
+    let shape = children(budget, common)
         .find(|c| c.name == "perspective" || c.name == "orthographic")
         .ok_or("its <optics> holds no <perspective> or <orthographic>")?;
     let name = el.attr("name").filter(|n| !n.is_empty()).map(str::to_string);
     let perspective = shape.name == "perspective";
     let mut notes = Vec::new();
-    if let Some(t) = litegen_technique(kids(optics, "extra")) {
-        match exact_projection(t, perspective, meter) {
-            Ok(projection) => return Ok((Camera { name: exact_name(t), projection }, notes)),
+    if let Some(t) = litegen_technique(budget, kids(budget, optics, "extra")) {
+        match exact_projection(budget, t, perspective, meter) {
+            Ok(projection) => return Ok((Camera { name: exact_name(budget, t), projection }, notes)),
             Err(why) => notes.push(format!("has a litegen <extra> that does not read ({why}), so its common technique was read")),
         }
     }
-    let value = |n: &str| optional_number(shape, n);
+    let value = |n: &str| optional_number(budget, shape, n);
     let need = |n: &str| value(n)?.ok_or_else(|| format!("its <{}> has no <{n}>", shape.name));
     let (znear, zfar, aspect) = (need("znear")? * meter, need("zfar")? * meter, value("aspect_ratio")?);
     // The viewport an aspect ratio left to it is taken at: FBX's, for a
@@ -1342,15 +1354,15 @@ fn read_camera(el: &Element, meter: f64) -> Result<(Camera, Vec<String>), String
 /// The projection a litegen technique holds: the scene's own, as the writer
 /// wrote it, an unset aspect ratio or far plane left out, with lengths in
 /// the document's `<unit>`. `perspective` comes from the common technique.
-fn exact_projection(t: &Element, perspective: bool, meter: f64) -> Result<Projection, String> {
-    let need = |n: &str| optional_number(t, n)?.ok_or_else(|| format!("it has no <{n}>"));
+fn exact_projection(budget: &Budget, t: &Element, perspective: bool, meter: f64) -> Result<Projection, String> {
+    let need = |n: &str| optional_number(budget, t, n)?.ok_or_else(|| format!("it has no <{n}>"));
     let length = |n: &str| need(n).map(|v| (v * meter) as f32);
     Ok(if perspective {
         Projection::Perspective {
             yfov: need("gltf_yfov")? as f32,
-            aspect: optional_number(t, "gltf_aspect_ratio")?.map(|a| a as f32),
+            aspect: optional_number(budget, t, "gltf_aspect_ratio")?.map(|a| a as f32),
             znear: length("gltf_znear")?,
-            zfar: optional_number(t, "gltf_zfar")?.map(|f| (f * meter) as f32),
+            zfar: optional_number(budget, t, "gltf_zfar")?.map(|f| (f * meter) as f32),
         }
     } else {
         Projection::Orthographic { xmag: length("gltf_xmag")?, ymag: length("gltf_ymag")?, znear: length("gltf_znear")?, zfar: length("gltf_zfar")? }
@@ -1369,14 +1381,14 @@ impl<'a> Reader<'a> {
     /// (`Light::soften_hard_edge`).
     fn lights_and_cameras(&mut self) -> Result<(), MeshError> {
         let mut lights: HashMap<usize, Option<usize>> = HashMap::new();
-        for (ir, inst) in std::mem::take(&mut self.instanced_lights) {
-            let Some(el) = self.instanced(ir, inst, "light") else { continue };
+        for (ir, placed) in std::mem::take(&mut self.instanced_lights) {
+            let Some(el) = self.instanced(ir, placed, "light") else { continue };
             let kept = match lights.get(&mat_ptr(el)) {
                 Some(&kept) => kept,
                 None => {
                     self.charge(LIGHT_OR_CAMERA_VALUES, "a light")?;
                     let label = labelled("light", el);
-                    let read = read_light(el, self.meter).and_then(|(mut l, mut notes)| {
+                    let read = read_light(self.budget, el, self.meter).and_then(|(mut l, mut notes)| {
                         notes.extend(l.soften_hard_edge());
                         l.check().map(|()| (l, notes))
                     });
@@ -1400,14 +1412,14 @@ impl<'a> Reader<'a> {
             self.scene.nodes[ir].light = kept;
         }
         let mut cameras: HashMap<usize, Option<usize>> = HashMap::new();
-        for (ir, inst) in std::mem::take(&mut self.instanced_cameras) {
-            let Some(el) = self.instanced(ir, inst, "camera") else { continue };
+        for (ir, placed) in std::mem::take(&mut self.instanced_cameras) {
+            let Some(el) = self.instanced(ir, placed, "camera") else { continue };
             let kept = match cameras.get(&mat_ptr(el)) {
                 Some(&kept) => kept,
                 None => {
                     self.charge(LIGHT_OR_CAMERA_VALUES, "a camera")?;
                     let label = labelled("camera", el);
-                    let kept = match read_camera(el, self.meter).and_then(|(c, notes)| c.check().map(|()| (c, notes))) {
+                    let kept = match read_camera(self.budget, el, self.meter).and_then(|(c, notes)| c.check().map(|()| (c, notes))) {
                         Ok((c, notes)) => {
                             for n in notes {
                                 self.warn(format!("{label} {n}"));
@@ -1434,20 +1446,39 @@ impl<'a> Reader<'a> {
     /// The `<light>` or `<camera>` (`kind`) that node `ir`'s instance names,
     /// or `None`, with a warning, when its url names none in the document.
     /// The node is kept either way.
-    fn instanced(&mut self, ir: usize, inst: &'a Element, kind: &str) -> Option<&'a Element> {
-        let url = inst.attr("url").unwrap_or("");
-        let found = self.doc.get(url);
+    fn instanced(&mut self, ir: usize, (inst, found): Placed<'a>, kind: &str) -> Option<&'a Element> {
         if let Some(el) = found.filter(|e| e.name == kind) {
             return Some(el);
         }
+        let url = inst.attr("url").unwrap_or("");
         let why = match found {
             Some(e) => format!("which is a <{}>, not a <{kind}>", clip(&e.name, 30)),
             None if !url.trim().starts_with('#') => "outside this document (only #id references within the file are followed)".into(),
             None => "which names nothing in this document".into(),
         };
         let node = self.info[ir].id.or(self.info[ir].name).unwrap_or("");
-        self.warn(format!("node {} instances {kind} {}, {why}; the node is kept without it", q(node), q(url)));
+        self.warn(format!("node {} instances {kind} {}, {why}; the node is kept without it", quoted(node), quoted(url)));
         None
+    }
+
+    /// One warning that counts the polygon meshes no node of the scene draws,
+    /// such as another visual scene's, which are dropped. The targets of a morph
+    /// are drawn with it.
+    fn undrawn_geometries(&mut self) {
+        let mut drawn: HashSet<usize> = self.geom_cache.keys().copied().collect();
+        for c in self.controller_cache.values() {
+            let morph = match &**c {
+                Controller::Morph(m) => Some(m),
+                Controller::Skin(s) => s.morph.as_ref(),
+            };
+            drawn.extend(morph.iter().flat_map(|m| &m.targets).map(|t| mat_ptr(t)));
+        }
+        let all = self.doc.library("library_geometries", "geometry");
+        let mut undrawn = all.into_iter().filter(|g| kid(self.budget, g, "mesh").is_some() && !drawn.contains(&mat_ptr(g)));
+        if let Some(first) = undrawn.next() {
+            let n = 1 + undrawn.count();
+            self.warn(format!("{n} mesh(es) are drawn by no node of the scene, so they are dropped (the first is {})", labelled("geometry", first)));
+        }
     }
 
     /// A warning for each `<light>` or `<camera>` (`kind`) of `library` that
@@ -1673,12 +1704,13 @@ fn sniff(bytes: &[u8]) -> Result<(), MeshError> {
 
 struct Doc<'a> {
     root: &'a Element,
+    budget: &'a Budget,
     ids: HashMap<&'a str, &'a Element>,
     duplicate_ids: usize,
 }
 
 impl<'a> Doc<'a> {
-    fn new(root: &'a Element) -> Doc<'a> {
+    fn new(root: &'a Element, budget: &'a Budget) -> Doc<'a> {
         let mut ids = HashMap::new();
         let mut duplicate_ids = 0;
         let mut stack = vec![root];
@@ -1694,7 +1726,7 @@ impl<'a> Doc<'a> {
             }
             stack.extend(e.children.iter().rev());
         }
-        Doc { root, ids, duplicate_ids }
+        Doc { root, budget, ids, duplicate_ids }
     }
 
     /// The element a `#id` URL names. References into other documents
@@ -1710,7 +1742,7 @@ impl<'a> Doc<'a> {
 
     /// Every `item` of every `<library_...>` called `lib`.
     fn library(&self, lib: &str, item: &str) -> Vec<&'a Element> {
-        kids(self.root, lib).flat_map(|l| kids(l, item).collect::<Vec<_>>()).collect()
+        kids(self.budget, self.root, lib).flat_map(|l| kids(self.budget, l, item).collect::<Vec<_>>()).collect()
     }
 
     fn resolve(&self, url: &str, expect: &str, at: &str) -> Result<&'a Element, MeshError> {
@@ -1719,13 +1751,13 @@ impl<'a> Doc<'a> {
             None if !url.trim().starts_with('#') => {
                 return Err(unsupported(format!(
                     "{at} refers to {}, outside this document; only #id references within the file are followed",
-                    q(url)
+                    quoted(url)
                 )))
             }
-            None => return Err(malformed(format!("{at} refers to {}, which is not in the document", q(url)))),
+            None => return Err(malformed(format!("{at} refers to {}, which is not in the document", quoted(url)))),
         };
         if e.name != expect {
-            return Err(malformed(format!("{at} refers to {}, a <{}> where a <{expect}> belongs", q(url), clip(&e.name, 40))));
+            return Err(malformed(format!("{at} refers to {}, a <{}> where a <{expect}> belongs", quoted(url), clip(&e.name, 40))));
         }
         Ok(e)
     }
@@ -1733,8 +1765,37 @@ impl<'a> Doc<'a> {
 
 // ─── reader: sources and accessors ──────────────────────────────────────────
 
-/// An accessor resolved and checked: element `i`'s component `c` is
-/// `array[offset + i * stride + comps[c]]`, for every `i < count`, proven in
+/// The values an accessor takes from each element, by their place in it.
+enum Comps {
+    /// All of them: an accessor with no `<param>` is its whole stride. Kept
+    /// as that number, which is the file's own and may be any at all, and
+    /// never listed out.
+    Whole(usize),
+    /// The NAMED params, expanded by width; an unnamed `<param>` is, per the
+    /// spec, a value to skip.
+    Named(Vec<usize>),
+}
+
+impl Comps {
+    fn len(&self) -> usize {
+        match self {
+            Comps::Whole(width) => *width,
+            Comps::Named(places) => places.len(),
+        }
+    }
+
+    /// The last place read; 0 when none is.
+    fn last(&self) -> usize {
+        match self {
+            Comps::Whole(width) => width.saturating_sub(1),
+            // In the order of the element's values.
+            Comps::Named(places) => places.last().copied().unwrap_or(0),
+        }
+    }
+}
+
+/// An accessor resolved and checked: element `i`'s component `c` is at
+/// `offset + i * stride` and `c`'s place, for every `i < count`, proven in
 /// range by [`View::check`] before anything reads it.
 struct View<'a> {
     source_id: &'a str,
@@ -1742,9 +1803,7 @@ struct View<'a> {
     count: usize,
     offset: usize,
     stride: usize,
-    /// Positions within an element of the NAMED params, expanded by width; an
-    /// unnamed `<param>` is, per the spec, a value to skip.
-    comps: Vec<usize>,
+    comps: Comps,
 }
 
 impl View<'_> {
@@ -1755,12 +1814,12 @@ impl View<'_> {
         let last = (self.count - 1)
             .checked_mul(self.stride)
             .and_then(|x| x.checked_add(self.offset))
-            .and_then(|x| x.checked_add(self.comps.iter().copied().max().unwrap_or(0)));
+            .and_then(|x| x.checked_add(self.comps.last()));
         match last {
             Some(l) if l < len => Ok(()),
             _ => Err(malformed(format!(
                 "source {} describes {} elements of stride {} from offset {}, past its {len}-value array",
-                q(self.source_id),
+                quoted(self.source_id),
                 self.count,
                 self.stride,
                 self.offset
@@ -1769,7 +1828,11 @@ impl View<'_> {
     }
 
     fn at(&self, i: usize, c: usize) -> usize {
-        self.offset + i * self.stride + self.comps[c]
+        let place = match &self.comps {
+            Comps::Whole(_) => c,
+            Comps::Named(places) => places[c],
+        };
+        self.offset + i * self.stride + place
     }
 }
 
@@ -1785,14 +1848,14 @@ fn param_width(ty: &str) -> usize {
 }
 
 fn view_of<'a>(doc: &Doc<'a>, source: &'a Element) -> Result<View<'a>, MeshError> {
-    let sid = source.attr("id").unwrap_or("");
+    let (sid, budget) = (source.attr("id").unwrap_or(""), doc.budget);
     if source.name != "source" {
-        return Err(malformed(format!("{} is a <{}>, not a <source>", q(sid), clip(&source.name, 40))));
+        return Err(malformed(format!("{} is a <{}>, not a <source>", quoted(sid), clip(&source.name, 40))));
     }
-    let acc = kid(source, "technique_common")
-        .and_then(|t| kid(t, "accessor"))
-        .ok_or_else(|| malformed(format!("source {} has no technique_common accessor", q(sid))))?;
-    let at = format!("source {} accessor", q(sid));
+    let acc = kid(budget, source, "technique_common")
+        .and_then(|t| kid(budget, t, "accessor"))
+        .ok_or_else(|| malformed(format!("source {} has no technique_common accessor", quoted(sid))))?;
+    let at = format!("source {} accessor", quoted(sid));
     let count = attr_count(acc, "count", &at)?.ok_or_else(|| malformed(format!("{at} has no count")))?;
     let offset = attr_count(acc, "offset", &at)?.unwrap_or(0);
     let stride = attr_count(acc, "stride", &at)?.unwrap_or(1);
@@ -1800,44 +1863,44 @@ fn view_of<'a>(doc: &Doc<'a>, source: &'a Element) -> Result<View<'a>, MeshError
         return Err(malformed(format!("{at} has stride 0")));
     }
     let array = match acc.attr("source") {
-        Some(url) => doc.get(url).ok_or_else(|| malformed(format!("{at} names {}, which is not in the document", q(url))))?,
+        Some(url) => doc.get(url).ok_or_else(|| malformed(format!("{at} names {}, which is not in the document", quoted(url))))?,
         // The accessor's `source` is required; the array beside it is the
         // only thing it could have meant.
-        None => source
-            .children
-            .iter()
+        None => children(budget, source)
             .find(|c| c.name.ends_with("_array"))
             .ok_or_else(|| malformed(format!("{at} names no array")))?,
     };
     if !matches!(array.name.as_str(), "float_array" | "int_array" | "Name_array" | "IDREF_array" | "bool_array") {
         return Err(malformed(format!("{at} names a <{}>, not an array", clip(&array.name, 40))));
     }
-    let mut comps = Vec::new();
+    let mut named = Vec::new();
     let mut pos = 0usize;
-    let params: Vec<&Element> = kids(acc, "param").collect();
-    for p in &params {
+    let mut params = kids(budget, acc, "param").peekable();
+    if params.peek().is_none() {
+        return Ok(View { source_id: sid, array, count, offset, stride, comps: Comps::Whole(stride) });
+    }
+    for p in params {
         let width = param_width(p.attr("type").unwrap_or("float"));
         if p.attr("name").is_some_and(|n| !n.is_empty()) {
-            comps.extend(pos..pos + width);
+            named.extend(pos..pos + width);
         }
         pos += width;
-    }
-    if params.is_empty() {
-        // No params at all: the whole stride is the element.
-        comps.extend(0..stride);
-        pos = stride;
     }
     if pos > stride {
         return Err(malformed(format!("{at} params span {pos} values but the stride is {stride}")));
     }
-    Ok(View { source_id: sid, array, count, offset, stride, comps })
+    Ok(View { source_id: sid, array, count, offset, stride, comps: Comps::Named(named) })
+}
+
+/// The first three components of every element.
+fn triples(values: &[f32], view: &View) -> Vec<[f32; 3]> {
+    (0..view.count).map(|i| [0, 1, 2].map(|c| values[view.at(i, c)])).collect()
 }
 
 // ─── reader: state ──────────────────────────────────────────────────────────
 
-#[derive(Clone)]
-struct GeomPrim {
-    symbol: Option<String>,
+struct GeomPrim<'a> {
+    symbol: Option<&'a str>,
     positions: Vec<[f32; 3]>,
     normals: Option<Vec<[f32; 3]>>,
     uvs: Vec<Vec<[f32; 2]>>,
@@ -1889,29 +1952,36 @@ impl Elements {
     }
 }
 
-struct GeomData {
-    name: Option<String>,
-    prims: Vec<GeomPrim>,
+struct GeomData<'a> {
+    name: Option<&'a str>,
+    prims: Vec<GeomPrim<'a>>,
     /// Elements of `<vertices>` (its POSITION source).
     vertex_count: usize,
     /// Maya's `<extra><technique profile="MAYA"><double_sided>` on the geometry.
     double_sided: bool,
+    /// Whether a scene mesh holds it already. Its vertices and indices were
+    /// charged as they were read; each mesh after the first is a copy, and is
+    /// charged as one.
+    drawn: Cell<bool>,
 }
 
 struct SkinData<'a> {
-    name: Option<String>,
+    name: Option<&'a str>,
     geometry: &'a Element,
     morph: Option<Rc<MorphData<'a>>>,
-    joints: Vec<String>,
+    joints: Vec<&'a str>,
     /// The joint source is an `IDREF_array` (node ids) rather than sids.
     joints_are_ids: bool,
     /// INV_BIND_MATRIX × bind_shape_matrix, column-major: the scene's IBM.
     ibms: Vec<Mat4>,
     bind_shape: Mat4,
-    /// Influences of `<vertices>` element `v`: `pairs[starts[v]..starts[v + 1]]`,
-    /// joint `-1` meaning the bind shape itself.
+    /// The strongest influences of `<vertices>` element `v`, at most
+    /// [`MAX_INFLUENCES`]: `pairs[starts[v]..starts[v + 1]]`, joint `-1`
+    /// meaning the bind shape itself.
     starts: Vec<usize>,
     pairs: Vec<(i64, f32)>,
+    /// Whether some vertex follows the bind shape.
+    follows_bind_shape: bool,
 }
 
 struct MorphData<'a> {
@@ -1920,7 +1990,7 @@ struct MorphData<'a> {
     base: &'a Element,
     relative: bool,
     targets: Vec<&'a Element>,
-    names: Vec<String>,
+    names: Vec<&'a str>,
     weights: Vec<f32>,
 }
 
@@ -1955,28 +2025,34 @@ struct EffectData {
     double_sided: bool,
 }
 
-/// One `<instance_material>`: symbol, material, and the texcoord semantics it
-/// binds to `TEXCOORD` sets.
-type MaterialBinding<'a> = (&'a str, &'a Element, Vec<(String, u32)>);
+/// The `TEXCOORD` set each of an `<instance_material>`'s semantics is bound
+/// to: the first `<bind_vertex_input>` of a semantic counts.
+type TexcoordSets<'a> = HashMap<&'a str, u32>;
 
-/// A `<bind_material>`: material symbol → material, with the texcoord
-/// bindings of each.
+/// What an `<instance_geometry>` or `<instance_controller>` binds, read once
+/// however many `instance_node` copies re-enter its node.
+#[derive(Default)]
 struct Binding<'a> {
-    entries: Vec<MaterialBinding<'a>>,
-    /// A canonical spelling, so two instances that bind identically share
-    /// one mesh.
-    signature: String,
+    /// By material symbol, the first of each.
+    materials: HashMap<&'a str, (&'a Element, TexcoordSets<'a>)>,
+    /// The same number for two instances that bind alike, which share a mesh.
+    signature: usize,
+    /// The `<skeleton>`s of an `<instance_controller>`, and the same number
+    /// for two instances that list the same.
+    skeletons: Vec<&'a str>,
+    scope: usize,
 }
 
+#[derive(Clone, Copy)]
 enum PartSource<'a> {
     Geometry(&'a Element),
     Controller(&'a Element),
 }
 
+#[derive(Clone)]
 struct Part<'a> {
     source: PartSource<'a>,
     binding: Rc<Binding<'a>>,
-    skeletons: Vec<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -1989,16 +2065,35 @@ enum OpKind {
 }
 
 #[derive(Clone)]
-struct Op {
-    sid: Option<String>,
+struct Op<'a> {
+    sid: Option<&'a str>,
     kind: OpKind,
     /// As written: a matrix row-major, a rotate as axis then degrees.
     values: Vec<f64>,
 }
 
+/// What a `<node>` element holds, read once however many `instance_node`
+/// copies re-enter it.
+struct NodeParts<'a> {
+    ops: Rc<Vec<Op<'a>>>,
+    /// The geometries and controllers it instances.
+    draws: Vec<Part<'a>>,
+    /// Its first `<instance_light>` and `<instance_camera>`, and how many more
+    /// it has: a scene node places one of each.
+    light: Option<Placed<'a>>,
+    camera: Option<Placed<'a>>,
+    more: usize,
+    /// Its own `<node>`s and those it instances, in order; with these, the url.
+    nodes: Vec<(&'a Element, Option<&'a str>)>,
+}
+
+/// An `<instance_light>` or `<instance_camera>`, and what its url names, if
+/// anything.
+type Placed<'a> = (&'a Element, Option<&'a Element>);
+
 struct NodeInfo<'a> {
     /// Shared by every `instance_node` copy of the same element: parsed once.
-    ops: Rc<Vec<Op>>,
+    ops: Rc<Vec<Op<'a>>>,
     parts: Vec<Part<'a>>,
     sid: Option<&'a str>,
     id: Option<&'a str>,
@@ -2011,36 +2106,41 @@ struct Reader<'a> {
     scene: Scene,
     warnings: Vec<String>,
     warned: HashSet<String>,
-    parsed: usize,
-    total_vertices: usize,
-    total_indices: usize,
-    total_keys: usize,
+    budget: &'a Budget,
     correction: Option<Mat4>,
     f32_cache: HashMap<usize, Rc<Vec<f32>>>,
     f64_cache: HashMap<usize, Rc<Vec<f64>>>,
-    name_cache: HashMap<usize, Rc<Vec<String>>>,
-    geom_cache: HashMap<usize, Rc<GeomData>>,
+    name_cache: HashMap<usize, Rc<Vec<&'a str>>>,
+    views: HashMap<usize, Rc<View<'a>>>,
+    vertex_inputs: HashMap<usize, Rc<Vec<(&'a str, &'a Element)>>>,
+    vertex_sources: HashMap<(usize, &'static str), Option<&'a Element>>,
+    geom_cache: HashMap<usize, Rc<GeomData<'a>>>,
     controller_cache: HashMap<usize, Rc<Controller<'a>>>,
     effect_cache: HashMap<usize, Rc<EffectData>>,
+    material_effects: HashMap<usize, Option<Rc<EffectData>>>,
     image_cache: HashMap<usize, Option<usize>>,
     texture_cache: HashMap<(usize, String), usize>,
     material_cache: HashMap<String, Option<usize>>,
     mesh_cache: HashMap<String, usize>,
-    skin_cache: HashMap<String, usize>,
-    /// `skin_for` by controller, skeleton roots and (when the bind shape is
-    /// a joint) instancing node: the content key costs the whole skeleton,
-    /// and a controller instanced many times was keyed afresh each time.
-    instance_skins: HashMap<(usize, Vec<String>, Option<usize>), (usize, Option<usize>)>,
-    /// Morph-target floats built so far (`scene::MAX_MORPH_VALUES`).
-    morph_values: usize,
+    skin_cache: HashMap<SkinKey<'a>, usize>,
+    /// By instance element, what it binds; and the numbers of the distinct
+    /// spellings and `<skeleton>` lists met ([`Binding`]). Those of an
+    /// instance that binds nothing are 0.
+    bindings: HashMap<usize, Rc<Binding<'a>>>,
+    signatures: HashMap<String, usize>,
+    scopes: HashMap<Vec<&'a str>, usize>,
+    /// `skin_for` by controller, skeleton list ([`Binding::scope`]) and (when
+    /// the bind shape is a joint) instancing node: the content key costs the
+    /// whole skeleton, and a controller instanced many times was keyed afresh
+    /// each time.
+    instance_skins: HashMap<(usize, usize, Option<usize>), (usize, Option<usize>)>,
     /// Curves by sampler and width: channels sharing a sampler share its
     /// curve (one 200k-key sampler cost ~6 MB per extra `<channel>`).
     curve_cache: HashMap<(usize, usize), Rc<Curve>>,
+    aims: HashMap<usize, Aim>,
     info: Vec<NodeInfo<'a>>,
     nodes_by_element: HashMap<usize, Vec<usize>>,
-    /// Each `<node>` element's transform stack, parsed once however many
-    /// `instance_node` copies re-enter it.
-    ops_by_element: HashMap<usize, Rc<Vec<Op>>>,
+    node_parts: HashMap<usize, Rc<NodeParts<'a>>>,
     /// Morph controllers → the scene nodes that draw them, for weight channels.
     morph_nodes: HashMap<usize, Vec<usize>>,
     /// MORPH_WEIGHT `<source>`s and their arrays → (morph controller, target
@@ -2049,10 +2149,10 @@ struct Reader<'a> {
     /// Which nodes are roots (the unit/up-axis correction applies to them).
     is_root: Vec<bool>,
     /// Lookup tables for joint resolution, built on first use.
-    global_sid: Option<HashMap<String, usize>>,
-    global_id: Option<HashMap<String, usize>>,
-    global_name: Option<HashMap<String, usize>>,
-    subtree_sid: HashMap<Vec<usize>, Rc<HashMap<String, usize>>>,
+    global_sid: Option<HashMap<&'a str, usize>>,
+    global_id: Option<HashMap<&'a str, usize>>,
+    global_name: Option<HashMap<&'a str, usize>>,
+    sids: Option<SidIndex<'a>>,
     /// The document's `<unit>`, in metres: what a camera's clipping
     /// distances and magnifications, a light's range and the distance in its
     /// attenuation are measured in.
@@ -2060,22 +2160,67 @@ struct Reader<'a> {
     /// Each node's first `<instance_light>` and first `<instance_camera>`,
     /// read once the node walk is done ([`Reader::lights_and_cameras`]): a
     /// node places one of each at most, so these hold at most a node each.
-    instanced_lights: Vec<(usize, &'a Element)>,
-    instanced_cameras: Vec<(usize, &'a Element)>,
+    instanced_lights: Vec<(usize, Placed<'a>)>,
+    instanced_cameras: Vec<(usize, Placed<'a>)>,
+}
+
+/// A scene skin by its content: its joints, its name and its inverse binds,
+/// bit for bit.
+type SkinKey<'a> = (Vec<usize>, Option<&'a str>, Vec<[u64; 16]>);
+
+/// Where in the node tree each sid is, for the joints a `<skeleton>` scopes.
+/// One index for the document: a table for each skeleton, of all that is
+/// under it, was 60 GB for 10,000 instances over a deep scene.
+struct SidIndex<'a> {
+    tree: Ancestry,
+    /// By sid, the nodes that have it, as (place in the tree, node), in order
+    /// of place: those under one node are a run of them.
+    nodes: HashMap<&'a str, Vec<(u32, usize)>>,
+}
+
+impl<'a> SidIndex<'a> {
+    /// `copies` are the nodes that each `<node>` element became: a sid is
+    /// looked at once for all of them, as it may be as long as the file.
+    fn new<'c>(scene: &Scene, info: &[NodeInfo<'a>], copies: impl Iterator<Item = &'c Vec<usize>>) -> SidIndex<'a> {
+        let tree = Ancestry::new(&scene.parents());
+        let mut nodes: HashMap<&'a str, Vec<(u32, usize)>> = HashMap::new();
+        for of_one in copies {
+            let Some(sid) = of_one.first().and_then(|&n| info[n].sid) else { continue };
+            nodes.entry(sid).or_default().extend(of_one.iter().map(|&n| (tree.places(n).start, n)));
+        }
+        for list in nodes.values_mut() {
+            list.sort_unstable();
+        }
+        SidIndex { tree, nodes }
+    }
+}
+
+/// Which of `sets` still show once all of them are applied in order over
+/// `places` values, each setting the values of its range: a later one hides an
+/// earlier one that it covers. In order.
+fn showing(places: usize, sets: &[std::ops::Range<usize>]) -> Vec<usize> {
+    let mut hidden = vec![false; places];
+    let mut kept = Vec::new();
+    for (i, set) in sets.iter().enumerate().rev() {
+        let set = set.start.min(places)..set.end.min(places);
+        if hidden[set.clone()].contains(&false) {
+            hidden[set].fill(true);
+            kept.push(i);
+        }
+    }
+    kept.reverse();
+    kept
 }
 
 impl<'a> Reader<'a> {
-    fn new(doc: Doc<'a>, sidecars: &'a dyn Sidecars) -> Reader<'a> {
+    fn new(doc: Doc<'a>, sidecars: &'a dyn Sidecars, budget: &'a Budget) -> Reader<'a> {
         Reader {
             doc,
             sidecars,
             scene: Scene::default(),
             warnings: Vec::new(),
             warned: HashSet::new(),
-            parsed: 0,
-            total_vertices: 0,
-            total_indices: 0,
-            total_keys: 0,
+            budget,
             correction: None,
             meter: 1.0,
             instanced_lights: Vec::new(),
@@ -2083,32 +2228,39 @@ impl<'a> Reader<'a> {
             f32_cache: HashMap::new(),
             f64_cache: HashMap::new(),
             name_cache: HashMap::new(),
+            views: HashMap::new(),
+            vertex_inputs: HashMap::new(),
+            vertex_sources: HashMap::new(),
             geom_cache: HashMap::new(),
             controller_cache: HashMap::new(),
             effect_cache: HashMap::new(),
+            material_effects: HashMap::new(),
             image_cache: HashMap::new(),
             texture_cache: HashMap::new(),
             material_cache: HashMap::new(),
             mesh_cache: HashMap::new(),
             skin_cache: HashMap::new(),
+            bindings: HashMap::new(),
+            signatures: HashMap::from([(String::new(), 0)]),
+            scopes: HashMap::from([(Vec::new(), 0)]),
             instance_skins: HashMap::new(),
-            morph_values: 0,
             curve_cache: HashMap::new(),
+            aims: HashMap::new(),
             info: Vec::new(),
             nodes_by_element: HashMap::new(),
-            ops_by_element: HashMap::new(),
+            node_parts: HashMap::new(),
             morph_nodes: HashMap::new(),
             weight_arrays: None,
             is_root: Vec::new(),
             global_sid: None,
             global_id: None,
             global_name: None,
-            subtree_sid: HashMap::new(),
+            sids: None,
         }
     }
 
     fn warn(&mut self, w: String) {
-        self.warnings.push(clip(&w, MAX_DETAIL));
+        self.warnings.push(clip(&w, MAX_DETAIL).into_owned());
     }
 
     /// Warn once per `key`, so a property repeated on every primitive of a
@@ -2119,33 +2271,42 @@ impl<'a> Reader<'a> {
         }
     }
 
+    /// `name`, which is the file's, for something of the scene to have as its
+    /// own. Any number of nodes, meshes, skins and materials may be made of the
+    /// element it names, and it may be as long as the file.
+    fn own(&self, name: &str) -> Result<String, MeshError> {
+        self.budget.hold(1, name.len(), "collada: the names")?;
+        Ok(name.to_string())
+    }
+
+    /// Pay for looking something up by names of `bytes` that others look up
+    /// too.
+    fn look_up(&self, bytes: usize) -> Result<(), MeshError> {
+        self.budget.charge(Cost::Visits, bytes, "collada: the names looked up")
+    }
+
     // ── arrays ──────────────────────────────────────────────────────────────
 
-    fn charge(&mut self, n: usize, what: &str) -> Result<(), MeshError> {
-        self.parsed = self.parsed.saturating_add(n);
-        if self.parsed > MAX_PARSED_VALUES {
-            return Err(unsupported(format!(
-                "parsing {what} takes the document past {MAX_PARSED_VALUES} numbers; it describes more data than \
-                 this converter will hold"
-            )));
-        }
-        Ok(())
+    /// Numbers and names parsed from the document. Each array is parsed once
+    /// and cached, so references cannot multiply it.
+    fn charge(&self, n: usize, what: &str) -> Result<(), MeshError> {
+        self.budget.charge(Cost::Values, n, format_args!("collada: {what}"))
     }
 
     /// Token count of an array element, checked against its `count`.
     fn tokens(&mut self, arr: &Element) -> Result<usize, MeshError> {
         let n = arr.text.split_ascii_whitespace().count();
         let id = arr.attr("id").unwrap_or("");
-        if let Some(declared) = attr_count(arr, "count", &format!("<{}> {}", clip(&arr.name, 20), q(id)))? {
+        if let Some(declared) = attr_count(arr, "count", &format!("<{}> {}", clip(&arr.name, 20), quoted(id)))? {
             if declared != n {
                 return Err(malformed(format!(
                     "<{}> {} declares {declared} values and holds {n}",
                     clip(&arr.name, 20),
-                    q(id)
+                    quoted(id)
                 )));
             }
         }
-        self.charge(n, &format!("array {}", q(id)))?;
+        self.charge(n, &format!("array {}", quoted(id)))?;
         Ok(n)
     }
 
@@ -2154,7 +2315,7 @@ impl<'a> Reader<'a> {
             return Ok(v.clone());
         }
         if arr.name != "float_array" {
-            return Err(malformed(format!("{} is a <{}>, not a float_array", q(arr.attr("id").unwrap_or("")), clip(&arr.name, 20))));
+            return Err(malformed(format!("{} is a <{}>, not a float_array", quoted(arr.attr("id").unwrap_or("")), clip(&arr.name, 20))));
         }
         let n = self.tokens(arr)?;
         let mut out = Vec::with_capacity(n);
@@ -2163,7 +2324,7 @@ impl<'a> Reader<'a> {
                 t.parse::<f32>()
                     .ok()
                     .filter(|v| v.is_finite())
-                    .ok_or_else(|| malformed(format!("float_array {} holds {}, not a finite number", q(arr.attr("id").unwrap_or("")), q(t))))?,
+                    .ok_or_else(|| malformed(format!("float_array {} holds {}, not a finite number", quoted(arr.attr("id").unwrap_or("")), quoted(t))))?,
             );
         }
         let rc = Rc::new(out);
@@ -2176,7 +2337,7 @@ impl<'a> Reader<'a> {
             return Ok(v.clone());
         }
         if arr.name != "float_array" {
-            return Err(malformed(format!("{} is a <{}>, not a float_array", q(arr.attr("id").unwrap_or("")), clip(&arr.name, 20))));
+            return Err(malformed(format!("{} is a <{}>, not a float_array", quoted(arr.attr("id").unwrap_or("")), clip(&arr.name, 20))));
         }
         let n = self.tokens(arr)?;
         let mut out = Vec::with_capacity(n);
@@ -2185,7 +2346,7 @@ impl<'a> Reader<'a> {
                 t.parse::<f64>()
                     .ok()
                     .filter(|v| v.is_finite())
-                    .ok_or_else(|| malformed(format!("float_array {} holds {}, not a finite number", q(arr.attr("id").unwrap_or("")), q(t))))?,
+                    .ok_or_else(|| malformed(format!("float_array {} holds {}, not a finite number", quoted(arr.attr("id").unwrap_or("")), quoted(t))))?,
             );
         }
         let rc = Rc::new(out);
@@ -2193,15 +2354,15 @@ impl<'a> Reader<'a> {
         Ok(rc)
     }
 
-    fn names(&mut self, arr: &'a Element) -> Result<Rc<Vec<String>>, MeshError> {
+    fn names(&mut self, arr: &'a Element) -> Result<Rc<Vec<&'a str>>, MeshError> {
         if let Some(v) = self.name_cache.get(&mat_ptr(arr)) {
             return Ok(v.clone());
         }
         if !matches!(arr.name.as_str(), "Name_array" | "IDREF_array") {
-            return Err(malformed(format!("{} is a <{}>, not a Name_array", q(arr.attr("id").unwrap_or("")), clip(&arr.name, 20))));
+            return Err(malformed(format!("{} is a <{}>, not a Name_array", quoted(arr.attr("id").unwrap_or("")), clip(&arr.name, 20))));
         }
         self.tokens(arr)?;
-        let rc = Rc::new(arr.text.split_ascii_whitespace().map(str::to_string).collect::<Vec<_>>());
+        let rc = Rc::new(arr.text.split_ascii_whitespace().collect::<Vec<_>>());
         self.name_cache.insert(mat_ptr(arr), rc.clone());
         Ok(rc)
     }
@@ -2212,7 +2373,7 @@ impl<'a> Reader<'a> {
         self.charge(n, what)?;
         let mut out = Vec::with_capacity(n);
         for t in e.text.split_ascii_whitespace() {
-            out.push(t.parse::<u32>().map_err(|_| malformed(format!("{what} holds {}, not an index", q(t))))?);
+            out.push(t.parse::<u32>().map_err(|_| malformed(format!("{what} holds {}, not an index", quoted(t))))?);
         }
         Ok(out)
     }
@@ -2223,37 +2384,47 @@ impl<'a> Reader<'a> {
         self.charge(n, what)?;
         let mut out = Vec::with_capacity(n);
         for t in e.text.split_ascii_whitespace() {
-            out.push(t.parse::<i64>().map_err(|_| malformed(format!("{what} holds {}, not an integer", q(t))))?);
+            out.push(t.parse::<i64>().map_err(|_| malformed(format!("{what} holds {}, not an integer", quoted(t))))?);
         }
         Ok(out)
     }
 
+    /// `source`'s accessor, read once for all that names the source.
+    fn view(&mut self, source: &'a Element) -> Result<Rc<View<'a>>, MeshError> {
+        if let Some(v) = self.views.get(&mat_ptr(source)) {
+            return Ok(v.clone());
+        }
+        let v = Rc::new(view_of(&self.doc, source)?);
+        self.views.insert(mat_ptr(source), v.clone());
+        Ok(v)
+    }
+
     /// A float source, its accessor proven against its array, with at least
     /// `need` named components.
-    fn stream_f32(&mut self, source: &'a Element, need: usize, what: &str) -> Result<(Rc<Vec<f32>>, View<'a>), MeshError> {
-        let v = view_of(&self.doc, source)?;
+    fn stream_f32(&mut self, source: &'a Element, need: usize, what: &str) -> Result<(Rc<Vec<f32>>, Rc<View<'a>>), MeshError> {
+        let v = self.view(source)?;
         if v.comps.len() < need {
-            return Err(malformed(format!("{what} source {} has {} components, {need} needed", q(v.source_id), v.comps.len())));
+            return Err(malformed(format!("{what} source {} has {} components, {need} needed", quoted(v.source_id), v.comps.len())));
         }
         let vals = self.floats_f32(v.array)?;
         v.check(vals.len())?;
         Ok((vals, v))
     }
 
-    fn stream_f64(&mut self, source: &'a Element, need: usize, what: &str) -> Result<(Rc<Vec<f64>>, View<'a>), MeshError> {
-        let v = view_of(&self.doc, source)?;
+    fn stream_f64(&mut self, source: &'a Element, need: usize, what: &str) -> Result<(Rc<Vec<f64>>, Rc<View<'a>>), MeshError> {
+        let v = self.view(source)?;
         if v.comps.len() < need {
-            return Err(malformed(format!("{what} source {} has {} components, {need} needed", q(v.source_id), v.comps.len())));
+            return Err(malformed(format!("{what} source {} has {} components, {need} needed", quoted(v.source_id), v.comps.len())));
         }
         let vals = self.floats_f64(v.array)?;
         v.check(vals.len())?;
         Ok((vals, v))
     }
 
-    fn stream_names(&mut self, source: &'a Element, what: &str) -> Result<(Rc<Vec<String>>, View<'a>), MeshError> {
-        let v = view_of(&self.doc, source)?;
-        if v.comps.is_empty() {
-            return Err(malformed(format!("{what} source {} has no components", q(v.source_id))));
+    fn stream_names(&mut self, source: &'a Element, what: &str) -> Result<(Rc<Vec<&'a str>>, Rc<View<'a>>), MeshError> {
+        let v = self.view(source)?;
+        if v.comps.len() == 0 {
+            return Err(malformed(format!("{what} source {} has no components", quoted(v.source_id))));
         }
         let vals = self.names(v.array)?;
         v.check(vals.len())?;
@@ -2262,24 +2433,25 @@ impl<'a> Reader<'a> {
 
     // ── geometry ────────────────────────────────────────────────────────────
 
-    fn geometry(&mut self, geom: &'a Element) -> Result<Rc<GeomData>, MeshError> {
+    fn geometry(&mut self, geom: &'a Element) -> Result<Rc<GeomData<'a>>, MeshError> {
         if let Some(g) = self.geom_cache.get(&mat_ptr(geom)) {
             return Ok(g.clone());
         }
         let gid = geom.attr("id").unwrap_or("");
         let mut data = GeomData {
-            name: geom.attr("name").filter(|s| !s.is_empty()).map(str::to_string),
+            name: geom.attr("name").filter(|s| !s.is_empty()),
             prims: Vec::new(),
             vertex_count: 0,
-            double_sided: double_sided_extra(geom),
+            drawn: Cell::new(false),
+            double_sided: double_sided_extra(self.budget, geom),
         };
-        match kid(geom, "mesh") {
+        match kid(self.budget, geom, "mesh") {
             None => {
-                let kind = geom.children.iter().find(|c| c.name != "asset" && c.name != "extra").map_or("nothing", |c| c.name.as_str());
-                self.warn(format!("geometry {} is a <{}>, not a polygon mesh; it was skipped", q(gid), clip(kind, 30)));
+                let kind = children(self.budget, geom).find(|c| c.name != "asset" && c.name != "extra").map_or("nothing", |c| c.name.as_str());
+                self.warn(format!("geometry {} is a <{}>, not a polygon mesh; it was skipped", quoted(gid), clip(kind, 30)));
             }
             Some(mesh) => {
-                let vertices = kid(mesh, "vertices");
+                let vertices = kid(self.budget, mesh, "vertices");
                 if let Some(v) = vertices {
                     data.vertex_count = self.vertex_count(gid, v)?;
                 }
@@ -2290,7 +2462,7 @@ impl<'a> Reader<'a> {
                         _ => continue,
                     }
                     let vertices = vertices
-                        .ok_or_else(|| malformed(format!("geometry {} has primitives but no <vertices>", q(gid))))?;
+                        .ok_or_else(|| malformed(format!("geometry {} has primitives but no <vertices>", quoted(gid))))?;
                     if let Some(p) = self.primitive(gid, prim, vertices)? {
                         data.prims.push(p);
                     }
@@ -2304,13 +2476,33 @@ impl<'a> Reader<'a> {
 
     /// Elements of a `<vertices>`: the count of its POSITION source.
     fn vertex_count(&mut self, gid: &str, vertices: &'a Element) -> Result<usize, MeshError> {
-        let pos = kids(vertices, "input")
+        let pos = kids(self.budget, vertices, "input")
             .find(|i| i.attr("semantic") == Some("POSITION"))
-            .ok_or_else(|| malformed(format!("geometry {} <vertices> has no POSITION input", q(gid))))?;
+            .ok_or_else(|| malformed(format!("geometry {} <vertices> has no POSITION input", quoted(gid))))?;
         let url = pos.attr("source").unwrap_or("");
-        let src = self.doc.resolve(url, "source", &format!("geometry {} POSITION", q(gid)))?;
+        let src = self.doc.resolve(url, "source", &format!("geometry {} POSITION", quoted(gid)))?;
         let (_, v) = self.stream_f32(src, 3, "POSITION")?;
         Ok(v.count)
+    }
+
+    /// The inputs of a `<vertices>`, by semantic and source, found once for all
+    /// the primitives of its mesh. The first of these is given all of them, and
+    /// warns of what a vertex cannot carry; the others only the first of each
+    /// that it can.
+    fn vertex_inputs(&mut self, vertices: &'a Element, at: &str) -> Result<Rc<Vec<(&'a str, &'a Element)>>, MeshError> {
+        if let Some(inputs) = self.vertex_inputs.get(&mat_ptr(vertices)) {
+            return Ok(inputs.clone());
+        }
+        let mut all: Vec<(&'a str, &'a Element)> = Vec::new();
+        for vi in kids(self.budget, vertices, "input") {
+            let semantic = vi.attr("semantic").ok_or_else(|| malformed(format!("{at} <vertices> input without a semantic")))?;
+            let source = self.doc.resolve(vi.attr("source").unwrap_or(""), "source", &format!("{at} <vertices> {semantic}"))?;
+            all.push((semantic, source));
+        }
+        let mut met = HashSet::new();
+        let carried = all.iter().copied().filter(|(semantic, _)| CARRIED.contains(semantic) && met.insert(*semantic)).collect();
+        self.vertex_inputs.insert(mat_ptr(vertices), Rc::new(carried));
+        Ok(Rc::new(all))
     }
 
     /// One geometric primitive (`<triangles>`, `<trifans>`, `<tristrips>`,
@@ -2318,9 +2510,9 @@ impl<'a> Reader<'a> {
     /// COLLADA 1.4.1 (https://www.khronos.org/files/collada_spec_1_4.pdf), 5-126, 5-128, 5-130, 5-96 and 5-99; each `<input>`'s
     /// `offset` is its slot in a `<p>` tuple, inputs sharing an offset share an
     /// index, and `set` groups inputs of one semantic (5-39 to 5-41).
-    fn primitive(&mut self, gid: &str, prim: &'a Element, vertices: &'a Element) -> Result<Option<GeomPrim>, MeshError> {
+    fn primitive(&mut self, gid: &str, prim: &'a Element, vertices: &'a Element) -> Result<Option<GeomPrim<'a>>, MeshError> {
         let kind = prim.name.as_str();
-        let at = format!("geometry {} <{kind}>", q(gid));
+        let at = format!("geometry {} <{kind}>", quoted(gid));
         struct In<'a> {
             semantic: &'a str,
             source: &'a Element,
@@ -2330,7 +2522,7 @@ impl<'a> Reader<'a> {
         }
         let mut ins: Vec<In<'a>> = Vec::new();
         let mut stride = 0usize;
-        for inp in kids(prim, "input") {
+        for inp in kids(self.budget, prim, "input") {
             let semantic = inp.attr("semantic").ok_or_else(|| malformed(format!("{at} has an <input> without a semantic")))?;
             let offset = attr_count(inp, "offset", &at)?
                 .ok_or_else(|| malformed(format!("{at} input {semantic} has no offset")))?;
@@ -2340,20 +2532,16 @@ impl<'a> Reader<'a> {
             stride = stride.max(offset + 1);
             let set = match inp.attr("set") {
                 None => 0,
-                Some(s) => s.trim().parse::<u32>().map_err(|_| malformed(format!("{at} input {semantic} set {} is not a number", q(s))))?,
+                Some(s) => s.trim().parse::<u32>().map_err(|_| malformed(format!("{at} input {semantic} set {} is not a number", quoted(s))))?,
             };
             let url = inp.attr("source").ok_or_else(|| malformed(format!("{at} input {semantic} has no source")))?;
             if semantic == "VERTEX" {
-                let target = self.doc.get(url).ok_or_else(|| malformed(format!("{at} VERTEX names {}, which is not in the document", q(url))))?;
+                let target = self.doc.get(url).ok_or_else(|| malformed(format!("{at} VERTEX names {}, which is not in the document", quoted(url))))?;
                 if !std::ptr::eq(target, vertices) {
-                    return Err(malformed(format!("{at} VERTEX names {}, not its mesh's <vertices>", q(url))));
+                    return Err(malformed(format!("{at} VERTEX names {}, not its mesh's <vertices>", quoted(url))));
                 }
-                for vi in kids(vertices, "input") {
-                    let vsem = vi.attr("semantic").ok_or_else(|| malformed(format!("{at} <vertices> input without a semantic")))?;
-                    let vurl = vi.attr("source").unwrap_or("");
-                    let src = self.doc.resolve(vurl, "source", &format!("{at} <vertices> {vsem}"))?;
-                    ins.push(In { semantic: vsem, source: src, offset, set: 0, in_vertices: true });
-                }
+                let shared = self.vertex_inputs(vertices, &at)?;
+                ins.extend(shared.iter().map(|&(semantic, source)| In { semantic, source, offset, set: 0, in_vertices: true }));
             } else {
                 let src = self.doc.resolve(url, "source", &format!("{at} input {semantic}"))?;
                 ins.push(In { semantic, source: src, offset, set, in_vertices: false });
@@ -2370,12 +2558,8 @@ impl<'a> Reader<'a> {
             return Err(malformed(format!("{at} takes POSITION outside <vertices>, where skins and morphs cannot index it")));
         }
         let nrm = ins.iter().find(|i| i.semantic == "NORMAL");
-        let mut tex: Vec<&In> = Vec::new();
-        for i in ins.iter().filter(|i| i.semantic == "TEXCOORD") {
-            if !tex.iter().any(|t| t.set == i.set) {
-                tex.push(i);
-            }
-        }
+        let mut sets = HashSet::new();
+        let mut tex: Vec<&In> = ins.iter().filter(|i| i.semantic == "TEXCOORD" && sets.insert(i.set)).collect();
         tex.sort_by_key(|t| t.set);
         if tex.len() > MAX_READ_UV_SETS {
             self.warn_once("uvsets", format!("{at} has {} texture coordinate sets; the first {MAX_READ_UV_SETS} were kept", tex.len()));
@@ -2383,10 +2567,10 @@ impl<'a> Reader<'a> {
         }
         let col = ins.iter().filter(|i| i.semantic == "COLOR").min_by_key(|i| i.set);
         for i in &ins {
-            if !matches!(i.semantic, "POSITION" | "NORMAL" | "TEXCOORD" | "COLOR") {
+            if !CARRIED.contains(&i.semantic) {
                 self.warn_once(
                     &format!("input {}", i.semantic),
-                    format!("vertex input {} is not carried (it is derivable or not modelled)", q(i.semantic)),
+                    format!("vertex input {} is not carried (it is derivable or not modelled)", quoted(i.semantic)),
                 );
             }
         }
@@ -2421,13 +2605,10 @@ impl<'a> Reader<'a> {
 
         // One scene vertex per distinct combination of indices.
         let corners = elements.len().saturating_mul(elements.corners_each());
-        if corners > MAX_SCENE_INDICES {
-            let what = if topology == Topology::Lines { "line segments" } else { "triangles" };
-            return Err(unsupported(format!("{at} has {} {what}, over the scene's limit", elements.len())));
-        }
+        self.budget.charge(Cost::Indices, corners, format_args!("collada: {at}"))?;
         let mut out = GeomPrim {
             topology,
-            symbol: prim.attr("material").map(str::to_string),
+            symbol: prim.attr("material"),
             positions: Vec::new(),
             normals: nrm_s.as_ref().map(|_| Vec::new()),
             uvs: vec![Vec::new(); tex_s.len()],
@@ -2439,7 +2620,7 @@ impl<'a> Reader<'a> {
         // Distinct index tuples, then numbered in tuple order: a file whose
         // inputs share one index (this writer's, and most) gets its vertices
         // back in their own order, and any file gets a deterministic one.
-        let mut map: HashMap<[u32; 12], u32> = HashMap::new();
+        let mut map: Corners<[u32; 12]> = Corners::default();
         let mut uniques: Vec<[u32; 12]> = Vec::new();
         let mut corner_ids: Vec<u32> = Vec::with_capacity(corners);
         for c in elements.corners() {
@@ -2458,15 +2639,10 @@ impl<'a> Reader<'a> {
             if let Some((off, _)) = &col_s {
                 key[k] = p[base + off];
             }
-            let id = match map.get(&key) {
-                Some(&id) => id,
-                None => {
-                    let id = u32::try_from(uniques.len()).map_err(|_| unsupported(format!("{at} has too many vertices")))?;
-                    uniques.push(key);
-                    map.insert(key, id);
-                    id
-                }
-            };
+            let (id, new) = map.vertex(key, self.budget, format_args!("collada: {at}"))?;
+            if new {
+                uniques.push(key);
+            }
             corner_ids.push(id);
         }
         drop(map);
@@ -2539,9 +2715,12 @@ impl<'a> Reader<'a> {
         let mut p: Vec<u32> = Vec::new();
         // Polygons as (first corner, corner count); strips and fans by kind.
         let mut polys: Vec<(usize, usize)> = Vec::new();
+        // Asked before the triangles are listed; charged once they are known.
+        let budget = self.budget;
+        let fits = |triangles: usize| budget.fits(Cost::Indices, triangles.saturating_mul(3), format_args!("collada: {at}"));
         match kind {
             "triangles" | "polylist" => {
-                if let Some(pe) = kid(prim, "p") {
+                if let Some(pe) = kid(self.budget, prim, "p") {
                     p = self.indices(pe, &format!("{at} <p>"))?;
                 }
                 if !p.len().is_multiple_of(stride) {
@@ -2553,13 +2732,14 @@ impl<'a> Reader<'a> {
                     if count.checked_mul(3) != Some(n_corners) {
                         return Err(malformed(format!("{at} declares {count} triangles and holds {n_corners} corners")));
                     }
+                    fits(count)?;
                     tris.reserve(count);
                     for t in 0..count {
                         tris.push([3 * t, 3 * t + 1, 3 * t + 2]);
                     }
                     return Ok((p, tris));
                 }
-                let vcount = match kid(prim, "vcount") {
+                let vcount = match kid(self.budget, prim, "vcount") {
                     Some(v) => self.indices(v, &format!("{at} <vcount>"))?,
                     None => Vec::new(),
                 };
@@ -2579,10 +2759,10 @@ impl<'a> Reader<'a> {
                 }
             }
             "polygons" | "trifans" | "tristrips" => {
-                if kid(prim, "ph").is_some() {
+                if kid(self.budget, prim, "ph").is_some() {
                     return Err(unsupported(format!("{at} has polygons with holes (<ph>), which this converter does not triangulate")));
                 }
-                let ps: Vec<&Element> = kids(prim, "p").collect();
+                let ps: Vec<&Element> = kids(self.budget, prim, "p").collect();
                 if let Some(c) = declared {
                     if c != ps.len() {
                         return Err(malformed(format!("{at} declares {c} and holds {} <p> elements", ps.len())));
@@ -2613,6 +2793,7 @@ impl<'a> Reader<'a> {
                 degenerate += 1;
                 continue;
             }
+            fits(tris.len() + n - 2)?;
             match kind {
                 "tristrips" => {
                     for k in 0..n - 2 {
@@ -2651,9 +2832,6 @@ impl<'a> Reader<'a> {
                     }
                 }
             }
-            if tris.len() > MAX_SCENE_INDICES / 3 {
-                return Err(unsupported(format!("{at} triangulates past the scene's index limit")));
-            }
         }
         if degenerate > 0 {
             self.warn(format!("{at} has {degenerate} polygon(s) of fewer than 3 corners; they were skipped"));
@@ -2680,7 +2858,7 @@ impl<'a> Reader<'a> {
         let kind = prim.name.as_str();
         let declared = attr_count(prim, "count", at)?;
         // Each `<p>`, and the corners it lists (not indices yet).
-        let ps: Vec<&Element> = if kind == "lines" { kid(prim, "p").into_iter().collect() } else { kids(prim, "p").collect() };
+        let ps: Vec<&Element> = if kind == "lines" { kid(self.budget, prim, "p").into_iter().collect() } else { kids(self.budget, prim, "p").collect() };
         let mut sizes: Vec<usize> = Vec::with_capacity(ps.len());
         for pe in &ps {
             let tokens = pe.text.split_ascii_whitespace().count();
@@ -2704,9 +2882,7 @@ impl<'a> Reader<'a> {
             }
             sizes.iter().fold(0usize, |sum, &c| sum.saturating_add(c.saturating_sub(1)))
         };
-        if segments.saturating_mul(2) > MAX_SCENE_INDICES {
-            return Err(unsupported(format!("{at} has {segments} line segments, over the scene's limit")));
-        }
+        self.budget.fits(Cost::Indices, segments.saturating_mul(2), format_args!("collada: {at} of {segments} line segments"))?;
         let mut p: Vec<u32> = Vec::new();
         for pe in ps {
             p.extend(self.indices(pe, &format!("{at} <p>"))?);
@@ -2733,39 +2909,53 @@ impl<'a> Reader<'a> {
 
     // ── materials ───────────────────────────────────────────────────────────
 
-    fn binding(&mut self, inst: &'a Element) -> Result<Binding<'a>, MeshError> {
-        let mut entries = Vec::new();
-        for bm in kids(inst, "bind_material") {
-            for tc in kids(bm, "technique_common") {
-                for im in kids(tc, "instance_material") {
+    fn binding(&mut self, inst: &'a Element) -> Result<Rc<Binding<'a>>, MeshError> {
+        if let Some(b) = self.bindings.get(&mat_ptr(inst)) {
+            return Ok(b.clone());
+        }
+        let mut out = Binding::default();
+        let mut signature = String::new();
+        for bm in kids(self.budget, inst, "bind_material") {
+            for tc in kids(self.budget, bm, "technique_common") {
+                for im in kids(self.budget, tc, "instance_material") {
                     let symbol = im.attr("symbol").ok_or_else(|| malformed("an <instance_material> has no symbol"))?;
-                    let target = im.attr("target").ok_or_else(|| malformed(format!("instance_material {} has no target", q(symbol))))?;
-                    let mat = self.doc.resolve(target, "material", &format!("instance_material {}", q(symbol)))?;
-                    let mut inputs = Vec::new();
-                    for b in kids(im, "bind_vertex_input") {
+                    let target = im.attr("target").ok_or_else(|| malformed(format!("instance_material {} has no target", quoted(symbol))))?;
+                    let mat = self.doc.resolve(target, "material", &format!("instance_material {}", quoted(symbol)))?;
+                    let _ = write!(signature, "{symbol}\u{1}{:x}", mat_ptr(mat));
+                    let mut sets = TexcoordSets::new();
+                    for b in kids(self.budget, im, "bind_vertex_input") {
                         let (Some(sem), Some(isem)) = (b.attr("semantic"), b.attr("input_semantic")) else { continue };
                         if isem != "TEXCOORD" {
                             continue;
                         }
                         let set = match b.attr("input_set") {
                             None => 0,
-                            Some(s) => s.trim().parse::<u32>().map_err(|_| malformed(format!("bind_vertex_input input_set {} is not a number", q(s))))?,
+                            Some(s) => s.trim().parse::<u32>().map_err(|_| malformed(format!("bind_vertex_input input_set {} is not a number", quoted(s))))?,
                         };
-                        inputs.push((sem.to_string(), set));
+                        let _ = write!(signature, "\u{1}{sem}={set}");
+                        sets.entry(sem).or_insert(set);
                     }
-                    entries.push((symbol, mat, inputs));
+                    signature.push('\u{2}');
+                    out.materials.entry(symbol).or_insert((mat, sets));
                 }
             }
         }
-        let mut signature = String::new();
-        for (symbol, mat, inputs) in &entries {
-            let _ = write!(signature, "{symbol}\u{1}{:x}", mat_ptr(mat));
-            for (s, set) in inputs {
-                let _ = write!(signature, "\u{1}{s}={set}");
-            }
-            signature.push('\u{2}');
-        }
-        Ok(Binding { entries, signature })
+        let next = self.signatures.len();
+        out.signature = *self.signatures.entry(signature).or_insert(next);
+        out.skeletons = kids(self.budget, inst, "skeleton").map(|s| s.text.trim()).collect();
+        let next = self.scopes.len();
+        out.scope = *self.scopes.entry(out.skeletons.clone()).or_insert(next);
+        let out = Rc::new(out);
+        self.bindings.insert(mat_ptr(inst), out.clone());
+        Ok(out)
+    }
+
+    /// Give node `ir` what it draws.
+    fn place(&mut self, ir: usize, parts: &[Part<'a>]) -> Result<(), MeshError> {
+        // Every copy of a node lists all that the node instances.
+        self.budget.hold(parts.len(), std::mem::size_of::<Part>(), "collada: the instances")?;
+        self.info[ir].parts = parts.to_vec();
+        Ok(())
     }
 
     fn effect(&mut self, effect: &'a Element) -> Result<Rc<EffectData>, MeshError> {
@@ -2781,28 +2971,28 @@ impl<'a> Reader<'a> {
             transparency: None,
             shininess: None,
             ior: None,
-            double_sided: double_sided_extra(effect),
+            double_sided: double_sided_extra(self.budget, effect),
         };
-        let Some(profile) = kid(effect, "profile_COMMON") else {
-            self.warn(format!("effect {} has no profile_COMMON (only shader profiles); it reads as a white material", q(eid)));
+        let Some(profile) = kid(self.budget, effect, "profile_COMMON") else {
+            self.warn(format!("effect {} has no profile_COMMON (only shader profiles); it reads as a white material", quoted(eid)));
             let rc = Rc::new(data);
             self.effect_cache.insert(mat_ptr(effect), rc.clone());
             return Ok(rc);
         };
-        data.double_sided |= double_sided_extra(profile);
-        let technique = kid(profile, "technique").ok_or_else(|| malformed(format!("effect {} profile_COMMON has no technique", q(eid))))?;
+        data.double_sided |= double_sided_extra(self.budget, profile);
+        let technique = kid(self.budget, profile, "technique").ok_or_else(|| malformed(format!("effect {} profile_COMMON has no technique", quoted(eid))))?;
         // newparams may sit on the effect, the profile or its technique (the
         // 1.4.1 schema's profile_COMMON/technique); the innermost declaration
         // of a sid is the one in scope.
         let mut params: HashMap<&'a str, &'a Element> = HashMap::new();
-        for np in kids(technique, "newparam").chain(kids(profile, "newparam")).chain(kids(effect, "newparam")) {
+        for np in kids(self.budget, technique, "newparam").chain(kids(self.budget, profile, "newparam")).chain(kids(self.budget, effect, "newparam")) {
             if let Some(sid) = np.attr("sid") {
                 params.entry(sid).or_insert(np);
             }
         }
-        data.double_sided |= double_sided_extra(technique);
-        let Some(shader) = technique.children.iter().find(|c| matches!(c.name.as_str(), "constant" | "lambert" | "phong" | "blinn")) else {
-            self.warn(format!("effect {} has no constant/lambert/phong/blinn shader; it reads as white", q(eid)));
+        data.double_sided |= double_sided_extra(self.budget, technique);
+        let Some(shader) = children(self.budget, technique).find(|c| matches!(c.name.as_str(), "constant" | "lambert" | "phong" | "blinn")) else {
+            self.warn(format!("effect {} has no constant/lambert/phong/blinn shader; it reads as white", quoted(eid)));
             let rc = Rc::new(data);
             self.effect_cache.insert(mat_ptr(effect), rc.clone());
             return Ok(rc);
@@ -2812,8 +3002,13 @@ impl<'a> Reader<'a> {
             "lambert" => Shading::Lambert,
             _ => Shading::Phong,
         };
-        for c in &shader.children {
-            let at = format!("effect {} <{}>", q(eid), clip(&c.name, 30));
+        // Of several of one kind the last holds, and only that is read: each
+        // may look through all of a parameter that they share.
+        let mut met = HashSet::new();
+        let mut holds: Vec<&'a Element> = shader.children.iter().rev().filter(|c| met.insert(c.name.as_str())).collect();
+        holds.reverse();
+        for c in holds {
+            let at = format!("effect {} <{}>", quoted(eid), clip(&c.name, 30));
             match c.name.as_str() {
                 "emission" => data.emission = self.color_or_texture(c, &params, &at)?,
                 "diffuse" => data.diffuse = self.color_or_texture(c, &params, &at)?,
@@ -2833,11 +3028,11 @@ impl<'a> Reader<'a> {
                 _ => {}
             }
         }
-        for e in kids(technique, "extra").chain(kids(profile, "extra")) {
+        for e in kids(self.budget, technique, "extra").chain(kids(self.budget, profile, "extra")) {
             if !e.descendants_named("bump").is_empty() {
                 self.warn_once(
                     "bump",
-                    format!("effect {}: bump maps are not carried (Collada does not say whether one is a height or a normal map)", q(eid)),
+                    format!("effect {}: bump maps are not carried (Collada does not say whether one is a height or a normal map)", quoted(eid)),
                 );
             }
         }
@@ -2860,7 +3055,7 @@ impl<'a> Reader<'a> {
                         self.warn(format!("{at} names a <param> that is not declared; it was ignored"));
                         return Ok(None);
                     };
-                    if let Some(f4) = kid(np, "float4").or_else(|| kid(np, "float3")) {
+                    if let Some(f4) = kid(self.budget, np, "float4").or_else(|| kid(self.budget, np, "float3")) {
                         return Ok(Some(TexSource::Color(color4(&f4.text, at)?)));
                     }
                     self.warn(format!("{at} names a <param> that is not a colour; it was ignored"));
@@ -2877,7 +3072,7 @@ impl<'a> Reader<'a> {
         for c in &e.children {
             let text = match c.name.as_str() {
                 "float" => &c.text,
-                "param" => match c.attr("ref").and_then(|r| params.get(r)).and_then(|np| kid(np, "float")) {
+                "param" => match c.attr("ref").and_then(|r| params.get(r)).and_then(|np| kid(self.budget, np, "float")) {
                     Some(f) => &f.text,
                     None => continue,
                 },
@@ -2888,7 +3083,7 @@ impl<'a> Reader<'a> {
                 .parse::<f32>()
                 .ok()
                 .filter(|v| v.is_finite())
-                .ok_or_else(|| malformed(format!("{at} holds {}, not a number", q(text))))?;
+                .ok_or_else(|| malformed(format!("{at} holds {}, not a number", quoted(text))))?;
             return Ok(Some(v));
         }
         Ok(None)
@@ -2903,11 +3098,11 @@ impl<'a> Reader<'a> {
     /// naming no float is left out with a warning, and the file still
     /// converts.
     fn index_of_refraction(&mut self, e: &'a Element, params: &HashMap<&'a str, &'a Element>, at: &str) -> Option<f32> {
-        let child = e.children.iter().find(|c| matches!(c.name.as_str(), "float" | "param"))?;
+        let child = children(self.budget, e).find(|c| matches!(c.name.as_str(), "float" | "param"))?;
         let text = if child.name == "float" {
             child.text.as_str()
         } else {
-            match child.attr("ref").and_then(|r| params.get(r)).and_then(|np| kid(np, "float")) {
+            match child.attr("ref").and_then(|r| params.get(r)).and_then(|np| kid(self.budget, np, "float")) {
                 Some(f) => f.text.as_str(),
                 None => {
                     self.warn(format!("{at} names a <param> that is not declared or not a float; the ior was left out"));
@@ -2927,7 +3122,7 @@ impl<'a> Reader<'a> {
                 None
             }
             _ => {
-                self.warn(format!("{at} holds {}, not a number; the ior was left out", q(text)));
+                self.warn(format!("{at} holds {}, not a number; the ior was left out", quoted(text)));
                 None
             }
         }
@@ -2939,18 +3134,18 @@ impl<'a> Reader<'a> {
         let name = tex.attr("texture").unwrap_or("");
         let texcoord = tex.attr("texcoord").unwrap_or("").to_string();
         let mut sampler = unspecified_sampler();
-        let image_el: Option<&'a Element> = match params.get(name).and_then(|np| kid(np, "sampler2D")) {
+        let image_el: Option<&'a Element> = match params.get(name).and_then(|np| kid(self.budget, np, "sampler2D")) {
             Some(s2d) => {
-                sampler = sampler_of(s2d, at, &mut self.warnings);
+                sampler = sampler_of(self.budget, s2d, at, &mut self.warnings);
                 // 1.5 names the image directly; 1.4 goes through a surface.
-                if let Some(ii) = kid(s2d, "instance_image") {
+                if let Some(ii) = kid(self.budget, s2d, "instance_image") {
                     ii.attr("url").and_then(|u| self.doc.get(u))
                 } else {
-                    let surface_sid = kid(s2d, "source").map(|s| s.text.trim()).unwrap_or("");
+                    let surface_sid = kid(self.budget, s2d, "source").map(|s| s.text.trim()).unwrap_or("");
                     let init = params
                         .get(surface_sid)
-                        .and_then(|np| kid(np, "surface"))
-                        .and_then(|s| kid(s, "init_from"))
+                        .and_then(|np| kid(self.budget, np, "surface"))
+                        .and_then(|s| kid(self.budget, s, "init_from"))
                         .map(|i| i.text.trim());
                     init.and_then(|id| self.doc.by_id(id))
                 }
@@ -2962,20 +3157,20 @@ impl<'a> Reader<'a> {
                 if direct.is_some() {
                     self.warn_once(
                         "direct texture",
-                        format!("{at} names image {} directly instead of a sampler; it was used as one", q(name)),
+                        format!("{at} names image {} directly instead of a sampler; it was used as one", quoted(name)),
                     );
                 }
                 direct
             }
         };
-        if let Some(extra_wrap) = maya_wrap(tex) {
-            if params.get(name).and_then(|np| kid(np, "sampler2D")).is_none_or(|s| kid(s, "wrap_s").is_none()) {
+        if let Some(extra_wrap) = maya_wrap(self.budget, tex) {
+            if params.get(name).and_then(|np| kid(self.budget, np, "sampler2D")).is_none_or(|s| kid(self.budget, s, "wrap_s").is_none()) {
                 sampler.wrap_s = extra_wrap.0;
                 sampler.wrap_t = extra_wrap.1;
             }
         }
         let Some(image_el) = image_el.filter(|e| e.name == "image") else {
-            self.warn(format!("{at} names texture {} whose image cannot be resolved; it was dropped", q(name)));
+            self.warn(format!("{at} names texture {} whose image cannot be resolved; it was dropped", quoted(name)));
             return Ok(None);
         };
         let Some(image) = self.image(image_el)? else { return Ok(None) };
@@ -2983,7 +3178,9 @@ impl<'a> Reader<'a> {
         let texture = match self.texture_cache.get(&key) {
             Some(&t) => t,
             None => {
-                self.scene.textures.push(Texture { name: self.scene.images[image].name.clone(), image, sampler });
+                // One for each sampler an image is read with, named as it is.
+                let name = self.scene.images[image].name.as_deref().map(|n| self.own(n)).transpose()?;
+                self.scene.textures.push(Texture { name, image, sampler });
                 let t = self.scene.textures.len() - 1;
                 self.texture_cache.insert(key, t);
                 t
@@ -2997,24 +3194,26 @@ impl<'a> Reader<'a> {
             return Ok(*i);
         }
         let iid = img.attr("id").unwrap_or("");
-        let bytes: Option<Vec<u8>> = if let Some(data) = kid(img, "data") {
-            Some(decode_hex(&data.text).ok_or_else(|| malformed(format!("image {} <data> is not hexadecimal", q(iid))))?)
-        } else if let Some(init) = kid(img, "init_from") {
+        let bytes: Option<Vec<u8>> = if let Some(data) = kid(self.budget, img, "data") {
+            Some(decode_hex(&data.text).ok_or_else(|| malformed(format!("image {} <data> is not hexadecimal", quoted(iid))))?)
+        } else if let Some(init) = kid(self.budget, img, "init_from") {
             // 1.5 wraps the URI in <ref> (or embeds <hex>).
-            let uri = kid(init, "ref").map(|r| r.text.trim()).unwrap_or(init.text.trim()).to_string();
-            if let Some(hex) = kid(init, "hex") {
-                Some(decode_hex(&hex.text).ok_or_else(|| malformed(format!("image {} <hex> is not hexadecimal", q(iid))))?)
+            let uri = kid(self.budget, init, "ref").map(|r| r.text.trim()).unwrap_or(init.text.trim()).to_string();
+            if let Some(hex) = kid(self.budget, init, "hex") {
+                Some(decode_hex(&hex.text).ok_or_else(|| malformed(format!("image {} <hex> is not hexadecimal", quoted(iid))))?)
             } else {
-                self.load_sidecar(&uri, &format!("image {}", q(iid)))
+                self.load_sidecar(&uri, &format!("image {}", quoted(iid)))
             }
         } else {
-            self.warn(format!("image {} has neither <init_from> nor <data>; its textures were dropped", q(iid)));
+            self.warn(format!("image {} has neither <init_from> nor <data>; its textures were dropped", quoted(iid)));
             None
         };
         let out = match bytes {
             None => None,
             Some(data) => match ImageFormat::sniff(&data) {
                 Some(format) => {
+                    // Every `<image>` has a copy, and any number may name one file.
+                    self.budget.charge(Cost::Images, data.len(), "collada: the images")?;
                     self.scene.images.push(Image {
                         name: img.attr("name").filter(|s| !s.is_empty()).map(str::to_string),
                         format,
@@ -3023,7 +3222,7 @@ impl<'a> Reader<'a> {
                     Some(self.scene.images.len() - 1)
                 }
                 None => {
-                    self.warn(format!("image {} is not PNG, JPEG, WebP or KTX2; its textures were dropped", q(iid)));
+                    self.warn(format!("image {} is not PNG, JPEG, WebP or KTX2; its textures were dropped", quoted(iid)));
                     None
                 }
             },
@@ -3047,19 +3246,41 @@ impl<'a> Reader<'a> {
             self.warn(format!("{what} is a data: URI, which this reader does not decode; its textures were dropped"));
             return None;
         }
-        if let Some(bytes) = package::normalize_relative(uri).and_then(|p| self.sidecars.get(&p)) {
+        let home = self.sidecars.model();
+        if let Some(bytes) = package::resolve_relative(home, uri).and_then(|p| self.sidecars.get(&p)) {
             return Some(bytes);
         }
         let decoded = package::percent_decode(uri);
         let base = decoded.rsplit(['/', '\\']).next().unwrap_or("");
-        if base != decoded.as_str() || package::normalize_relative(uri).is_none() {
-            if let Some(bytes) = package::normalize_relative(base).and_then(|p| self.sidecars.get(&p)) {
-                self.warn(format!("{what} refers to {}; the file of that name beside the document was used", q(uri)));
+        if base != decoded.as_str() || package::resolve_relative(home, uri).is_none() {
+            if let Some(bytes) = package::resolve_relative(home, base).and_then(|p| self.sidecars.get(&p)) {
+                self.warn(format!("{what} refers to {}; the file of that name beside the document was used", quoted(uri)));
                 return Some(bytes);
             }
         }
-        self.warn(format!("{what} refers to {}, which was not supplied; its textures were dropped", q(uri)));
+        self.warn(format!("{what} refers to {}, which was not supplied; its textures were dropped", quoted(uri)));
         None
+    }
+
+    /// The effect a material instances, found once for all that is drawn with
+    /// it; `None`, with a warning, when it names none.
+    fn material_effect(&mut self, mat: &'a Element) -> Result<Option<Rc<EffectData>>, MeshError> {
+        if let Some(fx) = self.material_effects.get(&mat_ptr(mat)) {
+            return Ok(fx.clone());
+        }
+        let named = format!("material {}", quoted(mat.attr("id").unwrap_or("")));
+        let fx = match kid(self.budget, mat, "instance_effect").and_then(|i| i.attr("url")) {
+            Some(url) => {
+                let effect = self.doc.resolve(url, "effect", &named)?;
+                Some(self.effect(effect)?)
+            }
+            None => {
+                self.warn(format!("{named} has no instance_effect; it reads as white"));
+                None
+            }
+        };
+        self.material_effects.insert(mat_ptr(mat), fx.clone());
+        Ok(fx)
     }
 
     /// The scene material for a Collada material bound with `inputs`, as
@@ -3067,34 +3288,31 @@ impl<'a> Reader<'a> {
     fn material(
         &mut self,
         mat: &'a Element,
-        inputs: &[(String, u32)],
+        sets: &TexcoordSets<'a>,
         prim_sets: &[u32],
         double_sided: bool,
     ) -> Result<Option<usize>, MeshError> {
         let mid = mat.attr("id").unwrap_or("");
-        let effect_url = kid(mat, "instance_effect").and_then(|i| i.attr("url"));
-        let Some(effect_url) = effect_url else {
-            self.warn(format!("material {} has no instance_effect; it reads as white", q(mid)));
-            return Ok(None);
-        };
-        let effect = self.doc.resolve(effect_url, "effect", &format!("material {}", q(mid)))?;
-        let fx = self.effect(effect)?;
+        let Some(fx) = self.material_effect(mat)? else { return Ok(None) };
         // Which scene UV set a texcoord name means for this primitive.
         let uv_index = |texcoord: &str| -> Option<u32> {
-            let set = inputs.iter().find(|(s, _)| s == texcoord).map(|(_, set)| *set).or(prim_sets.first().copied())?;
+            let set = sets.get(texcoord).copied().or(prim_sets.first().copied())?;
             prim_sets.iter().position(|s| *s == set).map(|i| i as u32)
         };
         let mut key = format!("{:x}\u{1}{}", mat_ptr(mat), double_sided);
         for src in [&fx.diffuse, &fx.emission].into_iter().flatten() {
             if let TexSource::Texture { texcoord, .. } = src {
+                self.look_up(texcoord.len())?;
                 let _ = write!(key, "\u{1}{:?}", uv_index(texcoord));
             }
         }
         if let Some(i) = self.material_cache.get(&key) {
             return Ok(*i);
         }
+        // One for each way it is bound.
+        self.budget.hold(1, std::mem::size_of::<Material>(), "collada: the materials")?;
         let mut m = Material {
-            name: mat.attr("name").filter(|s| !s.is_empty()).map(str::to_string),
+            name: mat.attr("name").filter(|s| !s.is_empty()).map(|n| self.own(n)).transpose()?,
             metallic: 0.0,
             roughness: 1.0,
             double_sided: fx.double_sided || double_sided,
@@ -3106,10 +3324,8 @@ impl<'a> Reader<'a> {
             match uv_index(texcoord) {
                 Some(uv_set) => Some(TextureRef { texture: *texture, uv_set, transform: None }),
                 None => {
-                    warnings.push(clip(
-                        &format!("material {}: the {what} texture's coordinates ({}) are not on the primitive; it was dropped", q(mid), q(texcoord)),
-                        MAX_DETAIL,
-                    ));
+                    let w = format!("material {}: the {what} texture's coordinates ({}) are not on the primitive; it was dropped", quoted(mid), quoted(texcoord));
+                    warnings.push(clip(&w, MAX_DETAIL).into_owned());
                     None
                 }
             }
@@ -3181,7 +3397,7 @@ impl<'a> Reader<'a> {
                 } else {
                     self.warn(format!(
                         "material {}: opacity from a separate texture ({mode}) is not carried; it was ignored",
-                        q(mid)
+                        quoted(mid)
                     ));
                     (1.0, false)
                 }
@@ -3194,7 +3410,7 @@ impl<'a> Reader<'a> {
                 self.warn(format!(
                     "material {} is fully transparent by the spec's transparency rules; some exporters invert \
                      <transparency>, so check its source",
-                    q(mid)
+                    quoted(mid)
                 ));
             }
         }
@@ -3211,12 +3427,12 @@ impl<'a> Reader<'a> {
             return Ok(c.clone());
         }
         let cid = ctrl.attr("id").unwrap_or("");
-        let out = if let Some(skin) = kid(ctrl, "skin") {
+        let out = if let Some(skin) = kid(self.budget, ctrl, "skin") {
             Controller::Skin(Rc::new(self.skin(ctrl, skin)?))
-        } else if let Some(morph) = kid(ctrl, "morph") {
+        } else if let Some(morph) = kid(self.budget, ctrl, "morph") {
             Controller::Morph(Rc::new(self.morph(ctrl, morph)?))
         } else {
-            return Err(unsupported(format!("controller {} is neither a skin nor a morph", q(cid))));
+            return Err(unsupported(format!("controller {} is neither a skin nor a morph", quoted(cid))));
         };
         let rc = Rc::new(out);
         self.controller_cache.insert(mat_ptr(ctrl), rc.clone());
@@ -3230,33 +3446,33 @@ impl<'a> Reader<'a> {
     /// skinning equation, 4-6 to 4-7.
     fn skin(&mut self, ctrl: &'a Element, skin: &'a Element) -> Result<SkinData<'a>, MeshError> {
         let cid = ctrl.attr("id").unwrap_or("");
-        let at = format!("skin controller {}", q(cid));
+        let at = format!("skin controller {}", quoted(cid));
         let src_url = skin.attr("source").ok_or_else(|| malformed(format!("{at} has no source")))?;
-        let target = self.doc.get(src_url).ok_or_else(|| malformed(format!("{at} source {} is not in the document", q(src_url))))?;
+        let target = self.doc.get(src_url).ok_or_else(|| malformed(format!("{at} source {} is not in the document", quoted(src_url))))?;
         let (geometry, morph) = match target.name.as_str() {
             "geometry" => (target, None),
             // Only a morph may sit under a skin. Checked on the element, before
             // anything is resolved: resolving a skin's source skin would
             // recurse as deep as a hostile chain goes (or forever, for a skin
             // that names itself).
-            "controller" if kid(target, "morph").is_some() => match &*self.controller(target)? {
+            "controller" if kid(self.budget, target, "morph").is_some() => match &*self.controller(target)? {
                 Controller::Morph(m) => (m.base, Some(m.clone())),
                 Controller::Skin(_) => return Err(unsupported(format!("{at} skins another skin"))),
             },
             "controller" => return Err(unsupported(format!("{at} skins another skin; only a morph may sit under a skin"))),
             other => return Err(malformed(format!("{at} source is a <{}>", clip(other, 30)))),
         };
-        let bind_shape = match kid(skin, "bind_shape_matrix") {
+        let bind_shape = match kid(self.budget, skin, "bind_shape_matrix") {
             None => math::IDENTITY,
             Some(b) => {
                 let v = parse_f64_list(&b.text, &format!("{at} bind_shape_matrix"))?;
                 matrix_from_row_major(&v).ok_or_else(|| malformed(format!("{at} bind_shape_matrix has {} values", v.len())))?
             }
         };
-        let joints_el = kid(skin, "joints").ok_or_else(|| malformed(format!("{at} has no <joints>")))?;
+        let joints_el = kid(self.budget, skin, "joints").ok_or_else(|| malformed(format!("{at} has no <joints>")))?;
         let mut joint_src = None;
         let mut ibm_src = None;
-        for i in kids(joints_el, "input") {
+        for i in kids(self.budget, joints_el, "input") {
             let url = i.attr("source").unwrap_or("");
             match i.attr("semantic") {
                 Some("JOINT") => joint_src = Some(self.doc.resolve(url, "source", &format!("{at} JOINT"))?),
@@ -3267,7 +3483,9 @@ impl<'a> Reader<'a> {
         let joint_src = joint_src.ok_or_else(|| malformed(format!("{at} <joints> has no JOINT input")))?;
         let (names, nview) = self.stream_names(joint_src, "JOINT")?;
         let joints_are_ids = nview.array.name == "IDREF_array";
-        let joints: Vec<String> = (0..nview.count).map(|i| names[nview.at(i, 0)].clone()).collect();
+        // The arrays are shared, but each controller lists its joints again.
+        self.budget.charge(Cost::SkinEntries, nview.count, format_args!("collada: {at}"))?;
+        let joints: Vec<&str> = (0..nview.count).map(|i| names[nview.at(i, 0)]).collect();
         if joints.is_empty() || joints.len() > MAX_JOINTS {
             return Err(malformed(format!("{at} has {} joints", joints.len())));
         }
@@ -3289,12 +3507,12 @@ impl<'a> Reader<'a> {
                     .collect()
             }
         };
-        let vw = kid(skin, "vertex_weights").ok_or_else(|| malformed(format!("{at} has no <vertex_weights>")))?;
+        let vw = kid(self.budget, skin, "vertex_weights").ok_or_else(|| malformed(format!("{at} has no <vertex_weights>")))?;
         let count = attr_count(vw, "count", &at)?.ok_or_else(|| malformed(format!("{at} vertex_weights has no count")))?;
         let mut w_stride = 0usize;
         let mut joint_off = None;
         let mut weight = None;
-        for i in kids(vw, "input") {
+        for i in kids(self.budget, vw, "input") {
             let off = attr_count(i, "offset", &at)?.ok_or_else(|| malformed(format!("{at} vertex_weights input has no offset")))?;
             if off > MAX_INPUT_OFFSET {
                 return Err(malformed(format!("{at} vertex_weights input offset {off}")));
@@ -3312,14 +3530,14 @@ impl<'a> Reader<'a> {
         let joint_off = joint_off.ok_or_else(|| malformed(format!("{at} vertex_weights has no JOINT input")))?;
         let (weight_off, weight_src) = weight.ok_or_else(|| malformed(format!("{at} vertex_weights has no WEIGHT input")))?;
         let (wvals, wview) = self.stream_f32(weight_src, 1, "WEIGHT")?;
-        let vcount = match kid(vw, "vcount") {
+        let vcount = match kid(self.budget, vw, "vcount") {
             Some(v) => self.indices(v, &format!("{at} <vcount>"))?,
             None => Vec::new(),
         };
         if vcount.len() != count {
             return Err(malformed(format!("{at} declares {count} weighted vertices and its <vcount> lists {}", vcount.len())));
         }
-        let v = match kid(vw, "v") {
+        let v = match kid(self.budget, vw, "v") {
             Some(v) => self.signed(v, &format!("{at} <v>"))?,
             None => Vec::new(),
         };
@@ -3346,8 +3564,31 @@ impl<'a> Reader<'a> {
             }
         }
         starts.push(pairs.len());
+        // Every corner, primitive and instance that draws a vertex reads its
+        // influences, and a file may give one vertex millions: what no scene
+        // keeps is dropped here, once.
+        let follows_bind_shape = pairs.iter().any(|(j, w)| *j < 0 && *w != 0.0);
+        let mut over = 0usize;
+        let mut kept: Vec<(i64, f32)> = Vec::new();
+        for v in 0..count {
+            let from = std::mem::replace(&mut starts[v], kept.len());
+            let first = kept.len();
+            let to = starts[v + 1];
+            kept.extend(pairs[from..to].iter().filter(|(j, _)| *j >= 0 || follows_bind_shape));
+            if kept.len() - first > MAX_INFLUENCES {
+                kept[first..].sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+                kept.truncate(first + MAX_INFLUENCES);
+                over += 1;
+            }
+        }
+        if let Some(last) = starts.last_mut() {
+            *last = kept.len();
+        }
+        if over > 0 {
+            self.warn(format!("{over} skinned vertices have more than {MAX_INFLUENCES} influences; the strongest were kept"));
+        }
         Ok(SkinData {
-            name: ctrl.attr("name").filter(|s| !s.is_empty()).map(str::to_string),
+            name: ctrl.attr("name").filter(|s| !s.is_empty()),
             geometry,
             morph,
             joints,
@@ -3355,27 +3596,28 @@ impl<'a> Reader<'a> {
             ibms,
             bind_shape,
             starts,
-            pairs,
+            pairs: kept,
+            follows_bind_shape,
         })
     }
 
     fn morph(&mut self, ctrl: &'a Element, morph: &'a Element) -> Result<MorphData<'a>, MeshError> {
         let cid = ctrl.attr("id").unwrap_or("");
-        let at = format!("morph controller {}", q(cid));
+        let at = format!("morph controller {}", quoted(cid));
         let url = morph.attr("source").ok_or_else(|| malformed(format!("{at} has no source")))?;
-        let base = self.doc.get(url).ok_or_else(|| malformed(format!("{at} source {} is not in the document", q(url))))?;
+        let base = self.doc.get(url).ok_or_else(|| malformed(format!("{at} source {} is not in the document", quoted(url))))?;
         if base.name != "geometry" {
             return Err(unsupported(format!("{at} morphs a <{}>; only geometry bases are supported", clip(&base.name, 30))));
         }
         let relative = match morph.attr("method").unwrap_or("NORMALIZED") {
             "NORMALIZED" => false,
             "RELATIVE" => true,
-            other => return Err(malformed(format!("{at} method {} is neither NORMALIZED nor RELATIVE", q(other)))),
+            other => return Err(malformed(format!("{at} method {} is neither NORMALIZED nor RELATIVE", quoted(other)))),
         };
-        let targets_el = kid(morph, "targets").ok_or_else(|| malformed(format!("{at} has no <targets>")))?;
+        let targets_el = kid(self.budget, morph, "targets").ok_or_else(|| malformed(format!("{at} has no <targets>")))?;
         let mut target_src = None;
         let mut weight_src = None;
-        for i in kids(targets_el, "input") {
+        for i in kids(self.budget, targets_el, "input") {
             let url = i.attr("source").unwrap_or("");
             match i.attr("semantic") {
                 Some("MORPH_TARGET") => target_src = Some(self.doc.resolve(url, "source", &format!("{at} MORPH_TARGET"))?),
@@ -3393,16 +3635,19 @@ impl<'a> Reader<'a> {
         if tview.count > MAX_MORPH_TARGETS {
             return Err(unsupported(format!("{at} has {} morph targets, over the {MAX_MORPH_TARGETS} limit", tview.count)));
         }
+        // Any number of controllers may list them by the same arrays.
+        self.budget.hold(tview.count, std::mem::size_of::<(&Element, &str, f32)>(), format_args!("collada: {at}"))?;
         let mut targets = Vec::with_capacity(tview.count);
         let mut names = Vec::with_capacity(tview.count);
         for i in 0..tview.count {
-            let id = &ids[tview.at(i, 0)];
+            let id = ids[tview.at(i, 0)];
+            self.look_up(id.len())?;
             let g = self
                 .doc
                 .by_id(id)
                 .filter(|e| e.name == "geometry")
-                .ok_or_else(|| malformed(format!("{at} target {} is not a geometry of the document", q(id))))?;
-            names.push(g.attr("name").unwrap_or(id).to_string());
+                .ok_or_else(|| malformed(format!("{at} target {} is not a geometry of the document", quoted(id))))?;
+            names.push(g.attr("name").unwrap_or(id));
             targets.push(g);
         }
         let weights = (0..wview.count).map(|i| wvals[wview.at(i, 0)]).collect();
@@ -3412,25 +3657,25 @@ impl<'a> Reader<'a> {
     // ── visual scene ────────────────────────────────────────────────────────
 
     fn read_asset(&mut self) -> Result<(), MeshError> {
-        let Some(asset) = kid(self.doc.root, "asset") else { return Ok(()) };
-        let meter = match kid(asset, "unit").and_then(|u| u.attr("meter")) {
+        let Some(asset) = kid(self.budget, self.doc.root, "asset") else { return Ok(()) };
+        let meter = match kid(self.budget, asset, "unit").and_then(|u| u.attr("meter")) {
             None => 1.0,
             Some(m) => m
                 .trim()
                 .parse::<f64>()
                 .ok()
                 .filter(|m| m.is_finite() && *m > 0.0)
-                .ok_or_else(|| malformed(format!("<unit meter={}> is not a positive length", q(m))))?,
+                .ok_or_else(|| malformed(format!("<unit meter={}> is not a positive length", quoted(m))))?,
         };
         self.meter = meter;
-        let up = kid(asset, "up_axis").map(|u| u.text.trim().to_string()).unwrap_or_else(|| "Y_UP".into());
+        let up = kid(self.budget, asset, "up_axis").map(|u| u.text.trim().to_string()).unwrap_or_else(|| "Y_UP".into());
         let rotation = match up.as_str() {
             "Y_UP" => None,
             // Z up: right +x, up +z, in −y (spec 1.4.1 §5 asset): a −90° turn about X.
             "Z_UP" => Some(math::quat_to_mat(math::quat_from_axis_angle([1.0, 0.0, 0.0], -std::f64::consts::FRAC_PI_2))),
             // X up: right −y, up +x, in +z: a +90° turn about Z.
             "X_UP" => Some(math::quat_to_mat(math::quat_from_axis_angle([0.0, 0.0, 1.0], std::f64::consts::FRAC_PI_2))),
-            other => return Err(malformed(format!("<up_axis> is {}, not X_UP, Y_UP or Z_UP", q(other)))),
+            other => return Err(malformed(format!("<up_axis> is {}, not X_UP, Y_UP or Z_UP", quoted(other)))),
         };
         if meter != 1.0 || rotation.is_some() {
             let mut c = math::scaling([meter; 3]);
@@ -3450,8 +3695,8 @@ impl<'a> Reader<'a> {
     }
 
     fn read_nodes(&mut self) -> Result<(), MeshError> {
-        let scene_el = kid(self.doc.root, "scene");
-        let vs = match scene_el.and_then(|s| kid(s, "instance_visual_scene")).and_then(|i| i.attr("url")) {
+        let scene_el = kid(self.budget, self.doc.root, "scene");
+        let vs = match scene_el.and_then(|s| kid(self.budget, s, "instance_visual_scene")).and_then(|i| i.attr("url")) {
             Some(url) => Some(self.doc.resolve(url, "visual_scene", "<scene>")?),
             None => {
                 let first = self.doc.library("library_visual_scenes", "visual_scene").into_iter().next();
@@ -3466,9 +3711,8 @@ impl<'a> Reader<'a> {
             // as the glTF reader does for a scene-less document.
             self.warn("the document has no visual scene; every geometry was placed at the origin unmaterialled".into());
             for g in self.doc.library("library_geometries", "geometry") {
-                let binding = Rc::new(Binding { entries: Vec::new(), signature: String::new() });
                 let ir = self.push_node(None, None, Rc::new(Vec::new()), None)?;
-                self.info[ir].parts.push(Part { source: PartSource::Geometry(g), binding, skeletons: Vec::new() });
+                self.place(ir, &[Part { source: PartSource::Geometry(g), binding: Rc::default() }])?;
             }
             return Ok(());
         };
@@ -3482,7 +3726,7 @@ impl<'a> Reader<'a> {
         // of them would expand forever.
         let mut active: HashSet<usize> = HashSet::new();
         let mut stack: Vec<Work<'a>> =
-            kids(vs, "node").collect::<Vec<_>>().into_iter().rev().map(|el| Work::Enter { el, parent: None, depth: 1 }).collect();
+            kids(self.budget, vs, "node").collect::<Vec<_>>().into_iter().rev().map(|el| Work::Enter { el, parent: None, depth: 1 }).collect();
         // Instances past a node's first light and first camera: a scene node
         // places one of each.
         let mut more = 0usize;
@@ -3497,51 +3741,19 @@ impl<'a> Reader<'a> {
             if depth > MAX_NODE_DEPTH {
                 return Err(unsupported(format!("nodes nest deeper than {MAX_NODE_DEPTH}")));
             }
-            let ops = self.node_ops(el)?;
-            let ir = self.push_node(Some(el), parent, ops, el.attr("name"))?;
-            let (mut light, mut camera) = (false, false);
-            for c in &el.children {
-                match c.name.as_str() {
-                    "instance_geometry" => {
-                        let url = c.attr("url").unwrap_or("");
-                        let g = self.doc.resolve(url, "geometry", &format!("node {} instance_geometry", q(el.attr("id").unwrap_or(""))))?;
-                        let binding = Rc::new(self.binding(c)?);
-                        self.info[ir].parts.push(Part { source: PartSource::Geometry(g), binding, skeletons: Vec::new() });
-                    }
-                    "instance_controller" => {
-                        let url = c.attr("url").unwrap_or("");
-                        let ctrl = self.doc.resolve(url, "controller", &format!("node {} instance_controller", q(el.attr("id").unwrap_or(""))))?;
-                        let binding = Rc::new(self.binding(c)?);
-                        let skeletons = kids(c, "skeleton").map(|s| s.text.trim().to_string()).collect();
-                        self.info[ir].parts.push(Part { source: PartSource::Controller(ctrl), binding, skeletons });
-                    }
-                    "instance_camera" if !camera => {
-                        camera = true;
-                        self.instanced_cameras.push((ir, c));
-                    }
-                    "instance_light" if !light => {
-                        light = true;
-                        self.instanced_lights.push((ir, c));
-                    }
-                    "instance_camera" | "instance_light" => more += 1,
-                    _ => {}
-                }
-            }
+            let node = self.node_parts(el)?;
+            let ir = self.push_node(Some(el), parent, node.ops.clone(), el.attr("name"))?;
+            self.place(ir, &node.draws)?;
+            self.instanced_lights.extend(node.light.map(|l| (ir, l)));
+            self.instanced_cameras.extend(node.camera.map(|c| (ir, c)));
+            more += node.more;
             active.insert(mat_ptr(el));
             stack.push(Work::Leave(mat_ptr(el)));
-            for c in el.children.iter().rev() {
-                match c.name.as_str() {
-                    "node" => stack.push(Work::Enter { el: c, parent: Some(ir), depth: depth + 1 }),
-                    "instance_node" => {
-                        let url = c.attr("url").unwrap_or("");
-                        let target = self.doc.resolve(url, "node", &format!("node {} instance_node", q(el.attr("id").unwrap_or(""))))?;
-                        if active.contains(&mat_ptr(target)) {
-                            return Err(malformed(format!("instance_node {} instances its own ancestor; the node graph is a cycle", q(url))));
-                        }
-                        stack.push(Work::Enter { el: target, parent: Some(ir), depth: depth + 1 });
-                    }
-                    _ => {}
+            for &(el, instanced) in node.nodes.iter().rev() {
+                if let Some(url) = instanced.filter(|_| active.contains(&mat_ptr(el))) {
+                    return Err(malformed(format!("instance_node {} instances its own ancestor; the node graph is a cycle", quoted(url))));
                 }
+                stack.push(Work::Enter { el, parent: Some(ir), depth: depth + 1 });
             }
         }
         if more > 0 {
@@ -3553,27 +3765,51 @@ impl<'a> Reader<'a> {
         Ok(())
     }
 
-    /// `el`'s transform stack, parsed and charged on first use and shared
-    /// after: an `instance_node` re-enters its target once per copy, and
-    /// re-parsing per copy made memory grow as copies x transforms.
-    fn node_ops(&mut self, el: &'a Element) -> Result<Rc<Vec<Op>>, MeshError> {
-        if let Some(ops) = self.ops_by_element.get(&mat_ptr(el)) {
-            return Ok(ops.clone());
+    /// What `el` holds, read on first use and shared after: an `instance_node`
+    /// re-enters its target once per copy. Reading it for each made the memory
+    /// copies x transforms, and the work copies x children, whether or not a
+    /// child places anything.
+    fn node_parts(&mut self, el: &'a Element) -> Result<Rc<NodeParts<'a>>, MeshError> {
+        if let Some(node) = self.node_parts.get(&mat_ptr(el)) {
+            return Ok(node.clone());
         }
         let ops = parse_ops(el)?;
         self.charge(ops.iter().map(|o| o.values.len()).sum(), "node transforms")?;
-        let ops = Rc::new(ops);
-        self.ops_by_element.insert(mat_ptr(el), ops.clone());
-        Ok(ops)
+        let mut node = NodeParts { ops: Rc::new(ops), draws: Vec::new(), light: None, camera: None, more: 0, nodes: Vec::new() };
+        for c in children(self.budget, el) {
+            let kind = c.name.as_str();
+            let url = c.attr("url").unwrap_or("");
+            let named = |what: &str| self.doc.resolve(url, what, &format!("node {} {kind}", quoted(el.attr("id").unwrap_or(""))));
+            match kind {
+                "instance_geometry" => {
+                    let source = PartSource::Geometry(named("geometry")?);
+                    node.draws.push(Part { source, binding: self.binding(c)? });
+                }
+                "instance_controller" => {
+                    let source = PartSource::Controller(named("controller")?);
+                    node.draws.push(Part { source, binding: self.binding(c)? });
+                }
+                "instance_light" if node.light.is_none() => node.light = Some((c, self.doc.get(url))),
+                "instance_camera" if node.camera.is_none() => node.camera = Some((c, self.doc.get(url))),
+                "instance_light" | "instance_camera" => node.more += 1,
+                "node" => node.nodes.push((c, None)),
+                "instance_node" => node.nodes.push((named("node")?, Some(url))),
+                _ => {}
+            }
+        }
+        let node = Rc::new(node);
+        self.node_parts.insert(mat_ptr(el), node.clone());
+        Ok(node)
     }
 
-    fn push_node(&mut self, el: Option<&'a Element>, parent: Option<usize>, ops: Rc<Vec<Op>>, name: Option<&'a str>) -> Result<usize, MeshError> {
+    fn push_node(&mut self, el: Option<&'a Element>, parent: Option<usize>, ops: Rc<Vec<Op<'a>>>, name: Option<&'a str>) -> Result<usize, MeshError> {
         if self.scene.nodes.len() >= MAX_NODES {
             return Err(unsupported(format!("the scene has more than {MAX_NODES} nodes (counting instance_node copies)")));
         }
+        self.budget.keep(super::budget::NODE, "collada: the nodes of the scene")?;
         let m = compose_ops(&ops)?;
         let node = Node {
-            name: name.filter(|s| !s.is_empty()).map(str::to_string),
+            name: name.filter(|s| !s.is_empty()).map(|n| self.own(n)).transpose()?,
             transform: Transform::from_matrix(m),
             ..Default::default()
         };
@@ -3610,7 +3846,7 @@ impl<'a> Reader<'a> {
     fn assemble_node(&mut self, ir: usize, parts: Vec<Part<'a>>) -> Result<(), MeshError> {
         struct Resolved<'a> {
             key: String,
-            geom: Rc<GeomData>,
+            geom: Rc<GeomData<'a>>,
             binding: Rc<Binding<'a>>,
             skin: Option<(Rc<SkinData<'a>>, usize, Option<usize>)>,
             morph: Option<(usize, Rc<MorphData<'a>>)>,
@@ -3622,7 +3858,7 @@ impl<'a> Reader<'a> {
                 PartSource::Controller(c) => match &*self.controller(c)? {
                     Controller::Skin(sd) => {
                         let geom = self.geometry(sd.geometry)?;
-                        let (skin_index, bind_shape_joint) = self.skin_for(c, sd, &part.skeletons, ir, &geom)?;
+                        let (skin_index, bind_shape_joint) = self.skin_for(c, sd, &part.binding, ir, &geom)?;
                         let morph = sd.morph.clone().map(|m| (m.controller, m));
                         (c, geom, Some((sd.clone(), skin_index, bind_shape_joint)), morph)
                     }
@@ -3670,7 +3906,7 @@ impl<'a> Reader<'a> {
             let target = if gi == 0 {
                 ir
             } else {
-                let name = self.scene.nodes[ir].name.as_ref().map(|n| format!("{n}_part{gi}"));
+                let name = self.scene.nodes[ir].name.as_deref().map(|n| self.own(n)).transpose()?.map(|n| n + &format!("_part{gi}"));
                 let child = self.push_node(None, Some(ir), Rc::new(Vec::new()), None)?;
                 self.scene.nodes[child].name = name;
                 child
@@ -3687,45 +3923,46 @@ impl<'a> Reader<'a> {
     #[allow(clippy::type_complexity)]
     fn build_mesh(
         &mut self,
-        members: &[(Rc<GeomData>, Rc<Binding<'a>>, Option<(Rc<SkinData<'a>>, usize, Option<usize>)>, Option<(usize, Rc<MorphData<'a>>)>)],
+        members: &[(Rc<GeomData<'a>>, Rc<Binding<'a>>, Option<(Rc<SkinData<'a>>, usize, Option<usize>)>, Option<(usize, Rc<MorphData<'a>>)>)],
     ) -> Result<usize, MeshError> {
-        let verts: usize = members.iter().flat_map(|m| &m.0.prims).map(|p| p.positions.len()).sum();
-        let idx: usize = members.iter().flat_map(|m| &m.0.prims).map(|p| p.indices.len()).sum();
-        self.total_vertices = self.total_vertices.saturating_add(verts);
-        self.total_indices = self.total_indices.saturating_add(idx);
-        if self.total_vertices > MAX_SCENE_VERTICES || self.total_indices > MAX_SCENE_INDICES {
-            return Err(unsupported(format!(
-                "the document instances more geometry than the scene's {MAX_SCENE_VERTICES}-vertex / \
-                 {MAX_SCENE_INDICES}-index limits"
-            )));
+        for (geom, ..) in members.iter().filter(|m| m.0.drawn.replace(true)) {
+            let at = format!("collada: another copy of geometry {}", quoted(geom.name.unwrap_or("")));
+            self.budget.charge(Cost::Vertices, geom.prims.iter().map(|p| p.positions.len()).sum(), &at)?;
+            self.budget.charge(Cost::Indices, geom.prims.iter().map(|p| p.indices.len()).sum(), &at)?;
         }
-        let mut mesh = SceneMesh { name: members.first().and_then(|m| m.0.name.clone()), ..Default::default() };
+        // A geometry becomes a mesh for each way its materials are bound, and
+        // each of those has its name and its targets' again.
+        let name = members.first().and_then(|m| m.0.name).map(|n| self.own(n)).transpose()?;
+        let mut mesh = SceneMesh { name, ..Default::default() };
         for (geom, binding, skin, morph) in members {
             let morph_offsets = match morph {
                 Some((_, md)) => Some(self.morph_offsets(md, geom)?),
                 None => None,
             };
             if let Some((_, md)) = morph {
+                self.budget.hold(md.names.len(), std::mem::size_of::<String>(), "collada: the morph targets")?;
                 mesh.weights = md.weights.clone();
-                mesh.target_names = md.names.clone();
+                mesh.target_names = md.names.iter().map(|n| self.own(n)).collect::<Result<_, _>>()?;
             }
+            self.budget.hold(geom.prims.len(), std::mem::size_of::<Primitive>(), "collada: the primitives")?;
             for gp in &geom.prims {
-                let material = match &gp.symbol {
+                self.look_up(gp.symbol.map_or(0, str::len))?;
+                let material = match gp.symbol {
                     None => None,
-                    Some(sym) => match binding.entries.iter().find(|(s, _, _)| s == sym) {
-                        Some((_, mat, inputs)) => self.material(mat, inputs, &gp.uv_sets, geom.double_sided)?,
+                    Some(sym) => match binding.materials.get(sym) {
+                        Some((mat, sets)) => self.material(mat, sets, &gp.uv_sets, geom.double_sided)?,
                         None => match self.doc.by_id(sym).filter(|e| e.name == "material") {
                             Some(mat) => {
                                 self.warn_once(
                                     &format!("unbound {sym}"),
-                                    format!("material symbol {} is not bound by the instance; the material with that id was used", q(sym)),
+                                    format!("material symbol {} is not bound by the instance; the material with that id was used", quoted(sym)),
                                 );
-                                self.material(mat, &[], &gp.uv_sets, geom.double_sided)?
+                                self.material(mat, &TexcoordSets::new(), &gp.uv_sets, geom.double_sided)?
                             }
                             None => {
                                 self.warn_once(
                                     &format!("unbound {sym}"),
-                                    format!("material symbol {} is bound to nothing; those primitives have no material", q(sym)),
+                                    format!("material symbol {} is bound to nothing; those primitives have no material", quoted(sym)),
                                 );
                                 None
                             }
@@ -3749,10 +3986,7 @@ impl<'a> Reader<'a> {
                 }
                 if let Some(offsets) = &morph_offsets {
                     let need = offsets.len().saturating_mul(gp.vertex.len()).saturating_mul(6);
-                    self.morph_values = self.morph_values.saturating_add(need);
-                    if self.morph_values > super::scene::MAX_MORPH_VALUES {
-                        return Err(unsupported(format!("the morph targets expand past {} values", super::scene::MAX_MORPH_VALUES)));
-                    }
+                    self.budget.charge(Cost::MorphValues, need, "collada: the morph targets")?;
                     for (positions, normals) in offsets {
                         let tp: Vec<[f32; 3]> = gp.vertex.iter().map(|v| positions[*v as usize]).collect();
                         let tn = normals.as_ref().map(|n| gp.vertex.iter().map(|v| n[*v as usize]).collect());
@@ -3776,43 +4010,38 @@ impl<'a> Reader<'a> {
     /// Per `<vertices>` element offsets of every morph target: position and,
     /// when both base and target keep normals in `<vertices>`, normal.
     #[allow(clippy::type_complexity)]
-    fn morph_offsets(&mut self, md: &MorphData<'a>, base: &GeomData) -> Result<Vec<(Vec<[f32; 3]>, Option<Vec<[f32; 3]>>)>, MeshError> {
-        let base_pos = self.vertices_stream(md.base, "POSITION")?.ok_or_else(|| malformed("a morph base has no POSITION"))?;
-        let base_nrm = self.vertices_stream(md.base, "NORMAL")?;
+    fn morph_offsets(&mut self, md: &MorphData<'a>, base: &GeomData<'a>) -> Result<Vec<(Vec<[f32; 3]>, Option<Vec<[f32; 3]>>)>, MeshError> {
+        if md.targets.is_empty() {
+            return Ok(Vec::new());
+        }
+        let (values, view) = self.vertices_stream(md.base, "POSITION")?.ok_or_else(|| malformed("a morph base has no POSITION"))?;
+        let count = view.count;
+        let base_pos = triples(&values, &view);
+        // Only normals that are the vertices' own, one each, are compared.
+        let base_nrm = self.vertices_stream(md.base, "NORMAL")?.filter(|(_, view)| view.count == count).map(|(values, view)| triples(&values, &view));
         let mut out = Vec::with_capacity(md.targets.len());
         for t in &md.targets {
             let tid = t.attr("id").unwrap_or("");
             // Charged before the target's streams are decoded: one geometry
             // listed 1,024 times is decoded and copied 1,024 times.
-            let need = base_pos.len().saturating_mul(if base_nrm.is_some() { 6 } else { 3 });
-            self.morph_values = self.morph_values.saturating_add(need);
-            if self.morph_values > super::scene::MAX_MORPH_VALUES {
-                return Err(unsupported(format!(
-                    "the morph targets (at {}) expand past {} values",
-                    q(tid),
-                    super::scene::MAX_MORPH_VALUES
-                )));
+            let need = count.saturating_mul(if base_nrm.is_some() { 6 } else { 3 });
+            self.budget.charge(Cost::MorphValues, need, format_args!("collada: morph target {}", quoted(tid)))?;
+            let (values, view) =
+                self.vertices_stream(t, "POSITION")?.ok_or_else(|| malformed(format!("morph target {} has no POSITION", quoted(tid))))?;
+            if view.count != count || count != base.vertex_count {
+                return Err(malformed(format!("morph target {} has {} vertices and its base {count}", quoted(tid), view.count)));
             }
-            let tp = self.vertices_stream(t, "POSITION")?.ok_or_else(|| malformed(format!("morph target {} has no POSITION", q(tid))))?;
-            if tp.len() != base_pos.len() || tp.len() != base.vertex_count {
-                return Err(malformed(format!(
-                    "morph target {} has {} vertices and its base {}",
-                    q(tid),
-                    tp.len(),
-                    base_pos.len()
-                )));
-            }
+            let tp = triples(&values, &view);
             let positions: Vec<[f32; 3]> = if md.relative {
                 tp
             } else {
                 tp.iter().zip(&base_pos).map(|(t, b)| [t[0] - b[0], t[1] - b[1], t[2] - b[2]]).collect()
             };
             let normals = match (&base_nrm, self.vertices_stream(t, "NORMAL")?) {
-                (Some(bn), Some(tn)) if tn.len() == bn.len() && bn.len() == base_pos.len() => Some(if md.relative {
-                    tn
-                } else {
-                    tn.iter().zip(bn).map(|(t, b)| [t[0] - b[0], t[1] - b[1], t[2] - b[2]]).collect()
-                }),
+                (Some(bn), Some((values, view))) if view.count == count => {
+                    let tn = triples(&values, &view);
+                    Some(if md.relative { tn } else { tn.iter().zip(bn).map(|(t, b)| [t[0] - b[0], t[1] - b[1], t[2] - b[2]]).collect() })
+                }
                 _ => None,
             };
             out.push((positions, normals));
@@ -3820,72 +4049,49 @@ impl<'a> Reader<'a> {
         Ok(out)
     }
 
-    /// One `<vertices>` input of a geometry, as plain triples.
-    fn vertices_stream(&mut self, geom: &'a Element, semantic: &str) -> Result<Option<Vec<[f32; 3]>>, MeshError> {
-        let Some(v) = kid(geom, "mesh").and_then(|m| kid(m, "vertices")) else { return Ok(None) };
-        let Some(input) = kids(v, "input").find(|i| i.attr("semantic") == Some(semantic)) else { return Ok(None) };
-        let src = self.doc.resolve(input.attr("source").unwrap_or(""), "source", &format!("<vertices> {semantic}"))?;
-        let (vals, view) = self.stream_f32(src, 3, semantic)?;
-        Ok(Some((0..view.count).map(|i| [vals[view.at(i, 0)], vals[view.at(i, 1)], vals[view.at(i, 2)]]).collect()))
+    /// One `<vertices>` input of a geometry, of three values: a morph may list
+    /// one a thousand times.
+    #[allow(clippy::type_complexity)]
+    fn vertices_stream(&mut self, geom: &'a Element, semantic: &'static str) -> Result<Option<(Rc<Vec<f32>>, Rc<View<'a>>)>, MeshError> {
+        let source = match self.vertex_sources.get(&(mat_ptr(geom), semantic)) {
+            Some(&found) => found,
+            None => {
+                let vertices = kid(self.budget, geom, "mesh").and_then(|m| kid(self.budget, m, "vertices"));
+                let input = vertices.and_then(|v| kids(self.budget, v, "input").find(|i| i.attr("semantic") == Some(semantic)));
+                let url = input.map(|i| i.attr("source").unwrap_or(""));
+                let found = url.map(|u| self.doc.resolve(u, "source", &format!("<vertices> {semantic}"))).transpose()?;
+                self.vertex_sources.insert((mat_ptr(geom), semantic), found);
+                found
+            }
+        };
+        source.map(|s| self.stream_f32(s, 3, semantic)).transpose()
     }
 
-    fn skin_weights(&mut self, sd: &SkinData<'a>, gp: &GeomPrim, vertex_count: usize, bind_shape_joint: Option<usize>) -> Result<SkinWeights, MeshError> {
+    fn skin_weights(&mut self, sd: &SkinData<'a>, gp: &GeomPrim<'a>, vertex_count: usize, bind_shape_joint: Option<usize>) -> Result<SkinWeights, MeshError> {
         if sd.starts.len() != vertex_count + 1 {
             return Err(malformed(format!(
                 "skin {} weights {} vertices and its geometry has {vertex_count}",
-                q(sd.name.as_deref().unwrap_or("")),
+                quoted(sd.name.unwrap_or("")),
                 sd.starts.len().saturating_sub(1)
             )));
         }
-        let mut per_vertex: Vec<Vec<(u16, f32)>> = Vec::with_capacity(gp.vertex.len());
-        let mut widest = 1usize;
-        let mut clipped = 0usize;
-        // A `<vertices>` index's influences, gathered once however many
-        // corners share it: rebuilding (and keeping the capacity of) 20k of
-        // them per corner was 751 MB for 3,000 corners.
-        let mut gathered: HashMap<u32, Vec<(u16, f32)>> = HashMap::new();
-        for &v in &gp.vertex {
-            if let Some(infl) = gathered.get(&v) {
-                widest = widest.max(infl.len());
-                per_vertex.push(infl.clone());
-                continue;
-            }
-            let key = v;
-            let v = v as usize;
-            let mut infl: Vec<(u16, f32)> = Vec::new();
-            for &(j, w) in &sd.pairs[sd.starts[v]..sd.starts[v + 1]] {
-                let joint = if j < 0 {
-                    match bind_shape_joint {
-                        Some(b) => b,
-                        None => continue,
-                    }
-                } else {
-                    j as usize
-                };
-                infl.push((u16::try_from(joint).map_err(|_| malformed("a skin joint index exceeds 65535"))?, w));
-            }
-            if infl.len() > MAX_INFLUENCES {
-                infl.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-                infl.truncate(MAX_INFLUENCES);
-                infl.shrink_to_fit();
-                clipped += 1;
-            }
-            widest = widest.max(infl.len());
-            gathered.insert(key, infl.clone());
-            per_vertex.push(infl);
-        }
-        if clipped > 0 {
-            self.warn(format!("{clipped} skinned vertices have more than {MAX_INFLUENCES} influences; the strongest were kept"));
-        }
+        let of = |v: u32| &sd.pairs[sd.starts[v as usize]..sd.starts[v as usize + 1]];
+        let widest = gp.vertex.iter().map(|v| of(*v).len()).max().unwrap_or(0).max(1);
         let influences = widest.div_ceil(4) * 4;
-        let mut joints = Vec::with_capacity(per_vertex.len() * influences);
-        let mut weights = Vec::with_capacity(per_vertex.len() * influences);
-        for infl in per_vertex {
-            for k in 0..influences {
-                let (j, w) = infl.get(k).copied().unwrap_or((0, 0.0));
-                joints.push(j);
+        let slots = gp.vertex.len().saturating_mul(influences);
+        self.budget.hold(slots, std::mem::size_of::<u16>() + std::mem::size_of::<f32>(), "collada: the skin weights")?;
+        let mut joints = Vec::with_capacity(slots);
+        let mut weights = Vec::with_capacity(slots);
+        for v in &gp.vertex {
+            let before = joints.len();
+            for &(j, w) in of(*v) {
+                // -1, the bind shape, is a joint of its own wherever it is used.
+                let joint = usize::try_from(j).ok().or(bind_shape_joint).unwrap_or(0);
+                joints.push(u16::try_from(joint).map_err(|_| malformed("a skin joint index exceeds 65535"))?);
                 weights.push(w);
             }
+            joints.resize(before + influences, 0);
+            weights.resize(before + influences, 0.0);
         }
         Ok(SkinWeights { influences, joints, weights })
     }
@@ -3896,16 +4102,16 @@ impl<'a> Reader<'a> {
         &mut self,
         ctrl: &'a Element,
         sd: &SkinData<'a>,
-        skeletons: &[String],
+        binding: &Binding<'a>,
         instance_node: usize,
-        geom: &GeomData,
+        geom: &GeomData<'a>,
     ) -> Result<(usize, Option<usize>), MeshError> {
-        let needs_bind_shape = sd.pairs.iter().any(|(j, w)| *j < 0 && *w != 0.0) && geom.vertex_count > 0;
-        let instance_key = (mat_ptr(ctrl), skeletons.to_vec(), needs_bind_shape.then_some(instance_node));
+        let bind_shape_node = (sd.follows_bind_shape && geom.vertex_count > 0).then_some(instance_node);
+        let instance_key = (mat_ptr(ctrl), binding.scope, bind_shape_node);
         if let Some(&hit) = self.instance_skins.get(&instance_key) {
             return Ok(hit);
         }
-        let resolved = self.skin_for_uncached(ctrl, sd, skeletons, instance_node, geom)?;
+        let resolved = self.skin_for_uncached(ctrl, sd, &binding.skeletons, bind_shape_node)?;
         self.instance_skins.insert(instance_key, resolved);
         Ok(resolved)
     }
@@ -3914,10 +4120,10 @@ impl<'a> Reader<'a> {
         &mut self,
         ctrl: &'a Element,
         sd: &SkinData<'a>,
-        skeletons: &[String],
-        instance_node: usize,
-        geom: &GeomData,
+        skeletons: &[&str],
+        bind_shape_node: Option<usize>,
     ) -> Result<(usize, Option<usize>), MeshError> {
+        self.look_up(skeletons.iter().chain(&sd.joints).chain(&sd.name).map(|n| n.len()).sum())?;
         let roots: Vec<usize> = skeletons
             .iter()
             .filter_map(|url| self.doc.get(url))
@@ -3926,49 +4132,43 @@ impl<'a> Reader<'a> {
         if roots.len() < skeletons.len() {
             self.warn(format!(
                 "skin {}: a <skeleton> names no node of the scene; its joints were looked up everywhere",
-                q(ctrl.attr("id").unwrap_or(""))
+                quoted(ctrl.attr("id").unwrap_or(""))
             ));
         }
+        self.budget.charge(Cost::SkinEntries, sd.joints.len(), format_args!("collada: skin {}", quoted(ctrl.attr("id").unwrap_or(""))))?;
         let mut joints = Vec::with_capacity(sd.joints.len());
         for name in &sd.joints {
             let found = if sd.joints_are_ids {
                 self.lookup_global(name, LookupKey::Id)
             } else {
-                let scoped = if roots.is_empty() { None } else { self.lookup_scoped(&roots, name) };
+                let scoped = self.lookup_scoped(&roots, name)?;
                 scoped
                     .or_else(|| self.lookup_global(name, LookupKey::Sid))
                     .or_else(|| self.lookup_global(name, LookupKey::Id))
                     .or_else(|| self.lookup_global(name, LookupKey::Name))
             };
             joints.push(found.ok_or_else(|| {
-                malformed(format!("skin {} joint {} matches no node of the scene", q(ctrl.attr("id").unwrap_or("")), q(name)))
+                malformed(format!("skin {} joint {} matches no node of the scene", quoted(ctrl.attr("id").unwrap_or("")), quoted(name)))
             })?);
         }
         let mut ibms = sd.ibms.clone();
-        let needs_bind_shape = sd.pairs.iter().any(|(j, w)| *j < 0 && *w != 0.0) && geom.vertex_count > 0;
-        let bind_shape_joint = if needs_bind_shape {
-            // "-1 refers to the bind shape": the vertex follows the instancing
-            // node itself, which the scene says with that node as a joint.
-            joints.push(instance_node);
+        // "-1 refers to the bind shape": the vertex follows the instancing
+        // node itself, which the scene says with that node as a joint.
+        let bind_shape_joint = bind_shape_node.map(|node| {
+            joints.push(node);
             ibms.push(sd.bind_shape);
-            Some(joints.len() - 1)
-        } else {
-            None
-        };
+            joints.len() - 1
+        });
         // By content, not by element: an exporter (this one included) writes a
         // controller per primitive, and controllers binding the same joints
         // the same way are one skin, whose primitives belong in one mesh.
-        let mut key = format!("{joints:?}\u{1}{:?}", sd.name);
-        for m in &ibms {
-            for v in m {
-                let _ = write!(key, " {:x}", v.to_bits());
-            }
-        }
+        let key: SkinKey<'a> = (joints.clone(), sd.name, ibms.iter().map(|m| m.map(f64::to_bits)).collect());
         let index = match self.skin_cache.get(&key) {
             Some(&s) => s,
             None => {
                 let skeleton = if roots.len() == 1 { roots.first().copied() } else { None };
-                self.scene.skins.push(Skin { name: sd.name.clone(), joints, inverse_bind_matrices: ibms, skeleton });
+                let name = sd.name.map(|n| self.own(n)).transpose()?;
+                self.scene.skins.push(Skin { name, joints, inverse_bind_matrices: ibms, skeleton });
                 let s = self.scene.skins.len() - 1;
                 self.skin_cache.insert(key, s);
                 s
@@ -3977,27 +4177,26 @@ impl<'a> Reader<'a> {
         Ok((index, bind_shape_joint))
     }
 
-    fn lookup_scoped(&mut self, roots: &[usize], name: &str) -> Option<usize> {
-        if !self.subtree_sid.contains_key(roots) {
-            // Breadth-first from each root in order: the spec's sid scoping,
-            // and the first match is the nearest one.
-            let mut map: HashMap<String, usize> = HashMap::new();
-            let mut queue: std::collections::VecDeque<usize> = roots.iter().copied().collect();
-            let mut seen: HashSet<usize> = HashSet::new();
-            while let Some(n) = queue.pop_front() {
-                if !seen.insert(n) {
-                    continue;
-                }
-                if let Some(sid) = self.info.get(n).and_then(|i| i.sid) {
-                    map.entry(sid.to_string()).or_insert(n);
-                }
-                if let Some(node) = self.scene.nodes.get(n) {
-                    queue.extend(node.children.iter().copied());
+    /// The node `name` is the sid of under one of `roots`: the spec's sid
+    /// scoping, breadth-first from every root at once, so the nearest one, and
+    /// of two as near the one under the earlier root, or the earlier in it.
+    fn lookup_scoped(&mut self, roots: &[usize], name: &str) -> Result<Option<usize>, MeshError> {
+        let sids = self.sids.get_or_insert_with(|| SidIndex::new(&self.scene, &self.info, self.nodes_by_element.values()));
+        let Some(named) = sids.nodes.get(name) else { return Ok(None) };
+        let mut nearest = None;
+        for (order, &root) in roots.iter().enumerate() {
+            let under = sids.tree.places(root);
+            let from = named.partition_point(|(place, _)| *place < under.start);
+            let to = named.partition_point(|(place, _)| *place < under.end);
+            self.budget.charge(Cost::Evaluations, 1 + to - from, format_args!("collada: the joints named {}", quoted(name)))?;
+            for &(place, n) in &named[from..to] {
+                let rank = (sids.tree.depth(n) - sids.tree.depth(root), order, place);
+                if nearest.is_none_or(|(best, _)| rank < best) {
+                    nearest = Some((rank, n));
                 }
             }
-            self.subtree_sid.insert(roots.to_vec(), Rc::new(map));
         }
-        self.subtree_sid.get(roots).and_then(|m| m.get(name).copied())
+        Ok(nearest.map(|(_, n)| n))
     }
 
     fn lookup_global(&mut self, name: &str, by: LookupKey) -> Option<usize> {
@@ -4007,15 +4206,18 @@ impl<'a> Reader<'a> {
             LookupKey::Name => &mut self.global_name,
         };
         if table.is_none() {
-            let mut map = HashMap::new();
-            for (i, info) in self.info.iter().enumerate() {
+            let mut map: HashMap<&'a str, usize> = HashMap::new();
+            // The first node of each element, and of the elements that share a
+            // name the one whose node comes first.
+            for &i in self.nodes_by_element.values().filter_map(|copies| copies.first()) {
+                let info = &self.info[i];
                 let k = match by {
                     LookupKey::Sid => info.sid,
                     LookupKey::Id => info.id,
                     LookupKey::Name => info.name,
                 };
                 if let Some(k) = k {
-                    map.entry(k.to_string()).or_insert(i);
+                    map.entry(k).and_modify(|first| *first = i.min(*first)).or_insert(i);
                 }
             }
             *table = Some(map);
@@ -4076,7 +4278,7 @@ impl<'a> Reader<'a> {
             let mut in_a_clip = vec![false; channels.len()];
             for clip_el in clips {
                 let mut chans: BTreeSet<usize> = BTreeSet::new();
-                for ia in kids(clip_el, "instance_animation") {
+                for ia in kids(self.budget, clip_el, "instance_animation") {
                     let url = ia.attr("url").unwrap_or("");
                     let a = self.doc.resolve(url, "animation", "animation_clip instance_animation")?;
                     if let Some(&(start, end)) = under.get(&mat_ptr(a)) {
@@ -4100,13 +4302,13 @@ impl<'a> Reader<'a> {
                 let time = |k: &str| clip_el.attr(k).map(|v| v.trim().parse::<f32>().ok().filter(|f| f.is_finite()));
                 let window = match (time("start"), time("end")) {
                     (Some(None), _) | (_, Some(None)) => {
-                        self.warn_once("clip-time", format!("animation clip {} has a start or end that is not a number; it plays whole", q(clip_el.attr("id").unwrap_or(""))));
+                        self.warn_once("clip-time", format!("animation clip {} has a start or end that is not a number; it plays whole", quoted(clip_el.attr("id").unwrap_or(""))));
                         None
                     }
                     (s, e) => {
                         let (s, e) = (s.flatten().unwrap_or(0.0), e.flatten());
                         if e.is_some_and(|e| e < s) {
-                            self.warn_once("clip-time", format!("animation clip {} ends before it starts; it plays whole", q(clip_el.attr("id").unwrap_or(""))));
+                            self.warn_once("clip-time", format!("animation clip {} ends before it starts; it plays whole", quoted(clip_el.attr("id").unwrap_or(""))));
                             None
                         } else {
                             Some((s, e))
@@ -4136,47 +4338,84 @@ impl<'a> Reader<'a> {
         Ok(())
     }
 
+    /// What a `<channel>` moves, and its curve, found once for all the clips
+    /// that play it.
+    fn aim(&mut self, ch: &'a Element) -> Result<Aim, MeshError> {
+        if let Some(aim) = self.aims.get(&mat_ptr(ch)) {
+            return Ok(aim.clone());
+        }
+        let target = ch.attr("target").unwrap_or("");
+        let source = ch.attr("source").unwrap_or("");
+        let at = format!("animation channel {}", quoted(target));
+        let aim = match self.resolve_target(target)? {
+            Target::Ignored(why) => {
+                self.warn_once(&format!("target {target}"), format!("{at}: {why}; it was skipped"));
+                Aim::Nothing
+            }
+            Target::Transform { element, op, select, dim } => {
+                let sampler = self.doc.resolve(source, "sampler", &at)?;
+                Aim::Node(element, (op, select, self.shared_curve(sampler, dim, &at)?))
+            }
+            Target::Weights { controller, index, targets } => {
+                let sampler = self.doc.resolve(source, "sampler", &at)?;
+                let dim = if index.is_some() { 1 } else { targets };
+                let curve = self.shared_curve(sampler, dim, &at)?;
+                if self.morph_nodes.get(&controller).is_none_or(Vec::is_empty) {
+                    self.warn_once(
+                        &format!("unplaced {target}"),
+                        format!("{at} animates the weights of a morph no node of the scene draws; it was skipped"),
+                    );
+                }
+                Aim::Morph(controller, (index, curve))
+            }
+        };
+        self.aims.insert(mat_ptr(ch), aim.clone());
+        Ok(aim)
+    }
+
     fn animation(&mut self, name: Option<String>, chans: &[&'a Element]) -> Result<Animation, MeshError> {
-        let mut per_node: BTreeMap<usize, Vec<NodeCurve>> = BTreeMap::new();
-        let mut per_weights: BTreeMap<usize, Vec<WeightCurve>> = BTreeMap::new();
+        // By element and by morph controller, not by the nodes that copy or
+        // draw them: a list for each of those is copies x channels.
+        let mut on_elements: HashMap<usize, Vec<NodeCurve>> = HashMap::new();
+        let mut on_morphs: HashMap<usize, Vec<WeightCurve>> = HashMap::new();
         for ch in chans {
-            let target = ch.attr("target").unwrap_or("");
-            let source = ch.attr("source").unwrap_or("");
-            let at = format!("animation channel {}", q(target));
-            match self.resolve_target(target)? {
-                Target::Ignored(why) => {
-                    self.warn_once(&format!("target {target}"), format!("{at}: {why}; it was skipped"));
-                }
-                Target::Transform { element, op, select, dim } => {
-                    let sampler = self.doc.resolve(source, "sampler", &at)?;
-                    let curve = self.shared_curve(sampler, dim, &at)?;
-                    for &ir in self.nodes_by_element.get(&element).into_iter().flatten() {
-                        per_node.entry(ir).or_default().push((op, select, curve.clone()));
-                    }
-                }
-                Target::Weights { controller, index, targets } => {
-                    let sampler = self.doc.resolve(source, "sampler", &at)?;
-                    let dim = if index.is_some() { 1 } else { targets };
-                    let curve = self.shared_curve(sampler, dim, &at)?;
-                    let nodes = self.morph_nodes.get(&controller).cloned().unwrap_or_default();
-                    if nodes.is_empty() {
-                        self.warn_once(
-                            &format!("unplaced {target}"),
-                            format!("{at} animates the weights of a morph no node of the scene draws; it was skipped"),
-                        );
-                    }
-                    for ir in nodes {
-                        per_weights.entry(ir).or_default().push((index, curve.clone()));
-                    }
-                }
+            match self.aim(ch)? {
+                Aim::Nothing => {}
+                Aim::Node(element, curve) => on_elements.entry(element).or_default().push(curve),
+                Aim::Morph(controller, curve) => on_morphs.entry(controller).or_default().push(curve),
             }
         }
-        let mut out = Animation { name, channels: Vec::new() };
-        for (ir, curves) in per_node {
-            self.node_channels(ir, &curves, &mut out)?;
+        // A file may aim any number of channels at one value, and each is
+        // evaluated at every sample: only the last of them shows.
+        for (element, curves) in on_elements.iter_mut() {
+            let Some(ops) = self.nodes_by_element.get(element).and_then(|n| n.first()).map(|&ir| self.info[ir].ops.clone()) else { continue };
+            // A matrix, the widest transform, has 16 values.
+            let sets: Vec<_> = curves
+                .iter()
+                .map(|(op, select, c)| match select {
+                    Some(i) => op * 16 + i..op * 16 + i + 1,
+                    None => op * 16..op * 16 + c.dim.min(ops[*op].values.len()),
+                })
+                .collect();
+            let shown = showing(ops.len() * 16, &sets);
+            *curves = shown.into_iter().map(|i| curves[i].clone()).collect();
         }
-        for (ir, curves) in per_weights {
-            self.weight_channel(ir, &curves, &mut out)?;
+        for curves in on_morphs.values_mut() {
+            let sets: Vec<_> = curves.iter().map(|(index, c)| index.map_or(0..c.dim, |i| i..i + 1)).collect();
+            let shown = showing(MAX_MORPH_TARGETS, &sets);
+            *curves = shown.into_iter().map(|i| curves[i].clone()).collect();
+        }
+        let mut out = Animation { name, channels: Vec::new() };
+        // In node order, transforms before weights.
+        let mut moved: Vec<(usize, usize)> = on_elements.keys().flat_map(|e| self.nodes_by_element.get(e).into_iter().flatten().map(|&ir| (ir, *e))).collect();
+        moved.sort_unstable();
+        for (ir, element) in moved {
+            self.node_channels(ir, &on_elements[&element], &mut out)?;
+        }
+        let mut morphed: Vec<(usize, usize)> = on_morphs.keys().flat_map(|c| self.morph_nodes.get(c).into_iter().flatten().map(|&ir| (ir, *c))).collect();
+        morphed.sort_unstable();
+        for (ir, controller) in morphed {
+            self.weight_channel(ir, &on_morphs[&controller], &mut out)?;
         }
         Ok(out)
     }
@@ -4186,17 +4425,22 @@ impl<'a> Reader<'a> {
         if self.weight_arrays.is_none() {
             let mut map = HashMap::new();
             for ctrl in self.doc.library("library_controllers", "controller") {
-                let Some(m) = kid(ctrl, "morph") else { continue };
-                let weights = kid(m, "targets")
+                let Some(m) = kid(self.budget, ctrl, "morph") else { continue };
+                let weights = kid(self.budget, m, "targets")
                     .into_iter()
-                    .flat_map(|t| kids(t, "input").collect::<Vec<_>>())
+                    .flat_map(|t| kids(self.budget, t, "input").collect::<Vec<_>>())
                     .find(|i| i.attr("semantic") == Some("MORPH_WEIGHT"))
                     .and_then(|i| i.attr("source"))
                     .and_then(|u| self.doc.get(u));
                 let Some(src) = weights else { continue };
-                let array = src.children.iter().find(|c| c.name == "float_array");
+                // The first controller that names a source has it; the words
+                // of its array, as many as the file has, are counted once.
+                if map.contains_key(&mat_ptr(src)) {
+                    continue;
+                }
+                let array = kid(self.budget, src, "float_array");
                 let count = array.map_or(0, |a| a.text.split_ascii_whitespace().count());
-                map.entry(mat_ptr(src)).or_insert((mat_ptr(ctrl), count));
+                map.insert(mat_ptr(src), (mat_ptr(ctrl), count));
                 if let Some(a) = array {
                     map.entry(mat_ptr(a)).or_insert((mat_ptr(ctrl), count));
                 }
@@ -4207,9 +4451,9 @@ impl<'a> Reader<'a> {
     }
 
     fn resolve_target(&mut self, target: &str) -> Result<Target, MeshError> {
-        let (id, sids, select) = parse_target(target).ok_or_else(|| malformed(format!("animation target {} does not parse", q(target))))?;
+        let (id, sids, select) = parse_target(target).ok_or_else(|| malformed(format!("animation target {} does not parse", quoted(target))))?;
         let Some(el) = self.doc.by_id(id) else {
-            return Ok(Target::Ignored(format!("it names {}, which is not in the document", q(id))));
+            return Ok(Target::Ignored(format!("it names {}, which is not in the document", quoted(id))));
         };
         if el.name == "node" {
             if sids.len() != 1 {
@@ -4218,8 +4462,8 @@ impl<'a> Reader<'a> {
             let Some(info) = self.nodes_by_element.get(&mat_ptr(el)).and_then(|v| v.first()).and_then(|i| self.info.get(*i)) else {
                 return Ok(Target::Ignored("its node is not part of the visual scene".into()));
             };
-            let Some(op) = info.ops.iter().position(|o| o.sid.as_deref() == Some(sids[0])) else {
-                return Ok(Target::Ignored(format!("node {} has no transform with sid {}", q(id), q(sids[0]))));
+            let Some(op) = info.ops.iter().position(|o| o.sid == Some(sids[0])) else {
+                return Ok(Target::Ignored(format!("node {} has no transform with sid {}", quoted(id), quoted(sids[0]))));
             };
             let kind = info.ops[op].kind;
             let width = info.ops[op].values.len();
@@ -4230,27 +4474,27 @@ impl<'a> Reader<'a> {
                     "X" => Some(0),
                     "Y" => Some(1),
                     "Z" => Some(2),
-                    _ => return Err(malformed(format!("animation target {} selects member {}", q(target), q(m)))),
+                    _ => return Err(malformed(format!("animation target {} selects member {}", quoted(target), quoted(m)))),
                 },
                 (Select::Member(m), OpKind::Rotate) => match m.as_str() {
                     "X" => Some(0),
                     "Y" => Some(1),
                     "Z" => Some(2),
                     "ANGLE" => Some(3),
-                    _ => return Err(malformed(format!("animation target {} selects member {}", q(target), q(m)))),
+                    _ => return Err(malformed(format!("animation target {} selects member {}", quoted(target), quoted(m)))),
                 },
                 (Select::Member(m), OpKind::Matrix) => {
-                    return Err(malformed(format!("animation target {} selects member {} of a matrix", q(target), q(m))))
+                    return Err(malformed(format!("animation target {} selects member {} of a matrix", quoted(target), quoted(m))))
                 }
                 (Select::Index(ix), OpKind::Matrix) => match ix.as_slice() {
                     // (row)(column) of the matrix as written.
                     [r, c] if *r < 4 && *c < 4 => Some(r * 4 + c),
                     [i] if *i < 16 => Some(*i),
-                    _ => return Err(malformed(format!("animation target {} indexes outside a 4x4 matrix", q(target)))),
+                    _ => return Err(malformed(format!("animation target {} indexes outside a 4x4 matrix", quoted(target)))),
                 },
                 (Select::Index(ix), _) => match ix.as_slice() {
                     [i] if *i < width => Some(*i),
-                    _ => return Err(malformed(format!("animation target {} indexes outside its transform", q(target)))),
+                    _ => return Err(malformed(format!("animation target {} indexes outside its transform", quoted(target)))),
                 },
             };
             let dim = if comp.is_some() { 1 } else { width };
@@ -4262,7 +4506,7 @@ impl<'a> Reader<'a> {
                 let index = match select {
                     Select::All => None,
                     Select::Index(ix) if ix.len() == 1 && ix[0] < targets => Some(ix[0]),
-                    _ => return Err(malformed(format!("animation target {} selects outside the morph weights", q(target)))),
+                    _ => return Err(malformed(format!("animation target {} selects outside the morph weights", quoted(target)))),
                 };
                 return Ok(Target::Weights { controller, index, targets });
             }
@@ -4289,7 +4533,7 @@ impl<'a> Reader<'a> {
         let mut interp = None;
         let mut in_tan = None;
         let mut out_tan = None;
-        for i in kids(sampler, "input") {
+        for i in kids(self.budget, sampler, "input") {
             let url = i.attr("source").unwrap_or("");
             let sem = i.attr("semantic").unwrap_or("");
             let slot = match sem {
@@ -4305,6 +4549,9 @@ impl<'a> Reader<'a> {
         let input = input.ok_or_else(|| malformed(format!("{at}: sampler has no INPUT")))?;
         let output = output.ok_or_else(|| malformed(format!("{at}: sampler has no OUTPUT")))?;
         let (tv, tview) = self.stream_f32(input, 1, "animation INPUT")?;
+        // Its keys copied out of arrays that every sampler may share: a time,
+        // a mode, and a value and at most four tangent numbers a dimension.
+        self.budget.hold(tview.count, 16 + 40 * dim, format_args!("collada: {at}"))?;
         let times: Vec<f64> = (0..tview.count).map(|i| tv[tview.at(i, 0)] as f64).collect();
         if times.is_empty() {
             return Err(malformed(format!("{at}: sampler has no keys")));
@@ -4333,12 +4580,12 @@ impl<'a> Reader<'a> {
                     return Err(malformed(format!("{at}: {} keys but {} interpolations", times.len(), nview.count)));
                 }
                 (0..nview.count)
-                    .map(|i| match names[nview.at(i, 0)].as_str() {
+                    .map(|i| match names[nview.at(i, 0)] {
                         "LINEAR" => Ok(Interp::Linear),
                         "STEP" => Ok(Interp::Step),
                         "BEZIER" => Ok(Interp::Bezier),
                         "HERMITE" => Ok(Interp::Hermite),
-                        other => Err(unsupported(format!("{at}: {} interpolation is not supported", q(other)))),
+                        other => Err(unsupported(format!("{at}: {} interpolation is not supported", quoted(other)))),
                     })
                     .collect::<Result<_, _>>()?
             }
@@ -4376,8 +4623,16 @@ impl<'a> Reader<'a> {
         Ok(Curve { times, values, dim, modes, tangents })
     }
 
+    /// Pay for the records of `n` more channels, which their times and values,
+    /// counted as they are made, do not show: one key makes as large a record
+    /// as a thousand, and every copy of a node has three of them in every clip.
+    fn hold_channels(&self, n: usize) -> Result<(), MeshError> {
+        self.budget.hold(n, Channel::RECORD, "collada: the channels of the animation")
+    }
+
     /// Resampled TRS channels for one node from the curves animating it.
     fn node_channels(&mut self, ir: usize, curves: &[NodeCurve], out: &mut Animation) -> Result<(), MeshError> {
+        self.hold_channels(3)?;
         let ops = self.info[ir].ops.clone();
         let all_step = curves.iter().all(|(_, _, c)| c.all_step());
         let whole_matrices = curves.iter().all(|(op, sel, _)| sel.is_none() && ops.get(*op).is_some_and(|o| o.kind == OpKind::Matrix));
@@ -4387,14 +4642,20 @@ impl<'a> Reader<'a> {
         // between samples nothing but dense keys can follow it.
         let grid = !all_step && (!whole_matrices || splines);
         let times = self.sample_times(curves.iter().map(|(_, _, c)| c.as_ref()), all_step, grid)?;
+        self.budget.charge(
+            Cost::Evaluations,
+            times.len().saturating_mul(curves.len() + ops.len()),
+            format_args!("collada: the animation of node {ir}"),
+        )?;
         let is_root = self.is_root.get(ir).copied().unwrap_or(false);
         let mut tr = Vec::with_capacity(times.len() * 3);
         let mut rot = Vec::with_capacity(times.len() * 4);
         let mut sc = Vec::with_capacity(times.len() * 3);
         let mut prev_q: Option<[f64; 4]> = None;
         let mut scratch = vec![0.0f64; 16];
+        // What no curve sets stays as written; the rest is set at each time.
+        let mut now: Vec<Op<'a>> = ops.as_ref().clone();
         for &t in &times {
-            let mut now: Vec<Op> = ops.as_ref().clone();
             for (op, sel, c) in curves {
                 let Some(o) = now.get_mut(*op) else { continue };
                 scratch.resize(c.dim, 0.0);
@@ -4444,9 +4705,13 @@ impl<'a> Reader<'a> {
         if n == 0 {
             return Ok(());
         }
+        self.hold_channels(1)?;
         let all_step = curves.iter().all(|(_, c)| c.all_step());
         let splines = curves.iter().any(|(_, c)| c.has_spline());
         let times = self.sample_times(curves.iter().map(|(_, c)| c.as_ref()), all_step, splines && !all_step)?;
+        let at = format_args!("collada: the weights of node {ir}");
+        self.budget.charge(Cost::MorphValues, times.len().saturating_mul(n), at)?;
+        self.budget.charge(Cost::Evaluations, times.len().saturating_mul(curves.len()), at)?;
         let mut values = Vec::with_capacity(times.len() * n);
         let mut scratch = vec![0.0f64; n.max(1)];
         for &t in &times {
@@ -4477,9 +4742,14 @@ impl<'a> Reader<'a> {
     /// Key times for resampled curves: every key; a point just before each
     /// discontinuity (STEP, or two keys at one time) so linear interpolation
     /// jumps there; and, when `grid`, regular samples between.
-    fn sample_times<'c>(&mut self, curves: impl Iterator<Item = &'c Curve> + Clone, all_step: bool, grid: bool) -> Result<Vec<f32>, MeshError> {
+    fn sample_times<'c>(&mut self, curves: impl Iterator<Item = &'c Curve>, all_step: bool, grid: bool) -> Result<Vec<f32>, MeshError> {
+        // Channels may share a curve, whose times are taken once.
+        let mut met = HashSet::new();
+        let curves: Vec<&Curve> = curves.filter(|c| met.insert(std::ptr::from_ref(*c))).collect();
+        let keys = curves.iter().fold(0usize, |n, c| n.saturating_add(c.times.len()));
+        self.budget.charge(Cost::Evaluations, keys, "collada: the animation's keys")?;
         let mut times: Vec<f64> = Vec::new();
-        for c in curves.clone() {
+        for c in curves {
             times.extend_from_slice(&c.times);
             if !all_step {
                 c.jumps(&mut times);
@@ -4503,10 +4773,11 @@ impl<'a> Reader<'a> {
                 out.push(t);
             }
         }
-        self.total_keys = self.total_keys.saturating_add(out.len() * 3);
-        if self.total_keys > MAX_ANIMATION_KEYS {
-            return Err(unsupported(format!("the animation resamples past {MAX_ANIMATION_KEYS} keys")));
-        }
+        self.budget.charge(Cost::Keys, out.len() * 3, "collada: the animation")?;
+        // Of each time there are three more in the channels made of it, and ten
+        // numbers, twice while they are built.
+        self.budget.room(out.len().saturating_mul(80), "collada: the animation keyed anew")?;
+        self.budget.keep(out.len().saturating_mul(28), "collada: the animation keyed anew")?;
         Ok(out)
     }
 
@@ -4579,6 +4850,17 @@ type NodeCurve = (usize, Option<usize>, Rc<Curve>);
 /// A curve animating morph weights: (target index or `None` for all, curve).
 type WeightCurve = (Option<usize>, Rc<Curve>);
 
+/// What a `<channel>` moves.
+#[derive(Clone)]
+enum Aim {
+    /// Nothing the scene has, as a warning has said.
+    Nothing,
+    /// A `<node>` element.
+    Node(usize, NodeCurve),
+    /// The weights of a morph controller.
+    Morph(usize, WeightCurve),
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Interp {
     Linear,
@@ -4634,7 +4916,7 @@ impl Curve {
         if n == 1 || t <= self.times[0] {
             // Before the first key, the first value; with keys duplicated at
             // the start, the last of them.
-            let k = self.times.iter().rposition(|x| *x <= t).unwrap_or(0);
+            let k = self.times.partition_point(|x| *x <= t).saturating_sub(1);
             out[..dim].copy_from_slice(self.key(k));
             return;
         }
@@ -4715,7 +4997,7 @@ fn bezier_at(t: f64, p0: (f64, f64), c0: (f64, f64), c1: (f64, f64), p1: (f64, f
 fn parse_f64_list(text: &str, what: &str) -> Result<Vec<f64>, MeshError> {
     text.split_ascii_whitespace()
         .take(64)
-        .map(|t| t.parse::<f64>().ok().filter(|v| v.is_finite()).ok_or_else(|| malformed(format!("{what} holds {}, not a number", q(t)))))
+        .map(|t| t.parse::<f64>().ok().filter(|v| v.is_finite()).ok_or_else(|| malformed(format!("{what} holds {}, not a number", quoted(t)))))
         .collect()
 }
 
@@ -4732,7 +5014,7 @@ fn color4(text: &str, at: &str) -> Result<[f32; 4], MeshError> {
     let v: Vec<f32> = text
         .split_ascii_whitespace()
         .take(5)
-        .map(|t| t.parse::<f32>().ok().filter(|x| x.is_finite()).ok_or_else(|| malformed(format!("{at} colour holds {}", q(t)))))
+        .map(|t| t.parse::<f32>().ok().filter(|x| x.is_finite()).ok_or_else(|| malformed(format!("{at} colour holds {}", quoted(t)))))
         .collect::<Result<_, _>>()?;
     match v.len() {
         3 => Ok([v[0], v[1], v[2], 1.0]),
@@ -4759,16 +5041,16 @@ fn decode_hex(text: &str) -> Option<Vec<u8>> {
 
 /// `<double_sided>` anywhere in an `<extra>` of this element: GOOGLEEARTH,
 /// MAYA, MAX3D and FCOLLADA all spell it the same.
-fn double_sided_extra(e: &Element) -> bool {
-    kids(e, "extra").any(|x| {
+fn double_sided_extra(budget: &Budget, e: &Element) -> bool {
+    kids(budget, e, "extra").any(|x| {
         x.descendants_named("double_sided").iter().any(|d| matches!(d.text.trim(), "1" | "true" | "TRUE" | "True"))
     })
 }
 
 /// Wrap modes from the MAYA `<extra>` of a `<texture>` (what three.js reads).
-fn maya_wrap(tex: &Element) -> Option<(Wrap, Wrap)> {
-    let tech = kids(tex, "extra").flat_map(|x| kids(x, "technique").collect::<Vec<_>>()).find(|t| t.attr("profile") == Some("MAYA"))?;
-    let flag = |name: &str| kid(tech, name).map(|e| matches!(e.text.trim(), "1" | "true" | "TRUE"));
+fn maya_wrap(budget: &Budget, tex: &Element) -> Option<(Wrap, Wrap)> {
+    let tech = kids(budget, tex, "extra").flat_map(|x| kids(budget, x, "technique").collect::<Vec<_>>()).find(|t| t.attr("profile") == Some("MAYA"))?;
+    let flag = |name: &str| kid(budget, tech, name).map(|e| matches!(e.text.trim(), "1" | "true" | "TRUE"));
     let axis = |wrap: &str, mirror: &str| match (flag(wrap), flag(mirror)) {
         (_, Some(true)) => Some(Wrap::MirroredRepeat),
         (Some(false), _) => Some(Wrap::ClampToEdge),
@@ -4788,7 +5070,7 @@ fn unspecified_sampler() -> Sampler {
     Sampler { mipmaps: true, ..Default::default() }
 }
 
-fn sampler_of(s2d: &Element, at: &str, warnings: &mut Vec<String>) -> Sampler {
+fn sampler_of(budget: &Budget, s2d: &Element, at: &str, warnings: &mut Vec<String>) -> Sampler {
     let mut out = unspecified_sampler();
     let wrap = |e: Option<&Element>, warnings: &mut Vec<String>| -> Wrap {
         match e.map(|e| e.text.trim()) {
@@ -4796,13 +5078,13 @@ fn sampler_of(s2d: &Element, at: &str, warnings: &mut Vec<String>) -> Sampler {
             Some("MIRROR") => Wrap::MirroredRepeat,
             Some("CLAMP") => Wrap::ClampToEdge,
             Some(other) => {
-                warnings.push(clip(&format!("{at}: wrap mode {} is read as clamp", q(other)), MAX_DETAIL));
+                warnings.push(clip(&format!("{at}: wrap mode {} is read as clamp", quoted(other)), MAX_DETAIL).into_owned());
                 Wrap::ClampToEdge
             }
         }
     };
-    out.wrap_s = wrap(kid(s2d, "wrap_s"), warnings);
-    out.wrap_t = wrap(kid(s2d, "wrap_t"), warnings);
+    out.wrap_s = wrap(kid(budget, s2d, "wrap_s"), warnings);
+    out.wrap_t = wrap(kid(budget, s2d, "wrap_t"), warnings);
     let filter = |name: &str| -> Option<Filter> {
         match name {
             "NEAREST" => Some(Filter::Nearest),
@@ -4810,10 +5092,10 @@ fn sampler_of(s2d: &Element, at: &str, warnings: &mut Vec<String>) -> Sampler {
             _ => None,
         }
     };
-    if let Some(m) = kid(s2d, "magfilter") {
+    if let Some(m) = kid(budget, s2d, "magfilter") {
         out.mag_filter = filter(m.text.trim());
     }
-    if let Some(m) = kid(s2d, "minfilter") {
+    if let Some(m) = kid(budget, s2d, "minfilter") {
         let (min, mip) = match m.text.trim() {
             "NEAREST" => (Some(Filter::Nearest), None),
             "LINEAR" => (Some(Filter::Linear), None),
@@ -4825,7 +5107,7 @@ fn sampler_of(s2d: &Element, at: &str, warnings: &mut Vec<String>) -> Sampler {
         };
         out.min_filter = min;
         // 1.4.1 may also name the mip filter on its own element.
-        let mip = mip.or_else(|| kid(s2d, "mipfilter").and_then(|e| filter(e.text.trim())));
+        let mip = mip.or_else(|| kid(budget, s2d, "mipfilter").and_then(|e| filter(e.text.trim())));
         out.mipmaps = mip.is_some();
         if let Some(f) = mip {
             out.mipmap_filter = f;
@@ -4838,7 +5120,7 @@ fn sampler_of(s2d: &Element, at: &str, warnings: &mut Vec<String>) -> Sampler {
 }
 
 /// A node's transform elements, in document order.
-fn parse_ops(node: &Element) -> Result<Vec<Op>, MeshError> {
+fn parse_ops(node: &Element) -> Result<Vec<Op<'_>>, MeshError> {
     let mut ops = Vec::new();
     let nid = node.attr("id").unwrap_or("");
     for c in &node.children {
@@ -4851,7 +5133,7 @@ fn parse_ops(node: &Element) -> Result<Vec<Op>, MeshError> {
             "skew" => {
                 return Err(unsupported(format!(
                     "node {} has a <skew> transform, which this converter does not model",
-                    q(nid)
+                    quoted(nid)
                 )))
             }
             _ => continue,
@@ -4862,24 +5144,24 @@ fn parse_ops(node: &Element) -> Result<Vec<Op>, MeshError> {
             OpKind::LookAt => 9,
             OpKind::Translate | OpKind::Scale => 3,
         };
-        let values = parse_f64_list(&c.text, &format!("node {} <{}>", q(nid), c.name))?;
+        let values = parse_f64_list(&c.text, &format!("node {} <{}>", quoted(nid), c.name))?;
         if values.len() != want {
-            return Err(malformed(format!("node {} <{}> has {} values, expected {want}", q(nid), c.name, values.len())));
+            return Err(malformed(format!("node {} <{}> has {} values, expected {want}", quoted(nid), c.name, values.len())));
         }
         if ops.len() >= MAX_NODE_OPS {
             return Err(unsupported(format!(
                 "node {} has more than {MAX_NODE_OPS} transform elements; every animated sample recomposes them all",
-                q(nid)
+                quoted(nid)
             )));
         }
-        ops.push(Op { sid: c.attr("sid").map(str::to_string), kind, values });
+        ops.push(Op { sid: c.attr("sid"), kind, values });
     }
     Ok(ops)
 }
 
 /// The local matrix of a transform stack: each element post-multiplied, so
 /// the first written is the outermost (spec 1.4.1 §5 `<node>`).
-fn compose_ops(ops: &[Op]) -> Result<Mat4, MeshError> {
+fn compose_ops(ops: &[Op<'_>]) -> Result<Mat4, MeshError> {
     let mut m = math::IDENTITY;
     for op in ops {
         let v = &op.values;
@@ -4929,11 +5211,16 @@ fn look_at(v: &[f64]) -> Result<Mat4, MeshError> {
 
 /// Read a COLLADA document into a scene. Images are looked up in `sidecars`.
 pub fn read_scene(bytes: &[u8], sidecars: &dyn Sidecars) -> Result<SceneRead, MeshError> {
+    read_scene_within(bytes, sidecars, &Budget::for_input(bytes.len()))
+}
+
+/// [`read_scene`], charged to `budget`.
+pub(super) fn read_scene_within(bytes: &[u8], sidecars: &dyn Sidecars, budget: &Budget) -> Result<SceneRead, MeshError> {
     if bytes.len() > super::MAX_INPUT_BYTES {
         return Err(unsupported(format!("input is {} bytes, over the {}-byte limit", bytes.len(), super::MAX_INPUT_BYTES)));
     }
     sniff(bytes)?;
-    let root = super::xml::parse(bytes).map_err(|e| match e {
+    let root = super::xml::parse_within(bytes, budget).map_err(|e| match e {
         MeshError::Malformed(d) => malformed(format!("the XML does not parse ({d})")),
         other => other,
     })?;
@@ -4942,12 +5229,19 @@ pub fn read_scene(bytes: &[u8], sidecars: &dyn Sidecars) -> Result<SceneRead, Me
     }
     if let Some(v) = root.attr("version") {
         if !(v.starts_with("1.4") || v.starts_with("1.5")) {
-            return Err(unsupported(format!("COLLADA version {}; only 1.4 and 1.5 documents are read", q(v))));
+            return Err(unsupported(format!("COLLADA version {}; only 1.4 and 1.5 documents are read", quoted(v))));
         }
     }
-    let doc = Doc::new(&root);
+    let read = read_doc_scene(Doc::new(&root, budget), sidecars, budget);
+    // What was not looked through for a cap can look like a fault of the
+    // file's: the cap is what is said, then.
+    budget.settle()?;
+    read
+}
+
+fn read_doc_scene<'a>(doc: Doc<'a>, sidecars: &'a dyn Sidecars, budget: &'a Budget) -> Result<SceneRead, MeshError> {
     let duplicates = doc.duplicate_ids;
-    let mut r = Reader::new(doc, sidecars);
+    let mut r = Reader::new(doc, sidecars, budget);
     if duplicates > 0 {
         r.warn(format!("{duplicates} element id(s) repeat; each reference resolves to the first"));
     }
@@ -4955,6 +5249,7 @@ pub fn read_scene(bytes: &[u8], sidecars: &dyn Sidecars) -> Result<SceneRead, Me
     r.read_nodes()?;
     r.assemble()?;
     r.lights_and_cameras()?;
+    r.undrawn_geometries();
     r.read_animations()?;
     r.apply_correction();
     let Reader { scene, warnings, .. } = r;
@@ -4980,12 +5275,7 @@ pub fn read(bytes: &[u8]) -> Result<Mesh, MeshError> {
 /// Unique, deterministic XML ids. Every id in the document comes from here,
 /// including the ones derived from others (`…-positions`), so a node that
 /// happens to be called `box-mesh-positions` cannot collide with a source.
-struct Ids {
-    used: HashSet<String>,
-    /// Where each base's numbering resumes, so repeats cost one probe each
-    /// rather than a count up from `-2`.
-    next: HashMap<String, usize>,
-}
+struct Ids(FreeNames);
 
 impl Ids {
     /// An `xs:ID`-safe id from a free-text name: ASCII letters, digits, `_`
@@ -5006,14 +5296,7 @@ impl Ids {
         if !s.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') {
             s.insert(0, '_');
         }
-        let mut candidate = s.clone();
-        let mut n = self.next.get(&s).copied().unwrap_or(2);
-        while !self.used.insert(candidate.clone()) {
-            candidate = format!("{s}-{n}");
-            n += 1;
-        }
-        self.next.insert(s, n);
-        candidate
+        self.0.take(|n| if n == 0 { s.clone() } else { format!("{s}-{}", n + 1) })
     }
 }
 
@@ -5196,8 +5479,8 @@ struct MorphSet {
     ids: Vec<String>,
     /// The id of each controller's MORPH_WEIGHT `<source>` (not its
     /// `<float_array>`): the address a weight channel needs. `None` until the
-    /// controller is written, so a weight channel written before it fails
-    /// loudly rather than addressing nothing.
+    /// controller is written, so a weight channel written before it refuses the
+    /// file rather than addressing nothing.
     weight_sources: Vec<Option<String>>,
 }
 
@@ -5235,6 +5518,10 @@ struct Writer<'s> {
     /// so an identity child changes nothing for any reader.
     skin_part_ids: Vec<Vec<String>>,
     is_joint: Vec<bool>,
+    /// Of each skin, its joints with none of its others above them. three.js
+    /// and assimp search below each `<skeleton>` for the joints' sids, so
+    /// these must cover every joint, and disjointly.
+    skeleton_roots: Vec<Vec<usize>>,
     image_ids: Vec<Option<String>>,
     image_paths: Vec<Option<String>>,
     material_ids: Vec<String>,
@@ -5262,13 +5549,14 @@ impl<'s> Writer<'s> {
             morph_part_ids: Vec::new(),
             light_ids: Vec::new(),
             camera_ids: Vec::new(),
-            ids: Ids { used: HashSet::new(), next: HashMap::new() },
+            ids: Ids(FreeNames::exact()),
             out: Out { s: String::new(), depth: 0 },
             scene_id: String::new(),
             node_ids: Vec::new(),
             wrapper_ids: Vec::new(),
             skin_part_ids: Vec::new(),
             is_joint: Vec::new(),
+            skeleton_roots: Vec::new(),
             image_ids: Vec::new(),
             image_paths: Vec::new(),
             material_ids: Vec::new(),
@@ -5290,24 +5578,30 @@ impl<'s> Writer<'s> {
         let s = self.s;
         self.scene_id = self.ids.make("Scene", "Scene");
         self.is_joint = s.joint_nodes();
+        if !s.skins.is_empty() {
+            let tree = Ancestry::new(&s.parents());
+            self.skeleton_roots = s.skins.iter().map(|k| tree.outermost(&k.joints)).collect();
+        }
         self.plan_morph_sets();
         self.check_controller_budget()?;
+        self.check_skin_controllers(&Budget::default())?;
         for (i, n) in s.nodes.iter().enumerate() {
             let id = self.ids.make(n.name.as_deref().unwrap_or(""), &format!("node{i}"));
             self.node_ids.push(id);
         }
+        let skinned_of: Vec<usize> = s.meshes.iter().map(|m| m.primitives.iter().filter(|p| p.skin.is_some()).count()).collect();
         for (i, n) in s.nodes.iter().enumerate() {
             let w = (self.is_joint[i] && n.mesh.is_some())
                 .then(|| self.ids.make(&format!("{}-geometry", self.node_ids[i]), "geometry"));
             self.wrapper_ids.push(w);
             let skinned = match (n.mesh, n.skin) {
-                (Some(m), Some(_)) => s.meshes[m].primitives.iter().filter(|p| p.skin.is_some()).count(),
+                (Some(m), Some(_)) => skinned_of[m],
                 _ => 0,
             };
             let parts = (1..skinned).map(|k| self.ids.make(&format!("{}-skin{k}", self.node_ids[i]), "skin_part")).collect();
             self.skin_part_ids.push(parts);
         }
-        let mut used_paths: HashSet<String> = HashSet::new();
+        let mut paths = FreeNames::files();
         for (i, im) in s.images.iter().enumerate() {
             if !self.images || !im.format.is_universal() {
                 self.image_ids.push(None);
@@ -5315,13 +5609,8 @@ impl<'s> Writer<'s> {
                 continue;
             }
             let stem = package::safe_file_stem(im.name.as_deref().unwrap_or(""), &format!("image_{i}"));
-            let mut path = format!("{TEXTURE_DIR}/{stem}.{}", im.format.extension());
-            let mut n = 2;
-            // Folded: paths that differ only in case are one file on macOS and Windows.
-            while !used_paths.insert(path.to_ascii_lowercase()) {
-                path = format!("{TEXTURE_DIR}/{stem}_{n}.{}", im.format.extension());
-                n += 1;
-            }
+            let ext = im.format.extension();
+            let path = paths.take(|n| if n == 0 { format!("{TEXTURE_DIR}/{stem}.{ext}") } else { format!("{TEXTURE_DIR}/{stem}_{}.{ext}", n + 1) });
             let id = self.ids.make(&format!("{stem}-image"), "image");
             self.image_ids.push(Some(id));
             self.image_paths.push(Some(path));
@@ -5406,7 +5695,8 @@ impl<'s> Writer<'s> {
     ///   17 for each joint of the skin (the joint names and the bind poses).
     ///
     /// The target geometries themselves are written once, however many sets
-    /// there are, and are bounded by the scene's own validation.
+    /// there are, and are bounded by the scene's own validation. What the
+    /// skins cost with morphs kept or not is [`Writer::check_skin_controllers`]'s.
     fn check_controller_budget(&self) -> Result<(), MeshError> {
         if self.sets.is_empty() {
             return Ok(());
@@ -5458,6 +5748,34 @@ impl<'s> Writer<'s> {
         Ok(())
     }
 
+    /// What the skins cost, charged before the first is written: a mesh gets a
+    /// controller for each skin (and morph set) it is drawn through and each of
+    /// its skinned primitives, with the primitive's weights and every joint of
+    /// the skin; and a node names every root of its skeleton for each of those
+    /// primitives. A few thousand nodes on one skin of as many joints are a
+    /// small file and tens of gigabytes of document.
+    fn check_skin_controllers(&self, budget: &Budget) -> Result<(), MeshError> {
+        let s = self.s;
+        let of_mesh = |m: &super::scene::SceneMesh| {
+            let skinned = m.primitives.iter().filter(|p| p.skin.is_some());
+            skinned.fold((0usize, 0usize), |(count, vertices), p| (count + 1, vertices + p.positions.len()))
+        };
+        let skinned: Vec<(usize, usize)> = s.meshes.iter().map(of_mesh).collect();
+        let mut written = HashSet::new();
+        for (ni, n) in s.nodes.iter().enumerate() {
+            let (Some(mi), Some(si)) = (n.mesh, n.skin) else { continue };
+            let (count, vertices) = skinned[mi];
+            let at = format_args!("collada: the skin controllers, at node {ni}");
+            // A `<skeleton>` element and the id it names.
+            budget.hold(count.saturating_mul(self.skeleton_roots[si].len()), 128, at)?;
+            if written.insert((mi, si, self.node_set[ni])) {
+                budget.charge(Cost::SkinEntries, count.saturating_mul(s.skins[si].joints.len()), at)?;
+                budget.charge(Cost::Vertices, vertices, at)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Which morph controllers each node draws through (`DaeMorphs::Keep`).
     /// A node's controllers are its mesh's, at the node's effective default
     /// weights, and nodes at the same weights share them, unless a clip
@@ -5501,8 +5819,10 @@ impl<'s> Writer<'s> {
         let s = self.s;
         self.target_geom_ids = vec![Vec::new(); s.meshes.len()];
         self.morph_part_ids = vec![Vec::new(); s.nodes.len()];
+        let mut morphed = vec![false; s.meshes.len()];
+        self.sets.iter().for_each(|set| morphed[set.mesh] = true);
         for mi in 0..s.meshes.len() {
-            if !self.sets.iter().any(|set| set.mesh == mi) {
+            if !morphed[mi] {
                 continue;
             }
             for (pi, p) in s.meshes[mi].primitives.iter().enumerate() {
@@ -5553,7 +5873,7 @@ impl<'s> Writer<'s> {
         if !self.sets.is_empty() || self.controllers.values().flatten().any(Option::is_some) {
             self.library_controllers();
         }
-        let clips = self.library_animations();
+        let clips = self.library_animations()?;
         if !clips.is_empty() {
             self.library_animation_clips(&clips);
         }
@@ -6059,7 +6379,7 @@ impl<'s> Writer<'s> {
 
     /// One `<animation>` per animated node and clip, each a baked matrix
     /// channel; returns, per clip, the animations it groups.
-    fn library_animations(&mut self) -> Vec<(usize, Vec<String>)> {
+    fn library_animations(&mut self) -> Result<Vec<(usize, Vec<String>)>, MeshError> {
         let s = self.s;
         let mut clips = Vec::new();
         let mut open = false;
@@ -6084,22 +6404,20 @@ impl<'s> Writer<'s> {
             let mut mats: Vec<Vec<f64>> = vec![Vec::with_capacity(times.len() * 16); nodes.len()];
             // Each weight node's weights at every time, `targets` to a time.
             let mut weights: Vec<Vec<f32>> = vec![Vec::new(); weight_nodes.len()];
+            let moves = Moved::by(s, &a.channels);
             for &t in &times {
-                let pose = pose::sample_pose(s, ai, t);
                 for (k, n) in weight_nodes.iter().enumerate() {
-                    let at = pose.weights.get(*n);
-                    let targets = s.nodes[*n].mesh.map_or(0, |m| s.meshes[m].target_count());
-                    weights[k].extend((0..targets).map(|i| at.and_then(|w| w.get(i)).copied().unwrap_or(0.0)));
+                    weights[k].extend(moves.weights(*n, t));
                 }
                 for (k, n) in nodes.iter().enumerate() {
-                    let m = match pose.trs.get(*n).copied().flatten() {
+                    let m = match moves.trs(*n, t) {
                         // three.js decomposes every matrix key, dividing by
                         // each axis' length: an exactly-zero scale (a part
                         // scaled in from nothing) becomes a NaN rotation and
                         // the part vanishes for good. A millionth renders the
                         // same and decomposes.
                         Some((tr, rot, sc)) => math::compose(tr, rot, math::nonsingular_scale(sc)),
-                        None => pose.matrices.get(*n).copied().unwrap_or(math::IDENTITY),
+                        None => s.nodes[*n].transform.matrix(),
                     };
                     mats[k].extend(row_major(&m));
                 }
@@ -6133,14 +6451,14 @@ impl<'s> Writer<'s> {
                 ids.push(aid);
             }
             for (k, n) in weight_nodes.iter().enumerate() {
-                self.weight_animations(*n, &times, &weights[k], &mut ids);
+                self.weight_animations(*n, &times, &weights[k], &mut ids)?;
             }
             clips.push((ai, ids));
         }
         if open {
             self.out.close("library_animations");
         }
-        clips
+        Ok(clips)
     }
 
     /// The weight animation of the morph controllers node `n` draws
@@ -6154,8 +6472,12 @@ impl<'s> Writer<'s> {
     ///
     /// That is `primitives x targets x 3` values at every time, which is what
     /// `write_scene`'s resample budget charges a weight channel under `Keep`.
-    fn weight_animations(&mut self, n: usize, times: &[f32], values: &[f32], ids: &mut Vec<String>) {
-        let Some(set) = self.node_set.get(n).copied().flatten() else { return };
+    ///
+    /// A node that draws no kept target has no set, and its weights move
+    /// nothing. One that has a set has its controllers written: every one is,
+    /// before the first animation ([`Writer::library_controllers`]).
+    fn weight_animations(&mut self, n: usize, times: &[f32], values: &[f32], ids: &mut Vec<String>) -> Result<(), MeshError> {
+        let Some(set) = self.node_set.get(n).copied().flatten() else { return Ok(()) };
         let targets = self.s.nodes[n].mesh.map_or(0, |m| self.s.meshes[m].target_count());
         let count = times.len();
         // The same text for every primitive and target, built once: the
@@ -6165,9 +6487,9 @@ impl<'s> Writer<'s> {
         let weights_text: Vec<String> = (0..targets).map(|i| join_f32((0..count).map(|k| values[k * targets + i]))).collect();
         for pi in 0..self.sets[set].ids.len() {
             let cid = self.sets[set].ids[pi].clone();
-            let weight_source = self.sets[set].weight_sources[pi]
-                .clone()
-                .expect("a morph controller is written before the animation that addresses its weights");
+            let Some(weight_source) = self.sets[set].weight_sources[pi].clone() else {
+                return Err(malformed(format!("the weights of node {n} are animated, and its morph controller has not been written")));
+            };
             for (i, weights) in weights_text.iter().enumerate() {
                 let aid = self.ids.make(&format!("{cid}-w{i}-anim"), "anim");
                 self.out.open("animation", &[("id", &aid)]);
@@ -6185,6 +6507,7 @@ impl<'s> Writer<'s> {
                 ids.push(aid);
             }
         }
+        Ok(())
     }
 
     fn library_animation_clips(&mut self, clips: &[(usize, Vec<String>)]) {
@@ -6282,36 +6605,6 @@ impl<'s> Writer<'s> {
         self.out.close("library_visual_scenes");
     }
 
-    /// The skeleton roots of a skin: its joints with no ancestor among its
-    /// joints. three.js and assimp search below each `<skeleton>` for the
-    /// joints' sids, so these must cover every joint, and disjointly.
-    fn skeleton_roots(&self, si: usize) -> Vec<usize> {
-        let s = self.s;
-        let joints: HashSet<usize> = s.skins[si].joints.iter().copied().collect();
-        let parents = s.parents();
-        let mut roots = Vec::new();
-        for &j in &s.skins[si].joints {
-            let mut cur = parents.get(j).copied().flatten();
-            let mut steps = 0;
-            let mut covered = false;
-            while let Some(p) = cur {
-                if joints.contains(&p) {
-                    covered = true;
-                    break;
-                }
-                steps += 1;
-                if steps > s.nodes.len() {
-                    break;
-                }
-                cur = parents.get(p).copied().flatten();
-            }
-            if !covered && !roots.contains(&j) {
-                roots.push(j);
-            }
-        }
-        roots
-    }
-
     /// What node `ni` draws and places, in the schema's order (1.4.1
     /// `<node>`: instance_camera, instance_controller, instance_geometry,
     /// instance_light, then child nodes). A joint's wrapper node draws all
@@ -6339,7 +6632,7 @@ impl<'s> Writer<'s> {
         // `morph_part_ids`).
         let mut later: Vec<(usize, String)> = Vec::new();
         if let Some(per_prim) = &per_prim {
-            let roots = n.skin.map(|si| self.skeleton_roots(si)).unwrap_or_default();
+            let roots = n.skin.map(|si| self.skeleton_roots[si].clone()).unwrap_or_default();
             let mut k = 0;
             for (pi, cid) in per_prim.iter().enumerate() {
                 let Some(cid) = cid else { continue };
@@ -6367,7 +6660,7 @@ impl<'s> Writer<'s> {
         }
         self.instance_light(ni);
         if !later.is_empty() {
-            let roots = n.skin.map(|si| self.skeleton_roots(si)).unwrap_or_default();
+            let roots = n.skin.map(|si| self.skeleton_roots[si].clone()).unwrap_or_default();
             for (k, (pi, cid)) in later.into_iter().enumerate() {
                 let part_ids = if n.skin.is_some() { &self.skin_part_ids[ni] } else { &self.morph_part_ids[ni] };
                 let Some(part_id) = part_ids.get(k).cloned() else { continue };
@@ -7172,7 +7465,7 @@ mod tests {
         let vertices = by_id(root, geometry).child("mesh")?.child("vertices")?;
         let input = vertices.children_named("input").find(|i| i.attr("semantic") == Some(semantic))?;
         let source = by_id(root, ref_id(input.attr("source")?));
-        super::super::xml::floats(&source.child("float_array")?.text).ok()
+        source.child("float_array")?.text.split_ascii_whitespace().map(|n| n.parse().ok()).collect()
     }
 
     fn weights_of(s: &Scene, anim: usize, node: usize, t: f32) -> Vec<f32> {
@@ -7758,7 +8051,7 @@ mod tests {
         assert!(sets < MAX_SCENE_VERTICES, "the morph controllers do not account for the refusal");
         // Bake copies the mesh to every morphed node, and refuses it as ever.
         let bake = super::super::write_scene(&many, MeshFormat::Dae, WriteOptions::default());
-        assert!(matches!(&bake, Err(MeshError::Unsupported(m)) if m.contains("the meshes pass")), "Bake: {:?}", bake.err());
+        assert!(matches!(&bake, Err(MeshError::Unsupported(m)) if m.contains("the meshes written out")), "Bake: {:?}", bake.err());
         // A few sets are not refused, and write a skin controller for each.
         let few = copy(fixture, 3);
         let pkg = super::super::write_scene(&few, MeshFormat::Dae, keep_opts()).unwrap_or_else(|e| panic!("a few sets are fine: {e}")).package;
@@ -8420,6 +8713,31 @@ mod tests {
         );
         let s = read_doc(&scene_doc(&g, r##"<node id="n"><instance_geometry url="#g"/></node>"##)).unwrap().scene;
         assert_eq!(s.meshes[0].primitives[0].positions, vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]);
+    }
+
+    /// The triangle, its positions' accessor holding no `<param>`.
+    fn tri_without_params(count: &str, stride: &str) -> String {
+        let g = format!(
+            r##"<geometry id="g"><mesh><source id="g-p"><float_array id="g-pa" count="9">0 0 0 1 0 0 0 1 0</float_array><technique_common><accessor source="#g-pa" count="{count}" stride="{stride}"/></technique_common></source><vertices id="g-v"><input semantic="POSITION" source="#g-p"/></vertices><triangles count="1"><input semantic="VERTEX" source="#g-v" offset="0"/><p>0 1 2</p></triangles></mesh></geometry>"##
+        );
+        scene_doc(&g, r##"<node id="n"><instance_geometry url="#g"/></node>"##)
+    }
+
+    #[test]
+    fn an_accessor_without_params_is_its_whole_stride() {
+        let s = read_doc(&tri_without_params("3", "3")).unwrap().scene;
+        assert_eq!(s.meshes[0].primitives[0].positions, vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]);
+    }
+
+    /// The stride is the file's own number, so it is compared with
+    /// the array and never becomes a list of that many places. (The largest
+    /// one is no allocation at all, which is why a test may name it.)
+    #[test]
+    fn refuses_a_stride_past_its_array_before_expanding_it() {
+        for (count, stride) in [("1", "10"), ("1", "18446744073709551615"), ("3", "18446744073709551615")] {
+            let e = read_doc(&tri_without_params(count, stride)).unwrap_err();
+            assert!(matches!(&e, MeshError::Malformed(m) if m.contains("9-value array")), "{count} x {stride}: {e}");
+        }
     }
 
     #[test]
@@ -9760,7 +10078,7 @@ mod tests {
         let nodes = root.descendants_named("node");
         let matrix = |name: &str| -> Mat4 {
             let n = nodes.iter().find(|n| n.attr("name") == Some(name)).unwrap_or_else(|| panic!("no node {name}"));
-            let values = parse_f64_list(&kid(n, "matrix").unwrap().text, name).unwrap();
+            let values = parse_f64_list(&kid(&Budget::default(), n, "matrix").unwrap().text, name).unwrap();
             matrix_from_row_major(&values).unwrap()
         };
         let (want_lights, want_cameras) = lightcam::frames(&fixture, None);
@@ -10294,5 +10612,520 @@ mod tests {
         }
         let w = want_cameras.iter().find(|c| c.node == "persp_camera_node").unwrap();
         assert!(near3(got_cameras[0].eye, w.eye, 1e-5) && near3(got_cameras[0].forward, w.forward, 1e-5) && near3(got_cameras[0].up, w.up, 1e-5), "{:?} against {w:?}", got_cameras[0]);
+    }
+
+    // ── what a read may cost ────────────────────────────────────────────────
+
+    fn read_within(body: &str, budget: &Budget) -> Result<SceneRead, MeshError> {
+        read_scene_within(&doc(body), &NoSidecars, budget)
+    }
+
+    /// What reading `body` spends of `cost`.
+    fn spent(body: &str, cost: Cost) -> usize {
+        let budget = Budget::default();
+        read_within(body, &budget).unwrap_or_else(|e| panic!("{e}"));
+        budget.spent(cost)
+    }
+
+    /// The memory reading `body` is charged beside its document's tree.
+    fn held(body: &str) -> usize {
+        let tree = Budget::default();
+        super::super::xml::parse_within(&doc(body), &tree).unwrap();
+        spent(body, Cost::Memory) - tree.spent(Cost::Memory)
+    }
+
+    /// `body` reads under a cap of exactly what it spends of `cost`, and one
+    /// less refuses it, naming what the cap counts.
+    fn costs_exactly(body: &str, cost: Cost, n: usize, unit: &str) {
+        assert_eq!(spent(body, cost), n);
+        read_within(body, &Budget::default().capped(cost, n)).unwrap_or_else(|e| panic!("at the cap: {e}"));
+        let e = read_within(body, &Budget::default().capped(cost, n - 1)).map(|_| ()).unwrap_err();
+        assert!(matches!(&e, MeshError::Unsupported(m) if m.contains(&format!("limit of {} {unit}", n - 1))), "{e:?}");
+    }
+
+    /// A vertex is charged where it is numbered, so a geometry of
+    /// too many is refused with that many built, not all of them; and the
+    /// same geometry in another mesh is another copy.
+    #[test]
+    fn vertices_are_charged_as_they_are_made_and_again_for_each_copy() {
+        costs_exactly(&tri_doc(""), Cost::Vertices, 3, "vertices");
+        costs_exactly(&tri_doc(""), Cost::Indices, 3, "indices");
+        // Two nodes drawing it unlike each other: two meshes. Alike: one.
+        let g = geom("g", &TRI, r##"<triangles count="1" material="s"><input semantic="VERTEX" source="#g-v" offset="0"/><p>0 1 2</p></triangles>"##);
+        let materials = r##"<library_effects><effect id="fx"><profile_COMMON><technique sid="t"><lambert/></technique></profile_COMMON></effect></library_effects><library_materials><material id="m"><instance_effect url="#fx"/></material></library_materials>"##;
+        let plain = r##"<node><instance_geometry url="#g"/></node>"##;
+        let bound = r##"<node><instance_geometry url="#g"><bind_material><technique_common><instance_material symbol="s" target="#m"/></technique_common></bind_material></instance_geometry></node>"##;
+        let of = |nodes: &str| format!("{materials}{}", scene_doc(&g, nodes));
+        assert_eq!(spent(&of(&bound.repeat(3)), Cost::Vertices), 3, "three nodes, one mesh");
+        costs_exactly(&of(&format!("{plain}{bound}")), Cost::Vertices, 6, "vertices");
+    }
+
+    /// A controller lists its joints again though every controller
+    /// may share the arrays, and so does each skin it becomes.
+    #[test]
+    fn skins_pay_for_their_joints() {
+        let body = skin_doc("", r#"<Name_array id="cja" count="2">J0 J1</Name_array>"#, "0 0 1 0 1 0", "1 1 1", "1");
+        costs_exactly(&body, Cost::SkinEntries, 4, "skin joints");
+        // The same controller drawn three times is one skin.
+        let more = r##"<node><instance_controller url="#c"><skeleton>#j0</skeleton></instance_controller></node>"##;
+        let thrice = body.replace("</visual_scene>", &format!("{more}{more}</visual_scene>"));
+        assert_eq!(spent(&thrice, Cost::SkinEntries), 4);
+    }
+
+    /// Which node a joint's sid means. The nearest under any of the
+    /// `<skeleton>`s; of two as near, the one under the earlier `<skeleton>`;
+    /// then the earlier in the document. Nothing is kept for each list of
+    /// skeletons, only one index of the document's sids.
+    #[test]
+    fn a_joint_is_the_nearest_node_of_its_sid_under_its_skeletons() {
+        let j = |id: &str, sid: &str, under: &str| format!(r#"<node id="{id}" name="{id}" sid="{sid}" type="JOINT">{under}</node>"#);
+        // a          c          e (J0)
+        // └ b (J0)   ├ d        ├ f (J1)
+        //   └ (J1)   │ └ (J1)   └ h (J1)
+        //            └ (J0)
+        let nodes = [
+            j("a", "A", &j("b", "J0", &j("b1", "J1", ""))),
+            j("c", "C", &format!("{}{}", j("d", "D", &j("d1", "J1", "")), j("c0", "J0", ""))),
+            j("e", "J0", &format!("{}{}", j("f", "J1", ""), j("h", "J1", ""))),
+        ]
+        .concat();
+        let skin = skin_doc("", r#"<Name_array id="cja" count="2">J0 J1</Name_array>"#, "0 0 1 0 1 0", "1 1 1", "1");
+        let joints = |skeletons: &[&str]| -> Vec<String> {
+            let list: String = skeletons.iter().map(|s| format!("<skeleton>#{s}</skeleton>")).collect();
+            let from = skin.find(r#"<node id="j0""#).unwrap();
+            let to = skin.find("</visual_scene>").unwrap();
+            let body = format!(r##"{}{nodes}<node><instance_controller url="#c">{list}</instance_controller></node>{}"##, &skin[..from], &skin[to..]);
+            // The controller is `c` too: the node keeps the id, the controller takes another.
+            let body = body.replace(r#"<controller id="c">"#, r#"<controller id="ctl">"#).replace(r##"url="#c""##, r##"url="#ctl""##);
+            let s = read_doc(&body).unwrap_or_else(|e| panic!("{e}")).scene;
+            s.skins[0].joints.iter().map(|n| s.nodes[*n].name.clone().unwrap()).collect()
+        };
+        assert_eq!(joints(&["a"]), ["b", "b1"]);
+        assert_eq!(joints(&["c"]), ["c0", "d1"]);
+        assert_eq!(joints(&["e"]), ["e", "f"], "the root itself, and the earlier of two children");
+        assert_eq!(joints(&["a", "c"]), ["b", "b1"], "as near under both: the earlier skeleton");
+        assert_eq!(joints(&["c", "a"]), ["c0", "d1"]);
+        assert_eq!(joints(&["a", "e"]), ["e", "f"], "nearer under the later one");
+        assert_eq!(joints(&["d", "a"]), ["b", "d1"]);
+        assert_eq!(joints(&["h"]), ["b", "h"], "what is under no skeleton is looked for everywhere");
+    }
+
+    /// A weight channel holds a value for every target at every time,
+    /// so it pays for the product, not for its times alone.
+    #[test]
+    fn weight_keys_are_charged_for_every_target() {
+        // `targets` targets of a triangle, their first weight keyed `keys` times.
+        let body = |targets: usize, keys: usize| {
+            let base = geom("base", &TRI, r##"<triangles count="1"><input semantic="VERTEX" source="#base-v" offset="0"/><p>0 1 2</p></triangles>"##);
+            let times: Vec<String> = (0..keys).map(|k| k.to_string()).collect();
+            let anim = anim("mwa(0)", &times.join(" "), &vec!["1"; keys].join(" "), 1, None, "");
+            format!(
+                r##"<library_controllers><controller id="mc"><morph source="#base" method="RELATIVE"><source id="mt"><IDREF_array id="mta" count="{targets}">{}</IDREF_array><technique_common><accessor source="#mta" count="{targets}" stride="1"><param name="IDREF" type="IDREF"/></accessor></technique_common></source><source id="mw"><float_array id="mwa" count="{targets}">{}</float_array><technique_common><accessor source="#mwa" count="{targets}" stride="1"><param name="MORPH_WEIGHT" type="float"/></accessor></technique_common></source><targets><input semantic="MORPH_TARGET" source="#mt"/><input semantic="MORPH_WEIGHT" source="#mw"/></targets></morph></controller></library_controllers>{anim}{}"##,
+                vec!["tgt"; targets].join(" "),
+                vec!["0"; targets].join(" "),
+                scene_doc(&format!("{base}{}", geom("tgt", &TRI, "")), r##"<node id="n"><instance_controller url="#mc"/></node>"##)
+            )
+        };
+        let more = |targets: usize| spent(&body(targets, 9), Cost::MorphValues) - spent(&body(targets, 5), Cost::MorphValues);
+        assert_eq!((more(2), more(7)), (4 * 2, 4 * 7), "four more times, every target at each");
+        let all = spent(&body(7, 9), Cost::MorphValues);
+        costs_exactly(&body(7, 9), Cost::MorphValues, all, "morph target values");
+    }
+
+    /// Any number of channels may set one value, and each was
+    /// evaluated at every sample. Only the last shows, so only it is.
+    #[test]
+    fn a_channel_that_a_later_one_hides_is_not_evaluated() {
+        let node = r#"<translate sid="t">0 0 0</translate><scale sid="s">1 1 1</scale>"#;
+        // `sm2` ends at 9 where `sm` ends at 1.
+        let x = anim("n/t.X", "0 1", "0 1", 1, Some("LINEAR"), "");
+        let own = ["an", "ti", "tia", "vo", "voa", "ii", "iia", "sm"];
+        let other = |a: String| own.iter().fold(a, |a, id| a.replace(&format!("\"{id}\""), &format!("\"{id}2\"")).replace(&format!("\"#{id}\""), &format!("\"#{id}2\"")));
+        let y = other(anim("n/t.X", "0 1", "0 9", 1, Some("LINEAR"), ""));
+        let channel = r##"<channel source="#sm" target="n/t.X"/>"##;
+        assert!(x.contains(channel));
+        let of = |channels: usize| format!("{}{y}{}", x.replace(channel, &channel.repeat(channels)), tri_doc(node));
+        let s = read_doc(&of(40)).unwrap().scene;
+        assert!((x_at(&s, 0.5) - 4.5).abs() < 1e-5, "the last channel wins: {}", x_at(&s, 0.5));
+        assert_eq!(spent(&of(40), Cost::Evaluations), spent(&of(1), Cost::Evaluations));
+        // A whole vector after its X hides it; an X after the vector does not
+        // hide the rest.
+        let whole = other(anim("n/t", "0 1", "0 0 0 5 6 7", 3, Some("LINEAR"), ""));
+        let end = |body: String| pose::sample_pose(&read_doc(&body).unwrap().scene, 0, 1.0).trs[0].unwrap().0;
+        assert_eq!(end(format!("{x}{whole}{}", tri_doc(node))), [5.0, 6.0, 7.0]);
+        assert_eq!(end(format!("{whole}{x}{}", tri_doc(node))), [1.0, 6.0, 7.0]);
+        // And what is left is charged: two curves and two transforms, times
+        // the samples, on top of the keys themselves.
+        let body = format!("{whole}{x}{}", tri_doc(node));
+        let samples = read_doc(&body).unwrap().scene.animations[0].channels[0].times.len();
+        costs_exactly(&body, Cost::Evaluations, 2 * 2 + samples * (2 + 2), "evaluations");
+    }
+
+    /// Keys are copied out of their arrays for each sampler, and any
+    /// number of samplers may name one array.
+    #[test]
+    fn samplers_that_share_an_array_each_pay_for_their_keys() {
+        let node = r#"<translate sid="t">0 0 0</translate>"#;
+        let one = anim("n/t.X", "0 1 2 3", "0 1 2 3", 1, None, "");
+        let sampler = one[one.find("<sampler").unwrap()..one.find("</animation>").unwrap()].to_string();
+        let of = |samplers: usize| {
+            let extra: String = (0..samplers).map(|k| sampler.replace("\"sm\"", &format!("\"sm{k}\"")).replace("\"#sm\"", &format!("\"#sm{k}\"")).replace("t.X", "t.Y")).collect();
+            format!("{}{}", one.replace("</animation>", &format!("{extra}</animation>")), tri_doc(node))
+        };
+        let each = held(&of(2)) - held(&of(1));
+        assert_eq!(each, 4 * (16 + 40), "four keys of one value");
+        assert_eq!(held(&of(6)) - held(&of(1)), 5 * each);
+    }
+
+    /// An XML document's tree takes many times the file, so the
+    /// read that asked for it pays for it while it is built.
+    #[test]
+    fn a_documents_tree_is_charged_to_its_read() {
+        let of = |extras: usize| format!("{}{}", "<library_force_fields/>".repeat(extras), tri_doc(""));
+        let each = (spent(&of(300), Cost::Memory) - spent(&of(200), Cost::Memory)) / 100;
+        assert!(each >= std::mem::size_of::<Element>() + "library_force_fields".len(), "{each} bytes for an element");
+        let whole = spent(&of(300), Cost::Memory);
+        let e = read_within(&of(300), &Budget::default().capped(Cost::Memory, whole / 2)).map(|_| ()).unwrap_err();
+        assert!(matches!(&e, MeshError::Unsupported(m) if m.contains("the XML") && m.contains("bytes of memory")), "{e:?}");
+    }
+
+    /// A namespace's address may be as long as the file, and every
+    /// element and attribute may be in it. It is kept once.
+    #[test]
+    fn a_namespace_is_kept_once_for_all_the_names_in_it() {
+        let of = |length: usize| format!(r#"<extra xmlns:x="{}">{}</extra>{}"#, "n".repeat(length), r#"<x:a x:b="1"/>"#.repeat(200), tri_doc(""));
+        let more = spent(&of(5_010), Cost::Memory) - spent(&of(10), Cost::Memory);
+        assert!((5_000..3 * 5_000).contains(&more), "5,000 more characters of an address took {more} bytes");
+    }
+
+    /// How many copies of a name `body` pays for: what a character more of it
+    /// costs, in bytes of memory.
+    fn copies_paid(body: &dyn Fn(&str) -> String) -> usize {
+        let of = |length: usize| spent(&body(&"n".repeat(length)), Cost::Memory);
+        (of(1_100) - of(100)) / 1_000
+    }
+
+    /// How many of the scene's names hold it.
+    fn copies_kept(body: &dyn Fn(&str) -> String) -> usize {
+        let name = "n".repeat(100);
+        let s = read_doc(&body(&name)).unwrap_or_else(|e| panic!("{e}")).scene;
+        let of_things = s.nodes.iter().map(|n| &n.name).chain(s.meshes.iter().map(|m| &m.name)).chain(s.skins.iter().map(|k| &k.name));
+        let of_things = of_things.chain(s.materials.iter().map(|m| &m.name)).chain(s.textures.iter().map(|t| &t.name));
+        let shapes = s.meshes.iter().flat_map(|m| &m.target_names);
+        of_things.flatten().chain(shapes).filter(|n| n.contains(&name)).count()
+    }
+
+    /// A morph controller whose base is `base`, listing `tgt` `times` over.
+    fn morph(id: &str, times: usize) -> String {
+        format!(
+            r##"<controller id="{id}"><morph source="#base" method="RELATIVE"><source id="{id}t"><IDREF_array id="{id}ta" count="{times}">{}</IDREF_array><technique_common><accessor source="#{id}ta" count="{times}" stride="1"><param name="IDREF" type="IDREF"/></accessor></technique_common></source><source id="{id}w"><float_array id="{id}wa" count="{times}">{}</float_array><technique_common><accessor source="#{id}wa" count="{times}" stride="1"><param name="MORPH_WEIGHT" type="float"/></accessor></technique_common></source><targets><input semantic="MORPH_TARGET" source="#{id}t"/><input semantic="MORPH_WEIGHT" source="#{id}w"/></targets></morph></controller>"##,
+            vec!["tgt"; times].join(" "),
+            vec!["0"; times].join(" ")
+        )
+    }
+
+    /// An element that many refer to may have most of
+    /// the document in it, so what is looked for there is found once for all of
+    /// them. Counted in the children that are looked at, of which the shared
+    /// element has 3,000 that say nothing.
+    #[test]
+    fn what_many_refer_to_is_looked_through_once() {
+        let nothing = "<asset/>".repeat(3_000);
+        let within = |xml: String, tag: &str| xml.replacen(tag, &format!("{tag}{nothing}"), 1);
+        let triangles = |n: usize| r##"<triangles count="1" material="s"><input semantic="VERTEX" source="#g-v" offset="0"/><p>0 1 2</p></triangles>"##.repeat(n);
+        let one = r##"<node><instance_geometry url="#g"/></node>"##;
+        let effect = |shader: &str| format!(r##"<library_effects><effect id="fx"><profile_COMMON><newparam sid="c"><float4>1 0 0 1</float4></newparam><technique sid="t"><lambert>{shader}</lambert></technique></profile_COMMON></effect></library_effects><library_materials><material id="m"><instance_effect url="#fx"/></material></library_materials>"##);
+        let bound = r##"<node><instance_geometry url="#g"><bind_material><technique_common><instance_material symbol="s" target="#m"/></technique_common></bind_material></instance_geometry></node>"##;
+        let table: [(&str, &dyn Fn(usize) -> String); 6] = [
+            ("copies of a node", &|n| {
+                let nodes = within(format!(r##"<library_nodes><node id="n">{}</node></library_nodes>"##, r##"<instance_geometry url="#g"/>"##), r#"<node id="n">"#);
+                format!("{nodes}{}", scene_doc(&geom("g", &TRI, &triangles(1)), &format!("<node>{}</node>", r##"<instance_node url="#n"/>"##.repeat(n))))
+            }),
+            ("primitives of a mesh's vertices", &|n| scene_doc(&within(geom("g", &TRI, &triangles(n)), r#"<vertices id="g-v">"#), one)),
+            ("inputs of a source", &|n| scene_doc(&within(geom("g", &TRI, &triangles(n)), r#"<source id="g-p">"#), one)),
+            ("morph targets of a geometry", &|n| {
+                let geometries = format!("{}{}", geom("base", &TRI, &triangles(1).replace("#g-v", "#base-v")), within(geom("tgt", &TRI, ""), "<mesh>"));
+                format!("<library_controllers>{}</library_controllers>{}", morph("mc", n), scene_doc(&geometries, r##"<node><instance_controller url="#mc"/></node>"##))
+            }),
+            ("primitives of a material", &|n| format!("{}{}", within(effect(""), r#"<material id="m">"#), scene_doc(&geom("g", &TRI, &triangles(n)), bound))),
+            ("colours of a parameter", &|n| {
+                let shader = r#"<diffuse><param ref="c"/></diffuse>"#.repeat(n);
+                format!("{}{}", within(effect(&shader), r#"<newparam sid="c">"#), scene_doc(&geom("g", &TRI, &triangles(1)), bound))
+            }),
+        ];
+        let mut again = Vec::new();
+        for (what, of) in table {
+            let (once, often) = (spent(&of(1), Cost::Visits), spent(&of(40), Cost::Visits));
+            assert!(once > 3_000, "{what}: {once}");
+            if often > once + 3_000 {
+                again.push(format!("{what}: one looks at {once} children, 40 at {often}"));
+            }
+        }
+        assert!(again.is_empty(), "{again:#?}");
+    }
+
+    /// Where each does look for itself, each pays for all it looks through.
+    /// Past the cap that is what the file is refused for, not for a thing that
+    /// was no longer found.
+    #[test]
+    fn every_look_through_an_element_is_paid_for() {
+        let of = |n: usize| {
+            let nothing = "<asset/>".repeat(3_000);
+            let shader = format!("<transparency>{}</transparency>", r#"<param ref="c"/>"#.repeat(n));
+            let effect = format!(r##"<library_effects><effect id="fx"><profile_COMMON><newparam sid="c">{nothing}</newparam><technique sid="t"><lambert>{shader}</lambert></technique></profile_COMMON></effect></library_effects><library_materials><material id="m"><instance_effect url="#fx"/></material></library_materials>"##);
+            let g = geom("g", &TRI, r##"<triangles count="1" material="s"><input semantic="VERTEX" source="#g-v" offset="0"/><p>0 1 2</p></triangles>"##);
+            let node = r##"<node><instance_geometry url="#g"><bind_material><technique_common><instance_material symbol="s" target="#m"/></technique_common></bind_material></instance_geometry></node>"##;
+            format!("{effect}{}", scene_doc(&g, node))
+        };
+        let (few, many) = (spent(&of(2), Cost::Visits), spent(&of(10), Cost::Visits));
+        assert!((8 * 3_000..9 * 3_000).contains(&(many - few)), "{few}, then {many}");
+        for cap in [many - 1, 3_000, 10] {
+            let e = read_within(&of(10), &Budget::default().capped(Cost::Visits, cap)).map(|_| ()).unwrap_err();
+            assert!(matches!(&e, MeshError::Unsupported(m) if m.contains("the elements looked through")), "{cap}: {e:?}");
+        }
+    }
+
+    /// What is looked up by a name is paid for by its length, as many may look
+    /// for one: every mesh by its material's symbol, every skin by its joints.
+    #[test]
+    fn every_look_up_by_a_name_is_paid_for() {
+        let paid = |body: &dyn Fn(&str) -> String| {
+            let of = |length: usize| spent(&body(&"n".repeat(length)), Cost::Visits);
+            (of(1_100) - of(100)) / 1_000
+        };
+        let symbol = |name: &str| {
+            let materials: String = (0..4).map(|i| format!(r##"<material id="m{i}"><instance_effect url="#fx"/></material>"##)).collect();
+            let effect = r##"<library_effects><effect id="fx"><profile_COMMON><technique sid="t"><lambert/></technique></profile_COMMON></effect></library_effects>"##;
+            let g = geom("g", &TRI, &format!(r##"<triangles count="1" material="{name}"><input semantic="VERTEX" source="#g-v" offset="0"/><p>0 1 2</p></triangles>"##));
+            let nodes: String = (0..4).map(|i| format!(r##"<node><instance_geometry url="#g"><bind_material><technique_common><instance_material symbol="{name}" target="#m{i}"/></technique_common></bind_material></instance_geometry></node>"##)).collect();
+            format!("{effect}<library_materials>{materials}</library_materials>{}", scene_doc(&g, &nodes))
+        };
+        // Every node that draws it is the bind shape of a skin of its own.
+        let joint = |name: &str| {
+            let more = r##"<node><instance_controller url="#c"><skeleton>#j0</skeleton></instance_controller></node>"##.repeat(3);
+            skin_doc("", &format!(r#"<Name_array id="cja" count="2">{name} J1</Name_array>"#), "0 0 -1 0 1 0", "1 1 1", "1")
+                .replace(r#"sid="J0""#, &format!(r#"sid="{name}""#))
+                .replace("</visual_scene>", &format!("{more}</visual_scene>"))
+        };
+        let target = |name: &str| {
+            let controllers: String = (0..4).map(|i| morph(&format!("mc{i}"), 1)).collect();
+            let nodes: String = (0..4).map(|i| format!(r##"<node><instance_controller url="#mc{i}"/></node>"##)).collect();
+            let prims = |id: &str| format!(r##"<triangles count="1"><input semantic="VERTEX" source="#{id}-v" offset="0"/><p>0 1 2</p></triangles>"##);
+            let geometries = format!("{}{}", geom("base", &TRI, &prims("base")), geom("tgt", &TRI, "").replace(r#"<geometry id="tgt""#, &format!(r#"<geometry id="{name}""#)));
+            format!("<library_controllers>{}</library_controllers>{}", controllers.replace(">tgt<", &format!(">{name}<")), scene_doc(&geometries, &nodes))
+        };
+        assert_eq!(paid(&symbol), 4, "a material's symbol, by four meshes");
+        assert_eq!(paid(&target), 4, "a blend shape's id, by four controllers");
+        assert_eq!(paid(&joint), 4, "a joint's sid, by four skins");
+    }
+
+    /// What a file names once, a scene may hold many times: a
+    /// geometry's name in every mesh made of it, a blend shape's in every place
+    /// that lists it, a node's in every part drawn beside its first, a
+    /// controller's in every skin, a material's for every way it is bound. A
+    /// name may be as long as the file, so every copy is paid for.
+    #[test]
+    fn every_copy_of_a_name_is_paid_for() {
+        let tri = |id: &str, name: &str, more: &str| {
+            let prims = format!(r##"<triangles count="1" material="s"><input semantic="VERTEX" source="#{id}-v" offset="0"/><p>0 1 2</p></triangles>"##);
+            geom(id, &TRI, &prims).replace(&format!(r#"name="{id}""#), &format!(r#"name="{name}""#)).replace("</mesh>", &format!("</mesh>{more}"))
+        };
+        let materials = |count: usize, name: &str| {
+            let list: String = (0..count).map(|i| format!(r##"<material id="m{i}" name="{name}"><instance_effect url="#fx"/></material>"##)).collect();
+            format!(r##"<library_effects><effect id="fx"><profile_COMMON><technique sid="t"><lambert/></technique></profile_COMMON></effect></library_effects><library_materials>{list}</library_materials>"##)
+        };
+        let bound = |geometry: &str, material: usize| format!(r##"<node><instance_geometry url="#{geometry}"><bind_material><technique_common><instance_material symbol="s" target="#m{material}"/></technique_common></bind_material></instance_geometry></node>"##);
+        let morphs = |target: &str, controllers: &str, nodes: &str| {
+            format!("<library_controllers>{controllers}</library_controllers>{}", scene_doc(&format!("{}{}", tri("base", "base", ""), tri("tgt", target, "")), nodes))
+        };
+        let geometry = |name: &str| format!("{}{}", materials(4, "m"), scene_doc(&tri("g", name, ""), &(0..4).map(|i| bound("g", i)).collect::<String>()));
+        let shape = |name: &str| {
+            let nodes: String = (0..3).map(|i| format!(r##"<node><instance_controller url="#mc{i}"/></node>"##)).collect();
+            morphs(name, &(0..3).map(|i| morph(&format!("mc{i}"), 5)).collect::<String>(), &nodes)
+        };
+        let part = |name: &str| morphs("tgt", &morph("mc", 1), &format!(r##"<node name="{name}">{}</node>"##, r##"<instance_controller url="#mc"/>"##.repeat(4)));
+        // Every node that draws it is the bind shape of a skin of its own.
+        let skin = |name: &str| {
+            let more = r##"<node><instance_controller url="#c"><skeleton>#j0</skeleton></instance_controller></node>"##.repeat(3);
+            skin_doc("", r#"<IDREF_array id="cja" count="2">j0 j1</IDREF_array>"#, "0 0 -1 0 1 0", "1 1 1", "1")
+                .replace(r#"<param name="JOINT" type="name"/>"#, r#"<param name="JOINT" type="IDREF"/>"#)
+                .replace(r#"<controller id="c">"#, &format!(r#"<controller id="c" name="{name}">"#))
+                .replace("</visual_scene>", &format!("{more}</visual_scene>"))
+        };
+        // Bound to a geometry that is seen from both sides, and to one that is not.
+        let material = |name: &str| {
+            let both = r#"<extra><technique profile="MAYA"><double_sided>1</double_sided></technique></extra>"#;
+            format!("{}{}", materials(1, name), scene_doc(&format!("{}{}", tri("g", "g", ""), tri("h", "h", both)), &format!("{}{}", bound("g", 0), bound("h", 0))))
+        };
+        let table: [(&str, &dyn Fn(&str) -> String, usize); 5] =
+            [("a geometry", &geometry, 4), ("a blend shape", &shape, 15), ("a node's parts", &part, 4), ("a skin", &skin, 4), ("a material", &material, 2)];
+        for (what, body, copies) in table {
+            assert_eq!(copies_kept(body), copies, "{what}");
+            // And the document's own.
+            assert_eq!(copies_paid(body), copies + 1, "{what}");
+        }
+    }
+
+    /// A channel of one key is a few numbers and a record of many
+    /// times that, and every copy of a node has three in every clip.
+    #[test]
+    fn a_nodes_channels_are_paid_for_by_every_copy_in_every_clip() {
+        let g = geom("g", &TRI, r##"<triangles count="1"><input semantic="VERTEX" source="#g-v" offset="0"/><p>0 1 2</p></triangles>"##);
+        let of = |copies: usize, clips: usize| {
+            let clips: String = (0..clips).map(|i| format!(r##"<animation_clip id="c{i}"><instance_animation url="#an"/></animation_clip>"##)).collect();
+            format!(
+                r##"<library_geometries>{g}</library_geometries>{}<library_animation_clips>{clips}</library_animation_clips><library_nodes><node id="n"><translate sid="t">0 0 0</translate><instance_geometry url="#g"/></node></library_nodes><library_visual_scenes><visual_scene id="vs"><node>{}</node></visual_scene></library_visual_scenes><scene><instance_visual_scene url="#vs"/></scene>"##,
+                anim("n/t.X", "0", "1", 1, None, ""),
+                r##"<instance_node url="#n"/>"##.repeat(copies)
+            )
+        };
+        let s = read_doc(&of(20, 5)).unwrap().scene;
+        assert_eq!(s.animations.iter().map(|a| a.channels.len()).sum::<usize>(), 20 * 5 * 3);
+        let more = spent(&of(20, 5), Cost::Memory) - spent(&of(20, 1), Cost::Memory);
+        assert!(more >= 20 * 4 * 3 * Channel::RECORD, "four clips more took {more} bytes");
+        let whole = spent(&of(20, 5), Cost::Memory);
+        let e = read_within(&of(20, 5), &Budget::default().capped(Cost::Memory, whole - 1)).map(|_| ()).unwrap_err();
+        assert!(matches!(&e, MeshError::Unsupported(m) if m.contains("channels") && m.contains("bytes of memory")), "{e:?}");
+    }
+
+    /// The pre-order `showing` keeps: what later sets cover is hidden, what
+    /// they leave open is not.
+    #[test]
+    fn what_later_sets_leave_open_still_shows() {
+        assert_eq!(showing(4, &[0..4, 1..2, 0..4]), [2]);
+        assert_eq!(showing(4, &[0..4, 1..2]), [0, 1]);
+        assert_eq!(showing(4, &[0..1, 1..4, 0..2]), [1, 2]);
+        assert_eq!(showing(4, &[0..1, 1..4, 0..2, 2..4]), [2, 3]);
+        assert_eq!(showing(4, &[0..9, 9..12]), [0], "past the end is nothing to set");
+        assert!(showing(4, &[]).is_empty());
+    }
+
+    /// Collada's part: a mesh has a controller for each skin it is
+    /// drawn through, and each lists every joint; every node names the roots of
+    /// its skeleton. Both are charged before the first is written.
+    #[test]
+    fn skin_controllers_are_charged_before_they_are_written() {
+        let mut s = fixtures::skinned();
+        let drawn = s.nodes.iter().position(|n| n.skin.is_some()).unwrap();
+        let (mesh, skin) = (s.nodes[drawn].mesh.unwrap(), s.nodes[drawn].skin.unwrap());
+        let spent = |s: &Scene, cost: Cost| {
+            let hoisted = glb::hoist_skinned_meshes(s);
+            let mut w = Writer::new(&hoisted, false, 30.0, false);
+            w.plan().unwrap();
+            let budget = Budget::default();
+            w.check_skin_controllers(&budget).unwrap();
+            assert!(w.check_skin_controllers(&Budget::default().capped(cost, budget.spent(cost) - 1)).is_err(), "{cost:?}");
+            budget.spent(cost)
+        };
+        let joints = s.skins[skin].joints.len();
+        assert_eq!(spent(&s, Cost::SkinEntries), joints);
+        let named = spent(&s, Cost::Memory);
+        // More nodes on the skin share its controller, and name its roots.
+        for _ in 0..4 {
+            s.add_root(Node { mesh: Some(mesh), skin: Some(skin), ..Default::default() });
+        }
+        assert_eq!((spent(&s, Cost::SkinEntries), spent(&s, Cost::Memory)), (joints, 5 * named));
+        // Another skin over the same mesh is another controller.
+        let another = s.skins[skin].clone();
+        s.skins.push(another);
+        s.add_root(Node { mesh: Some(mesh), skin: Some(s.skins.len() - 1), ..Default::default() });
+        assert_eq!(spent(&s, Cost::SkinEntries), 2 * joints);
+        assert_eq!(spent(&s, Cost::Vertices), 2 * s.meshes[mesh].vertex_count());
+    }
+
+    /// Collada's part, through the writer: a crowd that draws one mesh
+    /// on one skeleton is written with one controller, which every node of it
+    /// names; where each has a mesh of its own, each has a controller that lists
+    /// every joint, and past a million of those nothing is written.
+    #[test]
+    fn a_crowd_shares_its_controller_or_is_refused() {
+        let write = |s: &Scene| super::super::write_scene(s, MeshFormat::Dae, WriteOptions::default());
+        let mut crowd = fixtures::skinned();
+        let drawn = crowd.nodes.iter().position(|n| n.skin.is_some()).unwrap();
+        let (mesh, skin) = (crowd.nodes[drawn].mesh, crowd.nodes[drawn].skin);
+        for _ in 1..40 {
+            crowd.add_root(Node { mesh, skin, ..Default::default() });
+        }
+        let file = write(&crowd).unwrap().package;
+        let xml = super::super::xml::parse(&file.files[0].bytes).unwrap();
+        assert_eq!((xml.descendants_named("controller").len(), xml.descendants_named("instance_controller").len()), (1, 40));
+        let back = read_package(&file).scene;
+        assert_eq!((back.skins.len(), back.nodes.iter().filter(|n| n.skin.is_some()).count()), (1, 40));
+        // A skeleton of a thousand joints, and `count` triangles on it.
+        let on_it = |count: usize| {
+            let mut s = Scene::default();
+            let joints: Vec<usize> = (0..1000).map(|_| s.add_root(Node::default())).collect();
+            s.skins.push(Skin { name: None, inverse_bind_matrices: vec![math::IDENTITY; joints.len()], joints, skeleton: None });
+            for _ in 0..count {
+                let weights = SkinWeights { influences: 4, joints: vec![0; 12], weights: [1.0, 0.0, 0.0, 0.0].repeat(3) };
+                let positions = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+                s.meshes.push(SceneMesh { primitives: vec![Primitive { positions, indices: vec![0, 1, 2], skin: Some(weights), ..Default::default() }], ..Default::default() });
+                s.add_root(Node { mesh: Some(s.meshes.len() - 1), skin: Some(0), ..Default::default() });
+            }
+            s
+        };
+        assert!(write(&on_it(3)).is_ok());
+        let e = write(&on_it(1001)).map(|_| ()).unwrap_err();
+        assert!(matches!(&e, MeshError::Unsupported(m) if m.contains("skin controllers") && m.contains("limit of 1000000 skin joints")), "{e:?}");
+    }
+
+    /// Collada's part: a document may hold several visual scenes, and
+    /// one is instanced.
+    #[test]
+    fn meshes_that_the_scene_read_does_not_draw_are_named() {
+        let mut s = fixtures::cube();
+        let mut wrapped = s.meshes[0].clone();
+        wrapped.name = Some("cardboard".into());
+        s.meshes.push(wrapped);
+        s.add_root(Node { name: Some("packaging".into()), mesh: Some(1), ..Default::default() });
+        let whole = text(&package(&s, WriteOptions::default()));
+        let said = |doc: &str| -> Vec<String> { read_scene(doc.as_bytes(), &NoSidecars).unwrap().warnings.into_iter().filter(|w| w.contains("mesh") || w.contains("geometr")).collect() };
+        assert_eq!(said(&whole), [""; 0]);
+        // The second node in a visual scene of its own.
+        let at = whole.rfind("<node ").unwrap();
+        let split = format!("{}</visual_scene><visual_scene id=\"other\">{}", &whole[..at], &whole[at..]);
+        let said = said(&split);
+        assert!(said.len() == 1 && said[0].contains("1 ") && said[0].contains("cardboard"), "{said:?}");
+    }
+
+    /// Weights that a clip moves on a node whose morphs `Keep` writes no
+    /// controller for: a mesh that is points, which Collada has no place for,
+    /// left out with its targets; a node that draws no mesh; and one that hangs
+    /// from no root, as another scene's does. Each is written without the
+    /// channels that address nothing, and none ends the process.
+    #[test]
+    fn animated_weights_without_a_kept_controller_end_nothing() {
+        let morph = fixtures::morph();
+        let drawn = morph.nodes.iter().position(|n| n.mesh.is_some()).unwrap();
+        let weights = morph.animations[0].channels.iter().find(|c| c.path == AnimPath::Weights).unwrap().clone();
+        assert_eq!(weights.node, drawn);
+        // Beside the morph itself, whose channels are written either way.
+        let mut points = morph.clone();
+        let cloud = Primitive { topology: super::super::scene::Topology::Points, normals: None, ..points.meshes[0].primitives[0].clone() };
+        points.meshes.push(SceneMesh { primitives: vec![cloud], ..points.meshes[0].clone() });
+        points.add_root(Node { name: Some("cloud".into()), mesh: Some(points.meshes.len() - 1), ..Default::default() });
+        points.animations[0].channels.push(Channel { node: points.nodes.len() - 1, ..weights.clone() });
+        let mut loose = morph.clone();
+        loose.nodes.push(Node { name: Some("elsewhere".into()), ..morph.nodes[drawn].clone() });
+        loose.animations[0].channels.push(Channel { node: loose.nodes.len() - 1, ..weights.clone() });
+        let mut alone = morph.clone();
+        alone.nodes[drawn].name = Some("elsewhere".into());
+        alone.roots.clear();
+        alone.meshes.push(fixtures::cube().meshes[0].clone());
+        alone.meshes[1].primitives.iter_mut().for_each(|p| p.material = None);
+        alone.add_root(Node { mesh: Some(1), ..Default::default() });
+        for (what, s) in [("a mesh of points", &points), ("a node that hangs from no root", &loose), ("nothing drawn but beside it", &alone)] {
+            s.validate().unwrap();
+            for dae_morphs in [DaeMorphs::Keep, DaeMorphs::Bake] {
+                let opts = WriteOptions { dae_morphs, ..Default::default() };
+                let w = super::super::write_scene(s, MeshFormat::Dae, opts).unwrap_or_else(|e| panic!("{what}: {e}"));
+                let xml = super::super::xml::parse(&w.package.files[0].bytes).unwrap();
+                // Every channel addresses something the document has.
+                for channel in xml.descendants_named("channel") {
+                    let target = channel.attr("target").unwrap();
+                    by_id(&xml, target.split(['/', '(']).next().unwrap());
+                }
+            }
+        }
     }
 }

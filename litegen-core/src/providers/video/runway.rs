@@ -1,15 +1,17 @@
-use crate::providers::auth::Authorize;
 use async_trait::async_trait;
-use reqwest::Client;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::time::Duration;
 
 use crate::capabilities::ModelSchema;
 use crate::proxy::materializer::MaterializedRequest;
-use crate::providers::image::runway::{cancel_task, runway_uri, submit_task, RUNWAY_VERSION};
+use crate::providers::image::runway::{cancel_task, made_of, runway_uri, submit_task, RUNWAY_VERSION};
+use crate::providers::auth::AuthSpec;
+use crate::providers::vendor_api::VendorApi;
+use crate::providers::vendor_call::{send, with_json, Call};
 use crate::providers::{
-    ApiKeyPool, BaseGenerationRequest, KeyCheck, ProviderError, ProviderInstanceConfig,
-    CancelOutcome, VideoExtras, VideoGenerationHandle, VideoGenerationPollResult, VideoProvider, build_cost_estimate,
+    BaseGenerationRequest, Failure, KeyCheck, ProviderError, ProviderInstanceConfig, CancelOutcome, VideoExtras,
+    VideoGenerationHandle, VideoGenerationPollResult, VideoProvider,
 };
 use crate::types::*;
 
@@ -25,11 +27,7 @@ use crate::types::*;
 /// @see <https://docs.dev.runwayml.com/api/> — Runway API reference (Start generating + Task management)
 /// @see <https://docs.dev.runwayml.com/guides/using-the-api/> — API getting-started guide
 pub struct RunwayProvider {
-    config: Option<ProviderInstanceConfig>,
-    key_pool: Option<ApiKeyPool>,
-    client: Client,
-    /// How every request to the vendor's API is authenticated.
-    auth: crate::providers::auth::AuthSpec,
+    api: VendorApi,
 }
 
 /// What litegen itself sends to `/text_to_video` and `/image_to_video`;
@@ -79,8 +77,8 @@ pub(crate) struct ResoldVideo {
     /// Runway's `model`, and the catalog id's suffix.
     wire: &'static str,
     /// The text-to-video `ratio` sizes by aspect and tier (image-to-video's
-    /// enum holds the same), generated from the branch
-    /// (`.superpowers/sdd/2026-11-04-tokenhub-bedrock-fal/runway-gen/gen-video.mjs`).
+    /// enum holds the same). `scripts/model-drift/runway-sizes.mjs` writes a
+    /// new model's table, and says where one is no longer Runway's.
     sizes: &'static [Size],
     t2v: Shape,
     i2v: Shape,
@@ -292,36 +290,15 @@ enum Native {
 }
 
 impl RunwayProvider {
-    /// The client for the vendor's API, carrying the operator's `extra_headers`
-    /// (result downloads use their own client and never carry them).
-    fn api_client(extra_headers: &std::collections::HashMap<String, String>) -> Client {
-        crate::providers::api_client(std::time::Duration::from_secs(600), extra_headers)
-    }
-
     pub fn new() -> Self {
         Self {
-            config: None,
-            key_pool: None,
-            client: Self::api_client(&Default::default()),
-            auth: crate::providers::auth::AuthSpec::bearer(),
+            api: VendorApi::new("runway", "https://api.dev.runwayml.com/v1", AuthSpec::bearer(), Duration::from_secs(600)),
         }
     }
 
-    fn api_base(&self) -> &str {
-        self.config
-            .as_ref()
-            .and_then(|c| c.api_base.as_deref())
-            .unwrap_or("https://api.dev.runwayml.com/v1")
-    }
-
-    fn api_key(&self) -> Result<String, ProviderError> {
-        if let Some(pool) = &self.key_pool {
-            return Ok(pool.next().to_string());
-        }
-        self.config
-            .as_ref()
-            .map(|c| c.api_key.clone())
-            .ok_or_else(|| ProviderError::NotConfigured("runway".into()))
+    /// A call with its key, naming the version of the API it is written for.
+    fn request(&self, method: reqwest::Method, path: &str) -> Result<reqwest::RequestBuilder, ProviderError> {
+        Ok(self.api.request(method, path)?.header("X-Runway-Version", RUNWAY_VERSION))
     }
 
     /// Map internal model ID to Runway API model name.
@@ -356,7 +333,7 @@ impl RunwayProvider {
         // URL or a data URI of its own type; one Runway cannot take is
         // refused here.
         let prompt_image: Option<String> = match materialized.refs.iter().find(|r| r.role == "first_frame" || r.role == "init") {
-            Some(r) => runway_uri(&r.form)?,
+            Some(r) => Some(runway_uri(&r.form)?),
             None => None,
         };
 
@@ -382,7 +359,7 @@ impl RunwayProvider {
         let duration = extras.duration_seconds as u64;
 
         let mut body = json!({
-            "model": crate::providers::wire_model(self.config.as_ref(), &model.id, model_name),
+            "model": self.api.wire_model(&model.id, model_name),
             "duration": duration,
         });
         // promptText is "A non-empty string", and optional for gen4_turbo.
@@ -526,7 +503,7 @@ impl RunwayProvider {
     ) -> Result<(&'static str, Value), ProviderError> {
         let (mut first, mut last, mut references) = (None, None, Vec::new());
         for rf in &materialized.refs {
-            let Some(uri) = runway_uri(&rf.form)? else { continue };
+            let uri = runway_uri(&rf.form)?;
             match rf.role.as_str() {
                 "first_frame" | "init" => first = Some(uri),
                 "last_frame" => last = Some(uri),
@@ -541,7 +518,7 @@ impl RunwayProvider {
         for (k, v) in crate::providers::extra_fields(extras.extra.as_ref(), |k| RESOLD_OWNED_FIELDS.contains(&k)) {
             body[k] = v.clone();
         }
-        body["model"] = Value::String(crate::providers::wire_model(self.config.as_ref(), &model.id, r.wire).to_string());
+        body["model"] = Value::String(self.api.wire_model(&model.id, r.wire).to_string());
         if !base.prompt.is_empty() {
             body["promptText"] = Value::String(base.prompt.clone());
         }
@@ -597,17 +574,11 @@ impl VideoProvider for RunwayProvider {
     }
 
     fn configure(&mut self, config: ProviderInstanceConfig) {
-        if !config.api_keys.is_empty() {
-            self.key_pool = Some(ApiKeyPool::shared(config.api_keys.clone()));
-        }
-        self.client = Self::api_client(&config.extra_headers);
-        self.config = Some(config);
+        self.api.configure(config);
     }
 
     fn is_configured(&self) -> bool {
-        self.config
-            .as_ref()
-            .is_some_and(|c| !c.api_key.is_empty() || self.key_pool.is_some())
+        self.api.is_configured()
     }
 
     /// What a model Runway resells can't take ([`Self::refusal`]), refused
@@ -633,22 +604,15 @@ impl VideoProvider for RunwayProvider {
         extras: &VideoExtras,
         materialized: &MaterializedRequest,
     ) -> Result<VideoGenerationHandle, ProviderError> {
-        let api_key = self.api_key()?;
         // The quote asked the same before anything was reserved.
-        let roles: Vec<&str> = materialized.refs.iter().map(|r| r.role.as_str()).collect();
+        let roles = materialized.roles();
         self.preflight(model, base, extras, &roles)?;
         let (endpoint, body) = match Self::resolve_model(&model.id) {
             Some(Native::Gen4(model_name)) => self.gen4_request(model_name, model, base, extras, materialized)?,
             Some(Native::Resold(r)) => self.resold_request(r, model, base, extras, materialized)?,
             None => return Err(ProviderError::ModelNotSupported { model: model.id.clone(), provider: "runway".into() }),
         };
-        let request = self
-            .client
-            .post(format!("{}/{endpoint}", self.api_base()))
-            .authorized(&self.auth, &api_key)?
-            .header("X-Runway-Version", RUNWAY_VERSION)
-            .json(&body);
-        let job_id = submit_task(request).await?;
+        let job_id = submit_task(with_json(self.request(reqwest::Method::POST, endpoint)?, body)).await?;
         Ok(VideoGenerationHandle {
             provider_job_id: job_id,
             provider: "runway".to_string(),
@@ -664,26 +628,11 @@ impl VideoProvider for RunwayProvider {
         &self,
         handle: &VideoGenerationHandle,
     ) -> Result<VideoGenerationPollResult, ProviderError> {
-        let api_key = self.api_key()?;
-
-        let resp = crate::providers::inject_trace_headers(
-            self.client
-                .get(format!("{}/tasks/{}", self.api_base(), handle.provider_job_id))
-                .authorized(&self.auth, &api_key)?
-                .header("X-Runway-Version", RUNWAY_VERSION),
-        )
-        .send()
-        .await
-        .map_err(|e| ProviderError::RequestFailed {
-            message: e.to_string(),
-            status_code: None,
-            provider_error: None,
-            retryable: true,
-        })?;
+        let request = self.request(reqwest::Method::GET, &format!("tasks/{}", handle.provider_job_id))?;
         // A 404 is "the referenced resource is not available", not a task
         // still running; a 5xx or 429 is asked again.
         // @see <https://docs.dev.runwayml.com/errors/errors.md>
-        let data = super::read_poll_json(resp, "runway").await?;
+        let data = send(request, "Runway", Call::Free).await?.json()?;
 
         // The task response union's status constants are
         // PENDING | THROTTLED | CANCELLED | RUNNING | FAILED | SUCCEEDED.
@@ -702,10 +651,10 @@ impl VideoProvider for RunwayProvider {
             .and_then(|v| v.as_str())
             .map(String::from);
 
-        let mut error = data["failure"]
-            .as_str()
-            .or_else(|| data["failureCode"].as_str())
-            .map(String::from);
+        let mut error = (status == GenerationStatus::Failed).then(|| {
+            let why = data["failure"].as_str().or_else(|| data["failureCode"].as_str());
+            Failure::new(why.unwrap_or("Runway ended the task and gave no reason"), made_of(&data))
+        });
         // A success with nothing to deliver is a failure, not an empty result.
         if status == GenerationStatus::Completed && video_url.is_none() {
             status = GenerationStatus::Failed;
@@ -730,31 +679,14 @@ impl VideoProvider for RunwayProvider {
         })
     }
 
-    async fn estimate_cost(
-        &self,
-        model: &ModelSchema,
-        _request: &VideoGenerationRequest,
-    ) -> Result<CostEstimate, ProviderError> {
-        Ok(build_cost_estimate(
-            model.pricing.base_cost_usd,
-            0.0,
-            CostSource::Estimated,
-            Some(json!({ "model": model.id })),
-        ))
-    }
-
     /// Cancel a task that has not finished ([`cancel_task`]).
     async fn cancel(&self, handle: &VideoGenerationHandle) -> Result<CancelOutcome, ProviderError> {
-        let api_key = self.api_key()?;
-        let task = |method: reqwest::Method| -> Result<reqwest::RequestBuilder, ProviderError> {
-            let builder = self.client.request(method, format!("{}/tasks/{}", self.api_base(), handle.provider_job_id));
-            Ok(builder.authorized(&self.auth, &api_key)?.header("X-Runway-Version", RUNWAY_VERSION))
-        };
-        cancel_task(task(reqwest::Method::GET)?, task(reqwest::Method::DELETE)?).await
+        let path = format!("tasks/{}", handle.provider_job_id);
+        cancel_task(self.request(reqwest::Method::GET, &path)?, self.request(reqwest::Method::DELETE, &path)?).await
     }
 
     async fn check_key(&self) -> KeyCheck {
-        crate::providers::image::runway::KEY_QUESTION.ask(&self.client, self.api_base(), &self.auth, self.api_key()).await
+        self.api.check_key(&crate::providers::image::runway::KEY_QUESTION).await
     }
 }
 
@@ -769,10 +701,7 @@ mod tests {
     /// rather than billed as another model.
     #[test]
     fn every_catalog_row_resolves_and_an_unknown_id_does_not() {
-        let mut dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        dir.pop();
-        dir.push("models");
-        let catalog = crate::capabilities::CapabilityRegistry::from_dir(&dir).unwrap();
+        let catalog = crate::capabilities::CapabilityRegistry::shipped();
         for m in catalog.for_provider("runway").filter(|m| m.media_type == crate::capabilities::MediaType::Video) {
             assert!(RunwayProvider::resolve_model(&m.id).is_some(), "{} has no arm", m.id);
         }
@@ -785,10 +714,7 @@ mod tests {
     /// one (Kling 3.0's shots can carry their prompts in `providerSettings`).
     #[test]
     fn the_catalog_says_which_text_to_video_needs_a_prompt_as_runway_does() {
-        let mut dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        dir.pop();
-        dir.push("models");
-        let catalog = crate::capabilities::CapabilityRegistry::from_dir(&dir).unwrap();
+        let catalog = crate::capabilities::CapabilityRegistry::shipped();
         for r in RESOLD {
             let id = format!("runway/{}", r.wire);
             let m = catalog.get(&id).unwrap_or_else(|| panic!("{id} is not in the catalog"));
@@ -806,10 +732,7 @@ mod tests {
     /// references at all.
     #[test]
     fn the_catalog_says_which_references_need_a_start_frame_as_runway_does() {
-        let mut dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        dir.pop();
-        dir.push("models");
-        let catalog = crate::capabilities::CapabilityRegistry::from_dir(&dir).unwrap();
+        let catalog = crate::capabilities::CapabilityRegistry::shipped();
         let mut wrong = Vec::new();
         for r in RESOLD {
             let id = format!("runway/{}", r.wire);
@@ -827,17 +750,13 @@ mod tests {
     }
 
     fn ref_schema(id: &str) -> crate::capabilities::ModelSchema {
-        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        p.pop();
-        p.push("models");
-        let r = crate::capabilities::CapabilityRegistry::from_dir(&p).expect("load");
+        let r = crate::capabilities::CapabilityRegistry::shipped();
         r.get(id).expect("model").clone()
     }
 
     fn empty_materialized() -> crate::proxy::materializer::MaterializedRequest {
         crate::proxy::materializer::MaterializedRequest {
             refs: vec![],
-            cleanup: crate::proxy::materializer::Cleanup::empty(),
         }
     }
 
@@ -940,7 +859,6 @@ mod tests {
                     form: MaterializedRefForm::Url("https://example.test/first.png".to_string()),
                     time_s: None,
                 }],
-                cleanup: crate::proxy::materializer::Cleanup::empty(),
             };
             make_provider(&server.uri())
                 .generate(&ref_schema("runway/gen4-turbo"), &make_base("a drone shot", "runway/gen4-turbo"), &make_extras(), &materialized)
@@ -973,7 +891,6 @@ mod tests {
                 form: MaterializedRefForm::Url("https://example.test/first.png".to_string()),
                 time_s: None,
             }],
-            cleanup: crate::proxy::materializer::Cleanup::empty(),
         };
         provider
             .generate(&schema, &base, &make_extras(), &materialized)
@@ -1116,6 +1033,8 @@ mod tests {
         VideoGenerationHandle { provider_job_id: id.to_string(), provider: "runway".into(), model: "runway/gen4-turbo".into() }
     }
 
+    /// A task that still waited when it was looked at may have begun before it
+    /// was deleted, so none is taken never to have run.
     #[tokio::test]
     async fn cancel_deletes_a_task_that_has_not_finished() {
         use crate::providers::CancelOutcome;
@@ -1178,7 +1097,6 @@ mod tests {
     fn with_init(form: MaterializedRefForm) -> MaterializedRequest {
         MaterializedRequest {
             refs: vec![crate::proxy::materializer::MaterializedRef { role: "init".into(), form, time_s: None }],
-            cleanup: crate::proxy::materializer::Cleanup::empty(),
         }
     }
 
@@ -1195,7 +1113,6 @@ mod tests {
                     time_s: None,
                 })
                 .collect(),
-            cleanup: crate::proxy::materializer::Cleanup::empty(),
         }
     }
 
@@ -1225,10 +1142,7 @@ mod tests {
     async fn every_aspect_and_resolution_a_resold_row_offers_reaches_runway_in_a_shape_it_takes() {
         let server = refusing_server().await;
         let provider = make_provider(&server.uri());
-        let mut dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        dir.pop();
-        dir.push("models");
-        let catalog = crate::capabilities::CapabilityRegistry::from_dir(&dir).unwrap();
+        let catalog = crate::capabilities::CapabilityRegistry::shipped();
         let rows: Vec<_> = catalog
             .for_provider("runway")
             .filter(|m| m.media_type == crate::capabilities::MediaType::Video && !m.id.starts_with("runway/gen4"))
@@ -1520,10 +1434,10 @@ mod tests {
             .mount(&slow)
             .await;
         let mut p = make_provider(&slow.uri());
-        p.client = reqwest::Client::builder().timeout(std::time::Duration::from_millis(100)).build().unwrap();
+        p.api.client = reqwest::Client::builder().timeout(std::time::Duration::from_millis(100)).build().unwrap();
         let schema = ref_schema("runway/gen4.5");
         let err = p.generate(&schema, &make_base("x", "runway/gen4.5"), &make_extras(), &empty_materialized()).await.unwrap_err();
-        assert!(matches!(err, ProviderError::RequestFailed { retryable: false, .. }), "{err:?}");
+        assert!(matches!(err, ProviderError::Lost { .. }), "{err:?}");
 
         let limited = MockServer::start().await;
         Mock::given(method("POST"))

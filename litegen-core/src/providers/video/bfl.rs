@@ -1,16 +1,18 @@
 use async_trait::async_trait;
-use reqwest::Client;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::time::Duration;
 
 use crate::capabilities::ModelSchema;
-use crate::providers::auth::{AuthSpec, ProviderCredentials};
-use crate::providers::image::bfl::{ending_message, read_poll, BflProvider, ENDINGS, KEY_QUESTION, RUNNING};
+use crate::providers::auth::AuthSpec;
+use crate::providers::image::bfl::{ended, read_poll, BflProvider, ENDINGS, KEY_QUESTION, RUNNING};
+use crate::providers::vendor_api::VendorApi;
+use crate::providers::vendor_call::{job_id, send, with_json, Call};
 use crate::providers::{
-    build_cost_estimate, ApiKeyPool, BaseGenerationRequest, KeyCheck, ProviderError, ProviderInstanceConfig, VideoExtras,
+    BaseGenerationRequest, KeyCheck, ProviderError, ProviderInstanceConfig, VideoExtras,
     VideoGenerationHandle, VideoGenerationPollResult, VideoProvider,
 };
-use crate::proxy::materializer::{base64_data_uri, MaterializedRef, MaterializedRefForm, MaterializedRequest};
+use crate::proxy::materializer::{MaterializedRef, MaterializedRequest};
 use crate::types::*;
 
 /// BFL's video endpoints, one path per model.
@@ -75,10 +77,6 @@ enum Media {
     References,
 }
 
-/// The largest clip BFL continues: "mp4 as a public URL or base64, ≤ 50 MB".
-/// @see <https://docs.bfl.ml/cookbook/video_edit_recast_continue.md> (2026-12-23)
-const SOURCE_BYTES: usize = 50_000_000;
-
 /// FLUX 3's frame rate: "Every mode outputs 24 fps at `hd`, `fhd`, `qhd`, or
 /// `uhd`".
 /// @see <https://docs.bfl.ml/flux_3/flux3_overview.md> (2026-12-23)
@@ -95,32 +93,12 @@ const FPS: f64 = 24.0;
 /// @see <https://docs.bfl.ml/flux_3_1/flux31_video_overview.md> (2026-12-23)
 /// @see <https://docs.bfl.ml/flux_3/flux3_video.md> (2026-12-23) — submit and poll
 pub struct BflVideoProvider {
-    config: Option<ProviderInstanceConfig>,
-    key_pool: Option<ApiKeyPool>,
-    auth: AuthSpec,
-    client: Client,
+    api: VendorApi,
 }
 
 impl BflVideoProvider {
-    /// The client for BFL's API, carrying the operator's `extra_headers`.
-    fn api_client(extra_headers: &HashMap<String, String>) -> Client {
-        crate::providers::api_client(std::time::Duration::from_secs(180), extra_headers)
-    }
-
     pub fn new() -> Self {
-        Self { config: None, key_pool: None, auth: AuthSpec::raw_header("x-key"), client: Self::api_client(&Default::default()) }
-    }
-
-    fn api_base(&self) -> &str {
-        self.config.as_ref().and_then(|c| c.api_base.as_deref()).unwrap_or("https://api.bfl.ai")
-    }
-
-    fn creds(&self) -> Result<ProviderCredentials, ProviderError> {
-        let base = self.config.as_ref().map(|c| c.credentials.clone()).ok_or_else(|| ProviderError::NotConfigured("bfl".into()))?;
-        if let Some(pool) = &self.key_pool {
-            return Ok(base.with_api_key(pool.next().to_string()));
-        }
-        Ok(base)
+        Self { api: VendorApi::new("bfl", "https://api.bfl.ai", AuthSpec::raw_header("x-key"), Duration::from_secs(180)) }
     }
 
     /// Where the request's images go, or why BFL can't make the clip. One
@@ -183,7 +161,6 @@ impl BflVideoProvider {
     /// only the bytes say what it is.
     /// @see <https://docs.bfl.ml/cookbook/video_edit_recast_continue.md> (2026-12-23)
     fn source_uri(model: &str, extras: &VideoExtras) -> Result<String, ProviderError> {
-        use base64::Engine;
         let refuse = |why: String| Err(ProviderError::InvalidRequest(format!("{model}: {why}")));
         let Some(source) = extras.source.as_ref() else {
             return refuse("needs a source_video to work on".into());
@@ -191,26 +168,13 @@ impl BflVideoProvider {
         if !source.content_type.starts_with("video/mp4") {
             return refuse(format!("BFL takes an MP4, not {}", source.content_type));
         }
-        if source.bytes.len() > SOURCE_BYTES {
-            let mb = source.bytes.len().div_ceil(1_000_000);
-            return refuse(format!("BFL takes a source of at most {} MB; this one is {mb} MB", SOURCE_BYTES / 1_000_000));
-        }
-        Ok(format!("data:video/mp4;base64,{}", base64::engine::general_purpose::STANDARD.encode(&source.bytes)))
+        Ok(crate::util::content::data_uri("video/mp4", &source.bytes))
     }
 
-    /// An image as BFL takes one: "an http(s) URL or base64", as the data URI
-    /// its examples send.
-    fn image(r: &MaterializedRef) -> Option<String> {
-        match &r.form {
-            MaterializedRefForm::Url(u) => Some(u.clone()),
-            MaterializedRefForm::Base64(b64) => Some(base64_data_uri(b64, Some("image/png"))),
-            _ => None,
-        }
-    }
-
-    /// The images as the endpoint's own fields.
+    /// The images as the endpoint's own fields: "an http(s) URL or base64", as
+    /// the data URI its examples send.
     fn write_media(body: &mut Value, endpoint: Endpoint, media: &Media, refs: &[MaterializedRef]) {
-        let of = |role: &str| refs.iter().filter(|r| r.role == role).find_map(Self::image);
+        let of = |role: &str| refs.iter().find(|r| r.role == role).map(|r| r.form.to_url());
         // "Each `/v1/flux-3-video` request names a `mode`." FLUX 3.1's is a speed.
         let mode = match (endpoint, media) {
             (Endpoint::Flux31 | Endpoint::VideoEdit, _) => None,
@@ -227,16 +191,16 @@ impl BflVideoProvider {
             Media::Start => body["keyframes"] = json!(of("first_frame")),
             Media::StartEnd => body["keyframes"] = json!([of("first_frame"), of("last_frame")]),
             Media::Pinned(at) => {
-                let mut pairs: Vec<(f64, String)> = refs.iter().zip(at).filter_map(|(r, s)| Some((*s, Self::image(r)?))).collect();
+                let mut pairs: Vec<(f64, String)> = refs.iter().zip(at).map(|(r, s)| (*s, r.form.to_url())).collect();
                 pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
                 body["keyframes"] = json!(pairs);
             }
             Media::References => {
                 body["references"] = refs
                     .iter()
-                    .filter_map(|r| match &r.form {
-                        MaterializedRefForm::Url(u) => Some(json!({ "type": "image", "url": u })),
-                        _ => Self::image(r).map(|image| json!({ "type": "image", "base64": image })),
+                    .map(|r| {
+                        let field = if r.form.is_link() { "url" } else { "base64" };
+                        json!({ "type": "image", field: r.form.to_url() })
                     })
                     .collect();
             }
@@ -256,16 +220,16 @@ impl VideoProvider for BflVideoProvider {
         "bfl"
     }
 
+    fn inlines_source(&self) -> bool {
+        true
+    }
+
     fn configure(&mut self, config: ProviderInstanceConfig) {
-        if !config.api_keys.is_empty() {
-            self.key_pool = Some(ApiKeyPool::shared(config.api_keys.clone()));
-        }
-        self.client = Self::api_client(&config.extra_headers);
-        self.config = Some(config);
+        self.api.configure(config);
     }
 
     fn is_configured(&self) -> bool {
-        self.config.as_ref().is_some_and(|c| self.auth.is_satisfied_by(&c.credentials) || self.key_pool.is_some())
+        self.api.is_configured()
     }
 
     /// What BFL can't make, refused before anything is quoted, reserved or
@@ -285,10 +249,9 @@ impl VideoProvider for BflVideoProvider {
         extras: &VideoExtras,
         materialized: &MaterializedRequest,
     ) -> Result<VideoGenerationHandle, ProviderError> {
-        let creds = self.creds()?;
         let (endpoint, native) =
             Endpoint::of(&model.id).ok_or_else(|| ProviderError::ModelNotSupported { model: model.id.clone(), provider: "bfl".into() })?;
-        let roles: Vec<&str> = materialized.refs.iter().map(|r| r.role.as_str()).collect();
+        let roles = materialized.roles();
         let times: Vec<Option<f64>> = materialized.refs.iter().filter(|r| r.role == "keyframe").map(|r| r.time_s).collect();
         let media = Self::route(&model.id, endpoint, extras, &roles, &times)?;
         let source = match endpoint {
@@ -296,7 +259,6 @@ impl VideoProvider for BflVideoProvider {
             Endpoint::VideoEdit => Some(("video", Self::source_uri(&model.id, extras)?)),
             Endpoint::Flux31 | Endpoint::Flux3 => None,
         };
-        let url = format!("{}/v1/{}", self.api_base(), crate::providers::wire_model(self.config.as_ref(), &model.id, native));
 
         let mut body = json!({ "prompt": base.prompt });
         // The length and the resolution are always named, the row's defaults
@@ -336,26 +298,9 @@ impl VideoProvider for BflVideoProvider {
             }
         }
 
-        let builder = crate::providers::auth::apply(
-            &self.auth,
-            &creds,
-            self.client.post(&url).header("Content-Type", "application/json").json(&body),
-        )?;
-        let resp = crate::providers::inject_trace_headers(builder).send().await.map_err(|e| ProviderError::RequestFailed {
-            message: format!("BFL video request failed: {e}"),
-            status_code: e.status().map(|s| s.as_u16()),
-            provider_error: None,
-            // A call that timed out may still run, and bill: only a connection
-            // that never opened is sent again.
-            retryable: e.is_connect(),
-        })?;
-        let submit = crate::providers::read_vendor_json(resp, "BFL").await?;
-        let id = submit["id"].as_str().filter(|id| !id.is_empty()).ok_or_else(|| ProviderError::RequestFailed {
-            message: "BFL accepted the video but named no job id".to_string(),
-            status_code: None,
-            provider_error: Some(submit.clone()),
-            retryable: false,
-        })?;
+        let request = with_json(self.api.post(&format!("v1/{}", self.api.wire_model(&model.id, native)))?, body);
+        let submit = send(request, "BFL", Call::Billed).await?.json()?;
+        let id = job_id(&submit, "/id", "BFL")?;
         Ok(VideoGenerationHandle {
             // The polling URL names the region holding the job: "you **must**
             // use the `polling_url` returned in the initial request response".
@@ -367,7 +312,6 @@ impl VideoProvider for BflVideoProvider {
     }
 
     async fn poll_status(&self, handle: &VideoGenerationHandle) -> Result<VideoGenerationPollResult, ProviderError> {
-        let creds = self.creds()?;
         let job: Value = serde_json::from_str(&handle.provider_job_id)
             .ok()
             .filter(Value::is_object)
@@ -375,26 +319,19 @@ impl VideoProvider for BflVideoProvider {
         // The poll carries the key, so it goes only to BFL; for a URL anywhere
         // else, or none, the job is asked for by its id.
         // @see https://docs.bfl.ml/api-reference/utility/get-result.md (2026-12-23)
-        let url = match job["polling_url"].as_str().filter(|u| BflProvider::trusted_polling_url(self.api_base(), u)) {
+        let url = match job["polling_url"].as_str().filter(|u| BflProvider::trusted_polling_url(self.api.base(), u)) {
             Some(url) => url.to_string(),
-            None => format!("{}/v1/get_result?id={}", self.api_base(), job["id"].as_str().unwrap_or_default()),
+            None => format!("{}/v1/get_result?id={}", self.api.base(), job["id"].as_str().unwrap_or_default()),
         };
-        let builder = crate::providers::auth::apply(&self.auth, &creds, self.client.get(&url))?;
-        let resp = crate::providers::inject_trace_headers(builder).send().await.map_err(|e| ProviderError::RequestFailed {
-            message: format!("BFL video poll failed: {e}"),
-            status_code: None,
-            provider_error: None,
-            retryable: true,
-        })?;
-        let data = read_poll(resp).await?;
+        let data = read_poll(send(self.api.request_to(reqwest::Method::GET, url.as_str())?, "BFL", Call::Free).await?)?;
 
         let sample = data["result"]["sample"].as_str().filter(|u| !u.is_empty());
         let (status, error) = match data["status"].as_str() {
             // Nothing can be delivered from a success that names no video.
-            Some("Ready") if sample.is_none() => (GenerationStatus::Failed, Some("BFL reported Ready without a video".to_string())),
+            Some("Ready") if sample.is_none() => (GenerationStatus::Failed, Some("BFL reported Ready without a video".into())),
             Some("Ready") => (GenerationStatus::Completed, None),
             Some(running) if RUNNING.contains(&running) => (GenerationStatus::Processing, None),
-            Some(ending) if ENDINGS.contains(&ending) => (GenerationStatus::Failed, Some(ending_message(&data, ending))),
+            Some(ending) if ENDINGS.contains(&ending) => (GenerationStatus::Failed, Some(ended(&data, ending))),
             other => return Ok(super::unknown_state("bfl", other)),
         };
         Ok(VideoGenerationPollResult {
@@ -408,19 +345,15 @@ impl VideoProvider for BflVideoProvider {
         })
     }
 
-    async fn estimate_cost(&self, model: &ModelSchema, _request: &VideoGenerationRequest) -> Result<CostEstimate, ProviderError> {
-        Ok(build_cost_estimate(model.pricing.base_cost_usd, 0.0, CostSource::Estimated, Some(json!({ "model": model.id }))))
-    }
-
     async fn check_key(&self) -> KeyCheck {
-        KEY_QUESTION.ask(&self.client, self.api_base(), &self.auth, self.creds()).await
+        self.api.check_key(&KEY_QUESTION).await
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::proxy::materializer::{Cleanup, MaterializedRef, MaterializedRefForm};
+    use crate::proxy::materializer::{MaterializedRef, MaterializedRefForm};
     use serde_json::Value;
     use wiremock::matchers::{header, method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -429,10 +362,7 @@ mod tests {
     const FLUX_3_1: &str = "bfl/flux-3.1-video";
 
     fn ref_schema(id: &str) -> ModelSchema {
-        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        p.pop();
-        p.push("models");
-        let r = crate::capabilities::CapabilityRegistry::from_dir(&p).expect("load");
+        let r = crate::capabilities::CapabilityRegistry::shipped();
         r.get(id).expect("model").clone()
     }
 
@@ -485,7 +415,6 @@ mod tests {
                     time_s: *at,
                 })
                 .collect(),
-            cleanup: Cleanup::empty(),
         }
     }
 
@@ -667,7 +596,7 @@ mod tests {
     const EXTEND: &str = "bfl/flux-3-extend-video";
 
     fn clip(bytes: Vec<u8>, content_type: &str) -> crate::providers::VideoSource {
-        crate::providers::VideoSource { bytes: bytes.into(), content_type: content_type.into(), duration_s: 6.0, width: Some(1280), height: Some(720), fps: Some(24.0), vendor_job_id: None }
+        crate::providers::VideoSource { bytes: bytes.into(), content_type: content_type.into(), duration_s: 6.0, width: Some(1280), height: Some(720), fps: Some(24.0) }
     }
 
     /// Video continuation is the same endpoint in `mode: "v2v"`: `start_video`
@@ -732,9 +661,9 @@ mod tests {
     }
 
     /// "mp4 as a public URL or base64, ≤ 50 MB, ≤ 15s": a source of another
-    /// kind, a larger one, or none is refused before any call (the core holds
-    /// a longer one to the row's `max_duration_s`), and a draft above hd at the
-    /// quote, as for a clip from text.
+    /// kind, or none, is refused before any call (the core holds a larger or a
+    /// longer one to the row's `max_bytes` and `max_duration_s`), and a draft
+    /// above hd at the quote, as for a clip from text.
     /// @see <https://docs.bfl.ml/cookbook/video_edit_recast_continue.md> (2026-12-23)
     #[tokio::test]
     async fn a_clip_flux_3_cannot_continue_is_refused_before_it_is_sent() {
@@ -742,7 +671,6 @@ mod tests {
         let provider = make_provider(&server.uri());
         for (source, words) in [
             (Some(clip(b"WEBM".to_vec(), "video/webm")), "bfl/flux-3-extend-video: BFL takes an MP4, not video/webm"),
-            (Some(clip(vec![0; 50_000_001], "video/mp4")), "bfl/flux-3-extend-video: BFL takes a source of at most 50 MB; this one is 51 MB"),
             (None, "bfl/flux-3-extend-video: needs a source_video to work on"),
         ] {
             let mut extras = make_extras(5.0);
@@ -803,11 +731,11 @@ mod tests {
             let server = MockServer::start().await;
             Mock::given(method("POST")).respond_with(answer).mount(&server).await;
             let mut p = make_provider(&server.uri());
-            p.client = reqwest::Client::builder().timeout(std::time::Duration::from_millis(500)).build().unwrap();
+            p.api.client = reqwest::Client::builder().timeout(std::time::Duration::from_millis(500)).build().unwrap();
             p.generate(&ref_schema(FLUX_3), &make_base(FLUX_3, &[]), &make_extras(5.0), &materialized(&[])).await.map(drop)
         };
         let slow = ResponseTemplate::new(200).set_body_json(json!({ "id": "j1" })).set_delay(std::time::Duration::from_secs(5));
-        assert!(matches!(submit(slow).await, Err(ProviderError::RequestFailed { retryable: false, .. })));
+        assert!(matches!(submit(slow).await, Err(ProviderError::Lost { .. })));
         let invalid = ResponseTemplate::new(422).set_body_json(json!({ "detail": "duration too long" }));
         assert!(matches!(
             submit(invalid).await,
@@ -817,7 +745,7 @@ mod tests {
         assert!(matches!(submit(down).await, Err(ProviderError::RequestFailed { retryable: true, status_code: Some(503), .. })));
         // An answer naming no job can't be polled, and may have made one.
         let nameless = ResponseTemplate::new(200).set_body_json(json!({ "polling_url": "https://api.bfl.ai/v1/get_result?id=j1" }));
-        assert!(matches!(submit(nameless).await, Err(ProviderError::RequestFailed { retryable: false, .. })));
+        assert!(matches!(submit(nameless).await, Err(ProviderError::Lost { .. })));
     }
 
     // ─── Polling ────────────────────────────────────────────────────────────

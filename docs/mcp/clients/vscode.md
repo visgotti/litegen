@@ -112,7 +112,8 @@ After changing the URL or the key's scopes, run **MCP: Reset Cached Tools**.
 ### Long jobs
 
 VS Code documents no tool-call timeout setting for MCP servers. Video and 3D
-generations return a job at once, and `wait_for_generation` waits at most 45
+generations return a job at once, and so does an image that isn't ready after 45
+seconds, if its vendor works in jobs. `wait_for_generation` waits at most 45
 seconds by default (`timeout_seconds`, up to 230) before returning the
 progress so far, so long jobs never hold one call open for minutes.
 
@@ -143,7 +144,7 @@ answer, registers itself and opens LiteGen's sign-in page in your browser:
 pick the organization, the app and the scopes, and approve. VS Code keeps
 the tokens in its secret storage and renews them. To cut it off on
 LiteGen's side, revoke it under **Connected apps** on the dashboard's
-Connect AI tools page.
+Connect page.
 
 ### Troubleshooting
 

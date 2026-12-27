@@ -20,7 +20,7 @@ use unicode_normalization::UnicodeNormalization;
 
 /// The longest address SMTP carries (RFC 5321: a 256-octet path, less its
 /// angle brackets), and the longest part before the `@`.
-const MAX_LEN: usize = 254;
+pub const MAX_LEN: usize = 254;
 const MAX_LOCAL_LEN: usize = 64;
 
 /// `raw` trimmed and lower-cased, as accounts store their email, when it is

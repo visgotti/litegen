@@ -28,13 +28,13 @@ class RotatedKeyResponse:
             id (UUID):
             key (str): The new secret, e.g. "sk_live_…". Shown only at rotation time.
             name (str):
-            prefix (str):
+            prefix (str): How the new secret begins, to tell the key by.
             public_id (str): Public key id, e.g. "pk_live_…".
             scopes (str): CSV of scopes carried over from the rotated key.
             expires_at (Union[None, Unset, datetime.datetime]):
-            rpm_limit (Union[None, Unset, int]):
-            token_quota (Union[None, Unset, float]):
-            webhook_url (Union[None, Unset, str]):
+            rpm_limit (Union[None, Unset, int]): How many requests a minute it may make, as before. Null: no limit.
+            token_quota (Union[None, Unset, float]): The most it may spend, in USD, as before. Null: no limit.
+            webhook_url (Union[None, Unset, str]): Where litegen reports its finished jobs, as before. Null: nowhere.
     """
 
     id: UUID

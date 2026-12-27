@@ -14,10 +14,10 @@ class EffectiveCache:
         charge_hits (bool): Whether a cache hit is charged the cached answer's price (default
             true). False makes hits free, as LiteLLM does; either way the hit's log
             row says `cache_hit`.
-        enabled (bool):
+        enabled (bool): Whether image answers are cached.
         max_bytes (int): About how many bytes each replica's cache may hold.
-        max_items (int):
-        ttl_seconds (int):
+        max_items (int): How many answers the cache holds.
+        ttl_seconds (int): How long a cached answer lives.
     """
 
     charge_hits: bool

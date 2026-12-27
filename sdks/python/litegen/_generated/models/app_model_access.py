@@ -11,7 +11,7 @@ class AppModelAccess:
     """
     Attributes:
         mode (str): "all" = inherit everything in the org pool. "select" = only `models`.
-        models (List[str]):
+        models (List[str]): The ids of the models that `select` allows.
     """
 
     mode: str

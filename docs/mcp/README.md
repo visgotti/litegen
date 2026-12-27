@@ -90,7 +90,7 @@ A client that signs in acts as you, with no key to create or paste. On
 LiteGen's sign-in page you pick the organization it may act in, the app its
 generations count against, and the scopes it gets. Each sign-in is for one
 endpoint, and your role still applies: see [permissions](permissions.md#oauth).
-The dashboard's **Connect AI tools** page lists every app you signed in
+The dashboard's **Connect** page lists every app you signed in
 with under **Connected apps**, where you can revoke it.
 
 ChatGPT, and Claude without the request-headers beta, can only sign in.
@@ -99,26 +99,43 @@ A self-hosted deployment needs a public HTTPS address for it: see
 
 ## How the tools work
 
-- **Find, quote, generate.** `list_models` (filter by `media_type` or `provider`) lists the
-  models you can use right now: your key or account allows them, and their
-  provider is set up. `all: true` lists every model. Then
+- **Find, quote, generate.** `list_models` lists the models you can use right
+  now: your key or account allows them, and their provider is set up. Filter by
+  `media_type`, `provider`, `task`, or what a model must be able to do
+  (`supports: "transparent_background"`). `all: true` lists every model. Then
   `get_model` for one model's parameters, `estimate_image_cost` /
   `estimate_video_cost` / `estimate_3d_model_cost` to quote, then
   `generate_image`, `generate_video` or `generate_3d_model`. Each endpoint's
   `initialize` (or `server/discover`) returns these steps as instructions to
   the model.
-- **Long jobs.** `generate_image` returns finished images. `generate_video`
-  and `generate_3d_model` return a job id at once; `wait_for_generation` waits
-  up to `timeout_seconds` (default 45, at most 230) and returns the result,
-  or the current progress with a note to call it again. Clients that send a
-  progress token see the job's percentage while it waits.
+- **Long jobs.** `generate_image` returns finished images. One that isn't ready
+  after 45 seconds (`timeout_seconds`, at most 600) comes as a job id, before a
+  client that waits 60 seconds gives up, if its vendor works in jobs
+  ([which do](../async-images.md)). `generate_video` and `generate_3d_model`
+  return a job id at once. `wait_for_generation` waits up to `timeout_seconds`
+  (default 45, at most 230) and returns the result, or the current progress with
+  a note to call it again. Clients that send a progress token see the job's
+  percentage while it waits.
 - **Files.** Generated images come back as links to their files plus up to two
   small JPEG previews (longest side 512 px; pass `preview: false` to skip
-  them). An image your app keeps no copy of comes back embedded, whole, as
-  segmentation masks do. Videos
-  and meshes come back as `resource_link`s to their URLs.
-  `convert_3d_model` takes a mesh as `source_url` or `data_base64` and
-  returns the converted file embedded in the result (up to 8 MiB).
+  them). A checkerboard in a preview stands for what is transparent in the
+  image. An image your app keeps no copy of comes back embedded, whole, as
+  segmentation masks do. Videos and meshes come back as `resource_link`s to
+  their URLs, and a finished mesh with the picture its vendor drew of it, if
+  there is one.
+- **Converting a mesh.** `convert_3d_model` takes it by the id of the generation
+  that made it (`source_generation_id`) or of an upload (`source_upload_id`), by
+  URL, or as base64, and returns the converted file embedded in the result (up
+  to 8 MiB).
+- **Lists.** `list_models`, `list_generations` and, on `/admin/mcp`,
+  `list_gateway_models` answer with a line for each and can be narrowed: by
+  medium, provider, model, status or day. `get_model`, `get_generation` and
+  `get_gateway_model` have all of one.
+- **Changing settings.** The tools that set limits, the gateway's settings, a
+  provider, or an app's access or storage replace all that is stored there. A
+  call that leaves out something that is set changes nothing and names it, so
+  that "let this key use one model only" can't take the key's budget off. Send
+  what is named to keep it, or `null` to clear it.
 - **A picture on your machine.** "Make ~/Desktop/photo.png look like night"
   works in any client whose agent has a shell: `create_upload` gives it a
   one-use link and the command that sends the file there, and the upload's id
@@ -143,7 +160,7 @@ A self-hosted deployment needs a public HTTPS address for it: see
 
 ### Toolsets
 
-`/mcp` has up to 25 tools and `/admin/mcp` up to 103; each caller sees the
+`/mcp` has up to 25 tools and `/admin/mcp` up to 118; each caller sees the
 ones their credential can use. Clients that cap tool counts, or that work
 better with fewer tools, can ask for groups with `?toolsets=`:
 
@@ -155,7 +172,7 @@ https://app.litegen.ai/api/admin/mcp?toolsets=keys,budgets,spend
 | Endpoint | Toolsets |
 |---|---|
 | `/mcp` | `images`, `videos`, `models3d`, `catalog`, `generations`, `account` |
-| `/admin/mcp` | `keys`, `budgets`, `end_users`, `spend`, `logs`, `audit`, `orgs`, `members`, `apps`, `users`, `gateway`, `system`, `account`, `oauth` |
+| `/admin/mcp` | `keys`, `budgets`, `end_users`, `spend`, `logs`, `audit`, `orgs`, `members`, `apps`, `users`, `gateway`, `catalog`, `system`, `account`, `oauth` |
 
 Each tool's toolset is in the [tool reference](tools.md). An unknown toolset
 name is refused with the list of valid ones.
@@ -163,18 +180,20 @@ name is refused with the list of valid ones.
 ## Billing and limits
 
 - Generation through MCP is billed and budgeted exactly like the HTTP API:
-  the key's (or account's) limits, the org's, the app's and the end user's
-  all apply.
+  the key's (or account's) limits, the org's, the app's, the end user's and
+  what the gateway's operator lets the org use all apply.
 - Every call through MCP carries the spend tag `mcp`, so
   `get_spend_report` with `group_by=tag` shows MCP's share. Add your own with
   the `tags` argument; attribute spend to your customers with `end_user`.
 - A result's text stays under 100,000 characters. A longer list is cut, and
   the result's `_truncated` field says how many entries are shown and how to
-  page or filter. `list_models` always shows a summary of each model, with
-  its price; `get_model` has the full schema.
-- Clients time out long calls. Image generation can take a minute or more
-  on some models, so raise your client's tool timeout: each client page says
-  how.
+  page or filter.
+- Clients give up on long calls, many after 60 seconds. An image from a vendor
+  that works in jobs comes as a job id before that (see **Long jobs** above);
+  one from a vendor that answers with the image itself can take longer, so raise
+  your client's tool timeout: each client page says how. If a client gave up,
+  send the call again with the same `idempotency_key`: it gets the same image
+  and isn't billed twice.
 
 ## Publishing
 

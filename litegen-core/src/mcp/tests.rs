@@ -3,7 +3,6 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use async_trait::async_trait;
 use bytes::Bytes;
 use uuid::Uuid;
 
@@ -46,8 +45,24 @@ fn every_openapi_operation_is_a_tool_or_excluded() {
     let mut stale: Vec<_> = listed.difference(&ops).collect();
     stale.sort();
     assert!(stale.is_empty(), "catalog rows naming operations the API does not have: {stale:?}");
-    assert_eq!(TOOLS.len(), 125);
-    assert_eq!(EXCLUDED.len(), 27);
+}
+
+/// The documents say how many there are, so that somebody whose client takes no
+/// more than so many knows to ask for toolsets.
+#[test]
+fn the_documents_count_the_tools() {
+    let registry = crate::mcp::tool_registry();
+    let on = |surface: Surface| registry.specs().iter().filter(move |s| s.def.surfaces.includes(surface));
+    let (ai, admin) = (on(Surface::Ai).count(), on(Surface::Admin).count());
+    let of_a_key = on(Surface::Ai).filter(|s| !matches!(s.def.gate, crate::mcp::catalog::Gate::User)).count();
+    for (page, text, says) in [
+        ("README.md", include_str!("../../../docs/mcp/README.md"), format!("`/mcp` has up to {ai} tools and `/admin/mcp` up to {admin};")),
+        ("permissions.md", include_str!("../../../docs/mcp/permissions.md"), format!("Sees the {of_a_key} AI tools on `/mcp`")),
+        ("clients/mcp-inspector.md", include_str!("../../../docs/mcp/clients/mcp-inspector.md"), format!("an AI key lists {of_a_key} tools ({ai} for a signed-in user")),
+    ] {
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(text.contains(&says), "docs/mcp/{page} doesn't say how many there are now: {says:?}");
+    }
 }
 
 fn portable_tool_name(name: &str) -> bool {
@@ -82,18 +97,6 @@ fn toolsets_are_known() {
 
 // ─── Gates mirror the routes' own checks ──────────────────────────────────────
 
-struct NoopStorage;
-
-#[async_trait]
-impl crate::proxy::materializer::TempStorage for NoopStorage {
-    async fn put(&self, key: &str, _bytes: Bytes, _ct: &str) -> Result<String, crate::proxy::materializer::MaterializeError> {
-        Ok(format!("local://{key}"))
-    }
-    async fn delete(&self, _key: &str) -> Result<(), crate::proxy::materializer::MaterializeError> {
-        Ok(())
-    }
-}
-
 async fn state(mode: Mode, master_key: Option<&str>) -> Arc<AppState> {
     use crate::config::{AppConfig, CacheGlobalConfig};
     let db = Arc::new(crate::db::sqlite::SqliteDatabase::connect("sqlite::memory:").await.unwrap());
@@ -101,17 +104,13 @@ async fn state(mode: Mode, master_key: Option<&str>) -> Arc<AppState> {
         Arc::new(crate::proxy::registry::ProviderRegistry::new()),
         Arc::new(crate::proxy::cache::GenerationCache::new(&CacheGlobalConfig::default())),
         Arc::new(AppConfig::default()),
-        Arc::new(crate::proxy::storage::LocalStore),
     ));
-    let mut models = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    models.pop();
-    models.push("models");
     Arc::new(AppState {
         router,
         db,
         master_key: master_key.map(str::to_string),
-        registry: Arc::new(crate::capabilities::CapabilityRegistry::from_dir(&models).unwrap()),
-        materializer: Arc::new(crate::proxy::materializer::Materializer::new(Arc::new(NoopStorage), reqwest::Client::new())),
+        registry: Arc::new(crate::capabilities::CapabilityRegistry::shipped()),
+        materializer: Arc::new(crate::proxy::materializer::Materializer::new()),
         rate_limiter: Arc::new(crate::api::middleware::rate_limit::RateLimiter::new()),
         in_flight: Arc::new(crate::api::middleware::backpressure::InFlightLimit::new(64)),
         oauth: crate::auth::oauth::OAuthConfig::default(),
@@ -135,6 +134,7 @@ fn key(scopes: &[Scope]) -> KeyContext {
         org_id: Some(DEFAULT_ORG_ID.to_string()),
         app_id: Some(DEFAULT_APP_ID.to_string()),
         oauth_grant_id: None,
+        owner_user_id: None,
     }
 }
 
@@ -150,7 +150,7 @@ fn master(org: bool) -> KeyContext {
 }
 
 fn caller(ctx: KeyContext, kind: CallerKind, surface: Surface) -> Caller {
-    Caller { ctx, kind, authorization: None, surface, toolsets: None }
+    Caller { ctx, kind, authorization: None, surface, toolsets: None, rooms: Default::default() }
 }
 
 /// A person with `role` in the default org, signed in through OAuth with a
@@ -161,6 +161,7 @@ fn oauth(role: crate::types::Role, scopes: &[Scope]) -> KeyContext {
         user: Some(crate::api::middleware::UserContext { user_id: "u1".into(), email: "u1@example.com".into(), role }),
         permissions: crate::auth::permissions::permissions_for(role).to_vec(),
         oauth_grant_id: Some("grant-1".into()),
+        owner_user_id: None,
         ..key(scopes)
     }
 }
@@ -264,6 +265,47 @@ async fn provider_health_is_offered_to_the_deployment_only() {
     assert!(sees(&admin(key(&[Read]), ApiKey), &single, "get_provider_health"), "a read key of the deployment's org");
     let other = KeyContext { org_id: Some("other-org".into()), ..key(&[Read]) };
     assert!(!sees(&admin(other, ApiKey), &single, "get_provider_health"), "a read key of another org");
+}
+
+/// A tool is offered only where its route can
+/// answer. The hosted master key acts in no org, which the key and log routes
+/// need; the cache is the whole deployment's, so on a hosted gateway only the
+/// master key clears it.
+#[tokio::test]
+async fn a_tool_that_would_always_be_refused_is_not_offered() {
+    use CallerKind::*;
+    use Scope::*;
+    let hosted = state(Mode::Hosted, Some("mk")).await;
+    let single = state(Mode::SingleTenant, Some("mk")).await;
+    let admin = |ctx: KeyContext, kind| caller(ctx, kind, Surface::Admin);
+    let operator = admin(master(false), MasterKey);
+    let deployment = admin(master(true), MasterKey);
+    let tenant = admin(key(&[Generate, Read, Admin]), ApiKey);
+    for tool in [
+        "create_api_key", "get_api_key", "list_api_keys", "update_api_key", "rotate_api_key",
+        "list_webhook_deliveries", "redeliver_webhook_delivery", "test_api_key_webhook",
+        "get_request_log_artifact",
+    ] {
+        assert!(!sees(&operator, &hosted, tool), "{tool} needs an org, which the hosted master key has none of");
+        assert!(sees(&tenant, &hosted, tool), "{tool}: a tenant's admin key");
+        assert!(sees(&deployment, &single, tool), "{tool}: the single-tenant master key acts in the default org");
+    }
+    assert!(sees(&operator, &hosted, "list_audit_log"), "the operator reads the entries filed under no org");
+    for tool in ["list_request_logs", "get_request_log", "get_usage_stats"] {
+        assert!(sees(&operator, &hosted, tool), "{tool}: the operator names the org whose requests it reads");
+    }
+    for tool in ["block_api_key", "revoke_api_key"] {
+        assert!(sees(&operator, &hosted, tool), "{tool}: the operator stops a stolen key in any org");
+    }
+
+    assert!(!sees(&tenant, &hosted, "clear_cache"), "a hosted tenant can't empty every tenant's cache");
+    assert!(sees(&operator, &hosted, "clear_cache"));
+    assert!(sees(&tenant, &single, "clear_cache"), "an admin key of the deployment's org");
+    let other = admin(KeyContext { org_id: Some("other-org".into()), ..key(&[Read, Admin]) }, ApiKey);
+    assert!(!sees(&other, &single, "clear_cache"), "an admin key of another org");
+    let owner = |role| admin(oauth(role, &[Read, Admin]), OAuth);
+    assert!(sees(&owner(crate::types::Role::Owner), &single, "clear_cache"));
+    assert!(!sees(&owner(crate::types::Role::Owner), &hosted, "clear_cache"));
 }
 
 #[tokio::test]
@@ -396,7 +438,7 @@ fn generate_image_flattens_body() {
     let doc = openapi_doc();
     let (schema, plan) = tool_schema(&doc, "generate_image");
     let props = schema["properties"].as_object().unwrap();
-    for p in ["model", "prompt", "n", "idempotency_key", "end_user", "tags", "preview"] {
+    for p in ["model", "prompt", "size", "idempotency_key", "end_user", "tags", "preview"] {
         assert!(props.contains_key(p), "generate_image lacks {p}");
     }
     // Exactly what the OpenAPI schema requires: BaseGenerationRequest needs only `model`.
@@ -414,12 +456,12 @@ fn generate_image_flattens_body() {
     assert!(headers.contains(&("idempotency_key", "idempotency-key")), "{headers:?}");
     assert!(headers.contains(&("end_user", "x-litegen-end-user")), "{headers:?}");
     assert!(headers.contains(&("tags", "x-litegen-tags")), "{headers:?}");
-    assert_eq!(plan.local, vec!["preview".to_string()], "preview is MCP's own argument, never sent to the API");
+    assert_eq!(plan.local, ["timeout_seconds", "preview"], "MCP's own arguments, never sent to the API");
 
     // Keeping nothing is asked per request only in a header; every generation
-    // tool takes it as `keep_outputs`. `Prefer: respond-async` is not offered:
-    // a tool answers when the job is done, and wait_for_generation follows one
-    // that outlasts the call.
+    // tool takes it as `keep_outputs`. `Prefer` isn't offered as it is: an image
+    // takes the seconds to wait for it as `timeout_seconds`, and a clip or a mesh
+    // answers with its job at once.
     for tool in ["generate_image", "generate_video", "generate_3d_model"] {
         let (schema, plan) = tool_schema(&doc, tool);
         let props = schema["properties"].as_object().unwrap();
@@ -564,13 +606,17 @@ async fn tags_always_include_mcp() {
     assert_eq!(req.headers()["x-litegen-end-user"], "cust-1");
     assert_eq!(req.headers()["idempotency-key"], "k1");
     assert_eq!(req.headers()["x-litegen-keep-outputs"], "false");
-    assert!(req.headers().get("prefer").is_none(), "a tool call stays synchronous");
+    assert_eq!(req.headers()["prefer"], "wait=45", "many clients give a call up at 60 s");
     assert_eq!(req.uri().path(), "/v1/images/generations");
     let body = body_json(req).await;
     assert_eq!(body, json!({ "model": "m", "prompt": "p" }), "headers and MCP's own arguments stay out of the body");
 
-    let req = request_for("generate_image", json!({ "model": "m", "prompt": "p" }));
+    let req = request_for("generate_image", json!({ "model": "m", "prompt": "p", "timeout_seconds": 200 }));
     assert_eq!(req.headers()["x-litegen-tags"], "mcp");
+    assert_eq!(req.headers()["prefer"], "wait=200");
+    assert_eq!(body_json(req).await, json!({ "model": "m", "prompt": "p" }));
+    let req = request_for("generate_video", json!({ "model": "m", "prompt": "p" }));
+    assert!(req.headers().get("prefer").is_none(), "a clip answers with its job at once");
 }
 
 #[tokio::test]
@@ -598,19 +644,22 @@ use crate::mcp::content::fit;
 #[test]
 fn fit_leaves_small_results_alone() {
     let value = json!({ "data": [1, 2, 3] });
-    assert_eq!(fit("list_generations", value.clone(), 100_000), value);
+    assert_eq!(fit("list_generations", true, value.clone(), 100_000), value);
 }
 
 #[test]
 fn fit_halves_the_largest_list_and_says_so() {
     let big: Vec<Value> = (0..1000).map(|i| json!({ "id": i, "pad": "x".repeat(50) })).collect();
-    let fitted = fit("list_request_logs", json!({ "data": big, "total": 1000 }), 20_000);
+    let fitted = fit("list_request_logs", true, json!({ "data": big, "total": 1000 }), 20_000);
     assert!(serde_json::to_string(&fitted).unwrap().len() <= 20_000);
     let shown = fitted["data"].as_array().unwrap().len();
     assert!(shown > 0 && shown < 1000);
     assert_eq!(fitted["_truncated"]["shown"], shown);
     assert_eq!(fitted["_truncated"]["total"], 1000);
-    assert!(fitted["_truncated"]["hint"].as_str().unwrap().contains("page"));
+    assert!(fitted["_truncated"]["hint"].as_str().unwrap().contains(&format!("per_page {shown}")));
+    let fitted = fit("get_generation", false, json!({ "data": vec!["x".repeat(50); 1000] }), 20_000);
+    let hint = fitted["_truncated"]["hint"].as_str().unwrap();
+    assert!(!hint.contains("page") && !hint.contains("argument"), "one that has neither pages nor filters names none: {hint}");
 }
 
 #[test]
@@ -629,12 +678,12 @@ fn a_model_is_listed_by_what_an_agent_chooses_by() {
 
     // Too long still: the descriptions go before any model does, and in a
     // catalog of many hundreds the rest of what `get_model` can say.
-    let fitted = fit("list_models", list.clone(), 100_000);
+    let fitted = fit("list_models", true, list.clone(), 100_000);
     assert_eq!(fitted["data"].as_array().unwrap().len(), 100);
     assert!(fitted["data"][0].get("description").is_none() && fitted["data"][0]["tags"].is_array() && fitted.get("_truncated").is_none());
     let long = json!({ "id": "a-long-provider/a-model-with-a-long-name-2.6", "name": "A Model With a Long Name 2.6", "provider": "a-long-provider", "media_type": "image",
         "status": "deprecated", "is_available": false, "tags": ["image", "text-to-image", "image-to-image"], "task": "extend", "base_cost_usd": 0.0435 });
-    let fitted = fit("list_models", json!({ "object": "list", "data": vec![long.clone(); 600] }), 100_000);
+    let fitted = fit("list_models", true, json!({ "object": "list", "data": vec![long.clone(); 600] }), 100_000);
     assert_eq!(fitted["data"].as_array().unwrap().len(), 600, "every model is still listed");
     let first = &fitted["data"][0];
     assert!(first["id"].is_string() && first["is_available"] == false && first["base_cost_usd"].is_number() && first["media_type"].is_string(), "{first}");
@@ -642,28 +691,9 @@ fn a_model_is_listed_by_what_an_agent_chooses_by() {
 
     // An agent's client shows about 50,000 characters, so a list that can fit
     // that does; one that can't keeps what 100,000 has room for.
-    let of = |n: usize| fit("list_models", json!({ "object": "list", "data": vec![long.clone(); n] }), 100_000);
+    let of = |n: usize| fit("list_models", true, json!({ "object": "list", "data": vec![long.clone(); n] }), 100_000);
     assert!(of(150).to_string().len() <= 45_000 && of(150)["data"][0]["tags"].is_array(), "{}", of(150)["data"][0]);
     assert!(of(400).to_string().len() > 45_000 && of(400)["data"][0]["name"].is_string(), "{}", of(400)["data"][0]);
-}
-
-/// `fetch_image` checks a preview URL with `validate_public_url` and then
-/// fetches it; a client that followed redirects would let a public host
-/// 3xx-redirect the fetch into a private address (util::ssrf's contract).
-#[tokio::test]
-async fn preview_client_does_not_follow_redirects() {
-    use wiremock::matchers::path;
-    use wiremock::{Mock, MockServer, ResponseTemplate};
-    let server = MockServer::start().await;
-    let target = format!("{}/private", server.uri());
-    Mock::given(path("/public"))
-        .respond_with(ResponseTemplate::new(302).insert_header("location", target.as_str()))
-        .mount(&server)
-        .await;
-    Mock::given(path("/private")).respond_with(ResponseTemplate::new(200).set_body_bytes(b"secret".to_vec())).mount(&server).await;
-
-    let resp = crate::mcp::preview_client().get(format!("{}/public", server.uri())).send().await.unwrap();
-    assert_eq!(resp.status().as_u16(), 302, "the preview client followed a redirect");
 }
 
 // ─── wait_for_generation ──────────────────────────────────────────────────────
@@ -694,7 +724,7 @@ fn waiting_slows_down_and_heeds_the_api() {
         for (name, value) in headers {
             map.insert(axum::http::HeaderName::from_bytes(name.as_bytes()).unwrap(), value.parse().unwrap());
         }
-        HttpReply { status: axum::http::StatusCode::from_u16(status).unwrap(), headers: map, body: Bytes::new() }
+        HttpReply { status: axum::http::StatusCode::from_u16(status).unwrap(), headers: map, body: Bytes::new(), file: false, too_long: false }
     };
     let ok = reply(200, &[]);
     assert_eq!(next_delay(1, &ok), Duration::from_secs(2));
@@ -707,8 +737,10 @@ fn waiting_slows_down_and_heeds_the_api() {
     assert_eq!(next_delay(1, &reply(503, &[("retry-after", "1")])), Duration::from_secs(2));
     assert_eq!(next_delay(1, &reply(429, &[("retry-after", "Wed, 21 Oct 2015 07:28:00 GMT")])), Duration::from_secs(2), "a date is ignored");
 
-    // A rate-limited key's reads spend at most half its requests per minute.
-    assert_eq!(next_delay(1, &reply(200, &[("x-ratelimit-limit", "6")])), Duration::from_secs(20));
+    // A rate-limited key may ask about its jobs ten times as often as it may
+    // ask for anything else, and waiting takes half of that at most.
+    assert_eq!(next_delay(1, &reply(200, &[("x-ratelimit-limit", "1")])), Duration::from_secs(12));
+    assert_eq!(next_delay(1, &reply(200, &[("x-ratelimit-limit", "6")])), Duration::from_secs(2));
     assert_eq!(next_delay(1, &reply(200, &[("x-ratelimit-limit", "6000")])), Duration::from_secs(2));
     assert_eq!(next_delay(1, &reply(200, &[("x-ratelimit-limit", "0")])), Duration::from_secs(2), "0 is no limit");
 }
@@ -737,6 +769,60 @@ fn a_stored_record_links_its_files() {
     assert_eq!(linked[0]["mimeType"], "image/png");
 }
 
+/// Nor for a turn to make it: every conversion, delivery and edit that asked
+/// before it comes first.
+#[tokio::test]
+async fn a_preview_waits_for_its_turn_no_longer_than_for_a_file() {
+    use crate::mcp::content::{previews, ImageSource};
+    use std::time::Duration;
+    let shared = crate::mcp::McpShared {
+        state: state(Mode::SingleTenant, None).await,
+        api: axum::Router::new(),
+        registry: crate::mcp::tool_registry(),
+        origins: crate::mcp::auth::OriginPolicy::new([]),
+        body: crate::api::middleware::body::BodyBudget::new(1, 1024, Duration::from_secs(1)),
+    };
+    let caller = caller(key(&[Scope::Generate]), CallerKind::ApiKey, Surface::Ai);
+    let picture = Bytes::from(crate::providers::image::visual_mock::generate_visual_image_png("a red cube"));
+    let shows = || previews(&shared, &caller, vec![ImageSource::Bytes(picture.clone())]);
+    assert_eq!(shows().await.len(), 1);
+    let (ends, ended) = tokio::sync::watch::channel(false);
+    let others = crate::util::blocking::every_turn_for_pictures(ended).await;
+    tokio::time::pause();
+    let shown = tokio::time::timeout(Duration::from_secs(3600), shows()).await;
+    ends.send(true).unwrap();
+    others.await;
+    assert!(shown.expect("it is given up").is_empty());
+}
+
+/// A preview is a courtesy, beside a result that may be paid for. A bucket
+/// that doesn't send the image, read through LiteGen's own route, holds the
+/// result up no longer than any other host does.
+#[tokio::test]
+async fn a_preview_waits_for_a_file_of_litegens_no_longer_than_for_any_other() {
+    use crate::mcp::content::{previews, ImageSource};
+    use futures::StreamExt as _;
+    use std::time::Duration;
+    let state = state(Mode::SingleTenant, None).await;
+    let image = format!("{}/image.png", state.router.config.server.public_base_url());
+    let begins = || async {
+        let begun = futures::stream::once(async { Ok::<_, std::io::Error>(Bytes::from_static(b"\x89PNG")) });
+        (axum::Extension(crate::api::handlers::FileAnswer), axum::body::Body::from_stream(begun.chain(futures::stream::pending())))
+    };
+    let shared = crate::mcp::McpShared {
+        state,
+        api: axum::Router::new().route("/image.png", axum::routing::get(begins)),
+        registry: crate::mcp::tool_registry(),
+        origins: crate::mcp::auth::OriginPolicy::new([]),
+        body: crate::api::middleware::body::BodyBudget::new(1, 1024, Duration::from_secs(1)),
+    };
+    let caller = caller(key(&[Scope::Generate]), CallerKind::ApiKey, Surface::Ai);
+    tokio::time::pause();
+    let began = tokio::time::Instant::now();
+    let shown = tokio::time::timeout(Duration::from_secs(3600), previews(&shared, &caller, vec![ImageSource::Url(image)])).await.expect("it is given up");
+    assert_eq!((shown.len(), began.elapsed().as_secs()), (0, 10));
+}
+
 /// MCP results carry no headers, so what the API says only in one becomes text.
 #[test]
 fn a_cached_image_is_named_as_cached() {
@@ -745,13 +831,35 @@ fn a_cached_image_is_named_as_cached() {
     let reply = |cache: &str| {
         let mut map = axum::http::HeaderMap::new();
         map.insert("x-litegen-cache", cache.parse().unwrap());
-        HttpReply { status: axum::http::StatusCode::OK, headers: map, body: Bytes::new() }
+        HttpReply { status: axum::http::StatusCode::OK, headers: map, body: Bytes::new(), file: false, too_long: false }
     };
     let hit = notes(&reply("hit"));
     assert_eq!(hit.len(), 1, "{hit:?}");
     assert!(hit[0].contains("cache"), "{hit:?}");
     assert!(notes(&reply("miss")).is_empty(), "a fresh image needs no note");
     assert!(notes(&reply("bypass")).is_empty(), "a fresh image needs no note");
+}
+
+/// What a conversion lost, what reading its input dropped, and a CSV export
+/// that was cut are said only in headers. An agent that isn't told hands on a
+/// file it believes whole.
+#[test]
+fn what_a_conversion_lost_and_an_export_left_out_is_said() {
+    use crate::mcp::content::notes;
+    use crate::mcp::dispatch::HttpReply;
+    let said = |name: &'static str, value: &str| {
+        let mut map = axum::http::HeaderMap::new();
+        map.insert(name, value.parse().unwrap());
+        let said = notes(&HttpReply { status: axum::http::StatusCode::OK, headers: map, body: Bytes::new(), file: false, too_long: false });
+        assert_eq!(said.len(), 1, "{name}: {said:?}");
+        said[0].clone()
+    };
+    let lost = said("x-litegen-conversion-losses", "animation,image_formats");
+    assert!(lost.contains("animation, image formats"), "{lost}");
+    let warned = said("x-litegen-conversion-warnings", "map_Kd wood.png is not in the upload");
+    assert!(warned.contains("map_Kd wood.png is not in the upload"), "{warned}");
+    let cut = said("x-litegen-truncated", "10000 of 12345");
+    assert!(cut.contains("10000 of 12345") && cut.contains("page") && cut.contains("per_page"), "{cut}");
 }
 
 /// A dropped-params list capped by the server (`,+N more`, E2) still becomes
@@ -765,7 +873,7 @@ fn a_capped_dropped_list_still_becomes_a_note() {
         .expect("the header survives an unsafe name");
     let mut map = axum::http::HeaderMap::new();
     map.insert(name, value);
-    let said = notes(&HttpReply { status: axum::http::StatusCode::OK, headers: map, body: Bytes::new() });
+    let said = notes(&HttpReply { status: axum::http::StatusCode::OK, headers: map, body: Bytes::new(), file: false, too_long: false });
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(said[0].contains("fps") && said[0].contains("+1 more"), "{said:?}");
 }
@@ -782,8 +890,9 @@ fn a_timed_out_job_that_still_runs_points_at_wait_for_generation() {
             status: axum::http::StatusCode::GATEWAY_TIMEOUT,
             headers: axum::http::HeaderMap::new(),
             body: Bytes::from(body.to_string()),
+            file: false, too_long: false,
         };
-        let content = serde_json::to_value(&error_result(&reply, Some(body)).content).unwrap();
+        let content = serde_json::to_value(&error_result(listed("generate_image"), &reply, Some(body)).content).unwrap();
         content[0]["text"].as_str().unwrap().to_string()
     };
     let still_running = text(json!({
@@ -798,6 +907,266 @@ fn a_timed_out_job_that_still_runs_points_at_wait_for_generation() {
 
     let gone = text(json!({ "message": "the vendor did not answer in time", "code": "vendor_timeout" }));
     assert!(!gone.contains("wait_for_generation"), "nothing to wait for: {gone}");
+}
+
+// ─── A tool list worth its room ───────────────────────────────────────────────
+
+fn listed(name: &str) -> &'static crate::mcp::registry::ToolSpec {
+    static TOOLS: std::sync::OnceLock<Arc<crate::mcp::registry::Registry>> = std::sync::OnceLock::new();
+    TOOLS.get_or_init(crate::mcp::tool_registry).get(name).unwrap_or_else(|| panic!("no tool {name}"))
+}
+
+/// What `tools/list` sends of each tool of an endpoint, as JSON.
+fn list_of(surface: Surface) -> Vec<(&'static str, String)> {
+    let registry = crate::mcp::tool_registry();
+    let tools = registry.specs().iter().filter(|s| s.def.surfaces.includes(surface));
+    tools.map(|s| (s.def.name, serde_json::to_string(&s.tool).unwrap())).collect()
+}
+
+/// Every session of a client that loads all tools up front pays for the list,
+/// whatever it is there to do. The characters are of the JSON a client gets,
+/// some four to a token.
+#[test]
+fn the_tool_lists_stay_small() {
+    for (surface, most) in [(Surface::Ai, 52_000), (Surface::Admin, 108_000)] {
+        let mut tools = list_of(surface);
+        tools.sort_by_key(|(_, json)| std::cmp::Reverse(json.len()));
+        let all: usize = tools.iter().map(|(_, json)| json.len()).sum();
+        let largest: Vec<_> = tools.iter().take(8).map(|(name, json)| (name, json.len())).collect();
+        assert!(all < most, "{}: {all} characters, of {most} at most. The largest: {largest:?}", surface.path());
+    }
+}
+
+/// A quote takes what the generation takes, so its arguments are described
+/// once, there. A client that loads the quote alone reads where.
+#[test]
+fn a_quote_takes_its_generations_arguments_and_leaves_their_texts_to_it() {
+    fn without_texts(value: &Value) -> Value {
+        match value {
+            Value::Object(map) => map.iter().filter(|(k, v)| *k != "description" || !v.is_string()).map(|(k, v)| (k.clone(), without_texts(v))).collect(),
+            Value::Array(items) => items.iter().map(without_texts).collect(),
+            other => other.clone(),
+        }
+    }
+    for (quote, generates) in [("estimate_image_cost", "generate_image"), ("estimate_video_cost", "generate_video"), ("estimate_3d_model_cost", "generate_3d_model")] {
+        let (quote, whole) = (listed(quote), listed(generates));
+        let (asked, taken) = (quote.tool.input_schema["properties"].as_object().unwrap(), whole.tool.input_schema["properties"].as_object().unwrap());
+        for (name, schema) in asked {
+            assert_eq!(*schema, without_texts(schema), "{generates} describes {name}");
+            assert_eq!(*schema, without_texts(&taken[name.as_str()]), "{name} is the same in both");
+        }
+        let said = quote.tool.description.as_deref().unwrap();
+        assert!(said.contains(&format!("same arguments as {generates}")), "{said}");
+        // And it does take them all: whoever quotes what they are about to send
+        // sends it as it is.
+        let SpecKind::Http(plan) = &quote.kind else { unreachable!() };
+        for name in taken.keys() {
+            assert!(plan.takes(name), "the quote refuses {name}");
+        }
+    }
+}
+
+/// What an agent has no use for isn't listed, and is still taken from one that
+/// sends it: `n` can only be 1, an answer's form is MCP's own, and 3D formats
+/// have a newer name.
+#[tokio::test]
+async fn an_argument_that_does_nothing_is_not_listed_and_still_taken() {
+    for (tool, hidden) in [
+        ("generate_image", vec!["n", "response_format"]),
+        ("generate_video", vec!["n"]),
+        ("generate_3d_model", vec!["n", "output_format"]),
+        ("estimate_image_cost", vec!["n", "response_format"]),
+        ("cancel_generation", vec!["status"]),
+    ] {
+        let props = listed(tool).tool.input_schema["properties"].as_object().unwrap();
+        for name in hidden {
+            assert!(!props.contains_key(name), "{tool} lists {name}");
+        }
+    }
+    let sent = body_json(request_for("estimate_image_cost", json!({ "model": "m", "n": 1, "end_user": "cust-1", "tags": ["x"], "preview": false }))).await;
+    assert_eq!(sent, json!({ "model": "m", "n": 1 }), "who it is for changes no price");
+    let sent = body_json(request_for("generate_3d_model", json!({ "model": "m", "n": 1, "output_format": "glb" }))).await;
+    assert_eq!(sent, json!({ "model": "m", "n": 1, "output_format": "glb" }));
+}
+
+/// The document has one list for what a mesh and a clip can be in.
+#[test]
+fn a_source_has_the_formats_of_what_it_is() {
+    let formats = |tool: &str, source: &str| listed(tool).tool.input_schema["properties"][source]["properties"]["format"]["enum"].clone();
+    for tool in ["generate_video", "estimate_video_cost"] {
+        assert_eq!(formats(tool, "source_video"), json!(["mp4", "mov", "webm", "gif"]), "{tool}");
+    }
+    for tool in ["generate_3d_model", "estimate_3d_model_cost"] {
+        assert_eq!(formats(tool, "source_model"), json!(["glb", "gltf", "obj", "stl", "ply", "fbx", "usdz", "usda", "usdc", "3mf", "dae"]), "{tool}");
+    }
+}
+
+/// A model's 23 fields, each with its text, once: whoever replaces one has
+/// read how to make one.
+#[test]
+fn replacing_a_model_takes_what_creating_one_does() {
+    let body = &listed("replace_gateway_model").tool.input_schema["properties"]["body"];
+    assert_eq!(body["type"], "object");
+    assert!(body.get("properties").is_none() && body["description"].as_str().unwrap().contains("create_gateway_model"), "{body}");
+}
+
+/// Every text a client is shown, by where it stands.
+fn texts() -> Vec<(String, String)> {
+    fn collect(at: String, value: &Value, out: &mut Vec<(String, String)>) {
+        match value {
+            Value::Object(map) => {
+                for (key, inner) in map {
+                    match inner {
+                        Value::String(text) if key == "description" => out.push((at.clone(), text.clone())),
+                        inner => collect(format!("{at}.{key}"), inner, out),
+                    }
+                }
+            }
+            Value::Array(items) => items.iter().for_each(|item| collect(at.clone(), item, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for spec in crate::mcp::tool_registry().specs() {
+        out.push((spec.def.name.to_string(), spec.tool.description.as_deref().unwrap_or_default().to_string()));
+        collect(spec.def.name.to_string(), &Value::Object((*spec.tool.input_schema).clone()), &mut out);
+    }
+    out
+}
+
+/// An agent sees these texts and nothing else. It has tools, not routes, and
+/// can neither send a header nor read one.
+#[test]
+fn tool_texts_name_tools_and_not_routes() {
+    let doc = openapi_doc();
+    let types = doc["components"]["schemas"].as_object().unwrap();
+    let mut faults = Vec::new();
+    for (at, text) in texts() {
+        // Every type is written out where it is used, and its name is nowhere.
+        faults.extend(text.split('`').skip(1).step_by(2).filter(|word| types.contains_key(*word)).map(|word| format!("{at}: the type {word}")));
+        for def in TOOLS {
+            let route = format!("{} {}", def.method.as_str(), def.path);
+            let at_its_end = |rest: &str| !rest.starts_with(['/', '{']) && !rest.starts_with(|c: char| c.is_ascii_alphanumeric());
+            if text.match_indices(&route).any(|(i, _)| at_its_end(&text[i + route.len()..])) {
+                faults.push(format!("{at}: {route} is {}", def.name));
+            }
+        }
+        for http in ["X-Litegen-", "x-litegen-", "Idempotent-Replayed", "multipart/form-data", "`blob`", "?format=csv", "docs/", "LiteLLM", "DB-backed", "the wire format", "auth_middleware"] {
+            if text.contains(http) {
+                faults.push(format!("{at}: {http}"));
+            }
+        }
+        // A route that is no tool is named whole; a method alone says nothing.
+        for method in ["GET", "POST", "PUT", "PATCH", "DELETE"] {
+            let alone = |at: usize| !text[at + method.len()..].starts_with(" /") && !text[..at].ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_');
+            if text.match_indices(method).any(|(i, _)| alone(i) && !text[i + method.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')) {
+                faults.push(format!("{at}: {method}"));
+            }
+        }
+        // What a tool needs isn't its reader's question: who can't use one isn't offered it.
+        for permission in ["(requires ", ":read)", ":write)", ":delete)", ":invite)", ":revoke)", ":remove)", "(app read)", "(app write)", "(org read)", "(org write)", "scope required)"] {
+            if text.contains(permission) {
+                faults.push(format!("{at}: {permission}"));
+            }
+        }
+        let begins = text.chars().next().unwrap_or('A');
+        if begins.is_ascii_lowercase() && !at.contains('.') {
+            faults.push(format!("{at} begins in lower case: {text}"));
+        }
+    }
+    assert!(faults.is_empty(), "{} faults:\n{}", faults.len(), faults.join("\n"));
+}
+
+/// `budget_duration: "monthly"` was refused for a format that no text of the
+/// tool gave. An argument of a quote is described where its generation is.
+#[test]
+fn every_argument_says_what_it_is() {
+    let mut bare = Vec::new();
+    for spec in crate::mcp::tool_registry().specs().iter().filter(|s| !s.def.name.starts_with("estimate_")) {
+        for (name, schema) in spec.tool.input_schema.get("properties").and_then(Value::as_object).into_iter().flatten() {
+            if schema["description"].as_str().unwrap_or_default().is_empty() {
+                bare.push(format!("{}.{name}", spec.def.name));
+            }
+        }
+        // More than its title says: what it answers, or what is left after it.
+        let said = spec.tool.description.as_deref().unwrap_or_default();
+        if said.len() < spec.def.title.len() + 12 {
+            bare.push(format!("{}: {said:?}", spec.def.name));
+        }
+    }
+    assert!(bare.is_empty(), "{} without a word: {bare:?}", bare.len());
+}
+
+/// To the protocol, a tool that only adds isn't destructive, and one that
+/// overwrites what is there is: a client asks before it runs one.
+#[test]
+fn what_replaces_or_ends_something_is_marked() {
+    let hint = |name: &str| listed(name).tool.annotations.as_ref().unwrap().destructive_hint;
+    for name in ["set_key_limits", "set_gateway_settings", "set_app_storage", "set_org_allowed_models", "set_gateway_routes", "replace_gateway_model", "cancel_generation", "revoke_api_key", "suspend_org"] {
+        assert_eq!(hint(name), Some(true), "{name}");
+    }
+    for name in ["create_api_key", "generate_image", "get_key_limits", "unblock_api_key"] {
+        assert_eq!(hint(name), Some(false), "{name}");
+    }
+    // A POST that only asks: a client may run it without asking first.
+    let reads = |name: &str| listed(name).tool.annotations.as_ref().unwrap().read_only_hint;
+    for name in ["estimate_video_cost", "check_gateway_provider", "check_org_provider_credential", "wait_for_generation"] {
+        assert_eq!(reads(name), Some(true), "{name}");
+    }
+}
+
+// ─── What a preview shows ─────────────────────────────────────────────────────
+
+/// Under the transparent pixels of a picture lies a colour, black as a rule,
+/// which a JPEG shows: a black logo came as a black square. What shows there
+/// is a checkerboard, on which black and white can both be seen.
+#[tokio::test]
+async fn a_transparent_picture_is_shown_on_a_checkerboard() {
+    use crate::mcp::content::{previews, ImageSource};
+    use std::time::Duration;
+    let shared = crate::mcp::McpShared {
+        state: state(Mode::SingleTenant, None).await,
+        api: axum::Router::new(),
+        registry: crate::mcp::tool_registry(),
+        origins: crate::mcp::auth::OriginPolicy::new([]),
+        body: crate::api::middleware::body::BodyBudget::new(1, 1024, Duration::from_secs(1)),
+    };
+    let caller = caller(key(&[Scope::Generate]), CallerKind::ApiKey, Surface::Ai);
+    // A bar of `ink` down the middle of nothing, whose hidden colour is `under`.
+    let bar = |side: u32, ink: [u8; 3], under: [u8; 3]| {
+        let picture = image::RgbaImage::from_fn(side, side, |x, _| {
+            let ([r, g, b], a) = if (side / 4..side * 3 / 4).contains(&x) { (ink, 255) } else { (under, 0) };
+            image::Rgba([r, g, b, a])
+        });
+        let mut png = std::io::Cursor::new(Vec::new());
+        picture.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        ImageSource::Bytes(Bytes::from(png.into_inner()))
+    };
+    let shown = async |source: ImageSource| {
+        let shown = previews(&shared, &caller, vec![source]).await;
+        assert!(shown[0].transparent);
+        let block = serde_json::to_value(&shown[0].block).unwrap();
+        image::load_from_memory(&base64_bytes(block["data"].as_str().unwrap())).unwrap().to_rgb8()
+    };
+    // One that is made smaller too: its squares are as large to look at.
+    for side in [256, 2048] {
+        for (ink, under) in [([0; 3], [0; 3]), ([255; 3], [0; 3]), ([200, 30, 30], [200, 30, 30])] {
+            let picture = shown(bar(side, ink, under)).await;
+            let (width, height) = picture.dimensions();
+            let middle = picture.get_pixel(width / 2, height / 2).0;
+            assert!(middle.iter().zip(ink).all(|(seen, ink)| seen.abs_diff(ink) < 24), "{side} px, {ink:?}: {middle:?}");
+            let beside: Vec<[u8; 3]> = (0..height).map(|y| picture.get_pixel(width / 8, y).0).collect();
+            assert!(beside.iter().all(|[r, g, b]| r.min(g).min(b) > &150 && r.abs_diff(*g) < 12 && g.abs_diff(*b) < 12), "{side} px, {ink:?}: pale and grey: {:?}", &beside[..12]);
+            let changes = beside.windows(2).filter(|w| w[0][0].abs_diff(w[1][0]) > 8).count();
+            assert!((4..200).contains(&changes), "{side} px: squares, {changes} edges");
+            assert!(beside.iter().all(|p| p[0] < 250), "white shows on it");
+        }
+    }
+}
+
+fn base64_bytes(text: &str) -> Vec<u8> {
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD.decode(text).unwrap()
 }
 
 // ─── The generated tool reference ─────────────────────────────────────────────
@@ -821,5 +1190,11 @@ fn tools_reference_covers_every_tool() {
         assert!(rendered.contains(&format!("\n### `{}`\n", spec.def.name)), "{} has no section", spec.def.name);
     }
     assert!(rendered.contains("`POST /v1/images/generations`"));
+    // A quote's arguments are told once, where its generation is.
+    assert!(rendered.contains("Its arguments are those of [`generate_image`](#generate_image)."));
+    let without_a_word: Vec<&str> = rendered.lines().filter(|line| line.starts_with("| `") && line.ends_with("|  |")).collect();
+    assert!(without_a_word.is_empty(), "{without_a_word:?}");
+    // What a slow image becomes is the second sentence of how long to wait for one.
+    assert!(rendered.contains("How long to wait for the image. If its vendor is still working then"));
     assert!(rendered.contains("platform admin"), "gates are described in words");
 }

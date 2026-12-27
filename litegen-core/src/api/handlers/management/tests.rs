@@ -23,26 +23,14 @@ use crate::db::DatabaseStore;
 use crate::management::enforce::ParallelSlot;
 use crate::management::types::*;
 use crate::proxy::cache::GenerationCache;
-use crate::proxy::materializer::{MaterializeError, Materializer, TempStorage};
+use crate::proxy::materializer::Materializer;
 use crate::proxy::registry::ProviderRegistry;
 use crate::proxy::router::ProxyRouter;
-use crate::proxy::storage::LocalStore;
 use crate::types::{Application, Organization, RequestArtifact, Role, Session, User};
 
 const MASTER: &str = "master-secret-for-tests";
 const EXPENSIVE: &str = "mock/expensive-image"; // $5.00 per request
 const FREE: &str = "mock/image-gen"; // $0.00
-
-struct NoopStorage;
-#[async_trait::async_trait]
-impl TempStorage for NoopStorage {
-    async fn put(&self, key: &str, _bytes: bytes::Bytes, _ct: &str) -> Result<String, MaterializeError> {
-        Ok(format!("local://{key}"))
-    }
-    async fn delete(&self, _key: &str) -> Result<(), MaterializeError> {
-        Ok(())
-    }
-}
 
 async fn build_state(db: Arc<SqliteDatabase>, mode: Mode, secrets_key: Option<[u8; 32]>) -> Arc<AppState> {
     build_state_with(db, mode, secrets_key, None).await
@@ -57,28 +45,28 @@ async fn build_state_with(
 ) -> Arc<AppState> {
     let registry = Arc::new(ProviderRegistry::new());
     registry
-        .configure_provider("mock", crate::providers::ProviderInstanceConfig::default())
+        .set_provider("mock", crate::providers::ProviderInstanceConfig::default(), true)
         .await;
     // As `tests/harness/mod.rs` does: the mock provider is configured, not only
     // registered, so a refresh has nothing to say about it.
     let mut app_config = AppConfig::default();
     app_config.providers.insert("mock".to_string(), serde_json::from_value(json!({ "enabled": true })).expect("mock provider config"));
+    // One the config file gives a header, and no key.
+    let recraft = json!({ "enabled": true, "extra_headers": { "cf-aig-authorization": "Bearer from-the-file" } });
+    app_config.providers.insert("recraft".to_string(), serde_json::from_value(recraft).expect("recraft provider config"));
     let config = Arc::new(app_config);
     let cache = Arc::new(GenerationCache::new(&CacheGlobalConfig::default()));
-    let router = ProxyRouter::new(registry, cache, config, Arc::new(LocalStore));
+    let router = ProxyRouter::new(registry, cache, config);
     let router = Arc::new(match shared {
         Some(shared) => router.with_shared(shared),
         None => router,
     });
-    let materializer = Arc::new(Materializer::new(Arc::new(NoopStorage), reqwest::Client::new()));
-    let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    p.pop();
-    p.push("models");
+    let materializer = Arc::new(Materializer::new());
     Arc::new(AppState {
         router,
         db,
         master_key: Some(MASTER.to_string()),
-        registry: Arc::new(CapabilityRegistry::from_dir(&p).expect("models")),
+        registry: Arc::new(CapabilityRegistry::shipped()),
         materializer,
         rate_limiter: Arc::new(crate::api::middleware::rate_limit::RateLimiter::new()),
         in_flight: Arc::new(crate::api::middleware::backpressure::InFlightLimit::new(64)),
@@ -240,7 +228,7 @@ async fn wait_for_logs(fx: &Fx, n: u64) {
     let store = fx.db.management().unwrap();
     let filter = SpendFilter { org_id: Some(fx.org.clone()), ..Default::default() };
     for _ in 0..200 {
-        let (rows, total) = store.spend_logs(&filter, 1, 500).await.unwrap();
+        let (rows, total) = store.spend_logs(&filter, None, 1, 500).await.unwrap();
         let attributed = rows.iter().filter(|r| r.key_id.is_some() || r.user_id.is_some()).count() as u64;
         if total >= n && attributed >= n {
             return;
@@ -250,8 +238,8 @@ async fn wait_for_logs(fx: &Fx, n: u64) {
     panic!("request logs never reached {n}");
 }
 
-fn err_type(v: &Value) -> &str {
-    v["error"]["type"].as_str().unwrap_or("")
+fn err_code(v: &Value) -> &str {
+    v["error"]["code"].as_str().unwrap_or("")
 }
 
 // ─── Budgets: enforcement on every principal ────────────────────────────────
@@ -268,8 +256,8 @@ async fn org_budget_refuses_the_request_that_would_exceed_it() {
     assert_eq!(s, StatusCode::OK, "{body}");
     let (s, body) = generate(&fx.app, &fx.gen_key.raw, EXPENSIVE, &[]).await;
     assert_eq!(s, StatusCode::PAYMENT_REQUIRED, "{body}");
-    assert_eq!(err_type(&body), "budget_exceeded");
-    assert!(body["error"]["message"].as_str().unwrap().contains("org budget exceeded"));
+    assert_eq!(err_code(&body), "budget_exceeded");
+    assert!(body["error"]["message"].as_str().unwrap().contains("the organization's budget of"));
 
     // The refused request was rolled back: spend is exactly the first request.
     let (_, l) = send(&fx.app, "GET", &format!("/v1/orgs/{}/limits", fx.org), Auth::Bearer(&fx.admin_key.raw), None, &[]).await;
@@ -284,7 +272,7 @@ async fn app_key_and_member_budgets_each_apply() {
     // App budget.
     send(&fx.app, "PUT", &format!("/v1/apps/{}/limits", fx.app_id), Auth::Bearer(&fx.admin_key.raw), Some(json!({ "max_budget_usd": 4.0 })), &[]).await;
     let (s, b) = generate(&fx.app, &fx.gen_key.raw, EXPENSIVE, &[]).await;
-    assert_eq!((s, err_type(&b)), (StatusCode::PAYMENT_REQUIRED, "budget_exceeded"));
+    assert_eq!((s, err_code(&b)), (StatusCode::PAYMENT_REQUIRED, "budget_exceeded"));
     assert!(b["error"]["message"].as_str().unwrap().contains("app"));
     send(&fx.app, "DELETE", &format!("/v1/apps/{}/limits", fx.app_id), Auth::Bearer(&fx.admin_key.raw), None, &[]).await;
 
@@ -292,7 +280,7 @@ async fn app_key_and_member_budgets_each_apply() {
     let (s, l) = send(&fx.app, "PUT", &format!("/v1/keys/{}/limits", fx.gen_key.id), Auth::Bearer(&fx.admin_key.raw), Some(json!({ "max_budget_usd": 1.0 })), &[]).await;
     assert_eq!(s, StatusCode::OK, "{l}");
     let (s, b) = generate(&fx.app, &fx.gen_key.raw, EXPENSIVE, &[]).await;
-    assert_eq!((s, err_type(&b)), (StatusCode::PAYMENT_REQUIRED, "budget_exceeded"));
+    assert_eq!((s, err_code(&b)), (StatusCode::PAYMENT_REQUIRED, "budget_exceeded"));
     assert!(b["error"]["message"].as_str().unwrap().contains("key"));
 
     // Member budget covers the keys the member owns.
@@ -302,7 +290,7 @@ async fn app_key_and_member_budgets_each_apply() {
     ).await;
     assert_eq!(s, StatusCode::OK);
     let (s, b) = generate(&fx.app, &fx.admin_key.raw, EXPENSIVE, &[]).await;
-    assert_eq!((s, err_type(&b)), (StatusCode::PAYMENT_REQUIRED, "budget_exceeded"));
+    assert_eq!((s, err_code(&b)), (StatusCode::PAYMENT_REQUIRED, "budget_exceeded"));
     assert!(b["error"]["message"].as_str().unwrap().contains("member"));
 }
 
@@ -355,11 +343,9 @@ async fn lapsed_budget_window_resets_spend() {
     assert_eq!(generate(&fx.app, &fx.gen_key.raw, EXPENSIVE, &[]).await.0, StatusCode::PAYMENT_REQUIRED);
 
     // Move the window end into the past, as if a day went by.
-    let store = fx.db.management().unwrap();
-    let mut row = store.get_limits(EntityType::Org, &fx.org).await.unwrap().unwrap();
     let lapsed = chrono::Utc::now() - chrono::Duration::hours(1);
-    row.budget_reset_at = Some(lapsed);
-    store.upsert_limits(&row).await.unwrap();
+    let moved = sqlx::query("UPDATE entity_limits SET budget_reset_at = ? WHERE entity_type = 'org' AND entity_id = ?").bind(lapsed).bind(&fx.org).execute(fx.db.pool()).await.unwrap();
+    assert_eq!(moved.rows_affected(), 1);
 
     let (_, l) = send(&fx.app, "GET", &format!("/v1/orgs/{}/limits", fx.org), Auth::Bearer(&fx.admin_key.raw), None, &[]).await;
     assert_eq!(l["spend_usd"], 0.0);
@@ -387,7 +373,7 @@ async fn reset_spend_endpoints_zero_the_window() {
     ] {
         let (s, b) = send(&fx.app, "POST", &uri, Auth::Bearer(&fx.admin_key.raw), None, &[]).await;
         assert_eq!(s, StatusCode::NOT_FOUND, "{uri}: {b}");
-        assert_eq!(b["error"]["type"], "limits_not_found", "{uri}");
+        assert_eq!(err_code(&b), "limits_not_found", "{uri}");
     }
 }
 
@@ -414,7 +400,7 @@ async fn soft_budget_raises_one_alert_per_window() {
     assert!(l["soft_budget_alerted_at"].is_string(), "{l}");
     assert_eq!(l["spend_usd"], 10.0);
 
-    let (entries, _) = fx.db.list_audit_log_for_tenant(&fx.org, 1, 100).await.unwrap();
+    let entries = fx.db.audit_log(&fx.org).await;
     let alerts: Vec<_> = entries.iter().filter(|e| e.action == "budget.soft_limit_reached").collect();
     assert_eq!(alerts.len(), 1);
     assert_eq!(alerts[0].target_id, fx.org);
@@ -441,11 +427,12 @@ async fn limits_validation_rejects_bad_input() {
         (json!({ "rpm_limit": 0 }), "rpm_limit"),
         (json!({ "max_parallel_requests": 0 }), "max_parallel_requests"),
         (json!({ "metadata": [1, 2] }), "metadata"),
-        (json!({ "allowed_models": ["mock/does-not-exist"] }), "unknown model"),
+        (json!({ "allowed_models": ["mock/does-not-exist"] }), "litegen has no model 'mock/does-not-exist'"),
     ] {
         let (s, b) = send(&fx.app, "PUT", &uri, Auth::Bearer(&fx.admin_key.raw), Some(body.clone()), &[]).await;
         assert_eq!(s, StatusCode::BAD_REQUEST, "{body}: {b}");
         assert!(b["error"]["message"].as_str().unwrap().contains(needle), "{body}: {b}");
+        assert!(body.get(b["error"]["param"].as_str().unwrap_or_default()).is_some(), "it names the field: {b}");
     }
 }
 
@@ -461,7 +448,7 @@ async fn put_preserves_spend_and_restarts_the_window_on_duration_change() {
     assert_eq!(same["budget_reset_at"], before["budget_reset_at"], "same duration keeps the window");
     assert_eq!(same["metadata"], Value::Null, "PUT replaces every configurable field");
     let (_, changed) = send(&fx.app, "PUT", &uri, Auth::Bearer(&fx.admin_key.raw), Some(json!({ "max_budget_usd": 50.0, "budget_duration": "1w" })), &[]).await;
-    assert_eq!(changed["spend_usd"], 5.0);
+    assert_eq!(changed["spend_usd"], 0.0, "a new window starts with nothing spent");
     assert_ne!(changed["budget_reset_at"], before["budget_reset_at"]);
 }
 
@@ -474,7 +461,7 @@ async fn key_model_allowlist_is_enforced() {
     assert_eq!(s, StatusCode::OK);
     assert_eq!(generate(&fx.app, &fx.gen_key.raw, FREE, &[]).await.0, StatusCode::OK);
     let (s, b) = generate(&fx.app, &fx.gen_key.raw, EXPENSIVE, &[]).await;
-    assert_eq!((s, err_type(&b)), (StatusCode::FORBIDDEN, "model_not_allowed"));
+    assert_eq!((s, err_code(&b)), (StatusCode::FORBIDDEN, "model_not_allowed"));
 }
 
 #[tokio::test]
@@ -483,7 +470,7 @@ async fn org_pool_and_app_access_are_enforced_and_filter_the_model_list() {
     let (s, _) = send(&fx.app, "PUT", &format!("/v1/orgs/{}/allowed-models", fx.org), Auth::Session(&fx.owner, Some(&fx.org)), Some(json!({ "models": [FREE, EXPENSIVE] })), &[]).await;
     assert_eq!(s, StatusCode::OK);
     let (s, b) = generate(&fx.app, &fx.gen_key.raw, "mock/all-params-image", &[]).await;
-    assert_eq!((s, err_type(&b)), (StatusCode::FORBIDDEN, "model_not_allowed"));
+    assert_eq!((s, err_code(&b)), (StatusCode::FORBIDDEN, "model_not_allowed"));
     assert_eq!(generate(&fx.app, &fx.gen_key.raw, FREE, &[]).await.0, StatusCode::OK);
 
     let (_, list) = send(&fx.app, "GET", "/v1/models", Auth::Bearer(&fx.gen_key.raw), None, &[]).await;
@@ -532,7 +519,7 @@ async fn parallel_cap_refuses_while_slots_are_taken() {
     send(&fx.app, "PUT", &format!("/v1/keys/{}/limits", fx.gen_key.id), Auth::Bearer(&fx.admin_key.raw), Some(json!({ "max_parallel_requests": 1 })), &[]).await;
     let held = ParallelSlot::try_acquire(EntityType::Key, &fx.gen_key.id.to_string(), 1).unwrap();
     let (s, b) = generate(&fx.app, &fx.gen_key.raw, FREE, &[]).await;
-    assert_eq!((s, err_type(&b)), (StatusCode::TOO_MANY_REQUESTS, "parallel_limit_exceeded"));
+    assert_eq!((s, err_code(&b)), (StatusCode::TOO_MANY_REQUESTS, "parallel_limit_exceeded"));
     drop(held);
     assert_eq!(generate(&fx.app, &fx.gen_key.raw, FREE, &[]).await.0, StatusCode::OK);
     assert_eq!(crate::management::enforce::in_flight(EntityType::Key, &fx.gen_key.id.to_string()), 0, "slot freed after the request");
@@ -577,7 +564,7 @@ async fn key_endpoints_authorize_by_scope_org_and_ownership() {
     }
     // No limits yet on the admin key.
     let (s, b) = send(&fx.app, "GET", &format!("/v1/keys/{}/limits", fx.admin_key.id), Auth::Bearer(&fx.admin_key.raw), None, &[]).await;
-    assert_eq!((s, err_type(&b)), (StatusCode::NOT_FOUND, "limits_not_found"));
+    assert_eq!((s, err_code(&b)), (StatusCode::NOT_FOUND, "limits_not_found"));
     // Delete, then delete again.
     let (s, b) = send(&fx.app, "DELETE", &uri, Auth::Bearer(&fx.admin_key.raw), None, &[]).await;
     assert_eq!((s, b["deleted"].as_bool()), (StatusCode::OK, Some(true)));
@@ -593,7 +580,7 @@ async fn org_and_member_endpoints_check_membership_and_existence() {
     let (s, _) = send(&fx.app, "PUT", "/v1/orgs/org-missing/limits", Auth::Bearer(MASTER), Some(json!({})), &[]).await;
     assert_eq!(s, StatusCode::NOT_FOUND);
     let (s, b) = send(&fx.app, "PUT", &format!("/v1/orgs/{}/members/nobody/limits", fx.org), Auth::Bearer(MASTER), Some(json!({})), &[]).await;
-    assert_eq!((s, err_type(&b)), (StatusCode::NOT_FOUND, "member_not_found"));
+    assert_eq!((s, err_code(&b)), (StatusCode::NOT_FOUND, "member_not_found"));
     let (s, _) = send(&fx.app, "GET", "/v1/apps/app-missing/limits", Auth::Bearer(MASTER), None, &[]).await;
     assert_eq!(s, StatusCode::NOT_FOUND);
     // A read-only key reads its own org but cannot write it.
@@ -652,7 +639,7 @@ async fn end_user_crud() {
     assert_eq!(u["alias"], "Jane");
     assert_eq!(u["limits"]["max_budget_usd"], 3.0);
     let (s, b) = send(&fx.app, "POST", "/v1/end-users", admin(), Some(json!({ "id": "cust-1" })), &[]).await;
-    assert_eq!((s, err_type(&b)), (StatusCode::CONFLICT, "end_user_exists"));
+    assert_eq!((s, err_code(&b)), (StatusCode::CONFLICT, "end_user_exists"));
     for bad in [json!({ "id": "  " }), json!({ "id": "x".repeat(300) }), json!({ "id": "ok", "metadata": "nope" }), json!({ "id": "ok", "limits": { "rpm_limit": 0 } })] {
         assert_eq!(send(&fx.app, "POST", "/v1/end-users", admin(), Some(bad), &[]).await.0, StatusCode::BAD_REQUEST);
     }
@@ -689,7 +676,7 @@ async fn end_users_are_tracked_blocked_and_budgeted_per_request() {
     let (s, u) = send(&fx.app, "POST", "/v1/end-users/fresh/block", Auth::Bearer(&fx.admin_key.raw), None, &[]).await;
     assert_eq!((s, u["blocked"].as_bool()), (StatusCode::OK, Some(true)));
     let (s, b) = generate(&fx.app, &fx.gen_key.raw, FREE, &[("x-litegen-end-user", "fresh")]).await;
-    assert_eq!((s, err_type(&b)), (StatusCode::FORBIDDEN, "end_user_blocked"));
+    assert_eq!((s, err_code(&b)), (StatusCode::FORBIDDEN, "end_user_blocked"));
     send(&fx.app, "POST", "/v1/end-users/fresh/unblock", Auth::Bearer(&fx.admin_key.raw), None, &[]).await;
     assert_eq!(generate(&fx.app, &fx.gen_key.raw, FREE, &[("x-litegen-end-user", "fresh")]).await.0, StatusCode::OK);
 
@@ -698,8 +685,8 @@ async fn end_users_are_tracked_blocked_and_budgeted_per_request() {
     assert_eq!(s, StatusCode::OK, "{l}");
     assert_eq!(generate(&fx.app, &fx.gen_key.raw, EXPENSIVE, &eu).await.0, StatusCode::OK);
     let (s, b) = generate(&fx.app, &fx.gen_key.raw, EXPENSIVE, &eu).await;
-    assert_eq!((s, err_type(&b)), (StatusCode::PAYMENT_REQUIRED, "budget_exceeded"));
-    assert!(b["error"]["message"].as_str().unwrap().contains("end_user"));
+    assert_eq!((s, err_code(&b)), (StatusCode::PAYMENT_REQUIRED, "budget_exceeded"));
+    assert!(b["error"]["message"].as_str().unwrap().contains("the end user's budget"), "{b}");
     // Other end users and anonymous requests are unaffected.
     assert_eq!(generate(&fx.app, &fx.gen_key.raw, EXPENSIVE, &[("x-litegen-end-user", "cust-10")]).await.0, StatusCode::OK);
     assert_eq!(generate(&fx.app, &fx.gen_key.raw, EXPENSIVE, &[]).await.0, StatusCode::OK);
@@ -751,7 +738,7 @@ async fn spend_report_groups_by_every_dimension() {
     assert!(groups.contains(&json!("a")) && groups.contains(&json!("b")) && groups.contains(&Value::Null), "{r}");
 
     let (_, r) = get("group_by=tag").await;
-    assert_eq!(r["data"][0], json!({ "group": "beta", "requests": 2, "failed_requests": 0, "cost_usd": 10.0 }));
+    assert_eq!(r["data"][0], json!({ "group": "beta", "name": null, "requests": 2, "failed_requests": 0, "cost_usd": 10.0 }));
     assert_eq!(r["total_requests"], 3, "tag totals count each request once");
 
     let (_, r) = get("group_by=user").await;
@@ -799,15 +786,17 @@ async fn spend_is_tenant_scoped() {
     assert_eq!(mine["total_cost_usd"], 5.0);
     let (s, _) = send(&fx.app, "GET", &format!("/v1/spend/report?org_id={org2}"), Auth::Bearer(&fx.gen_key.raw), None, &[]).await;
     assert_eq!(s, StatusCode::FORBIDDEN);
-    // The hosted platform admin sees every org, or one.
+    // The hosted platform admin sees every org, or one. The log row of the
+    // other org's request is written just after its answer.
+    let mut all = Value::Null;
     for _ in 0..200 {
-        let (_, all) = send(&fx.app, "GET", "/v1/spend/report?group_by=org", Auth::Bearer(MASTER), None, &[]).await;
+        all = send(&fx.app, "GET", "/v1/spend/report?group_by=org", Auth::Bearer(MASTER), None, &[]).await.1;
         if all["total_cost_usd"] == 10.0 {
-            assert_eq!(all["data"].as_array().unwrap().len(), 2);
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
+    assert_eq!((&all["total_cost_usd"], all["data"].as_array().map(Vec::len)), (&json!(10.0), Some(2)), "{all}");
     let (_, one) = send(&fx.app, "GET", &format!("/v1/spend/report?group_by=org&org_id={org2}"), Auth::Bearer(MASTER), None, &[]).await;
     assert_eq!(one["total_cost_usd"], 5.0);
     // An app-bound key cannot widen to another app.
@@ -891,7 +880,7 @@ async fn runtime_models_are_created_served_generated_and_deleted() {
     let (s, _) = send(&fx.app, "PUT", "/v1/admin/models/mock/other", Auth::Bearer(MASTER), Some(changed), &[]).await;
     assert_eq!(s, StatusCode::NOT_FOUND);
     let (s, b) = send(&fx.app, "PUT", &format!("/v1/admin/models/{id}"), Auth::Bearer(MASTER), Some(runtime_model("mock/renamed")), &[]).await;
-    assert_eq!((s, err_type(&b)), (StatusCode::BAD_REQUEST, "invalid_model"));
+    assert_eq!((s, err_code(&b)), (StatusCode::BAD_REQUEST, "invalid_model"));
 
     // Delete.
     let (s, d) = send(&fx.app, "DELETE", &format!("/v1/admin/models/{id}"), Auth::Bearer(MASTER), None, &[]).await;
@@ -909,7 +898,7 @@ async fn a_runtime_model_cannot_allowlist_a_field_litegen_owns() {
     let mut m = runtime_model("mock/cb");
     m["extra_allowlist"] = json!(["callback_url"]);
     let (s, b) = send(&fx.app, "POST", "/v1/admin/models", Auth::Bearer(MASTER), Some(m), &[]).await;
-    assert_eq!((s, err_type(&b)), (StatusCode::BAD_REQUEST, "invalid_model"), "{b}");
+    assert_eq!((s, err_code(&b)), (StatusCode::BAD_REQUEST, "invalid_model"), "{b}");
     assert!(b["error"]["message"].as_str().unwrap().contains("callback_url"), "{b}");
 }
 
@@ -932,7 +921,7 @@ async fn a_runtime_leonardo_video_model_cannot_take_an_image_id_in_extra() {
     for key in ["imageId", "imageType"] {
         let id = format!("leonardo/motion-2-{}", key.to_lowercase());
         let (s, b) = send(&fx.app, "POST", "/v1/admin/models", Auth::Bearer(MASTER), Some(video(&id, json!([key]))), &[]).await;
-        assert_eq!((s, err_type(&b)), (StatusCode::BAD_REQUEST, "invalid_model"), "{key}: {b}");
+        assert_eq!((s, err_code(&b)), (StatusCode::BAD_REQUEST, "invalid_model"), "{key}: {b}");
         let message = b["error"]["message"].as_str().unwrap_or_default();
         assert!(message.contains(&format!("'{id}'")) && message.contains(&format!("'{key}'")), "{key}: {b}");
     }
@@ -944,7 +933,7 @@ async fn runtime_models_get_the_catalog_validation() {
     let post = |body: Value| send(&fx.app, "POST", "/v1/admin/models", Auth::Bearer(MASTER), Some(body), &[]);
     // Shadowing a catalog id.
     let (s, b) = post(runtime_model(FREE)).await;
-    assert_eq!((s, err_type(&b)), (StatusCode::CONFLICT, "model_exists"));
+    assert_eq!((s, err_code(&b)), (StatusCode::CONFLICT, "model_exists"));
     // Prefix must match the provider (validate_model).
     let mut m = runtime_model("openai/whatever");
     m["provider"] = json!("mock");
@@ -960,6 +949,12 @@ async fn runtime_models_get_the_catalog_validation() {
     let (s, b) = post(m).await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
     assert!(b["error"]["message"].as_str().unwrap().contains("no image adapter"), "{b}");
+    // A setting its provider doesn't have, which no key could ever bring.
+    let mut m = runtime_model("mock/bucketless");
+    m["needs_setting"] = json!("s3_output_uri");
+    let (s, b) = post(m).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{b}");
+    assert!(b["error"]["message"].as_str().unwrap().contains("no setting of provider 'mock'"), "{b}");
     // Table-routed providers are refused outright.
     let mut m = runtime_model("fal/brand-new");
     m["provider"] = json!("fal");
@@ -1223,13 +1218,13 @@ async fn the_audit_log_never_keeps_the_alert_webhook_url() {
 async fn provider_config_validation_and_enable_switch() {
     let fx = fixture().await; // no secrets key
     let (s, b) = send(&fx.app, "PUT", "/v1/admin/providers/openai", Auth::Bearer(MASTER), Some(json!({ "api_key": "sk-123456789" })), &[]).await;
-    assert_eq!((s, err_type(&b)), (StatusCode::BAD_REQUEST, "secrets_key_missing"));
+    assert_eq!((s, err_code(&b)), (StatusCode::BAD_REQUEST, "secrets_key_missing"));
     let (s, _) = send(&fx.app, "PUT", "/v1/admin/providers/openai", Auth::Bearer(MASTER), Some(json!({ "api_base": "ftp://nope" })), &[]).await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
     // A header a default would break, or one that isn't HTTP, is refused by name.
     for headers in [json!({ "Host": "evil.example" }), json!({ "bad header": "x" }), json!({ "x-ok": "a\r\nb" })] {
         let (s, b) = send(&fx.app, "PUT", "/v1/admin/providers/mock", Auth::Bearer(MASTER), Some(json!({ "extra_headers": headers })), &[]).await;
-        assert_eq!((s, err_type(&b)), (StatusCode::BAD_REQUEST, "invalid_provider_config"), "{headers}: {b}");
+        assert_eq!((s, err_code(&b)), (StatusCode::BAD_REQUEST, "invalid_provider_config"), "{headers}: {b}");
     }
     assert_eq!(send(&fx.app, "PUT", "/v1/admin/providers/acme-ai", Auth::Bearer(MASTER), Some(json!({})), &[]).await.0, StatusCode::NOT_FOUND);
     assert_eq!(send(&fx.app, "GET", "/v1/admin/providers/acme-ai", Auth::Bearer(MASTER), None, &[]).await.0, StatusCode::NOT_FOUND);
@@ -1264,6 +1259,63 @@ async fn a_put_replaces_the_extra_headers_and_one_without_them_drops_them() {
     let (s, v) = put(json!({ "api_base": "https://gateway.example/v1" })).await;
     assert_eq!((s, &v["extra_header_names"]), (StatusCode::OK, &json!([])), "left out, the runtime headers are gone: {v}");
     assert!(fx.state.router.registry.registered_config("openai").await.unwrap().extra_headers.is_empty());
+}
+
+/// A view never shows what a header holds, so sent back it would take off the
+/// token of the gateway in between, which nobody could read again. The names
+/// it does show keep theirs.
+#[tokio::test]
+async fn a_view_sent_back_keeps_the_headers_it_names() {
+    let fx = fixture_with(Mode::Hosted, true).await;
+    let call = async |method: &str, body: Option<Value>| send(&fx.app, method, "/v1/admin/providers/openai", Auth::Bearer(MASTER), body, &[]).await;
+    let (s, v) = call("PUT", Some(json!({ "api_key": "sk-provider-key-5521", "extra_headers": { "x-a": "1", "x-b": "2" } }))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (_, mut view) = call("GET", None).await;
+    view["api_base"] = json!("https://gateway.example/v1");
+    let (s, v) = call("PUT", Some(view)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let headers = async || crate::management::runtime::sorted(&fx.state.router.registry.registered_config("openai").await.unwrap().extra_headers);
+    assert_eq!(headers().await, [("x-a".to_string(), "1".to_string()), ("x-b".into(), "2".into())]);
+    // A name left out goes, one with a new value has that, and one that isn't there is none.
+    let (s, v) = call("PUT", Some(json!({ "extra_header_names": ["x-b", "x-c"], "extra_headers": { "x-d": "4" } }))).await;
+    assert_eq!((s, &v["extra_header_names"]), (StatusCode::OK, &json!(["x-b", "x-d"])), "{v}");
+    assert_eq!(headers().await, [("x-b".to_string(), "2".to_string()), ("x-d".into(), "4".into())]);
+}
+
+/// The names a view shows are those of the headers in force, the config
+/// file's among them, and one is the same header however it is written.
+#[tokio::test]
+async fn a_view_sent_back_with_a_header_more_keeps_the_files_and_the_new_one_wins() {
+    let fx = fixture_with(Mode::Hosted, true).await;
+    let call = async |method: &str, body: Option<Value>| send(&fx.app, method, "/v1/admin/providers/recraft", Auth::Bearer(MASTER), body, &[]).await;
+    let headers = async || crate::management::runtime::sorted(&fx.state.router.registry.registered_config("recraft").await.unwrap().extra_headers);
+    let token = |value: &str| ("cf-aig-authorization".to_string(), format!("Bearer {value}"));
+    let (_, mut view) = call("GET", None).await;
+    assert_eq!(view["extra_header_names"], json!(["cf-aig-authorization"]), "{view}");
+    view["api_key"] = json!("recraft-key-7731");
+    // With nothing sent beside the name, the file's stays the file's.
+    let (s, v) = call("PUT", Some(view.clone())).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(headers().await, [token("from-the-file")]);
+    let stored = fx.db.management().unwrap().get_provider_config("recraft").await.unwrap().unwrap();
+    assert!(!stored.settings_json.contains("from-the-file"), "{}", stored.settings_json);
+
+    view["extra_headers"] = json!({ "x-team": "growth" });
+    let (s, v) = call("PUT", Some(view.clone())).await;
+    assert_eq!((s, &v["extra_header_names"]), (StatusCode::OK, &json!(["cf-aig-authorization", "x-team"])), "{v}");
+    assert_eq!(headers().await, [token("from-the-file"), ("x-team".into(), "growth".into())]);
+
+    view["extra_headers"] = json!({ "CF-AIG-Authorization": "Bearer new" });
+    let (s, v) = call("PUT", Some(view)).await;
+    assert_eq!((s, &v["extra_header_names"]), (StatusCode::OK, &json!(["CF-AIG-Authorization"])), "the one sent, alone: {v}");
+    assert_eq!(headers().await, [("CF-AIG-Authorization".to_string(), "Bearer new".to_string())]);
+    // With neither, the file's applies again.
+    let (s, v) = call("PUT", Some(json!({}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(headers().await, [token("from-the-file")]);
+    // One header, sent twice, has no one value.
+    let (s, b) = call("PUT", Some(json!({ "extra_headers": { "Helicone-Auth": "Bearer a", "helicone-auth": "Bearer b" } }))).await;
+    assert_eq!((s, err_code(&b)), (StatusCode::BAD_REQUEST, "invalid_provider_config"), "{b}");
 }
 
 /// provider-secrets (2026-11-15): an extra header's value can be a gateway's
@@ -1403,7 +1455,7 @@ async fn an_edited_api_base_that_keeps_redacted_user_info_is_refused() {
     let base = "https://proxy-user:proxy-pass-4410@gateway.example/v1";
     assert_eq!(put(json!({ "api_base": base })).await.0, StatusCode::OK);
     let (s, b) = put(json!({ "api_base": "https://[redacted]@gateway.example/v2" })).await;
-    assert_eq!((s, err_type(&b)), (StatusCode::BAD_REQUEST, "invalid_provider_config"), "{b}");
+    assert_eq!((s, err_code(&b)), (StatusCode::BAD_REQUEST, "invalid_provider_config"), "{b}");
     assert!(b["error"]["message"].as_str().unwrap_or("").contains("api_base"), "{b}");
     assert_eq!(fx.state.router.registry.registered_config("mock").await.unwrap().api_base.as_deref(), Some(base), "the URL in force stays");
 }
@@ -1441,7 +1493,7 @@ async fn an_option_url_sent_back_as_shown_keeps_its_user_info_and_an_edited_one_
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(option().await, Some(json!(url)), "sent back as shown, the URL in force stays");
     let (s, b) = put(json!({ "options": { "platform_api_base": "https://[redacted]@other.example/fal-platform" } })).await;
-    assert_eq!((s, err_type(&b)), (StatusCode::BAD_REQUEST, "invalid_provider_config"), "{b}");
+    assert_eq!((s, err_code(&b)), (StatusCode::BAD_REQUEST, "invalid_provider_config"), "{b}");
     assert!(b["error"]["message"].as_str().unwrap_or("").contains("options.platform_api_base"), "{b}");
     assert_eq!(option().await, Some(json!(url)), "the URL in force stays");
 }
@@ -1672,6 +1724,29 @@ async fn after_two_saves_at_once_the_rows_follow_the_setting_that_stands() {
     assert_eq!((stored, serde_json::from_str::<Value>(&row.settings_json).unwrap()["extra_headers"].clone()), (false, headers));
 }
 
+/// A save that leaves a gateway anybody can sign up to without a default budget
+/// for them says what its start warns of: the next start may be weeks away. A
+/// default of 0 is one.
+#[tokio::test]
+async fn a_save_that_leaves_sign_ups_without_a_budget_says_so() {
+    let fx = fixture_with(Mode::Hosted, true).await;
+    let put = async |path: &str, body: &Value| {
+        let (s, v) = send(&fx.app, "PUT", path, Auth::Bearer(MASTER), Some(body.clone()), &[]).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+    };
+    put("/v1/admin/providers/fal", &json!({ "api_key": "the-gateways" })).await;
+    for (settings, warns) in [
+        (json!({ "cost_markup_percent": 5.0 }), true),
+        (json!({ "default_org_max_budget_usd": 0 }), false),
+        (json!({ "cost_markup_percent": 6.0 }), false),
+        (json!({ "default_org_max_budget_usd": null }), true),
+    ] {
+        let said = crate::util::test_logs::log_lines_of(put("/v1/admin/settings", &settings)).await;
+        let warned = said.iter().filter(|line| line.contains("WARN") && line.contains("Set default_org_max_budget_usd")).count();
+        assert_eq!(warned, usize::from(warns), "{settings}: {said:#?}");
+    }
+}
+
 /// provider-config (2026-11-15): encrypting provider credentials needs the
 /// secrets key, so turning it on without one is refused and nothing is
 /// stored.
@@ -1679,7 +1754,7 @@ async fn after_two_saves_at_once_the_rows_follow_the_setting_that_stands() {
 async fn encrypting_provider_credentials_needs_a_secrets_key() {
     let fx = fixture().await; // no secrets key
     let (s, b) = switch_encryption(&fx, true).await;
-    assert_eq!((s, err_type(&b)), (StatusCode::BAD_REQUEST, "secrets_key_missing"), "{b}");
+    assert_eq!((s, err_code(&b)), (StatusCode::BAD_REQUEST, "secrets_key_missing"), "{b}");
     assert!(b["error"]["message"].as_str().unwrap_or("").contains("LITEGEN__SECRETS_KEY"), "{b}");
     let (_, v) = send(&fx.app, "GET", "/v1/admin/settings", Auth::Bearer(MASTER), None, &[]).await;
     assert_eq!(v["settings"]["encrypt_provider_credentials"], Value::Null, "{v}");
@@ -1833,11 +1908,52 @@ async fn a_patch_creates_a_runtime_config_and_makes_the_checks_a_put_makes() {
         json!({ "api_base": "https://[redacted]@gateway.example/v2" }),
     ] {
         let (s, b) = patch_provider(&fx, "mock", body.clone()).await;
-        assert_eq!((s, err_type(&b)), (StatusCode::BAD_REQUEST, "invalid_provider_config"), "{body}: {b}");
+        assert_eq!((s, err_code(&b)), (StatusCode::BAD_REQUEST, "invalid_provider_config"), "{body}: {b}");
     }
     let (s, b) = patch_provider(&fx, "openai", json!({ "api_key": "sk-123456789" })).await;
-    assert_eq!((s, err_type(&b)), (StatusCode::BAD_REQUEST, "secrets_key_missing"), "{b}");
+    assert_eq!((s, err_code(&b)), (StatusCode::BAD_REQUEST, "secrets_key_missing"), "{b}");
     assert_eq!(fx.state.router.registry.registered_config("mock").await.unwrap().extra_headers.get("x-team").map(String::as_str), Some("growth"), "the refused PATCHes changed nothing");
+}
+
+/// Settings that can't work are refused at the save, in the words a
+/// generation would have been refused with, and leave what was stored. One
+/// stored by an earlier version stops nothing but itself: the provider can
+/// still be turned off.
+#[tokio::test]
+async fn settings_a_provider_cannot_work_with_are_not_stored() {
+    let fx = fixture_with(Mode::Hosted, true).await;
+    let put = |name: &str, body: Value| {
+        let (path, app) = (format!("/v1/admin/providers/{name}"), fx.app.clone());
+        async move { send(&app, "PUT", &path, Auth::Bearer(MASTER), Some(body), &[]).await }
+    };
+    let good = json!({ "api_key": "sk-alibaba-key-7731", "region": "cn-beijing" });
+    let (s, v) = put("alibaba", good).await;
+    assert_eq!((s, v["region"].as_str()), (StatusCode::OK, Some("cn-beijing")), "{v}");
+
+    for (name, body, says) in [
+        ("alibaba", json!({ "region": "cn-bejing" }), "cn-beijing"),
+        ("alibaba", json!({ "region": "eu-central-1" }), "workspace"),
+        ("alibaba", json!({ "credentials_extra": { "workspace_id": "llm.example.com/" } }), "workspace_id"),
+        ("bedrock", json!({ "credentials_extra": { "s3_output_uri": "my-bucket" } }), "s3://"),
+        ("bedrock", json!({ "options": { "s3_output_uri": "https://my-bucket.s3.amazonaws.com" } }), "s3://"),
+    ] {
+        for (s, b) in [put(name, body.clone()).await, patch_provider(&fx, name, body.clone()).await] {
+            assert_eq!((s, err_code(&b)), (StatusCode::BAD_REQUEST, "invalid_provider_config"), "{name} {body}: {b}");
+            assert!(b["error"]["message"].as_str().unwrap().contains(says), "{name} {body}: {b}");
+        }
+    }
+    assert_eq!(fx.state.router.registry.registered_config("alibaba").await.unwrap().credentials.region.as_deref(), Some("cn-beijing"), "nothing refused was stored");
+    // Its own host makes the region the operator's to know.
+    let (s, b) = put("alibaba", json!({ "region": "cn-bejing", "api_base": "https://studio.example/api/v1" })).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+
+    // As an earlier version stored it.
+    let store = fx.db.management().unwrap();
+    let mut row = store.get_provider_config("alibaba").await.unwrap().unwrap();
+    row.settings_json = json!({ "region": "cn-bejing" }).to_string();
+    store.upsert_provider_config(&row).await.unwrap();
+    let (s, b) = patch_provider(&fx, "alibaba", json!({ "enabled": false })).await;
+    assert_eq!((s, b["enabled"].as_bool()), (StatusCode::OK, Some(false)), "{b}");
 }
 
 /// provider-config (2026-11-15): a PATCH stores its row as
@@ -2128,14 +2244,35 @@ async fn a_refresh_removes_what_this_replica_saved_and_another_deleted() {
     let (b_app, b) = second_replica(&fx).await;
     send(&b_app, "POST", "/v1/admin/models", Auth::Bearer(MASTER), Some(runtime_model("mock/local")), &[]).await;
     send(&b_app, "PUT", "/v1/admin/providers/openai", Auth::Bearer(MASTER), Some(json!({ "api_key": "sk-local-123456" })), &[]).await;
+    // Turned off, and no key: its settings are kept all the same.
+    send(&b_app, "PUT", "/v1/admin/providers/bfl", Auth::Bearer(MASTER), Some(json!({ "enabled": false })), &[]).await;
     assert!(b.registry.resolve("mock/local").is_some() && b.router.has_image_provider("openai").await);
+    assert!(b.router.registry.is_off("bfl").await);
 
     send(&fx.app, "DELETE", "/v1/admin/models/mock/local", Auth::Bearer(MASTER), None, &[]).await;
     send(&fx.app, "DELETE", "/v1/admin/providers/openai", Auth::Bearer(MASTER), None, &[]).await;
+    send(&fx.app, "DELETE", "/v1/admin/providers/bfl", Auth::Bearer(MASTER), None, &[]).await;
     assert!(refresh(&b).await);
     assert!(b.registry.resolve("mock/local").is_none(), "no longer served here");
     assert!(!b.router.has_image_provider("openai").await);
+    assert!(!b.router.registry.is_off("bfl").await, "nobody turns it off any more");
     assert!(!refresh(&b).await);
+}
+
+/// Nor does a provider the config file sets up as well stay on what
+/// this replica saved, once another has reset it: it is back on the file's.
+#[tokio::test]
+async fn a_refresh_goes_back_to_the_files_config_of_a_provider_another_replica_reset() {
+    let fx = fixture_with(Mode::Hosted, true).await;
+    let (b_app, b) = second_replica(&fx).await;
+    let base = async |state: &AppState| state.router.registry.registered_config("mock").await.unwrap().api_base;
+    let (s, v) = send(&b_app, "PUT", "/v1/admin/providers/mock", Auth::Bearer(MASTER), Some(json!({ "api_base": "https://wrong.example" })), &[]).await;
+    assert_eq!((s, base(&b).await.as_deref()), (StatusCode::OK, Some("https://wrong.example")), "{v}");
+    let (s, v) = send(&fx.app, "DELETE", "/v1/admin/providers/mock", Auth::Bearer(MASTER), None, &[]).await;
+    assert_eq!((s, v["source"].as_str()), (StatusCode::OK, Some("env")), "{v}");
+    assert!(refresh(&b).await);
+    assert_eq!(base(&b).await, None);
+    assert!(!refresh(&b).await, "and settled");
 }
 
 #[tokio::test]
@@ -2632,17 +2769,463 @@ async fn single_tenant_the_users_page_leaves_the_default_orgs_owner_alone() {
 // the accounts it changed. Those entries concern no org: they are filed
 // under none, and only the master key reads them.
 
-/// Audit entries are written in the background: wait until one for `action`
-/// is stored, wherever it is filed.
-async fn wait_for_audit(db: &SqliteDatabase, action: &str) -> crate::types::AuditLogEntry {
-    let filter = crate::types::AuditLogFilter { action: Some(action.to_string()), ..Default::default() };
-    for _ in 0..200 {
-        if let Some(entry) = db.list_audit_log(&filter, 1, 1).await.unwrap().0.pop() {
-            return entry;
+/// A PUT clears every field left out, so a misspelt one, such as
+/// LiteLLM's `max_budget`, used to take a key's budget off and answer 200. A
+/// field a request doesn't have is refused by its path. What a GET answered
+/// can still be sent back whole: the fields only the view has are ignored.
+#[tokio::test]
+async fn a_misspelt_field_is_refused_and_a_view_can_be_sent_back() {
+    let fx = fixture_with(Mode::SingleTenant, true).await;
+    let limits = format!("/v1/keys/{}/limits", fx.gen_key.id);
+    let call = async |method: &str, path: &str, body: Option<Value>| send(&fx.app, method, path, Auth::Bearer(MASTER), body, &[]).await;
+    assert_eq!(call("PUT", &limits, Some(json!({ "max_budget_usd": 5.0 }))).await.0, StatusCode::OK);
+    let route = |deployment: Value| json!({ "routes": [{ "model": "mock/*", "deployments": [deployment] }] });
+    for (method, path, body, field) in [
+        ("PUT", limits.as_str(), json!({ "max_budget": 50 }), "max_budget"),
+        ("POST", "/v1/end-users", json!({ "id": "u1", "max_budget_usd": 5 }), "max_budget_usd"),
+        ("POST", "/v1/end-users", json!({ "id": "u1", "limits": { "max_budget": 5 } }), "limits.max_budget"),
+        ("PUT", "/v1/admin/settings", json!({ "cost_markup": 5 }), "cost_markup"),
+        // The whole answer of a GET: its `settings` would have been read as none.
+        ("PUT", "/v1/admin/settings", json!({ "settings": { "cost_markup_percent": 5 } }), "settings"),
+        ("PUT", "/v1/admin/routes", route(json!({ "provider": "mock", "wieght": 2 })), "routes[0].deployments[0].wieght"),
+        ("PUT", "/v1/admin/providers/mock", json!({ "api_kye": "k" }), "api_kye"),
+        ("PATCH", "/v1/admin/providers/mock", json!({ "api_kye": "k" }), "api_kye"),
+        ("PATCH", "/v1/admin/models/mock/image-gen", json!({ "disabled": true, "disable": true }), "disable"),
+    ] {
+        let (s, answer) = call(method, path, Some(body)).await;
+        assert_eq!((s, answer["error"]["code"].as_str()), (StatusCode::BAD_REQUEST, Some("unknown_field")), "{method} {path} {field}: {answer}");
+        assert!(answer["error"]["message"].as_str().unwrap().contains(&format!("`{field}`")), "{method} {path}: {answer}");
+    }
+    assert_eq!(call("GET", &limits, None).await.1["max_budget_usd"], 5.0, "the budget is still there");
+
+    assert_eq!(call("POST", "/v1/end-users", Some(json!({ "id": "u1", "limits": { "max_budget_usd": 3 } }))).await.0, StatusCode::CREATED);
+    for (path, method) in [(limits.as_str(), "PUT"), ("/v1/end-users/u1", "PATCH"), ("/v1/admin/routes", "PUT"), ("/v1/admin/providers/mock", "PATCH"), ("/v1/admin/providers/mock", "PUT")] {
+        let (s, view) = call("GET", path, None).await;
+        assert_eq!(s, StatusCode::OK, "{path}: {view}");
+        let (s, answer) = call(method, path, Some(view.clone())).await;
+        assert_eq!(s, StatusCode::OK, "{method} {path} with what GET gave, {view}: {answer}");
+    }
+    let settings = call("GET", "/v1/admin/settings", None).await.1["settings"].clone();
+    assert_eq!(call("PUT", "/v1/admin/settings", Some(settings)).await.0, StatusCode::OK);
+}
+
+/// So is one of a key, an organization, an app or an account: a key made with
+/// `max_budget` was made without any limit, and answered 201.
+#[tokio::test]
+async fn a_misspelt_field_of_a_key_an_org_an_app_or_an_account_is_refused() {
+    let fx = fixture_with(Mode::SingleTenant, true).await;
+    let call = async |method: &str, path: &str, body: Option<Value>| send(&fx.app, method, path, Auth::Bearer(MASTER), body, &[]).await;
+    let (_, made) = call("POST", "/v1/keys", Some(json!({ "name": "ci" }))).await;
+    let key = format!("/v1/keys/{}", made["id"].as_str().unwrap());
+    let org = format!("/v1/orgs/{}", crate::api::middleware::DEFAULT_ORG_ID);
+    let app = format!("/v1/apps/{}", crate::api::middleware::DEFAULT_APP_ID);
+    for (method, path, body, field) in [
+        ("POST", "/v1/keys".to_string(), json!({ "name": "ci", "max_budget": 5 }), "max_budget"),
+        ("PATCH", key.clone(), json!({ "rpm_limt": 60 }), "rpm_limt"),
+        ("PATCH", org.clone(), json!({ "nmae": "Acme" }), "nmae"),
+        ("PUT", format!("{org}/allowed-models"), json!({ "mode": "select", "models": ["mock/image-gen"], "model": "x" }), "model"),
+        ("PUT", format!("{app}/access"), json!({ "mod": "private" }), "mod"),
+        ("PUT", format!("{app}/storage"), json!({ "bucket_name": "b", "fallback_to_litegen_stor": false }), "fallback_to_litegen_stor"),
+        ("POST", "/v1/users/transfer-owner".to_string(), json!({ "new_owner": "x" }), "new_owner"),
+    ] {
+        let (s, answer) = call(method, &path, Some(body)).await;
+        assert_eq!((s, answer["error"]["code"].as_str(), answer["error"]["param"].as_str()), (StatusCode::BAD_REQUEST, Some("unknown_field"), Some(field)), "{method} {path}: {answer}");
+    }
+    // Either name the two transfers have for the next owner is one of theirs.
+    for (path, name) in [("/v1/users/transfer-owner".to_string(), "new_owner_user_id"), (format!("{org}/transfer-owner"), "new_owner_id")] {
+        let (_, answer) = call("POST", &path, Some(json!({ name: "nobody" }))).await;
+        assert_ne!(answer["error"]["code"], "unknown_field", "{path}: {answer}");
+    }
+    // And what a GET answered can be sent back.
+    for (path, method) in [(key, "PATCH"), (org, "PATCH"), (app, "PATCH")] {
+        let (s, view) = call("GET", &path, None).await;
+        assert_eq!(s, StatusCode::OK, "{path}: {view}");
+        let (_, answer) = call(method, &path, Some(view.clone())).await;
+        assert_ne!(answer["error"]["code"], "unknown_field", "{method} {path} with what GET gave, {view}: {answer}");
+    }
+}
+
+/// Fields that only an answer has are passed over in a whole answer that comes
+/// back, and in nothing less. `spend_usd: 0` took a key's budget off, a key
+/// "revoked" by its status, with a new name beside it, went on working, and an
+/// end user "limited" by the limits an answer shows had none.
+#[tokio::test]
+async fn an_answers_fields_are_no_request() {
+    let fx = fixture_with(Mode::SingleTenant, true).await;
+    let call = async |method: &str, path: &str, body: Option<Value>| send(&fx.app, method, path, Auth::Bearer(MASTER), body, &[]).await;
+    let (_, made) = call("POST", "/v1/keys", Some(json!({ "name": "ci" }))).await;
+    let key = format!("/v1/keys/{}", made["id"].as_str().unwrap());
+    let limits = format!("{key}/limits");
+    assert_eq!(call("PUT", &limits, Some(json!({ "max_budget_usd": 5, "rpm_limit": 10 }))).await.0, StatusCode::OK);
+    assert_eq!(call("POST", "/v1/end-users", Some(json!({ "id": "u1" }))).await.0, StatusCode::CREATED);
+    let credentials = format!("/v1/orgs/{}/provider-credentials", crate::api::middleware::DEFAULT_ORG_ID);
+    for (method, path, body, field) in [
+        ("PUT", limits.as_str(), json!({ "spend_usd": 0 }), "spend_usd"),
+        ("PUT", &limits, json!({ "max_budget_usd": 7, "spend_usd": 0 }), "spend_usd"),
+        ("PATCH", &key, json!({ "status": "revoked" }), "status"),
+        ("PATCH", &key, json!({ "name": "old ci", "status": "revoked" }), "status"),
+        ("PATCH", "/v1/end-users/u1", json!({ "alias": "Ann", "limits": { "max_budget_usd": 5 } }), "limits"),
+        ("PATCH", "/v1/admin/models/mock/image-gen", json!({ "disabled": false, "schema": { "description": "mine" } }), "schema"),
+        ("POST", "/v1/keys", json!({ "name": "ci", "public_id": "mine" }), "public_id"),
+        ("POST", &credentials, json!({ "provider": "alibaba", "credentials": { "api_key": "k" }, "settings": { "workspace_id": "w" } }), "settings"),
+    ] {
+        let (s, answer) = call(method, path, Some(body)).await;
+        assert_eq!((s, err_code(&answer), answer["error"]["param"].as_str()), (StatusCode::BAD_REQUEST, "unknown_field", Some(field)), "{method} {path}: {answer}");
+    }
+    let (_, now) = call("GET", &limits, None).await;
+    assert_eq!((now["max_budget_usd"].as_f64(), now["rpm_limit"].as_u64()), (Some(5.0), Some(10)), "{now}");
+}
+
+/// What a list shows of one thing can be changed and sent back as well. A
+/// member can be read nowhere else.
+#[tokio::test]
+async fn an_entry_of_a_list_can_be_sent_back() {
+    let fx = fixture().await;
+    let as_owner = async |method: &str, path: &str, body: Option<Value>| send(&fx.app, method, path, Auth::Session(&fx.owner, Some(&fx.org)), body, &[]).await;
+    for (list, id) in [("/v1/keys".to_string(), "id"), ("/v1/orgs".into(), "id"), (format!("/v1/orgs/{}/members", fx.org), "user_id")] {
+        let (s, all) = as_owner("GET", &list, None).await;
+        assert_eq!(s, StatusCode::OK, "{list}: {all}");
+        let entry = all.as_array().or(all["data"].as_array()).and_then(|entries| entries.first()).unwrap_or_else(|| panic!("{list}: {all}")).clone();
+        let one = format!("{list}/{}", entry[id].as_str().unwrap());
+        let (_, answer) = as_owner("PATCH", &one, Some(entry.clone())).await;
+        assert_ne!(err_code(&answer), "unknown_field", "PATCH {one} with {entry}: {answer}");
+        let (s, answer) = as_owner("PATCH", &one, Some(json!({ "nmae": "x" }))).await;
+        assert_eq!((s, err_code(&answer)), (StatusCode::BAD_REQUEST, "unknown_field"), "{answer}");
+    }
+}
+
+/// What an app's access answers shows the settings inside a field of its own
+/// (`overrides`). Read as a request, that answer says nothing at all, which
+/// takes every setting away: a private app's files would be public, and its
+/// client told 200.
+#[tokio::test]
+async fn an_apps_access_is_not_taken_back_as_it_was_shown() {
+    let fx = fixture_with(Mode::SingleTenant, true).await;
+    let access = format!("/v1/apps/{}/access", crate::api::middleware::DEFAULT_APP_ID);
+    let call = async |method: &str, body: Option<Value>| send(&fx.app, method, &access, Auth::Bearer(MASTER), body, &[]).await;
+    let (s, v) = call("PUT", Some(json!({ "mode": "private", "retention_days": 30 }))).await;
+    assert_eq!((s, v["effective"]["mode"].as_str()), (StatusCode::OK, Some("private")), "{v}");
+    let (_, view) = call("GET", None).await;
+    let (s, answer) = call("PUT", Some(view.clone())).await;
+    assert_eq!((s, err_code(&answer)), (StatusCode::BAD_REQUEST, "unknown_field"), "{answer}");
+    let (_, now) = call("GET", None).await;
+    assert_eq!((now["effective"]["mode"].as_str(), now["effective"]["retention_days"].as_i64()), (Some("private"), Some(30)), "{now}");
+    // What it shows as set is what can be sent.
+    let (s, answer) = call("PUT", Some(view["overrides"].clone())).await;
+    assert_eq!((s, answer["effective"]["mode"].as_str()), (StatusCode::OK, Some("private")), "{answer}");
+}
+
+/// The refusal of unknown fields is short however many there are:
+/// it names as many as a generation route's does, each name cut as there, and
+/// counts the rest. And it is found in time that grows with the body alone.
+#[tokio::test]
+async fn a_body_of_unknown_fields_is_refused_in_a_short_time_and_a_short_answer() {
+    let fx = fixture_with(Mode::SingleTenant, true).await;
+    let limits = format!("/v1/keys/{}/limits", fx.gen_key.id);
+    let put = async |body: serde_json::Map<String, Value>| {
+        let started = std::time::Instant::now();
+        let (s, answer) = send(&fx.app, "PUT", &limits, Auth::Bearer(MASTER), Some(Value::Object(body)), &[]).await;
+        let error = answer["error"].clone();
+        assert_eq!((s, error["code"].as_str()), (StatusCode::BAD_REQUEST, Some("unknown_field")));
+        let text = |name: &str| error[name].as_str().unwrap_or_default().to_string();
+        (text("message"), text("param"), started.elapsed())
+    };
+    let (message, param, took) = put((0..10_000).map(|i| (format!("a{i:05}"), json!(0))).collect()).await;
+    assert!(took < std::time::Duration::from_secs(4) && message.len() < 2_000, "refused after {took:?}, in a message of {} bytes", message.len());
+    assert!(message.contains("`a00019`, and 9980 more") && !message.contains("a00020"), "{message}");
+    assert_eq!(param, "a00000");
+    let (message, param, _) = put([("n".repeat(300), json!(0))].into_iter().collect()).await;
+    assert_eq!(param, format!("{}...", "n".repeat(64)));
+    assert!(message.contains(&format!("`{param}`")), "{message}");
+}
+
+/// A row this replica can't read holds up nothing else. What another
+/// replica saved meanwhile still reaches it: a markup, a provider switched off.
+#[tokio::test]
+async fn a_row_that_cannot_be_read_holds_up_no_other() {
+    use crate::management::runtime;
+    let fx = fixture_with(Mode::SingleTenant, true).await;
+    let here = build_state(fx.db.clone(), Mode::SingleTenant, Some([7u8; 32])).await;
+    runtime::apply_at_boot(&here).await.unwrap();
+    let store = fx.db.management().unwrap();
+    store.set_setting(runtime::ROUTES_KEY, r#"[{ "model": 1 }]"#).await.unwrap();
+    for (path, body) in [("/v1/admin/settings", json!({ "cost_markup_percent": 9 })), ("/v1/admin/providers/mock", json!({ "enabled": false }))] {
+        let (s, answer) = send(&fx.app, "PUT", path, Auth::Bearer(MASTER), Some(body), &[]).await;
+        assert_eq!(s, StatusCode::OK, "{path}: {answer}");
+    }
+    runtime::refresh(&here).await.expect_err("the routes can't be read");
+    assert_eq!(here.router.overrides().gateway.cost_markup_percent, Some(9.0));
+    assert!(here.router.registry.is_off("mock").await);
+}
+
+/// Settings this version can't read are replaced by a save, as any
+/// others are, and the save still can't turn the encryption off unasked.
+#[tokio::test]
+async fn a_save_replaces_settings_that_cannot_be_read() {
+    let fx = fixture_with(Mode::SingleTenant, true).await;
+    let store = fx.db.management().unwrap();
+    store.set_setting(crate::management::runtime::SETTINGS_KEY, r#"{"storage_access_mode":"vault","encrypt_provider_credentials":true}"#).await.unwrap();
+    let (s, v) = send(&fx.app, "PUT", "/v1/admin/settings", Auth::Bearer(MASTER), Some(json!({ "cost_markup_percent": 3 })), &[]).await;
+    assert_eq!((s, &v["settings"]["encrypt_provider_credentials"], &v["settings"]["cost_markup_percent"]), (StatusCode::OK, &json!(true), &json!(3.0)), "{v}");
+}
+
+/// A replica that starts without the key a provider's row is
+/// encrypted with can't tell what it says, its host and its switch included,
+/// so it doesn't call the vendor on the config file's either.
+#[tokio::test]
+async fn a_start_that_cannot_open_a_providers_row_keeps_it_out_of_service() {
+    let fx = fixture_with(Mode::SingleTenant, true).await;
+    let (s, answer) = send(&fx.app, "PUT", "/v1/admin/providers/mock", Auth::Bearer(MASTER), Some(json!({ "api_key": "mock-key-0001", "enabled": false })), &[]).await;
+    assert_eq!(s, StatusCode::OK, "{answer}");
+    let started = build_state(fx.db.clone(), Mode::SingleTenant, None).await;
+    crate::management::runtime::apply_at_boot(&started).await.unwrap();
+    assert!(started.router.registry.is_off("mock").await, "for an org's own key too");
+    let why = started.router.registry.why_out("mock").await.unwrap();
+    assert!(why.contains("can't read") && !why.contains("turned it off"), "the operator turned nothing off: {why}");
+}
+
+/// What a route can't read is refused in the API's own error shape,
+/// with the field at fault. It was a line of plain text, which the SDKs and
+/// the dashboard had nothing to show of.
+#[tokio::test]
+async fn input_that_cannot_be_read_is_refused_in_the_apis_error_shape() {
+    let fx = fixture_with(Mode::SingleTenant, true).await;
+    let limits = format!("/v1/keys/{}/limits", fx.gen_key.id);
+    let route = json!({ "routes": [{ "model": "mock/*", "deployments": [{ "provider": "mock", "weight": "2" }] }] }).to_string();
+    let json_type = Some("application/json");
+    let huge = format!(r#"{{ "name": "{}" }}"#, "x".repeat(3 * 1024 * 1024));
+    for (method, path, content_type, body, status, code, param) in [
+        ("PUT", "/v1/admin/routes", json_type, route.as_str(), 422, "malformed_request", Some("routes[0].deployments[0].weight")),
+        ("PUT", limits.as_str(), json_type, r#"{ "max_budget_usd": "50" }"#, 422, "malformed_request", Some("max_budget_usd")),
+        ("PUT", "/v1/admin/settings", json_type, r#"{ "storage_access_mode": "vault" }"#, 422, "malformed_request", Some("storage_access_mode")),
+        ("POST", "/v1/keys", json_type, r#"{ "scopes": "read" }"#, 422, "malformed_request", None),
+        ("POST", "/v1/keys", json_type, r#"{ "name": "#, 400, "malformed_request", None),
+        ("POST", "/v1/keys", None, r#"{ "name": "a" }"#, 415, "unsupported_media_type", None),
+        ("POST", "/v1/keys", json_type, huge.as_str(), 413, "body_too_large", None),
+        ("GET", "/v1/keys/not-a-uuid", None, "", 400, "malformed_request", Some("id")),
+        ("GET", "/v1/stats?days=soon", None, "", 400, "malformed_request", Some("days")),
+    ] {
+        let mut request = Request::builder().method(method).uri(path).header("authorization", format!("Bearer {MASTER}"));
+        if let Some(content_type) = content_type {
+            request = request.header("content-type", content_type);
+        }
+        let answer = fx.app.clone().oneshot(request.body(Body::from(body.to_string())).unwrap()).await.unwrap();
+        let got = answer.status().as_u16();
+        let text = axum::body::to_bytes(answer.into_body(), usize::MAX).await.unwrap();
+        let error = serde_json::from_slice::<Value>(&text).unwrap_or_default()["error"].clone();
+        let what = format!("{method} {path}: {got} {}", String::from_utf8_lossy(&text));
+        assert_eq!((got, error["code"].as_str(), error["param"].as_str()), (status, Some(code), param), "{what}");
+        assert!(error["message"].as_str().is_some_and(|m| !m.is_empty()) && error["type"] == "invalid_request_error", "{what}");
+    }
+}
+
+/// A character Postgres can't store is refused by the field that
+/// holds it wherever litegen takes JSON, not on a generation alone. Postgres
+/// answered 500 for each of these.
+#[tokio::test]
+async fn a_nul_character_is_refused_in_every_json_body() {
+    let fx = fixture_with(Mode::SingleTenant, true).await;
+    let limits = format!("/v1/keys/{}/limits", fx.gen_key.id);
+    for (method, path, body, field) in [
+        ("PUT", limits.as_str(), json!({ "metadata": { "team": "a\u{0}b" } }), "metadata.team"),
+        ("POST", "/v1/keys", json!({ "name": "a\u{0}b" }), "name"),
+        ("POST", "/v1/orgs", json!({ "name": "a\u{0}b" }), "name"),
+        ("POST", "/v1/auth/login", json!({ "email": "a\u{0}@b.test", "password": "x" }), "email"),
+        ("PATCH", "/v1/admin/providers/mock", json!({ "credentials_extra": { "workspace_id": "\u{0}" } }), "credentials_extra.workspace_id"),
+    ] {
+        let (s, answer) = send(&fx.app, method, path, Auth::Bearer(MASTER), Some(body), &[]).await;
+        let error = &answer["error"];
+        assert_eq!((s, error["code"].as_str(), error["param"].as_str()), (StatusCode::BAD_REQUEST, Some("nul_character"), Some(field)), "{method} {path}: {answer}");
+    }
+    // The escape of a backslash is no U+0000.
+    let (s, answer) = send(&fx.app, "PUT", &limits, Auth::Bearer(MASTER), Some(json!({ "metadata": { "path": "c:\\u0000" } })), &[]).await;
+    assert_eq!(s, StatusCode::OK, "{answer}");
+}
+
+/// A budget alert goes out through the webhook outbox, so a receiver
+/// that is down when a budget is crossed gets it once it is back. It was one
+/// POST, any answer counted as sent, and the window sends no other.
+#[tokio::test]
+async fn a_budget_alert_is_sent_again_until_its_receiver_takes_it() {
+    use crate::proxy::webhook::{webhook_client, Outbox, SendContext, WebhookDeliveries, WEBHOOK_RETRY_DELAYS};
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    let receiver = MockServer::start().await;
+    Mock::given(method("POST")).and(path("/alerts")).respond_with(ResponseTemplate::new(503)).up_to_n_times(1).mount(&receiver).await;
+    Mock::given(method("POST")).and(path("/alerts")).respond_with(ResponseTemplate::new(200)).mount(&receiver).await;
+    let fx = fixture().await;
+    let settings = json!({ "alert_webhook_url": format!("{}/alerts", receiver.uri()) });
+    assert_eq!(send(&fx.app, "PUT", "/v1/admin/settings", Auth::Bearer(MASTER), Some(settings), &[]).await.0, StatusCode::OK);
+    let limits = format!("/v1/keys/{}/limits", fx.gen_key.id);
+    assert_eq!(send(&fx.app, "PUT", &limits, Auth::Bearer(&fx.admin_key.raw), Some(json!({ "soft_budget_usd": 1.0 })), &[]).await.0, StatusCode::OK);
+    assert_eq!(generate(&fx.app, &fx.gen_key.raw, EXPENSIVE, &[]).await.0, StatusCode::OK);
+
+    // The first attempt went out at once, and was answered 503.
+    let failed = "SELECT COUNT(*) FROM webhook_outbox WHERE status = 'pending' AND attempts = 1 AND claimed_by IS NULL";
+    for _ in 0..300 {
+        if receiver.received_requests().await.unwrap().len() == 1 && sqlx::query_scalar::<_, i64>(failed).fetch_one(fx.db.pool()).await.unwrap() == 1 {
+            break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
-    panic!("no {action} audit entry was written");
+    let due = sqlx::query("UPDATE webhook_outbox SET next_attempt_at = strftime('%Y-%m-%d %H:%M:%f', 'now', '-1 seconds') WHERE status = 'pending'")
+        .execute(fx.db.pool())
+        .await
+        .unwrap();
+    assert_eq!(due.rows_affected(), 1, "an alert its receiver answered 503 is still to be sent");
+
+    // Its next attempt is another replica's: the one that raised it may be gone.
+    let db: Arc<dyn DatabaseStore> = fx.db.clone();
+    let presenting = crate::access::present::Presenting { router: fx.state.router.clone(), db: db.clone(), secrets_key: None, mode: Mode::Hosted };
+    let sending = SendContext::new(Mode::Hosted, Some(presenting), webhook_client(Mode::Hosted));
+    let other = Arc::new(Outbox::new("another-replica", Arc::new(WebhookDeliveries::new(8, 4)), WEBHOOK_RETRY_DELAYS.to_vec()));
+    assert_eq!(other.tick(&db, &sending).await, 1);
+    let delivered = "SELECT COUNT(*) FROM webhook_outbox WHERE status = 'delivered' AND attempts = 2";
+    for _ in 0..300 {
+        if sqlx::query_scalar::<_, i64>(delivered).fetch_one(fx.db.pool()).await.unwrap() == 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let got = receiver.received_requests().await.unwrap();
+    assert_eq!(got.len(), 2, "once more, and then no more");
+    let header = |i: usize, name: &str| got[i].headers.get(name).map(|v| v.to_str().unwrap().to_string());
+    assert_eq!(header(0, "x-litegen-event").as_deref(), Some("budget.soft_limit_reached"));
+    assert_eq!(header(1, "x-litegen-event").as_deref(), Some("budget.soft_limit_reached"));
+    assert!(header(0, "x-litegen-delivery-id").is_some_and(|id| id.starts_with("whd-")));
+    assert_eq!(header(0, "x-litegen-delivery-id"), header(1, "x-litegen-delivery-id"), "a receiver can tell a repeat");
+    let alert: Value = serde_json::from_slice(&got[1].body).unwrap();
+    assert_eq!((alert["type"].as_str(), alert["entity_id"].as_str(), alert["spend_usd"].as_f64()), (Some("budget.soft_limit_reached"), Some(fx.gen_key.id.to_string().as_str()), Some(5.0)), "{alert}");
+}
+
+/// An entry of the audit log says what the change replaced, so the
+/// log can answer what a setting was before.
+#[tokio::test]
+async fn an_admins_change_records_what_it_replaced() {
+    let fx = fixture_with(Mode::SingleTenant, true).await;
+    let call = async |method: &str, path: &str, body: Value| {
+        let (s, answer) = send(&fx.app, method, path, Auth::Bearer(MASTER), Some(body), &[]).await;
+        assert_eq!(s, StatusCode::OK, "{method} {path}: {answer}");
+    };
+    let route = |provider: &str, model: &str| json!({ "routes": [{ "model": "mock/*", "deployments": [{ "provider": provider, "model": model }] }] });
+    call("PUT", "/v1/admin/settings", json!({ "cost_markup_percent": 5, "alert_webhook_url": "https://hooks.example/s3cret" })).await;
+    call("PUT", "/v1/admin/settings", json!({ "cost_markup_percent": 7 })).await;
+    call("PUT", "/v1/admin/routes", route("mock", FREE)).await;
+    call("PUT", "/v1/admin/routes", route("openai", "openai/gpt-image-2")).await;
+    call("PUT", "/v1/admin/providers/mock", json!({ "api_key": "mock-key-0001", "api_base": "https://one.example" })).await;
+    call("PATCH", "/v1/admin/providers/mock", json!({ "api_base": "https://two.example" })).await;
+    let entries = async |action: &str, wanted: usize| {
+        let found = fx.db.audited(DEFAULT_ORG_ID, action, wanted).await;
+        assert_eq!(found.len(), wanted, "{action}");
+        found
+    };
+    let parsed = |json: &Option<String>| json.as_deref().map(|j| serde_json::from_str::<Value>(j).unwrap());
+    let model = |name: &str| {
+        let mut m = runtime_model("mock/runtime-1");
+        m["display_name"] = json!(name);
+        m
+    };
+    let (s, answer) = send(&fx.app, "POST", "/v1/admin/models", Auth::Bearer(MASTER), Some(model("One")), &[]).await;
+    assert_eq!(s, StatusCode::CREATED, "{answer}");
+    call("PUT", "/v1/admin/models/mock/runtime-1", model("Two")).await;
+    let change = entries("model.update", 1).await.remove(0);
+    let name_in = |json: &Option<String>| parsed(json).as_ref().map(|v| v["display_name"].clone());
+    assert_eq!((name_in(&change.before_json), name_in(&change.after_json)), (Some(json!("One")), Some(json!("Two"))), "{change:?}");
+    for (action, pointer, first, then) in [
+        ("settings.update", "/cost_markup_percent", json!(5.0), json!(7.0)),
+        ("routes.update", "/0/deployments/0/provider", json!("mock"), json!("openai")),
+        ("provider.configure", "/api_base", json!("https://one.example"), json!("https://two.example")),
+    ] {
+        let entries = entries(action, 2).await;
+        let change = entries
+            .iter()
+            .find(|e| parsed(&e.after_json).as_ref().and_then(|v| v.pointer(pointer)) == Some(&then))
+            .unwrap_or_else(|| panic!("{action}: no entry for {then}"));
+        assert_eq!(parsed(&change.before_json).as_ref().and_then(|v| v.pointer(pointer)), Some(&first), "{action}: {change:?}");
+        assert!(entries.iter().all(|e| !format!("{e:?}").contains("s3cret") && !format!("{e:?}").contains("mock-key")), "{action} holds no secret");
+    }
+}
+
+/// A changed or deleted limit, and an end user who is changed, blocked or
+/// deleted, record what they replaced, as the gateway's own settings do.
+#[tokio::test]
+async fn a_changed_limit_and_a_blocked_end_user_record_what_they_replaced() {
+    let fx = fixture_with(Mode::SingleTenant, true).await;
+    let call = async |method: &str, path: &str, body: Option<Value>| {
+        let (s, answer) = send(&fx.app, method, path, Auth::Bearer(MASTER), body, &[]).await;
+        assert!(s.is_success(), "{method} {path}: {s} {answer}");
+    };
+    call("POST", "/v1/end-users", Some(json!({ "id": "u1", "alias": "Ada", "limits": { "max_budget_usd": 5.0 } }))).await;
+    call("PUT", "/v1/end-users/u1/limits", Some(json!({ "max_budget_usd": 9.0 }))).await;
+    call("PATCH", "/v1/end-users/u1", Some(json!({ "alias": "Grace" }))).await;
+    call("POST", "/v1/end-users/u1/block", None).await;
+    call("DELETE", "/v1/end-users/u1/limits", None).await;
+    call("DELETE", "/v1/end-users/u1", None).await;
+    let parsed = |json: Option<String>| json.map_or(Value::Null, |j| serde_json::from_str::<Value>(&j).unwrap());
+    for (action, field, before, after) in [
+        ("limits.update", "max_budget_usd", json!(5.0), json!(9.0)),
+        ("end_user.update", "alias", json!("Ada"), json!("Grace")),
+        ("end_user.block", "blocked", json!(false), json!(true)),
+        ("limits.delete", "max_budget_usd", json!(9.0), Value::Null),
+        ("end_user.delete", "alias", json!("Grace"), Value::Null),
+    ] {
+        let entry = wait_for_audit(&fx.db, action).await;
+        let (had, has) = (parsed(entry.before_json), parsed(entry.after_json));
+        assert_eq!((&had[field], &has[field]), (&before, &after), "{action}");
+    }
+}
+
+/// A stored row this version can't read, such as one a newer replica
+/// wrote during an upgrade, leaves what is in force. It used to put every
+/// setting back to the config file's: stored files' access, the markup, a
+/// provider's own address and its switch among them.
+#[tokio::test]
+async fn a_stored_setting_that_cannot_be_read_leaves_what_is_in_force() {
+    use crate::management::runtime;
+    let fx = fixture_with(Mode::SingleTenant, true).await;
+    let call = async |method: &str, path: &str, body: Value| {
+        let (s, answer) = send(&fx.app, method, path, Auth::Bearer(MASTER), Some(body), &[]).await;
+        assert_eq!(s, StatusCode::OK, "{method} {path}: {answer}");
+    };
+    call("PUT", "/v1/admin/settings", json!({ "storage_access_mode": "private", "cost_markup_percent": 7 })).await;
+    call("PUT", "/v1/admin/routes", json!({ "routes": [{ "model": "mock/*", "deployments": [{ "provider": "mock" }] }] })).await;
+    call("PUT", "/v1/admin/providers/mock", json!({ "api_key": "mock-key", "enabled": false })).await;
+    let store = fx.db.management().unwrap();
+    let in_force = || async {
+        let o = fx.state.router.overrides();
+        let mock_serves = fx.state.router.registry.registered_config("mock").await.is_some();
+        (o.gateway.storage_access_mode, o.gateway.cost_markup_percent, o.model_routes.map(|r| r.len()), mock_serves)
+    };
+    let before = in_force().await;
+    assert_eq!(before, (Some(crate::access::AccessMode::Private), Some(7.0), Some(1), false));
+
+    let gateway = store.get_setting(runtime::SETTINGS_KEY).await.unwrap().unwrap();
+    store.set_setting(runtime::SETTINGS_KEY, &gateway.replace("private", "vault")).await.unwrap();
+    let refused = runtime::refresh(&fx.state).await.expect_err("an access mode this version doesn't know").to_string();
+    assert!(refused.contains("gateway_settings") && !refused.contains("vault"), "it says which row, never what is in it: {refused}");
+    assert_eq!(in_force().await, before, "the gateway settings");
+    store.set_setting(runtime::SETTINGS_KEY, &gateway).await.unwrap();
+
+    store.set_setting(runtime::ROUTES_KEY, r#"[{ "model": 1 }]"#).await.unwrap();
+    runtime::refresh(&fx.state).await.expect_err("a route this version can't read");
+    assert_eq!(in_force().await, before, "the routes");
+    store.delete_setting(runtime::ROUTES_KEY).await.unwrap();
+
+    let mut row = store.get_provider_config("mock").await.unwrap().unwrap();
+    row.settings_json = r#"{ "enabled": "off" }"#.into();
+    row.updated_at = chrono::Utc::now() + chrono::Duration::seconds(5);
+    store.upsert_provider_config(&row).await.unwrap();
+    runtime::refresh(&fx.state).await.unwrap();
+    assert!(!in_force().await.3, "a provider switched off stays off");
+    // A replica that starts now has nothing in force to keep.
+    let started = build_state(fx.db.clone(), Mode::SingleTenant, Some([7u8; 32])).await;
+    runtime::apply_at_boot(&started).await.unwrap();
+    assert!(started.router.registry.registered_config("mock").await.is_none(), "nor is it started on the file's config");
+}
+
+/// The newest entry that says `action`, filed under the default org or under none.
+async fn wait_for_audit(db: &SqliteDatabase, action: &str) -> crate::types::AuditLogEntry {
+    db.audited(DEFAULT_ORG_ID, action, 1).await.swap_remove(0)
 }
 
 #[tokio::test]
@@ -2723,7 +3306,7 @@ async fn hosted_the_master_key_reads_the_entries_filed_under_no_org() {
     let (s, v) = send(&fx.app, "PUT", &format!("/v1/orgs/{}/limits", fx.org), Auth::Session(&fx.owner, Some(&fx.org)), Some(json!({ "max_budget_usd": 7.0 })), &[]).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     wait_for_audit(&fx.db, "settings.update").await;
-    wait_for_audit(&fx.db, "limits.update").await;
+    fx.db.audited(&fx.org, "limits.update", 1).await;
 
     let (s, page) = send(&fx.app, "GET", "/v1/audit", Auth::Bearer(MASTER), None, &[]).await;
     assert_eq!(s, StatusCode::OK, "{page}");
@@ -2752,8 +3335,8 @@ async fn hosted_an_orgs_owner_reads_the_master_keys_changes_to_its_objects() {
     assert_eq!(s, StatusCode::OK, "{v}");
     let (s, v) = send(&fx.app, "POST", &format!("/v1/keys/{}/block", fx.gen_key.id), Auth::Bearer(&fx.admin_key.raw), None, &[]).await;
     assert_eq!(s, StatusCode::OK, "{v}");
-    assert_eq!(wait_for_audit(&fx.db, "limits.update").await.org_id.as_deref(), Some(fx.org.as_str()));
-    wait_for_audit(&fx.db, "key.block").await;
+    assert_eq!(fx.db.audited(&fx.org, "limits.update", 1).await[0].org_id.as_deref(), Some(fx.org.as_str()));
+    fx.db.audited(&fx.org, "key.block", 1).await;
 
     let (s, page) = send(&fx.app, "GET", "/v1/audit", Auth::Session(&fx.owner, Some(&fx.org)), None, &[]).await;
     assert_eq!(s, StatusCode::OK, "{page}");
@@ -2783,7 +3366,7 @@ async fn hosted_the_master_key_reads_one_orgs_log_with_org_id() {
     assert_eq!(s, StatusCode::OK, "{v}");
     let (s, v) = send(&fx.app, "PUT", "/v1/admin/settings", Auth::Bearer(MASTER), Some(json!({ "cost_markup_percent": 3.0 })), &[]).await;
     assert_eq!(s, StatusCode::OK, "{v}");
-    wait_for_audit(&fx.db, "limits.update").await;
+    fx.db.audited(&fx.org, "limits.update", 1).await;
     wait_for_audit(&fx.db, "settings.update").await;
 
     let (s, page) = send(&fx.app, "GET", &format!("/v1/audit?org_id={}", fx.org), Auth::Bearer(MASTER), None, &[]).await;
@@ -2814,7 +3397,7 @@ async fn single_tenant_the_master_key_reads_another_orgs_log_with_org_id() {
     let fx = fixture_with(Mode::SingleTenant, false).await;
     let (s, v) = send(&fx.app, "PUT", &format!("/v1/orgs/{}/limits", fx.org), Auth::Session(&fx.owner, Some(&fx.org)), Some(json!({ "max_budget_usd": 7.0 })), &[]).await;
     assert_eq!(s, StatusCode::OK, "{v}");
-    wait_for_audit(&fx.db, "limits.update").await;
+    fx.db.audited(&fx.org, "limits.update", 1).await;
     let (s, page) = send(&fx.app, "GET", &format!("/v1/audit?org_id={}", fx.org), Auth::Bearer(MASTER), None, &[]).await;
     assert_eq!(s, StatusCode::OK, "{page}");
     assert_eq!(audit_actions(&page), ["limits.update"], "{page}");

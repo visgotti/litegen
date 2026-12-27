@@ -64,10 +64,14 @@ It is linked TypeScript source. There's no build step.
    back when it scrolls away.
 5. A client knows no format's axis. Pass `storedFrame` (and `up`) from
    whoever does: the converter package's `formats()`, or the API.
+6. Files that a plain link can't open, as they want credentials: pass `fetch`
+   to download the model with, and `link`, a component that fetches a file
+   before it saves it (`RemoteMeshViewer`, a `ModelInspector` source,
+   `Thumbnails`).
 
 ## Tests
 
-- `npm test`: the pure parts, in Node (vitest).
+- `npm test`: the pure parts, and the links as markup, in Node (vitest).
 - `npm run typecheck`.
 - Stories (`src/**/*.stories.tsx`): plain CSF, so the package needs no
   Storybook. Both apps' Storybooks show them, served with `fixtures/` at

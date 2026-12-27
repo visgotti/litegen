@@ -47,6 +47,24 @@ pub(crate) enum ClientKey {
     NoRedirectUpload { timeout: Duration },
 }
 
+/// What went wrong at the bottom of a failed request ("Connection refused"),
+/// without its URL, which can hold a signature, a token or a password.
+pub(crate) fn cause(e: reqwest::Error) -> String {
+    let e = e.without_url();
+    let mut at: &dyn std::error::Error = &e;
+    while let Some(deeper) = at.source() {
+        at = deeper;
+    }
+    at.to_string()
+}
+
+/// The host of `url`, for a log line about a request to it, and nothing else
+/// of it: a webhook's path or query may be the only secret it has (Slack's
+/// and Discord's are). `-` for no URL.
+pub(crate) fn host_of(url: &str) -> String {
+    reqwest::Url::parse(url).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_else(|| "-".to_string())
+}
+
 /// The most clients one runtime keeps.
 pub(crate) const MAX_PER_RUNTIME: usize = 64;
 

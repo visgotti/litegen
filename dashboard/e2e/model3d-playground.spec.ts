@@ -1,10 +1,9 @@
 import { test, expect } from '@playwright/test';
 import type { APIRequestContext, Locator, Page } from '@playwright/test';
-import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { checkOf, checked, feature, generateAndCapture, nextCall } from './support';
+import { checkOf, checked, chooseModel, feature, generateAndCapture, nextCall } from './support';
 
 // End-to-end coverage for the Playground's 3D INPUT side against the real
 // gateway binary (playwright.config.ts webServer): reference images and
@@ -29,7 +28,7 @@ const MESHES = /^\/v1\/models3d\/generations$/;
 const MESH_POLL = /^\/v1\/models3d\/litegen-3d-[^/]+$/;
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-/** A real PNG (the Storybook fixture), uploaded as an inline reference image. */
+/** A real PNG (the Storybook fixture), sent as a reference image. */
 const IMAGE_FIXTURE = path.resolve(__dirname, '../.storybook/fixtures/image.png');
 /** A second, different PNG: a view that is not the front. */
 const SIDE_FIXTURE = path.resolve(__dirname, '../.storybook/fixtures/texture.png');
@@ -43,11 +42,9 @@ async function authenticate(page: Page) {
 
 async function openSingleMode(page: Page, modelId: string) {
   await page.goto('/playground');
-  const select = page.getByTestId('playground-model');
   // Let the default model settle first so its schema cannot land after ours.
-  await expect(select).toHaveValue('mock/visual-image-gen', { timeout: 30_000 });
-  await select.selectOption(modelId);
-  await expect(select).toHaveValue(modelId);
+  await expect(page.getByTestId('playground-model')).toHaveValue('mock/visual-image-gen', { timeout: 30_000 });
+  await chooseModel(page, modelId);
 }
 
 async function openCompareMode(page: Page) {
@@ -138,6 +135,15 @@ async function expectMeshLoaded(viewer: Locator) {
   expect(Number(await viewer.getAttribute('data-coverage')), 'the mesh covers part of the frame').toBeGreaterThanOrEqual(0.01);
 }
 
+/** Pick `file` for a role and wait until litegen has it. Resolves to the upload's id. (That a file arrives intact is playground-params.spec.ts's: it compares pixels.) */
+async function pick(page: Page, role: string, file: string): Promise<string> {
+  const link = nextCall(page, 'POST', /^\/v1\/uploads$/);
+  const arrived = nextCall(page, 'PUT', /^\/v1\/uploads\/[^/]+$/);
+  await page.getByTestId(`pg-ref-${role}-file`).setInputFiles(file);
+  expect((await arrived).status(), `${path.basename(file)} arrived`).toBe(201);
+  return ((await (await link).json()) as { id: string }).id;
+}
+
 test.describe('3D Playground inputs', () => {
   test.beforeEach(async ({ page }) => {
     await authenticate(page);
@@ -156,7 +162,7 @@ test.describe('3D Playground inputs', () => {
     await page.getByTestId('pg-model-filter').fill('rodin');
     await pickModel(page, RODIN).check();
     const box = (f: string) => page.getByTestId(`pg-param-output_formats-${f}`);
-    // The server serves the list an omitted output_formats resolves to (E11d).
+    // The server serves the list an omitted output_formats resolves to.
     const defaults = spec.default!;
     expect(defaults.length, 'the served default is never empty').toBeGreaterThan(0);
     await expect(box(defaults[0])).toBeChecked({ timeout: 30_000 });
@@ -221,11 +227,11 @@ test.describe('3D Playground inputs', () => {
   });
 
   test('Single Mode: image-to-3D from an uploaded reference image', async ({ page, request }) => {
-    await feature('Image-to-3D — an uploaded image reaches the server byte for byte');
+    await feature('Image-to-3D — a picked image is sent once, whole, and the request names it');
     await openSingleMode(page, MESH_MODEL);
     await expect(page.getByTestId('pg-ref-init')).toBeVisible({ timeout: 30_000 });
-    await page.getByTestId('pg-ref-init-file').setInputFiles(IMAGE_FIXTURE);
-    await expect(page.getByTestId('pg-ref-init-item-0')).toContainText('image.png (inline)');
+    const image = await pick(page, 'init', IMAGE_FIXTURE);
+    await expect(page.getByTestId('pg-ref-init-item-0')).toHaveText('image.png');
     // mock/mesh-3d takes one input image: the add row is gone at the cap.
     await expect(page.getByTestId('pg-ref-init-url')).toHaveCount(0);
 
@@ -235,22 +241,17 @@ test.describe('3D Playground inputs', () => {
 
     const refs = run.wire.reference_images as Array<{ type: string; role: string; value: string }>;
     expect(refs).toHaveLength(1);
-    expect(refs[0].role).toBe('init');
-    expect(refs[0].type).toBe('base64');
-    expect(refs[0].value, 'the file itself, inline').toBe(`data:image/png;base64,${fs.readFileSync(IMAGE_FIXTURE).toString('base64')}`);
-    // The job's row records the reference by its hash (never its bytes): the
-    // server received exactly the uploaded file.
+    expect(refs[0]).toEqual({ role: 'init', type: 'upload', value: image });
     const row = await (await request.get(`http://127.0.0.1:5099/v1/generations/${run.answer.id}`, {
       headers: { Authorization: `Bearer ${MASTER_KEY}` },
     })).json();
-    const sha = crypto.createHash('sha256').update(fs.readFileSync(IMAGE_FIXTURE)).digest('hex');
-    expect(JSON.stringify(row.metadata?.request ?? row), 'the server hashed the very bytes uploaded').toContain(sha);
-    expect(JSON.stringify(row), 'and kept no copy of them').not.toContain(refs[0].value.slice(30, 90));
+    expect(row.metadata?.request?.reference_images, 'the row names the image too').toEqual([expect.objectContaining({ role: 'init', upload_id: image })]);
+    expect(JSON.stringify(row), 'and keeps no copy of it').not.toContain(fs.readFileSync(IMAGE_FIXTURE).toString('base64').slice(30, 90));
 
-    // History keeps the run but not the megabytes of inline image.
+    // History keeps the run as it was sent, the image by its id.
     await page.getByTestId('playground-history-row-0').click();
     await page.getByTestId('playground-tab-request').click();
-    expect(await page.getByTestId('playground-request-json').innerText()).not.toContain('reference_images');
+    expect(JSON.parse(await page.getByTestId('playground-request-json').innerText())).toMatchObject({ reference_images: refs });
   });
 
   test('Single Mode: multiview-to-3D from uploaded views, each under its own side', async ({ page, request }) => {
@@ -263,19 +264,19 @@ test.describe('3D Playground inputs', () => {
     await page.getByTestId('playground-prompt').fill('a fox, from two sides');
     const generate = page.getByTestId('playground-generate');
     const problems = page.getByTestId('playground-problems');
-    // The pre-submit check of the body carrying exactly these roles (E11b).
+    // The pre-submit check of the body carrying exactly these roles.
     const roles = (body: Record<string, unknown>) =>
       ((body.reference_images ?? []) as Array<{ role: string }>).map(r => r.role).sort().join(',');
     const checkOfRoles = (want: string) => checkOf(page, 'models3d', body => roles(body) === want);
 
     // A side view alone: the server refuses it without the front, in its words.
     let quoted = checkOfRoles('view-left');
-    await page.getByTestId('pg-ref-view-left-file').setInputFiles(SIDE_FIXTURE);
+    const left = await pick(page, 'view-left', SIDE_FIXTURE);
     expect((await quoted).status()).toBe(400);
     await expect(problems).toContainText('needs a view-front image');
     await expect(generate).toBeDisabled();
     quoted = checkOfRoles('view-front,view-left');
-    await page.getByTestId('pg-ref-view-front-file').setInputFiles(IMAGE_FIXTURE);
+    const front = await pick(page, 'view-front', IMAGE_FIXTURE);
     expect((await quoted).status()).toBe(200);
     await checked(page);
     await expect(problems).toHaveCount(0);
@@ -296,21 +297,15 @@ test.describe('3D Playground inputs', () => {
     const run = await generateAndCapture(page, MESHES, MESH_POLL);
     await expectMeshLoaded(page.getByTestId('playground-mesh-viewer'));
 
-    // Each file went inline under its own side, and the row records each side
-    // by the hash of exactly the bytes uploaded for it.
-    const files: Record<string, string> = { 'view-front': IMAGE_FIXTURE, 'view-left': SIDE_FIXTURE };
-    const refs = run.wire.reference_images as Array<{ type: string; role: string; value: string }>;
-    expect(refs.map(r => r.role).sort()).toEqual(Object.keys(files));
+    // Each file went under its own side, on the wire and in the row.
+    const sides: Record<string, string> = { 'view-front': front, 'view-left': left };
+    const refs = run.wire.reference_images as Array<{ role: string; value: string }>;
+    expect(Object.fromEntries(refs.map(r => [r.role, r.value]))).toEqual(sides);
     const row = await (await request.get(`http://127.0.0.1:5099/v1/generations/${run.answer.id}`, {
       headers: { Authorization: `Bearer ${MASTER_KEY}` },
     })).json();
-    const recorded = (row.metadata?.request?.reference_images ?? []) as Array<{ role: string; sha256?: string }>;
-    for (const [role, file] of Object.entries(files)) {
-      const bytes = fs.readFileSync(file);
-      expect(refs.find(r => r.role === role)?.value, `${role} is its file, inline`).toBe(`data:image/png;base64,${bytes.toString('base64')}`);
-      expect(recorded.find(r => r.role === role)?.sha256, `the server hashed the ${role} bytes`)
-        .toBe(crypto.createHash('sha256').update(bytes).digest('hex'));
-    }
+    const recorded = (row.metadata?.request?.reference_images ?? []) as Array<{ role: string; upload_id?: string }>;
+    expect(Object.fromEntries(recorded.map(r => [r.role, r.upload_id]))).toEqual(sides);
   });
 
   test("Single Mode: an operation with no mesh to work on is held back, in the server's words", async ({ page }) => {
@@ -341,9 +336,10 @@ test.describe('3D Playground inputs', () => {
     await expect(page.getByTestId('playground-prompt-unused')).toBeVisible({ timeout: 30_000 });
     await expect(page.getByTestId('playground-prompt')).toHaveCount(0);
 
-    // Its input image is required: Generate stays off and says why, in the server's words.
+    // Its input image is required: Generate stays off and says why, in the
+    // server's words but for how a request holds an image, which the form does.
     const generate = page.getByTestId('playground-generate');
-    await expect(page.getByTestId('playground-problems')).toContainText("role 'init' is required");
+    await expect(page.getByTestId('playground-problems')).toHaveText(`'${TRELLIS}' needs an image as \`init\`.`);
     await expect(generate).toBeDisabled();
     await expect(page.getByTestId('pg-ref-init-required')).toHaveText('required');
 
@@ -378,7 +374,7 @@ test.describe('3D Playground inputs', () => {
     await page.getByTestId('pg-prompt').fill('a fox');
     await expect(page.getByTestId('pg-prompt-not-sent')).toContainText('trellis');
     // TRELLIS still needs its input image before the run can start.
-    await expect(page.getByTestId(`pg-problems-${TRELLIS}`)).toContainText("role 'init' is required");
+    await expect(page.getByTestId(`pg-problems-${TRELLIS}`)).toHaveText(`${TRELLIS} '${TRELLIS}' needs an image as \`init\`.`);
     await expect(page.getByTestId('pg-generate')).toBeDisabled();
 
     const quoted = checkOf(page, 'models3d', body => body.model === TRELLIS && Array.isArray(body.reference_images));
@@ -433,7 +429,7 @@ test.describe('Model detail drawer for a 3D model', () => {
 
   test('states what fal/trellis takes, links its API reference, and copies a request that validates', async ({ page, request }) => {
     await feature('Model drawer — fal/trellis: inputs, docs link, a copied request the server accepts');
-    await page.goto('/models');
+    await page.goto('/models?all=1'); // its provider has no key here
     await page.getByTestId(`model-row-${TRELLIS}`).click();
     const panel = page.getByTestId('model-detail-panel');
     await expect(panel).toBeVisible();

@@ -18,7 +18,7 @@ class ParamSpecInt:
         max_ (Union[None, Unset, int]):
         min_ (Union[None, Unset, int]):
         values (Union[Unset, List[int]]): The only values the vendor takes, when it takes a list rather than a
-            range (`duration_seconds`, PixelGenie L10).
+            range (`duration_seconds`).
     """
 
     default: Union[None, Unset, int] = UNSET

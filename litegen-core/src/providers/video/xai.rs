@@ -1,15 +1,17 @@
 use async_trait::async_trait;
-use reqwest::Client;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::time::Duration;
 
 use crate::capabilities::ModelSchema;
-use crate::providers::auth::{AuthSpec, ProviderCredentials};
-use crate::providers::image::xai::{image_input, vendor_model, KEY_QUESTION, XAI_API_BASE};
+use crate::providers::auth::AuthSpec;
+use crate::providers::image::xai::{charged_all_the_same, charged_refusal, image_input, vendor_model, KEY_QUESTION, XAI_API_BASE};
 use crate::providers::key_check::KeyCheck;
+use crate::providers::vendor_api::VendorApi;
+use crate::providers::vendor_call::{job_id, send, with_json, Call};
 use crate::providers::{
-    build_cost_estimate, ApiKeyPool, BaseGenerationRequest, ProviderError, ProviderInstanceConfig, VideoExtras, VideoGenerationHandle,
-    VideoGenerationPollResult, VideoProvider,
+    BaseGenerationRequest, Failure, ProviderError, ProviderInstanceConfig, VideoExtras,
+    VideoGenerationHandle, VideoGenerationPollResult, VideoProvider,
 };
 use crate::proxy::materializer::MaterializedRequest;
 use crate::types::*;
@@ -55,9 +57,6 @@ fn clip_endpoint(id: &str) -> Option<&'static str> {
     }
 }
 
-/// The largest clip litegen sends inline. xAI states no limit of its own.
-const CLIP_BYTES: usize = 50_000_000;
-
 /// xAI (Grok Imagine) direct video provider.
 ///
 /// `POST /v1/videos/generations` answers `{request_id}`; `GET
@@ -75,33 +74,13 @@ const CLIP_BYTES: usize = 50_000_000;
 /// @see <https://docs.grok.com/developers/model-capabilities/video/reference-to-video.md> (2026-12-23)
 /// @see <https://docs.grok.com/openapi.json> (GenerateVideoRequest, VideoResponse, 2026-12-23)
 pub struct XaiVideoProvider {
-    config: Option<ProviderInstanceConfig>,
-    key_pool: Option<ApiKeyPool>,
-    auth: AuthSpec,
-    client: Client,
+    api: VendorApi,
 }
 
 impl XaiVideoProvider {
-    /// The client for xAI's API, carrying the operator's `extra_headers`. A
-    /// submit can hold twenty images, so it has a while to upload.
-    fn api_client(extra_headers: &HashMap<String, String>) -> Client {
-        crate::providers::api_client(std::time::Duration::from_secs(300), extra_headers)
-    }
-
     pub fn new() -> Self {
-        Self { config: None, key_pool: None, auth: AuthSpec::bearer(), client: Self::api_client(&Default::default()) }
-    }
-
-    fn api_base(&self) -> &str {
-        self.config.as_ref().and_then(|c| c.api_base.as_deref()).unwrap_or(XAI_API_BASE)
-    }
-
-    fn creds(&self) -> Result<ProviderCredentials, ProviderError> {
-        let base = self.config.as_ref().map(|c| c.credentials.clone()).ok_or_else(|| ProviderError::NotConfigured("xai".into()))?;
-        if let Some(pool) = &self.key_pool {
-            return Ok(base.with_api_key(pool.next().to_string()));
-        }
-        Ok(base)
+        // A submit can hold twenty images, so it has a while to upload.
+        Self { api: VendorApi::new("xai", XAI_API_BASE, AuthSpec::bearer(), Duration::from_secs(300)) }
     }
 
     /// The clip an operation works on, as xAI takes one: `{url}`, here "a
@@ -110,16 +89,12 @@ impl XaiVideoProvider {
     /// call: only the clip's bytes say it.
     /// @see <https://docs.grok.com/openapi.json> (VideoUrl, 2026-12-23)
     fn clip(model: &ModelSchema, extras: &VideoExtras) -> Result<Value, ProviderError> {
-        use base64::Engine;
         let refuse = |why: String| Err(ProviderError::InvalidRequest(format!("{}: {why}", model.id)));
         let Some(source) = extras.source.as_ref() else { return refuse("needs a source_video to work on".into()) };
         if !source.content_type.starts_with("video/mp4") {
             return refuse(format!("takes an MP4 source, not {}", source.content_type));
         }
-        if source.bytes.len() > CLIP_BYTES {
-            return refuse(format!("takes a source of at most 50 MB; this one is {} MB", source.bytes.len().div_ceil(1_000_000)));
-        }
-        Ok(json!({ "url": format!("data:video/mp4;base64,{}", base64::engine::general_purpose::STANDARD.encode(&source.bytes)) }))
+        Ok(json!({ "url": crate::util::content::data_uri("video/mp4", &source.bytes) }))
     }
 
     /// The clip's resolution: the caller's, or the row's default.
@@ -231,16 +206,16 @@ impl VideoProvider for XaiVideoProvider {
         "xai"
     }
 
+    fn inlines_source(&self) -> bool {
+        true
+    }
+
     fn configure(&mut self, config: ProviderInstanceConfig) {
-        if !config.api_keys.is_empty() {
-            self.key_pool = Some(ApiKeyPool::shared(config.api_keys.clone()));
-        }
-        self.client = Self::api_client(&config.extra_headers);
-        self.config = Some(config);
+        self.api.configure(config);
     }
 
     fn is_configured(&self) -> bool {
-        self.config.as_ref().is_some_and(|c| self.auth.is_satisfied_by(&c.credentials) || self.key_pool.is_some())
+        self.api.is_configured()
     }
 
     /// What xAI can't make, refused before anything is quoted, reserved or
@@ -258,14 +233,13 @@ impl VideoProvider for XaiVideoProvider {
         extras: &VideoExtras,
         materialized: &MaterializedRequest,
     ) -> Result<VideoGenerationHandle, ProviderError> {
-        let creds = self.creds()?;
-        let roles: Vec<&str> = materialized.refs.iter().map(|r| r.role.as_str()).collect();
+        let roles = materialized.roles();
         let times: Vec<Option<f64>> = materialized.refs.iter().filter(|r| r.role == "keyframe").map(|r| r.time_s).collect();
         let spots = Self::spots(model, &base.prompt, extras, &roles, &times)?;
 
         let on_a_clip = clip_endpoint(&model.id);
         let native = if on_a_clip.is_some() { "grok-imagine-video" } else { vendor_model(&model.id) };
-        let mut body = json!({ "model": crate::providers::wire_model(self.config.as_ref(), &model.id, native) });
+        let mut body = json!({ "model": self.api.wire_model(&model.id, native) });
         // The length and the resolution are always named, so the clip is the
         // one that was priced. Whole seconds: every row's duration is
         // `kind: int`. An edit has none: it is as long as its source.
@@ -317,40 +291,20 @@ impl VideoProvider for XaiVideoProvider {
             }
         }
 
-        let url = format!("{}/videos/{}", self.api_base(), on_a_clip.unwrap_or("generations"));
-        let builder = crate::providers::auth::apply(&self.auth, &creds, self.client.post(&url).json(&body))?;
-        let resp = crate::providers::inject_trace_headers(builder).send().await.map_err(|e| ProviderError::RequestFailed {
-            message: format!("xAI video request failed: {e}"),
-            status_code: e.status().map(|s| s.as_u16()),
-            provider_error: None,
-            retryable: crate::providers::may_resend_after(&e, true),
-        })?;
-        let submit = crate::providers::read_vendor_json(resp, "xAI").await?;
-        let id = submit["request_id"].as_str().filter(|id| !id.is_empty()).ok_or_else(|| ProviderError::RequestFailed {
-            message: "xAI accepted the video but named no request_id".to_string(),
-            status_code: None,
-            provider_error: Some(submit.clone()),
-            retryable: false,
-        })?;
-        Ok(VideoGenerationHandle { provider_job_id: id.to_string(), provider: "xai".to_string(), model: model.id.clone() })
+        let request = with_json(self.api.post(&format!("videos/{}", on_a_clip.unwrap_or("generations")))?, body);
+        let data = send(request, "xAI", Call::Billed).await?.json_unless(charged_refusal)?;
+        Ok(VideoGenerationHandle { provider_job_id: job_id(&data, "/request_id", "xAI")?, provider: "xai".to_string(), model: model.id.clone() })
     }
 
     async fn poll_status(&self, handle: &VideoGenerationHandle) -> Result<VideoGenerationPollResult, ProviderError> {
-        let creds = self.creds()?;
-        let url = format!("{}/videos/{}", self.api_base(), handle.provider_job_id);
-        let builder = crate::providers::auth::apply(&self.auth, &creds, self.client.get(&url))?;
-        let resp = crate::providers::inject_trace_headers(builder).send().await.map_err(|e| ProviderError::RequestFailed {
-            message: format!("xAI video poll failed: {e}"),
-            status_code: None,
-            provider_error: None,
-            retryable: true,
-        })?;
+        let builder = self.api.get(&format!("videos/{}", handle.provider_job_id))?;
+        let answer = send(builder, "xAI", Call::Free).await?;
         // "Pending requests answer 202, with or without a JSON body." Every
         // other answer has one that names its status.
         // @see https://raw.githubusercontent.com/xai-org/xai-sdk-ts/main/src/resources/videos.ts (2026-12-23)
-        let (job, unnamed) = match resp.status() {
-            reqwest::StatusCode::ACCEPTED => (resp.json::<Value>().await.unwrap_or_default(), Some("pending")),
-            _ => (super::read_poll_json(resp, "xAI").await?, None),
+        let (job, unnamed) = match answer.status {
+            reqwest::StatusCode::ACCEPTED => (answer.json.unwrap_or_default(), Some("pending")),
+            _ => (answer.json()?, None),
         };
 
         let clip = job["video"]["url"].as_str().filter(|url| !url.is_empty());
@@ -358,11 +312,12 @@ impl VideoProvider for XaiVideoProvider {
         let (status, error) = match job["status"].as_str().or(unnamed) {
             Some("pending") => (GenerationStatus::Processing, None),
             // "the video did not pass moderation and no URL is returned"
-            Some("done") if withheld => (GenerationStatus::Failed, Some("xAI's moderation withheld the video it made".to_string())),
-            Some("done") if clip.is_none() => (GenerationStatus::Failed, Some("xAI reported done without a video".to_string())),
+            Some("done") if withheld => (GenerationStatus::Failed, Some("xAI's moderation withheld the video it made".into())),
+            Some("done") if clip.is_none() => (GenerationStatus::Failed, Some("xAI reported done without a video".into())),
             Some("done") => (GenerationStatus::Completed, None),
-            Some("failed") => (GenerationStatus::Failed, Some(failure(&job["error"]))),
-            Some("expired") => (GenerationStatus::Failed, Some("xAI let the job expire before its video was collected".to_string())),
+            Some("failed") => (GenerationStatus::Failed, Some(failure(&job))),
+            // Made, maybe, and gone.
+            Some("expired") => (GenerationStatus::Failed, Some("xAI let the job expire before its video was collected".into())),
             other => return Ok(super::unknown_state("xAI", other)),
         };
         Ok(VideoGenerationPollResult {
@@ -381,30 +336,31 @@ impl VideoProvider for XaiVideoProvider {
         })
     }
 
-    async fn estimate_cost(&self, model: &ModelSchema, _request: &VideoGenerationRequest) -> Result<CostEstimate, ProviderError> {
-        Ok(build_cost_estimate(model.pricing.base_cost_usd, 0.0, CostSource::Estimated, Some(json!({ "model": model.id }))))
-    }
-
     async fn check_key(&self) -> KeyCheck {
-        KEY_QUESTION.ask(&self.client, self.api_base(), &self.auth, self.creds()).await
+        self.api.check_key(&KEY_QUESTION).await
     }
 }
 
-/// Why a job failed, in xAI's words: `error: {code, message}`.
-/// @see <https://docs.grok.com/openapi.json> (VideoError, 2026-12-23)
-fn failure(error: &Value) -> String {
-    match (error["code"].as_str(), error["message"].as_str().filter(|m| !m.is_empty())) {
+/// Why a job failed, in xAI's words: `error: {code, message}`. What it cost all
+/// the same its `usage` may say ("The cost of this request"), else the words do.
+/// @see <https://docs.grok.com/openapi.json> (VideoError, VideoResponse, MediaUsage, 2026-12-26)
+fn failure(job: &Value) -> Failure {
+    let error = &job["error"];
+    let why = match (error["code"].as_str(), error["message"].as_str().filter(|m| !m.is_empty())) {
         (Some(code), Some(message)) => format!("xAI could not make the video ({code}): {message}"),
         (None, Some(message)) => format!("xAI could not make the video: {message}"),
         (Some(code), None) => format!("xAI could not make the video ({code})"),
         (None, None) => "xAI could not make the video, and gave no reason".to_string(),
-    }
+    };
+    let charged = job["usage"]["cost_in_usd_ticks"].as_i64().map_or_else(|| charged_all_the_same(&why), |ticks| ticks > 0);
+    if charged { why.into() } else { Failure::by_vendor(why) }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::proxy::materializer::{Cleanup, MaterializedRef, MaterializedRefForm};
+    use crate::providers::auth::ProviderCredentials;
+    use crate::proxy::materializer::{MaterializedRef, MaterializedRefForm};
     use base64::{engine::general_purpose::STANDARD as B64, Engine};
     use wiremock::matchers::{header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -416,10 +372,7 @@ mod tests {
     type Images<'a> = &'a [(&'a str, Option<f64>)];
 
     fn ref_schema(id: &str) -> ModelSchema {
-        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        p.pop();
-        p.push("models");
-        let r = crate::capabilities::CapabilityRegistry::from_dir(&p).expect("load");
+        let r = crate::capabilities::CapabilityRegistry::shipped();
         r.get(id).unwrap_or_else(|| panic!("{id}")).clone()
     }
 
@@ -469,7 +422,6 @@ mod tests {
                 .enumerate()
                 .map(|(i, (role, at))| MaterializedRef { role: (*role).into(), form: MaterializedRefForm::Base64(png(i)), time_s: *at })
                 .collect(),
-            cleanup: Cleanup::empty(),
         }
     }
 
@@ -566,7 +518,7 @@ mod tests {
     #[tokio::test]
     async fn a_clip_is_edited_or_extended_at_its_own_endpoint() {
         let clip = |bytes: Vec<u8>, content_type: &str| crate::providers::VideoSource {
-            bytes: bytes.into(), content_type: content_type.into(), duration_s: 6.4, fps: Some(24.0), width: Some(854), height: Some(480), vendor_job_id: None,
+            bytes: bytes.into(), content_type: content_type.into(), duration_s: 6.4, fps: Some(24.0), width: Some(854), height: Some(480),
         };
         let on = |seconds: f64, source| VideoExtras { source: Some(source), ..make_extras(seconds) };
         for (id, at, seconds, extra, body) in [
@@ -592,7 +544,6 @@ mod tests {
             for (extras, says) in [
                 (make_extras(5.0), "needs a source_video to work on"),
                 (on(5.0, clip(b"MOV".to_vec(), "video/quicktime")), "takes an MP4 source, not video/quicktime"),
-                (on(5.0, clip(vec![0; CLIP_BYTES + 1], "video/mp4")), "takes a source of at most 50 MB; this one is 51 MB"),
             ] {
                 let err = make_provider("http://127.0.0.1:9").generate(&ref_schema(id), &make_base(id, &[]), &extras, &materialized(&[])).await.expect_err(says);
                 assert!(matches!(&err, ProviderError::InvalidRequest(why) if why == &format!("{id}: {says}")), "{err:?}");
@@ -795,7 +746,7 @@ mod tests {
             let server = MockServer::start().await;
             Mock::given(method("POST")).respond_with(answer).mount(&server).await;
             let mut p = make_provider(&server.uri());
-            p.client = reqwest::Client::builder().timeout(std::time::Duration::from_millis(500)).build().unwrap();
+            p.api.client = reqwest::Client::builder().timeout(std::time::Duration::from_millis(500)).build().unwrap();
             p.generate(&ref_schema(VIDEO_1_5), &make_base(VIDEO_1_5, &[]), &make_extras(8.0), &materialized(&[])).await.expect_err("an error")
         };
         let slow = ResponseTemplate::new(200).set_body_json(json!({ "request_id": "job-1" })).set_delay(std::time::Duration::from_secs(5));
@@ -807,7 +758,7 @@ mod tests {
         assert!(matches!(limited, ProviderError::RateLimited { retry_after_ms: 3000, .. }), "{limited:?}");
         for nameless in [json!({}), json!({ "request_id": "" })] {
             let err = submit(ResponseTemplate::new(200).set_body_json(nameless)).await;
-            assert!(matches!(&err, ProviderError::RequestFailed { retryable: false, message, .. } if message.contains("no request_id")), "{err:?}");
+            assert!(matches!(&err, ProviderError::Lost { message, .. } if message.contains("names no job (request_id)")), "{err:?}");
         }
     }
 
@@ -830,7 +781,7 @@ mod tests {
         }
         let mut p = XaiVideoProvider::new();
         assert!(!p.is_configured());
-        assert_eq!(p.api_base(), "https://api.grok.com/v1");
+        assert_eq!(p.api.base(), "https://api.grok.com/v1");
         p.configure(
             ProviderInstanceConfig { api_base: Some(server.uri()), ..Default::default() }
                 .with_credentials(ProviderCredentials::from_json(&json!({ "api_keys": [{ "key": "pooled" }] }))),
@@ -926,6 +877,26 @@ mod tests {
             let p = poll(says(200, body.clone())).await.unwrap();
             assert_eq!(p.status, GenerationStatus::Failed, "{body}");
             assert!(p.error.as_deref().unwrap().contains(names), "{p:?}");
+        }
+    }
+
+    /// What a clip that failed cost, its answer may say: `cost_in_usd_ticks`,
+    /// "The cost of this request". Then that holds, whatever the reason; else xAI
+    /// charges for one that broke its guidelines alone.
+    /// @see <https://docs.grok.com/openapi.json> (VideoResponse, MediaUsage, 2026-12-26)
+    #[tokio::test]
+    async fn a_failed_clip_cost_what_its_answer_says() {
+        use crate::providers::Made;
+        let job = |message: &str, usage: Value| json!({ "status": "failed", "error": { "code": "internal", "message": message }, "usage": usage });
+        for (body, made) in [
+            (job("It took too long.", Value::Null), Made::Nothing),
+            (job("It took too long.", json!({ "cost_in_usd_ticks": 0 })), Made::Nothing),
+            (job("It took too long.", json!({ "cost_in_usd_ticks": 500_000_000_i64 })), Made::Maybe),
+            (job("Stopped by moderation.", Value::Null), Made::Maybe),
+            (job("Stopped by moderation.", json!({ "cost_in_usd_ticks": 0 })), Made::Nothing),
+        ] {
+            let failure = poll(says(200, body.clone())).await.unwrap().error.expect("it failed");
+            assert_eq!(failure.made(), made, "{body}");
         }
     }
 

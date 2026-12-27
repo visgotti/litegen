@@ -17,6 +17,10 @@ use std::path::Path;
 //  belongs.
 const MODULE_FILES: &[&str] = &[
     "mod.rs",
+    "ancestry.rs",
+    "budget.rs",
+    "corners.rs",
+    "names.rs",
     "ir.rs",
     "math.rs",
     "scene.rs",
@@ -47,18 +51,24 @@ const MODULE_FILES: &[&str] = &[
     "tests.rs",
     "matrix_tests.rs",
     "scene_matrix_tests.rs",
+    "writer_tests.rs",
+    "fbx_layers_tests.rs",
     "isolation_tests.rs",
     "inspect.rs",
     "normalize.rs",
     "humanoid.rs",
     "ktx2.rs",
+    "webp.rs",
+    "memory.rs",
+    "vp8l.rs",
 ];
 
 /// Excluded from both scans below, for the obvious reason.
 const SELF: &str = "isolation_tests.rs";
 
 fn module_dir() -> &'static Path {
-    Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/mesh"))
+    // The crate's manifest lies with the packages that bind it.
+    Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../litegen-core/src/mesh"))
 }
 
 #[test]

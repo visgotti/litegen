@@ -7,9 +7,8 @@
  *   - each frame, read the live on-screen rect of every node relative to the
  *     stage, ease per-node hover focus + the cursor, pack the std140 uniform,
  *     and hand it to the backend to draw,
- *   - keep it light on phones / low-end machines: cap the render resolution and
- *     frame-rate by device tier, and stop the loop entirely while the diagram is
- *     scrolled out of view or the tab is hidden,
+ *   - keep it light: cap the render resolution and frame-rate (budget.ts), and
+ *     stop the loop entirely while the diagram is out of view or the tab is hidden,
  *   - tear everything down on destroy().
  *
  * The caller passes live, mutable `pointer` and `focus` objects; the engine
@@ -17,6 +16,7 @@
  */
 import { createWebGPUBackend } from './backend-webgpu';
 import { createWebGL2Backend } from './backend-webgl2';
+import { budgetFor, type Budget } from './budget';
 import {
   FLAGS_BASE,
   GEOM_BASE,
@@ -75,25 +75,15 @@ export interface FlowRenderer {
 
 const EASE = 0.12;
 
-/** Per-device render budget. Phones / low-end machines render fewer pixels less often. */
-interface Tier {
-  lowPower: boolean;
-  dprCap: number;
-  /** Minimum ms between drawn frames (0 = uncapped / native rAF). */
-  minFrameMs: number;
-}
-
-function detectTier(): Tier {
-  if (typeof navigator === 'undefined') return { lowPower: false, dprCap: 2, minFrameMs: 0 };
-  const mm = typeof window !== 'undefined' && typeof window.matchMedia === 'function';
-  const coarse = mm && window.matchMedia('(pointer: coarse)').matches;
-  const small = mm && window.matchMedia('(max-width: 920px)').matches;
-  const cores = navigator.hardwareConcurrency || 8;
-  const mem = (navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 8;
-  const low = coarse || small || cores <= 4 || mem <= 4;
-  // Half-resolution-ish + ~40fps on low-end is far smoother and barely softer;
-  // full 2× DPR + native rAF on capable machines.
-  return { lowPower: low, dprCap: low ? 1.5 : 2, minFrameMs: low ? 1000 / 40 : 0 };
+/** What this device has to draw with. */
+function budgetHere(): Budget {
+  const matches = (query: string) => typeof window.matchMedia === 'function' && window.matchMedia(query).matches;
+  return budgetFor({
+    coarsePointer: matches('(pointer: coarse)'),
+    narrow: matches('(max-width: 920px)'),
+    cores: navigator.hardwareConcurrency || 8,
+    memory: (navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 8,
+  });
 }
 
 function roleNum(role: FlowHandle['role']): number {
@@ -106,7 +96,7 @@ export async function createFlowRenderer(opts: RendererOpts): Promise<FlowRender
   if (opts.signal?.aborted) return null;
 
   const { canvas, stage, nodes, pointer, focus, reducedMotion } = opts;
-  const tier = detectTier();
+  const budget = budgetHere();
 
   let destroyed = false;
   let lost = false;
@@ -128,7 +118,6 @@ export async function createFlowRenderer(opts: RendererOpts): Promise<FlowRender
   if (force !== 'webgl2') {
     backend = await createWebGPUBackend({
       canvas,
-      lowPower: tier.lowPower,
       onLost: handleLost,
       signal: opts.signal,
     });
@@ -138,7 +127,7 @@ export async function createFlowRenderer(opts: RendererOpts): Promise<FlowRender
     }
   }
   if (!backend && force !== 'webgpu') {
-    backend = createWebGL2Backend({ canvas, lowPower: tier.lowPower, onLost: handleLost });
+    backend = createWebGL2Backend({ canvas, onLost: handleLost });
   }
   if (!backend || opts.signal?.aborted) {
     backend?.destroy();
@@ -155,13 +144,14 @@ export async function createFlowRenderer(opts: RendererOpts): Promise<FlowRender
 
   let raf = 0;
   let lastDraw = -1e9;
-  let inView = true;
+  // Below the first screen as a rule: the observer says when it comes into view.
+  let inView = typeof IntersectionObserver === 'undefined';
   let pageHidden = typeof document !== 'undefined' && document.hidden;
 
   const t0 = typeof performance !== 'undefined' ? performance.now() : 0;
 
   function ensureSize(rect: DOMRect): number {
-    const dpr = Math.min(typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1, tier.dprCap);
+    const dpr = Math.min(typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1, budget.dprCap);
     const w = Math.max(1, Math.round(rect.width * dpr));
     const h = Math.max(1, Math.round(rect.height * dpr));
     if (canvas.width !== w || canvas.height !== h) {
@@ -224,7 +214,7 @@ export async function createFlowRenderer(opts: RendererOpts): Promise<FlowRender
       // shader draws a rounded-box halo that hugs rectangular cards.
       const m = META_BASE + i * 4;
       data[m] = roleNum(node.role);
-      data[m + 1] = node.kind === 'video' ? 1 : 0;
+      data[m + 1] = node.kind === 'model3d' ? 2 : node.kind === 'video' ? 1 : 0;
       data[m + 2] = b.width / 2 / rect.width;
       data[m + 3] = b.height / 2 / rect.height;
 
@@ -239,8 +229,8 @@ export async function createFlowRenderer(opts: RendererOpts): Promise<FlowRender
   function tick(now: number) {
     raf = 0;
     if (destroyed || lost || !inView || pageHidden) return;
-    // Frame-rate cap (low-end tier): skip the heavy GPU draw, keep the rAF cheap.
-    if (tier.minFrameMs > 0 && now - lastDraw < tier.minFrameMs) {
+    // Frame-rate cap: skip the heavy GPU draw, keep the rAF cheap.
+    if (now - lastDraw < budget.minFrameMs) {
       raf = requestAnimationFrame(tick);
       return;
     }
@@ -274,14 +264,11 @@ export async function createFlowRenderer(opts: RendererOpts): Promise<FlowRender
     }
   } else {
     if (typeof IntersectionObserver !== 'undefined') {
-      io = new IntersectionObserver(
-        (entries) => {
-          inView = entries.some((e) => e.isIntersecting);
-          if (inView) resume();
-          else pauseLoop();
-        },
-        { rootMargin: '200px' },
-      );
+      io = new IntersectionObserver((entries) => {
+        inView = entries.at(-1)?.isIntersecting ?? inView;
+        if (inView) resume();
+        else pauseLoop();
+      });
       io.observe(stage);
     }
     if (typeof document !== 'undefined') {

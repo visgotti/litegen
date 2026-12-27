@@ -1,9 +1,5 @@
 import { defineConfig } from '@playwright/test';
-import path from 'path';
-import { fileURLToPath } from 'url';
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+import { BINARY_PATH, SERVER_ENV } from './e2e/server';
 
 // Runs the hosted multi-tenant UI flow against a hosted-equivalent stack:
 //   • No LIVE_URL  → self-boots a LOCAL hosted stack (mode=hosted, password auth +
@@ -20,11 +16,11 @@ const UI_PORT = '5274';
 const BASE = LIVE_URL ?? `http://127.0.0.1:${UI_PORT}`;
 
 const MASTER_KEY = process.env.PLAYWRIGHT_MASTER_KEY ?? 'test-master-key-please-rotate';
-const BINARY_PATH = path.resolve(__dirname, '../litegen-core/target/release/litegen');
-const MODELS_DIR = path.resolve(__dirname, '../models');
 
 export default defineConfig({
   testDir: './e2e-live',
+  // A test.only left in a spec fails CI instead of hiding the rest.
+  forbidOnly: !!process.env.CI,
   timeout: 120_000,
   reporter: [['list'], ['html', { open: 'never' }]],
   use: {
@@ -47,19 +43,15 @@ export default defineConfig({
           reuseExistingServer: false,
           timeout: 30_000,
           env: {
-            LITEGEN__SERVER__HOST: '127.0.0.1',
+            ...SERVER_ENV,
             LITEGEN__SERVER__PORT: BACKEND_PORT,
             LITEGEN__MODE: 'hosted',
             LITEGEN__SECRETS_KEY: 'RBw/W1IPa/KYpdXhe6F1g8/AjRpHw5MGm9kND7K37nw=',
             LITEGEN__DATABASE_URL: 'sqlite://:memory:',
             LITEGEN__MASTER_KEY: MASTER_KEY,
-            LITEGEN_MODELS_DIR: MODELS_DIR,
-            LITEGEN__PROVIDERS__MOCK__API_KEY: '',
             LITEGEN__OAUTH__GOOGLE__CLIENT_ID: 'dummy-client-id',
             LITEGEN__OAUTH__GOOGLE__CLIENT_SECRET: 'dummy-client-secret',
             LITEGEN_CORS_ORIGINS: `http://localhost:${UI_PORT},http://127.0.0.1:${UI_PORT}`,
-            LITEGEN__CORS__ALLOW_CREDENTIALS: 'true',
-            LITEGEN__COOKIE_INSECURE_DEV: 'true',
           },
         },
         {

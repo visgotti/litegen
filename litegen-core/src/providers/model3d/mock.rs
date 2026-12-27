@@ -9,7 +9,7 @@ use crate::providers::model3d::glb::{generate_cube_glb, CUBE_TRIANGLE_COUNT};
 use crate::providers::image::visual_mock::generate_visual_image_png;
 use crate::proxy::materializer::MaterializedRequest;
 use crate::providers::{
-    build_cost_estimate, BaseGenerationRequest, KeyCheck, Model3dExtras, Model3dFile,
+    BaseGenerationRequest, Failure, KeyCheck, Model3dExtras, Model3dFile,
     Model3dGenerationHandle, Model3dGenerationPollResult, Model3dProvider, ProviderError,
     ProviderInstanceConfig,
 };
@@ -403,6 +403,10 @@ impl Model3dProvider for MockModel3dProvider {
         "mock"
     }
 
+    fn inlines_source(&self) -> bool {
+        true
+    }
+
     fn configure(&mut self, _config: ProviderInstanceConfig) {
         self.configured = true;
     }
@@ -451,7 +455,7 @@ impl Model3dProvider for MockModel3dProvider {
             });
             let (format, bytes) = match rig_job.as_ref().and_then(|j| j.meshes.first()) {
                 Some((format, bytes)) => (format.as_str(), bytes.as_slice()),
-                None => (source.format.as_str(), source.bytes.as_slice()),
+                None => (source.format.as_str(), &source.bytes[..]),
             };
             let animated = animate_source(format, bytes, &extras.animations, extras.fps.unwrap_or(30))?;
             let job = Arc::new(Job {
@@ -639,15 +643,8 @@ impl Model3dProvider for MockModel3dProvider {
         ]);
 
         if n < POLLS_BEFORE_DONE {
-            return Ok(Model3dGenerationPollResult {
-                stage_context: None,
-                next_stage: None,
-                status: if n == 1 { GenerationStatus::Pending } else { GenerationStatus::Processing },
-                progress: ((n * 100) / POLLS_BEFORE_DONE) as u8,
-                files: Vec::new(),
-                error: None,
-                metadata: meta,
-            });
+            let status = if n == 1 { GenerationStatus::Pending } else { GenerationStatus::Processing };
+            return Ok(Model3dGenerationPollResult::at(status, ((n * 100) / POLLS_BEFORE_DONE) as u8, meta));
         }
 
         // Terminal — but the job is NOT forgotten. A 3D generation has two
@@ -662,15 +659,7 @@ impl Model3dProvider for MockModel3dProvider {
         let _ = job.finished_at.set(std::time::Instant::now());
 
         if FAIL_MODELS.contains(&job.model.as_str()) {
-            return Ok(Model3dGenerationPollResult {
-                stage_context: None,
-                next_stage: None,
-                status: GenerationStatus::Failed,
-                progress: 100,
-                files: Vec::new(),
-                error: Some(format!("mock 3d generation failed ({} always fails)", job.model)),
-                metadata: meta,
-            });
+            return Ok(Model3dGenerationPollResult::failed(Failure::by_vendor(format!("mock 3d generation failed ({} always fails)", job.model)), meta));
         }
 
         let mut files: Vec<Model3dFile> = job
@@ -706,15 +695,7 @@ impl Model3dProvider for MockModel3dProvider {
             size_bytes: None,
         });
 
-        Ok(Model3dGenerationPollResult {
-            stage_context: None,
-            next_stage: None,
-            status: GenerationStatus::Completed,
-            progress: 100,
-            files,
-            error: None,
-            metadata: meta,
-        })
+        Ok(Model3dGenerationPollResult { files, ..Model3dGenerationPollResult::at(GenerationStatus::Completed, 100, meta) })
     }
 
     /// [`poll_status`](Self::poll_status), asking `gate` once a job finished
@@ -744,14 +725,6 @@ impl Model3dProvider for MockModel3dProvider {
         Ok(poll)
     }
 
-    async fn estimate_cost(
-        &self,
-        model: &ModelSchema,
-        _request: &Model3dGenerationRequest,
-    ) -> Result<CostEstimate, ProviderError> {
-        Ok(build_cost_estimate(model.pricing.base_cost_usd, 0.0, CostSource::Estimated, None))
-    }
-
     async fn check_key(&self) -> KeyCheck {
         KeyCheck::accepted("Mock 3D provider always healthy")
     }
@@ -761,7 +734,6 @@ impl Model3dProvider for MockModel3dProvider {
 mod tests {
     use super::*;
     use crate::capabilities::{MediaType, ModelCapabilityFlags, ModelPricing, PromptSpec};
-    use std::collections::HashMap;
 
     fn schema(id: &str) -> ModelSchema {
         ModelSchema {
@@ -773,11 +745,11 @@ mod tests {
             preserves_unmasked: None,
             display_name: id.into(),
             description: String::new(),
-            docs_url: None,
+            docs_url: None, needs_setting: None,
             pricing: ModelPricing { base_cost_usd: 0.0, variable_pricing: Vec::new() },
             capabilities: ModelCapabilityFlags { text_to_3d: true, ..Default::default() },
             prompt: PromptSpec { required: true, min_length: None, max_length: None, required_for_text_to_video: false },
-            params: HashMap::new(),
+            params: Default::default(),
             ref_inputs: None,
             extra_allowlist: vec![],
             extra_params: Default::default(),
@@ -808,7 +780,7 @@ mod tests {
             symmetry: None, topology: None, rig: None, extra: None,
             source: None,
             animations: Vec::new(), fps: None,
-            skeleton: None, joint_naming: None, height_m: None, preflight: None, fbx_color_space: None, fbx_light_units: None, usd_light_units: None, dae_morphs: None, usdz_root: None, usd_clips: None, format_source: None,output_packages: None, ktx2_textures: None,
+            skeleton: None, joint_naming: None, height_m: None, preflight: None, fbx_color_space: None, fbx_light_units: None, fbx_encoding: None, usd_light_units: None, dae_morphs: None, usdz_root: None, usd_clips: None, format_source: None,output_packages: None, ktx2_textures: None,
             texture_resolution: None, keep_uvs: None,
             ground: None, center: None,
         }
@@ -959,11 +931,12 @@ mod tests {
     /// when one is given.
     fn source(bytes: Vec<u8>, vendor_task_id: Option<&str>) -> crate::providers::SourceInput {
         crate::providers::SourceInput {
-            bytes,
+            bytes: bytes.into(),
             format: "glb".into(),
             sha256: "00".into(),
             facts: Default::default(),
             vendor_task_id: vendor_task_id.map(str::to_string),
+            vendor_key: Default::default(),
             front: None,
             joint_naming: None,
             delivered: Default::default(),

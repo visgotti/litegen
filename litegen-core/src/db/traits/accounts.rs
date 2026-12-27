@@ -1,14 +1,49 @@
 use super::*;
 
-/// What [`AccountStore::change_own_password`] did.
+/// What to change of an account ([`AccountStore::update_account`]). A `None`
+/// leaves it as it is.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AccountChange<'a> {
+    pub role: Option<Role>,
+    pub is_active: Option<bool>,
+    pub password_hash: Option<&'a str>,
+    /// Its new address, as accounts store theirs
+    /// ([`account_email`](crate::auth::email::account_email)).
+    pub email: Option<&'a str>,
+}
+
+/// What [`AccountStore::change_own_account`] did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PasswordChange {
+pub enum OwnChange {
     /// Written, and the other sign-ins ended.
     Done,
+    /// Nothing written: another account has the new address.
+    EmailTaken,
     /// Nothing written: since the current password was checked, the account's
     /// sign-in ended (a reset, a deactivation or another password change
     /// committed, or the sending session is gone), or its password moved.
     SignInEnded,
+}
+
+/// What [`AccountStore::disconnect_oauth`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Disconnected {
+    /// Taken off, and the other sign-ins ended.
+    Done,
+    /// The account isn't connected to that provider.
+    NotConnected,
+    /// Left on: the account has no other way to sign in.
+    LastWayIn,
+    /// Left on: the session that asked has ended since.
+    SignInEnded,
+}
+
+/// How a deployment lets people sign in.
+#[derive(Clone, Copy, Debug)]
+pub struct SignInWays {
+    pub password: bool,
+    pub github: bool,
+    pub google: bool,
 }
 
 /// The sign-in a person's request acts under, for a write that must land
@@ -43,4 +78,19 @@ pub enum ResetConfirm {
     /// outranking the account everywhere, or no longer allowed to reactivate
     /// it): nothing changed (review round 4, findings 4 and 5).
     IssuerRevoked,
+}
+
+/// What accepting an invitation did. Everything but `Joined` left all as it was.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Accepted {
+    /// The invitation is used up, and the account belongs to its org.
+    Joined,
+    /// No unused invitation by that token: unknown, used or revoked.
+    Unusable,
+    /// It ran out before it was accepted.
+    Expired,
+    /// Whoever sent it may no longer invite to its role.
+    SenderRevoked,
+    /// The account that would have joined is deactivated.
+    AccountInactive,
 }

@@ -12,10 +12,7 @@ use litegen::proxy::model3d_convert::{served_output_formats_spec, vendor_jobs_ne
 use litegen::types::{Model3dFormat, DEFAULT_MODEL3D_FORMAT};
 
 fn catalog() -> CapabilityRegistry {
-    let mut dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    dir.pop();
-    dir.push("models");
-    CapabilityRegistry::from_dir(&dir).expect("the shipped catalog loads")
+    CapabilityRegistry::shipped()
 }
 
 fn model3d(reg: &CapabilityRegistry) -> Vec<&ModelSchema> {
@@ -175,7 +172,7 @@ fn tripo_rig_takes_what_tripos_rig_endpoint_accepts() {
     assert_eq!(m.task, litegen::capabilities::ModelTask::Rig);
     let src = source_spec(m);
     assert_eq!(src.formats, ["glb", "fbx", "obj", "stl"]);
-    assert_eq!(src.max_bytes, Some(150_000_000));
+    assert_eq!(src.max_bytes, Some(litegen::mesh::MAX_INPUT_BYTES as u64), "Tripo takes 150 MB, litegen's reader less");
     assert_eq!(string_enum(m, "skeleton"), ["humanoid", "quadruped", "hexapod", "octopod", "avian", "serpentine", "aquatic", "other"]);
     assert_eq!(string_enum(m, "joint_naming"), ["vendor", "vrm", "mixamo", "unity", "unreal"]);
     assert!(!m.params.contains_key("height_m"), "Tripo's rig takes no height");
@@ -524,6 +521,45 @@ fn tripo_generation_rows_offer_what_tripos_versions_take() {
         assert!(refs.view_order.is_empty(), "{id}");
         let views: Vec<&str> = refs.roles.keys().filter_map(|r| r.strip_prefix("view-")).collect();
         assert_eq!(views.iter().collect::<std::collections::BTreeSet<_>>(), ["back", "front", "left", "right"].iter().collect(), "{id}");
+    }
+}
+
+/// The remesh and split rows: the faces, the topology and the containers their
+/// endpoints take, and what they cost.
+/// @see <https://docs.meshy.ai/api/v2/openapi.json> (2026-12-27; RemeshRequest): `target_polycount` 100 to 300,000,
+///   default 30,000; `topology` triangle (the default) or quad; "100 MB as a `data:` URI"
+/// @see <https://docs.meshy.ai/api/pricing.md> (2026-12-27): "Remesh | 5" credits
+/// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=hyper3d/lowpoly/mesh-to-3d> (2026-12-27): `face_count` 200 to
+///   10,000, default 4,000; `mesh_mode` Quad (the default), Raw or NGon; `resolution` Basic or High
+/// @see <https://fal.ai/models/hyper3d/lowpoly/mesh-to-3d/llms.txt> (2026-12-27): "Your request will cost $0.20 per generation."
+/// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=hitem3d/hi3d/split> (2026-12-27): "Character split currently
+///   supports only 'glb'."
+/// @see <https://fal.ai/models/hitem3d/hi3d/split/llms.txt> (2026-12-27): "Your request will cost **$0.4** per generation."
+#[test]
+fn remesh_and_split_rows_take_what_their_endpoints_take() {
+    use litegen::capabilities::ModelTask::{self, Remesh, Segment};
+    type Row = (&'static str, ModelTask, Option<(i64, i64, i64)>, &'static [&'static str], &'static [&'static str], &'static [i64], f64);
+    let rows: [Row; 4] = [
+        ("meshy/remesh", Remesh, Some((100, 300_000, 30_000)), &["triangle", "quad"], MESHY, &[], 5.0 * 0.02),
+        ("fal/hyper3d-lowpoly-remesh", Remesh, Some((200, 10_000, 4_000)), &["quad", "triangle"], &["glb", "usdz", "fbx", "obj", "stl"], &[2048, 4096], 0.20),
+        ("fal/hi3d-split", Segment, None, &[], &["glb"], &[], 0.40),
+        ("fal/hi3d-character-split", Segment, None, &[], &["glb"], &[], 0.40),
+    ];
+    let reg = catalog();
+    for (id, task, faces, topology, formats, sizes, usd) in rows {
+        let m = reg.get(id).unwrap_or_else(|| panic!("{id} missing"));
+        assert_eq!((m.task, m.prompt.max_length), (task, Some(0)), "{id}");
+        let int = |name: &str| match m.params.get(name) {
+            Some(ParamSpec::Int(i)) => Some(i.clone()),
+            _ => None,
+        };
+        assert_eq!(int("target_polycount").map(|i| (i.min.unwrap(), i.max.unwrap(), i.default.unwrap())), faces, "{id}: faces");
+        assert_eq!(int("texture_resolution").map(|i| i.values).unwrap_or_default(), sizes, "{id}: texture sizes");
+        assert_eq!(if topology.is_empty() { vec![] } else { string_enum(m, "topology") }, topology, "{id}: topology");
+        assert_eq!(m.string_default("topology"), topology.first().copied(), "{id}: the vendor's own default");
+        assert_eq!(m.output_formats_spec().unwrap().enum_values, formats, "{id}: containers");
+        assert_eq!(source_spec(m).max_bytes, Some(100_000_000), "{id}: a source size");
+        assert!((m.pricing.base_cost_usd - usd).abs() < 1e-9 && m.pricing.variable_pricing.is_empty(), "{id}: {}", m.pricing.base_cost_usd);
     }
 }
 

@@ -10,7 +10,7 @@
 
 use std::sync::Arc;
 
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
@@ -20,6 +20,7 @@ use serde_json::json;
 use crate::api::middleware::AppState;
 use crate::config::Mode;
 use crate::mcp::Surface;
+use crate::api::extract::ApiPath;
 
 /// The authorization server's issuer: `server.public_base_url`.
 pub fn issuer(state: &AppState) -> String {
@@ -133,7 +134,7 @@ async fn protected_resource_root(State(state): State<Arc<AppState>>) -> Response
     resource_document(&state, "")
 }
 
-async fn protected_resource(State(state): State<Arc<AppState>>, Path(rest): Path<String>) -> Response {
+async fn protected_resource(State(state): State<Arc<AppState>>, ApiPath(rest): ApiPath<String>) -> Response {
     resource_document(&state, &rest)
 }
 

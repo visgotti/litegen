@@ -8,7 +8,10 @@ T = TypeVar("T", bound="ProviderSettingsExtraHeadersType0")
 
 @_attrs_define
 class ProviderSettingsExtraHeadersType0:
-    """ """
+    """Headers to send with every request to the vendor, by name. Their values
+    aren't shown back.
+
+    """
 
     additional_properties: Dict[str, str] = _attrs_field(init=False, factory=dict)
 

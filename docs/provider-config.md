@@ -24,7 +24,7 @@ providers:
       cf-aig-authorization: Bearer cf-token
       OpenAI-Organization: org-123
     model_mapping:
-      openai/gpt-image-2: my-gpt-image-deployment
+      openai/gpt-image-2.6-flare: my-gpt-image-deployment
   fal:
     api_key: ...
     api_base: https://gateway.example/fal
@@ -37,19 +37,113 @@ mock vendor to hold them to it: `proxy/config_conformance.rs`).
 
 ## `api_key`, `api_keys`
 
-One key, or a weighted pool (`"key:weight,key"`), rotated per request.
-Signing vendors (Bedrock, Hunyuan) take `key_id`, `key_secret` and
-`region` instead. Kling takes an API key since 2026-11-03 (its access/secret
+One key, or a weighted pool (`"key:weight,key"`). A pool takes turns by job:
+each new job goes out on the next key, as many in a row as that key's weight,
+and stays on it to the end. Its uploads, its submit, every poll and its cancel
+use that one key, so the keys of a pool may belong to different accounts. A
+3D operation on a generation the same vendor account made runs on that
+generation's key.
+
+**A key that can't be used fails no request that another key of the pool can
+serve.** A submit that the vendor turns down for its key goes out on the next
+one at once, and the key it came on is left alone for a while:
+
+| What the vendor says of the key | For how long |
+|---|---|
+| It was sent all it takes for now. | As long as the vendor asks (`Retry-After`), an hour at most, or else 30 seconds. |
+| It is wrong, revoked or blocked, or its account can't pay. | 5 minutes. |
+| Its account may not use this model. | 5 minutes, for this model. |
+
+- litegen goes by each vendor's own codes, because the status doesn't always
+  tell: an account without credit gets a 429 at OpenAI, and a wrong key a 400 at
+  Google. A request that the vendor refuses for what it asks is never tried on
+  another key.
+- With every key in trouble, a request asks each of them once. If one is only
+  busy, litegen then waits for it as it does for a vendor that is busy
+  ([gateway-settings.md](gateway-settings.md#retries)).
+- An organization's own pool works the same way.
+- With Redis, the replicas tell one another which keys are left alone
+  ([scaling.md](scaling.md)).
+
+The row of a video, a 3D model or a late image records which key took it, the
+only one too, as `metadata.vendor_key`: a salted fingerprint, never the key. A restart and the
+other replicas read it there. If you take a key out of the pool while its jobs
+run, litegen asks about them on the keys that are left, which finds a job only
+if one of them is of the same account. So leave an account's key in the pool
+until its jobs have finished. A job isn't failed because its vendor stops taking
+the key it runs on: litegen goes on asking, for as long as a job may take, and
+has the result once you replace the key or pay the account.
+
+Signing vendors (Bedrock, Hunyuan) take `key_id` and `key_secret` instead, and
+Hunyuan a `region`. Kling takes an API key since 2026-11-03 (its access/secret
 key pair works only on its legacy API design). An organization's own key (BYO, set on the dashboard's
 Providers page) replaces these per request; everything else on this page
-still comes from the operator's config. A key saved through the admin API
+still comes from the operator's config, whether or not the gateway has a key
+of its own for the provider. So to send every organization's calls through
+your proxy, set `api_base` and leave the key out. A key saved through the admin API
 stays until a `PATCH` sends it as `""` (the file's key applies again) or the
 runtime config is deleted; a `PUT` or `PATCH` that leaves it out keeps it.
-`api_key` and `api_keys` count as one setting here: either one set at runtime
-replaces both of the file's or the environment's.
+`api_key` and `api_keys` count as one setting: either one set at runtime
+replaces both of the file's or the environment's, and either one saved replaces
+the other one stored before. Sent together, both are kept, and the pool is the
+one that serves.
 
 To copy keys from a file into the database without handling them, see
 [Importing keys from a file](#importing-keys-from-a-file).
+
+A replica that can't open a stored config takes the provider out of service
+and logs which one: it was encrypted with another `LITEGEN__SECRETS_KEY`, or
+a newer version wrote it. The config may say another host or that the provider
+is off, so the vendor isn't called on the file's settings instead. One that is
+running keeps what it has. Give the replica the right key, or delete the
+stored config (`DELETE /v1/admin/providers/{name}`).
+
+## What a model needs beside the key
+
+A few models need more than their vendor's key: Luma Ray 2 on Bedrock a bucket
+to write its videos to, Alibaba's HappyWan the key's workspace. The catalog says
+so on the model (`needs_setting`), with the name `GET /v1/providers` lists the
+setting under:
+
+| Models | `needs_setting` | The gateway's own | An organization's, in the `credentials` it stores |
+|---|---|---|---|
+| `bedrock/luma.ray-v2:0` | `s3_output_uri` | `credentials_extra: { s3_output_uri: … }`, or the option of that name | `s3_output_uri` |
+| `alibaba/happywan`, `alibaba/happywan-prime` and their edit and extend models | `workspace_id` | `credentials_extra: { workspace_id: … }`, or `DASHSCOPE_WORKSPACE` | `workspace_id` |
+
+The bucket is in us-west-2, where Bedrock runs Ray 2, and of the key's own
+account.
+
+Where the key that would be used has no such setting, the model is listed with
+`is_available: false`, MCP's `list_models` leaves it out, and a quote or a
+generation answers 400 `provider_not_configured`, naming the setting and where
+to put it. An organization's own key never borrows the gateway's setting. A
+model route passes such a deployment over and uses the next one. Behind an
+`api_base` of the operator's no workspace is asked for.
+
+One that can't work, such as a region the vendor doesn't have or a bucket's
+address that isn't `s3://bucket/prefix`, serves nobody either: litegen says so
+as of one that is missing. And it is refused when it is saved, in words
+that say what is taken: 400 `credentials_incomplete` for an organization's, 400
+`invalid_provider_config` for the gateway's own. An import leaves that provider
+out and says why.
+
+## `enabled`
+
+`enabled: false` takes the provider out of service for everyone: the
+gateway's own key, and an organization's own key too. Its models are listed
+with `is_available: false`; a quote or a generation answers 400
+`provider_not_configured`, saying that the gateway's operator turned it off;
+and a model route skips its deployments there. A job the vendor already has
+is still polled, delivered and cancelled. The provider's other settings stay
+stored, and apply again when it is turned back on.
+
+A provider whose stored settings can't be read is out of service too, since
+nobody can tell what they say: the refusal says that, and the server's log says
+why. The usual reason is another `LITEGEN__SECRETS_KEY` than the one it was
+saved with.
+
+Without `enabled: false`, a provider the gateway has no key for still serves
+an organization that brings its own.
 
 ## `api_base`
 
@@ -75,6 +169,10 @@ didn't configure:
   https `*.bfl.ai` host, and refuses any other (a video job is then asked for
   by its id on `api_base`).
 
+A redirect is followed only within the same origin, since the key and
+`extra_headers` go along. One to another host fails the call: set `api_base`
+to the host it names.
+
 Result files (images, videos, meshes) are downloaded from wherever the
 vendor stores them, without the key.
 
@@ -82,8 +180,7 @@ The user info of an `api_base` (`https://user:pass@proxy.example/v1`, a
 proxy's basic auth) is a credential. litegen calls the whole URL, but the
 provider view (`GET /v1/admin/providers`) and the audit log show
 `https://[redacted]@proxy.example/v1`. A `PUT` or `PATCH` that sends that
-value back unchanged, as the dashboard does with every save, keeps the URL
-in force. To change the URL, send it whole, user info included: any other
+value back unchanged keeps the URL in force. To change the URL, send it whole, user info included: any other
 URL with `[redacted]` for its user info is refused (400
 `invalid_provider_config`). A URL in `options` is shown, kept and refused
 the same way. The user info is stored in plain text unless
@@ -116,9 +213,11 @@ Where litegen then calls, the first that applies:
    (`us-east-1`) have one. Frankfurt (`eu-central-1`) and Tokyo
    (`ap-northeast-1`) don't, so a key there needs its workspace.
 
-An organization names its region and workspace through the API
-(`POST /v1/orgs/{org_id}/provider-credentials`): the dashboard's form stores
-keys only. The gateway's own workspace never applies to an organization's key.
+An organization names its region and workspace on the dashboard's Providers
+page, under its keys, or through the API (`POST
+/v1/orgs/{org_id}/provider-credentials`). Storing the keys again replaces those
+too, so send them along; a `GET` on the same path shows them as `settings`. The
+gateway's own workspace never applies to an organization's key.
 
 Outside Singapore, know that:
 
@@ -148,14 +247,17 @@ own auth (`cf-aig-authorization`, `Helicone-Auth`), an
 - litegen refuses, at startup and from the admin API, a header that isn't
   valid HTTP and the framing and hop-by-hop headers a default would break:
   `Host`, `Content-Length`, `Transfer-Encoding`, `Connection`, `Keep-Alive`,
-  `Upgrade`, `TE`, `Trailer`, `Proxy-Authorization`, `Proxy-Connection`. The
-  error names the provider and the header.
+  `Upgrade`, `TE`, `Trailer`, `Proxy-Authorization`, `Proxy-Connection`. So is
+  one header written twice (`Helicone-Auth` and `helicone-auth`). The error
+  names the provider and the header.
 - The admin API never shows their values. The provider view lists their
-  names (`extra_header_names`), and the audit log keeps the names, never the
+  names (`extra_header_names`). Sent back in a `PUT`, those names keep the
+  values they have; a header named neither there nor in `extra_headers` goes.
+  The audit log keeps the names, never the
   values: a change's `provider.configure` entry shows `[redacted]` for each
   one. Entries written before 2026-11-14 kept the values. Migration 027
-  redacts them, and the runbook says which tokens to rotate
-  ([RUNBOOK.md](RUNBOOK.md#provider-header-tokens-in-old-audit-entries)).
+  redacts them, and [the upgrade notes](upgrading.md#provider-header-tokens-in-old-audit-entries)
+  say which tokens to rotate.
 - A value set through the admin API is stored in plain text in
   `provider_configs.settings_json` while the gateway setting
   `encrypt_provider_credentials` is off, the default, and encrypted with the
@@ -164,7 +266,9 @@ own auth (`cf-aig-authorization`, `Helicone-Auth`), an
   database.
 - A `PUT` replaces the settings whole: `extra_headers` replaces the stored
   map, and a `PUT` without it drops the runtime headers (the file's apply
-  again). Only the keys, left out, keep their stored value.
+  again). Only the keys, left out, and the headers that `extra_header_names`
+  names keep their value. One of the file's that is named beside
+  `extra_headers` is stored with those.
 - A `PATCH` changes only the fields it sends, so a save of a few fields, as
   the dashboard's Configure form makes, keeps the headers. `extra_headers`
   sent replaces the stored map whole, `null` drops it (the file's apply
@@ -192,8 +296,11 @@ name, a fine-tune, a private fal app.
 - Some vendors take no model id at all: litegen picks the endpoint or action
   per row. A mapping for them does nothing: Ideogram (endpoint and
   `rendering_speed`), PixelLab (one endpoint per model), Hunyuan (Tencent's
-  `X-TC-Action`) and most of Recraft's image tools (background removal,
-  erasing, vectorizing, upscales, details, remix).
+  `X-TC-Action`), most of Recraft's image tools (background removal,
+  erasing, vectorizing, upscales, details, remix), Meshy's rig and
+  animations, and Tripo's animations and views.
+- Tripo's rig picks its model by the skeleton: one for humanoids, another
+  for creatures. A mapping of `tripo/rig` replaces both.
 - At startup litegen logs a warning for each mapping key that names no model
   of its provider (a typo, a retired id) or that can't be used.
 
@@ -205,7 +312,7 @@ Vendor-specific settings, read only by the adapter they belong to:
 |---|---|---|
 | fal | `sync_api_base` | The host fal's quick image models run on (default: fal's sync host, or `api_base` when that is a proxy). FLUX 3 and 3.1 Image and the models it resells are queued on `api_base`, as video and 3D are. |
 | fal | `platform_api_base` | fal's Platform API, which a [key check](#checking-a-key) asks (default: fal's own; behind a proxy `api_base`, the proxy's queue is asked instead). |
-| bedrock (video) | `s3_output_uri` | The S3 prefix Nova Reel writes its videos to. |
+| bedrock (video) | `s3_output_uri` | The S3 prefix Luma Ray 2 writes its videos to: [required for them](#what-a-model-needs-beside-the-key). An organization's own key needs a bucket of its own account: `s3_output_uri` beside the key, in the `credentials` it stores, or under its keys on the dashboard's Providers page. |
 | bedrock (video) | `s3_api_base` | The S3 host litegen reads the finished videos from (default: the bucket's own AWS host): an S3-compatible proxy. |
 
 The provider view and the audit log show each URL in `options` with
@@ -266,22 +373,55 @@ Turning it on, and back off before a rollback, are steps in the runbook
 
 ## Checking a key
 
-`GET /health`, and an [import of keys](#importing-keys-from-a-file), show each
-key to its vendor with one request that costs nothing and starts nothing. The
-answer is one of three:
+A wrong key is stored like a right one, and shows only once a generation fails.
+So ask, after storing one:
+
+| Whose key | Ask with | Who may |
+|---|---|---|
+| an organization's own | `POST /v1/orgs/{org_id}/provider-credentials/{provider}/check`, 10 times a minute | its Owner and Admins, and the master key |
+| the gateway's, from the environment and `litegen.yaml` too | `POST /v1/admin/providers/{name}/check` | the gateway's admin |
+
+```json
+{ "vendor": { "verdict": "refused", "no_credit": false, "message": "OpenAI refused the key (HTTP 401): Incorrect API key provided" } }
+```
+
+Of several keys each is asked about (an organization's first 20), and the answer
+is the worst of them. Nothing changes, whatever it says. The gateway's key can be
+asked about while its provider is switched off. The MCP tools are
+`check_org_provider_credential` and `check_gateway_provider`. `GET /health`, and
+an [import of keys](#importing-keys-from-a-file), ask the same.
+
+Each check shows a key to its vendor with one request that costs nothing and
+starts nothing. The answer is one of three:
 
 - **accepted**: the vendor knows the key. A key whose account has no credit
-  left is a good key, and the message says there is none. So is a key that may
-  not do the one thing the check asks, and the message says that too.
+  left is a good key: `no_credit` says so beside it, and nothing is made on it
+  until the account is paid. So is a key that may not do the one thing the check
+  asks, and the message says that.
 - **refused**: the vendor says the key is wrong, revoked or not allowed (from
   this server's address, say). The message has its own words.
 - **unknown**: nothing was learned. No connection, no answer within 10
   seconds, a `5xx`, a `429`, a web page or a firewall's block where the API's
   answer should be, or an answer the vendor's docs don't explain.
 
-`GET /health` gives each provider's answer as `key`, calls it healthy when the
-key was accepted, and asks each vendor once for all the modalities it serves.
-With several `api_keys`, each check asks about the next key in the rotation.
+`GET /health` asks each vendor once about each key, for all the modalities it
+serves. A provider is `healthy` when a key of the gateway's there was accepted and
+its account can pay. With several `api_keys` one such key is enough, since it
+serves what the others can't; `keys` has what the vendor said of each, by its label
+or its last four characters, and whether litegen leaves it alone for now
+([above](#api_key-api_keys)).
+
+A vendor can take the key and make nothing all the same. So the report has two
+things more, which no check asks a vendor for:
+
+- `circuits`: the models that kept failing and that litegen sends nothing to for a
+  while ([gateway-settings.md](gateway-settings.md#the-vendor-timeout-and-the-circuit-breaker)),
+  with the seconds left. An entry whose `model` is null is the gateway's own key
+  there, for every model.
+- `recent`, per provider and modality: how many requests there were in the last 15
+  minutes, and how many of them failed, for whatever reason.
+
+It is `503` and `degraded` while a provider isn't healthy or a circuit is open.
 
 The request goes where the provider's generations go, with the same `api_base`,
 `extra_headers` and signing. So a proxy has to let the request below through,
@@ -340,7 +480,9 @@ A leading `~/` is the home directory of the user litegen runs as. In a
 container, mount the file, and list the path it has inside.
 
 **Then import**, as the gateway's admin (the master key; in single-tenant mode
-also an owner, an admin or an `admin`-scope key):
+also an owner, an admin or an `admin`-scope key). On the dashboard: Gateway,
+Providers, **Import keys from a file**, which shows what an import would do
+before it does it. Or through the API:
 
 ```bash
 curl -X POST http://localhost:4000/v1/admin/providers/import-keys \
@@ -353,10 +495,10 @@ curl -X POST http://localhost:4000/v1/admin/providers/import-keys \
   "file": "/home/me/keys/litegen.env", "dry_run": true,
   "data": [
     { "provider": "fal", "status": "imported", "variables": ["FAL_KEY"], "key_hint": "…9c1e", "detail": null,
-      "vendor": { "verdict": "accepted", "message": "fal accepted the key" } },
+      "vendor": { "verdict": "accepted", "no_credit": false, "message": "fal accepted the key" } },
     { "provider": "openai", "status": "kept", "variables": ["OPENAI_API_KEY"], "key_hint": "…a1b2",
       "detail": "another key (…77f0) is stored: overwrite: true replaces it",
-      "vendor": { "verdict": "refused", "message": "OpenAI refused the key (HTTP 401): Incorrect API key provided" } }
+      "vendor": { "verdict": "refused", "no_credit": false, "message": "OpenAI refused the key (HTTP 401): Incorrect API key provided" } }
   ],
   "unmatched": ["MY_RUNWAY_THING"], "other_variables": 4, "unreadable_lines": 0, "warnings": []
 }
@@ -380,12 +522,18 @@ region or `api_base` beside it, or import with `check: false`.
 
 **What the file may be:**
 
-- a `.env` file, which is what any name but these is read as;
-- a `.json`, `.yaml` or `.yml` file of variables;
-- a `litegen.yaml`, whose `providers` section moves into the database.
+- a `.env` file, which is what any name but these is read as, by the rules of
+  litegen's own ([`.env`](configuration.md#env)). A `$NAME` in it stands for
+  another line of the file, never for a variable litegen runs with. A line that
+  can't be read is counted (`unreadable_lines`) and named in `warnings`, and
+  what it sets isn't imported;
+- a file of variables in a format litegen reads its own config file in:
+  `.yaml`, `.yml`, `.json`, `.json5`, `.toml`, `.ini` or `.ron`;
+- litegen's own config file (`litegen.yaml`), whose `providers` section moves
+  into the database.
 
 Variables go by the names litegen starts from (the
-[variable reference](../README.md#environment-variable-reference) and
+[vendor keys](configuration.md#vendor-keys) and
 `LITEGEN__PROVIDERS__…`), and by those the vendors' SDKs and LiteLLM read where
 they differ (`GEMINI_API_KEY`, `RUNWAYML_API_SECRET`, `LUMAAI_API_KEY`, …). A
 provider's region and `api_base` come with its key when the file sets them,
@@ -406,7 +554,9 @@ any AWS credential: map it.
   audit log records who imported which file for which providers
   (`provider.import_keys`).
 - Variables that belong to no provider are counted, not named, and litegen's
-  own settings in the file (its master key, say) can't be mapped to one.
+  own settings (its master key, say) can't be mapped to one, whichever name and
+  kind of file they stand in: `LITEGEN__MASTER_KEY` in a `.env` file, or
+  `master_key` in a config file.
 - A file other users of the server can read gets a warning. Once its keys are
   imported, you can delete it.
 
@@ -467,12 +617,38 @@ the log.
   (`description: "The rectangle to edit, sent drawn as the mask."`). A
   `provider_format` of `url` or `base64` takes no other key. `status:` is
   accepted and ignored: litegen derives it from the dates.
+- **`needs_setting`** is optional: the name of a setting the model needs
+  beside its provider's key ([above](#what-a-model-needs-beside-the-key)), as
+  `GET /v1/providers` lists it under `settings`. A row for a model that writes
+  to a bucket or runs only in a workspace should name it, or the model is
+  offered to keys that can't run it. The admin API refuses a name the provider
+  doesn't have.
+- **A long prompt can be charged.** If your model's vendor bills text by the
+  token, add `{ add_per_item_usd: 0.000005, per_item: prompt_tokens_over_1000 }`
+  at the end of its `variable_pricing`: $5 per million tokens past a prompt's
+  first 1,000, which are part of `base_cost_usd`. litegen estimates a token to
+  every four bytes of UTF-8. Without the rule the longest prompt litegen takes,
+  200,000 characters, is charged like a short one, and can cost you more than
+  the image.
 - **Type an extra a price reads.** A `variable_pricing` rule whose `when`
   reads `extra.<key>` needs that key typed in `extra_params`, and its value
   must be one the type takes (`"*"` for any value, or a range for a number).
   A price compares the value exactly, so `"true"` would never match `true`.
   The shipped rows type `fal/hyper3d-rodin`'s `addons` and Runway's
   `preciseEdit` and `draft`.
+- **A price rule names a value the param takes.** The same goes for
+  `resolution`, `quality`, `size` and every other param of the row:
+  `resolution: 4k` on a row that lists `4K` never applied, so each 4K image
+  was billed at the base price. A `size` is written as a request's is,
+  `1024x1024`.
+- **A `default` is a value the param takes**, on every param, not only on a
+  typed extra.
+- **A param takes some value.** A `size` whose `multiple_of` is 0, a range
+  whose `min` is over its `max` and an empty `values` or `allowed` list are
+  refused.
+- **Every role can be sent.** A role's `min_count` is at most its
+  `max_count`, `max_total` has room for every required role, and a
+  `multipart` row's `field_map` names a field for each role.
 - **`extra_params`** is optional for every other key. It types an
   allowlisted key with `kind: bool`, `int`, `float`, `string` or
   `string_array`, plus the usual bounds (`min`, `max`, `values`,

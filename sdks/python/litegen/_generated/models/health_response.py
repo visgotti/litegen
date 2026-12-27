@@ -5,7 +5,9 @@ from attrs import field as _attrs_field
 
 if TYPE_CHECKING:
     from ..models.cache_status import CacheStatus
+    from ..models.open_circuit import OpenCircuit
     from ..models.provider_health import ProviderHealth
+    from ..models.version_info import VersionInfo
 
 
 T = TypeVar("T", bound="HealthResponse")
@@ -17,17 +19,27 @@ class HealthResponse:
 
     Attributes:
         cache (CacheStatus): Cache state included in the health response.
+        circuits (List['OpenCircuit']): What litegen sends nothing to now, on any replica that shares its Redis.
         providers (List['ProviderHealth']):
-        status (str):
+        status (str): `healthy`, or `degraded`: a provider isn't healthy, or something is left
+            alone (`circuits`).
+        version (VersionInfo): A version of litegen, and what it was built from.
     """
 
     cache: "CacheStatus"
+    circuits: List["OpenCircuit"]
     providers: List["ProviderHealth"]
     status: str
+    version: "VersionInfo"
     additional_properties: Dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
         cache = self.cache.to_dict()
+
+        circuits = []
+        for circuits_item_data in self.circuits:
+            circuits_item = circuits_item_data.to_dict()
+            circuits.append(circuits_item)
 
         providers = []
         for providers_item_data in self.providers:
@@ -36,13 +48,17 @@ class HealthResponse:
 
         status = self.status
 
+        version = self.version.to_dict()
+
         field_dict: Dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
             {
                 "cache": cache,
+                "circuits": circuits,
                 "providers": providers,
                 "status": status,
+                "version": version,
             }
         )
 
@@ -51,10 +67,19 @@ class HealthResponse:
     @classmethod
     def from_dict(cls: Type[T], src_dict: Dict[str, Any]) -> T:
         from ..models.cache_status import CacheStatus
+        from ..models.open_circuit import OpenCircuit
         from ..models.provider_health import ProviderHealth
+        from ..models.version_info import VersionInfo
 
         d = src_dict.copy()
         cache = CacheStatus.from_dict(d.pop("cache"))
+
+        circuits = []
+        _circuits = d.pop("circuits")
+        for circuits_item_data in _circuits:
+            circuits_item = OpenCircuit.from_dict(circuits_item_data)
+
+            circuits.append(circuits_item)
 
         providers = []
         _providers = d.pop("providers")
@@ -65,10 +90,14 @@ class HealthResponse:
 
         status = d.pop("status")
 
+        version = VersionInfo.from_dict(d.pop("version"))
+
         health_response = cls(
             cache=cache,
+            circuits=circuits,
             providers=providers,
             status=status,
+            version=version,
         )
 
         health_response.additional_properties = d

@@ -54,6 +54,8 @@ def test_converts_to_every_format(skinned_glb: bytes) -> None:
         ({"to_format": "obj", "fbx_light_units": "blender"}, "param_unsupported", "fbx_light_units"),
         ({"to_format": "fbx", "usd_light_units": "blender"}, "param_unsupported", "usd_light_units"),
         ({"to_format": "fbx", "fbx_light_units": "watts"}, "param_invalid", "fbx_light_units"),
+        ({"to_format": "glb", "fbx_encoding": "ascii"}, "param_unsupported", "fbx_encoding"),
+        ({"to_format": "fbx", "fbx_encoding": "text"}, "param_invalid", "fbx_encoding"),
         ({"to_format": "glb", "dae_morphs": "keep"}, "param_unsupported", "dae_morphs"),
         ({"to_format": "dae", "dae_morphs": "baked"}, "param_invalid", "dae_morphs"),
         ({"to_format": "usda", "usdz_root": "usdc"}, "param_unsupported", "usdz_root"),
@@ -128,6 +130,15 @@ def test_usdz_root_picks_the_root_layer_and_usd_clips_reaches_every_usd_write(sk
         l3d.convert(skinned_glb, to_format="glb", usd_clips="all")
 
 
+def test_fbx_encoding_writes_an_fbx_as_binary_or_as_text(skinned_glb: bytes) -> None:
+    binary = l3d.convert(skinned_glb, to_format="fbx").files[0].data
+    assert l3d.convert(skinned_glb, to_format="fbx", fbx_encoding="binary").files[0].data == binary
+    text = l3d.convert(skinned_glb, to_format="fbx", fbx_encoding="ascii").files[0].data
+    assert text.startswith(b"; FBX 7.4.0 project file\n")
+    assert l3d.read_model(skinned_glb).write(to_format="fbx", fbx_encoding=" ASCII ").files[0].data == text
+    assert l3d.convert(text, to_format="glb").files[0].data == l3d.convert(binary, to_format="glb").files[0].data
+
+
 def test_dae_morphs_bakes_or_keeps_the_morph_targets() -> None:
     morph = read_testdata("gltf/gltfpack/morph.glb")
     bake = l3d.convert(morph, to_format="dae")
@@ -191,7 +202,7 @@ def test_formats_limits_and_version() -> None:
     assert stl.stored_frame == "caller"
     fbx = next(f for f in all_formats if f.format == "fbx")
     assert fbx.read_options == ["fbx_color_space", "fbx_light_units"]
-    assert fbx.write_options == ["fbx_color_space", "fbx_light_units", "fps"]
+    assert fbx.write_options == ["fbx_color_space", "fbx_light_units", "fbx_encoding", "fps"]
     usdz = next(f for f in all_formats if f.format == "usdz")
     assert (usdz.read_options, usdz.write_options) == (["usd_light_units"], ["usd_light_units", "usdz_root", "usd_clips", "fps"])
     for name in ("usda", "usdc"):

@@ -3,15 +3,25 @@ use crate::proxy::materializer::MaterializedRequest;
 use crate::types::*;
 use async_trait::async_trait;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 pub mod auth;
+mod failure;
 pub mod image;
 pub mod key_check;
+mod key_pool;
+mod key_trouble;
 pub mod model3d;
+pub(crate) mod vendor_api;
+pub(crate) mod vendor_call;
 pub mod video;
 
 pub use auth::{AuthSpec, ProviderCredentials};
+pub use failure::{Failure, Made};
 pub use key_check::{KeyCheck, KeyVerdict};
+pub(crate) use key_pool::weighted_turn;
+pub use key_pool::{key_hint, parse_api_keys, ApiKeyPool, CredentialPool, JobKey, KeyPool, PoolEntry, PoolKey, Shunned};
+pub use key_trouble::KeyTrouble;
 
 // ─── W3C Trace Context Propagation ──────────────────────────────────────────
 
@@ -80,40 +90,32 @@ mod error_class_tests {
         }
     }
 
-    /// E9: what counts toward a deployment's circuit breaker: the deployment
-    /// being unwell, never the caller's own request being refused, and a
-    /// 401 or 403 only when the platform's own credential got it (a 429 and
-    /// a 402 too, since 2026-11-12: the next test).
+    /// A call whose answer was lost is final, and counts against an unwell
+    /// vendor, whoever's key it was on.
     #[test]
-    fn only_an_unwell_deployment_counts_toward_its_breaker() {
-        for e in [failed(Some(500), true), failed(Some(503), true), failed(Some(408), true), failed(None, true), ProviderError::Timeout { timeout_ms: 1 }] {
-            assert!(e.says_the_deployment_is_unhealthy(true) && e.says_the_deployment_is_unhealthy(false), "{e}");
-        }
-        for s in [401, 403] {
-            assert!(failed(Some(s), false).says_the_deployment_is_unhealthy(true), "{s} to the platform's key");
-            assert!(!failed(Some(s), false).says_the_deployment_is_unhealthy(false), "{s} to a tenant's own key");
-        }
-        let mut refused = vec![failed(Some(400), false), failed(Some(404), false), failed(Some(422), false), failed(None, false)];
-        refused.extend(refusals());
-        for e in refused {
-            assert!(!e.says_the_deployment_is_unhealthy(true), "{e}");
+    fn a_lost_answer_is_final_and_counts_against_an_unwell_vendor() {
+        let lost = |unwell| ProviderError::Lost { message: "x".into(), provider_error: None, unwell };
+        for (e, counts) in [(lost(true), true), (lost(false), false)] {
+            assert!(!e.is_retryable() && !e.before_any_call(), "{e:?}");
+            assert_eq!(e.says_the_deployment_is_unhealthy(), counts, "{e:?}");
         }
     }
 
-    /// Ruled 2026-11-12 (handlers review should-fix 1): a 429 (or
-    /// `RateLimited`) and a 402 say the deployment is unwell only to the
-    /// platform's own credential, as a 401 or 403 does since E9. A tenant out
-    /// of rate limit or credit on its own key says nothing about the provider
-    /// for every other tenant. A timeout or a 5xx still counts for both.
+    /// E9: what counts toward a deployment's circuit breaker: the deployment
+    /// being unwell. Never the caller's own request being refused, nor the key
+    /// it went out on, the gateway's or a tenant's: that counts, if it does, by
+    /// what `KeyTrouble` reads.
     #[test]
-    fn a_tenants_rate_limit_or_unpaid_key_does_not_count_toward_the_breaker() {
-        let rate_limited = ProviderError::RateLimited { provider: "p".into(), retry_after_ms: 1, message: "m".into(), provider_error: None };
-        for e in [failed(Some(429), true), rate_limited, failed(Some(402), false), failed(Some(401), false), failed(Some(403), false)] {
-            assert!(e.says_the_deployment_is_unhealthy(true), "{e} to the platform's key");
-            assert!(!e.says_the_deployment_is_unhealthy(false), "{e} to a tenant's own key");
-        }
+    fn only_an_unwell_deployment_counts_toward_its_breaker() {
         for e in [failed(Some(500), true), failed(Some(503), true), failed(Some(408), true), failed(None, true), ProviderError::Timeout { timeout_ms: 1 }] {
-            assert!(e.says_the_deployment_is_unhealthy(true) && e.says_the_deployment_is_unhealthy(false), "{e}");
+            assert!(e.says_the_deployment_is_unhealthy(), "{e}");
+        }
+        let mut others: Vec<ProviderError> = [400, 401, 402, 403, 404, 422, 429].into_iter().map(|status| failed(Some(status), status == 429)).collect();
+        others.push(ProviderError::RateLimited { provider: "p".into(), retry_after_ms: 1, message: "m".into(), provider_error: None });
+        others.push(failed(None, false));
+        others.extend(refusals());
+        for e in others {
+            assert!(!e.says_the_deployment_is_unhealthy(), "{e}");
         }
     }
 }
@@ -214,6 +216,14 @@ pub struct GenerationOutput {
     pub more: Vec<GenerationOutput>,
 }
 
+impl GenerationOutput {
+    /// An image's content type. The bytes say what they are; an adapter's
+    /// label can be wrong (L9).
+    pub fn image_type(&self) -> String {
+        crate::util::content::image_content_type(&self.data).map_or_else(|| self.content_type.clone(), str::to_string)
+    }
+}
+
 /// Configuration passed to a provider instance.
 #[derive(Debug, Clone, Default)]
 pub struct ProviderInstanceConfig {
@@ -234,17 +244,64 @@ pub struct ProviderInstanceConfig {
     pub credentials: ProviderCredentials,
 }
 
+/// The settings an operator may name among a provider's `options` as well as
+/// beside its key: Bedrock's output bucket. They are of the operator's own
+/// vendor account, so no use to another account's key.
+const SETTINGS_AMONG_OPTIONS: [&str; 1] = ["s3_output_uri"];
+
+/// The settings that only say which of the vendor's hosts to call, which the
+/// operator's `api_base` says in their place: an Alibaba key's workspace.
+const SETTINGS_NAMING_A_HOST: [&str; 1] = ["workspace_id"];
+
 impl ProviderInstanceConfig {
+    /// What is set of `name`, one of the settings a provider lists beside its
+    /// key (`GET /v1/providers`, `settings`). Nothing but blanks is nothing.
+    pub fn setting(&self, name: &str) -> Option<&str> {
+        let beside_the_key = match name {
+            "region" => self.credentials.region.as_deref(),
+            _ => self.credentials.extra.get(name).map(String::as_str),
+        };
+        let options = self.options.as_ref().filter(|_| SETTINGS_AMONG_OPTIONS.contains(&name));
+        let among_options = options.and_then(|o| o.get(name)).and_then(serde_json::Value::as_str);
+        [beside_the_key, among_options].into_iter().flatten().map(str::trim).find(|v| !v.is_empty())
+    }
+
+    /// Whether a model that needs the setting `name`
+    /// ([`needs_setting`](ModelSchema::needs_setting)) can run on this.
+    pub fn has_setting(&self, name: &str) -> bool {
+        let own_host = SETTINGS_NAMING_A_HOST.contains(&name) && self.api_base.as_deref().is_some_and(|base| !base.trim().is_empty());
+        own_host || self.setting(name).is_some()
+    }
+
     /// Clone this config but replace its credentials (and the derived `api_key`/
     /// `api_keys`) with `creds`. Used to build a per-request provider instance
     /// carrying a per-app BYO credential, preserving non-credential fields
-    /// (api_base, model_mapping, extra_headers, options).
+    /// (api_base, model_mapping, extra_headers, options). A setting of the
+    /// operator's own vendor account goes ([`SETTINGS_AMONG_OPTIONS`]).
     pub fn with_credentials(&self, creds: ProviderCredentials) -> Self {
         let mut c = self.clone();
+        if let Some(serde_json::Value::Object(options)) = &mut c.options {
+            options.retain(|name, _| !SETTINGS_AMONG_OPTIONS.contains(&name.as_str()));
+        }
         c.api_key = creds.api_key.clone().unwrap_or_default();
         c.api_keys = creds.api_keys.clone();
         c.credentials = creds;
         c
+    }
+
+    /// This config once for each key of its pool, with that key alone, and
+    /// beside it the key, or the id of a signing pair. Without a pool, itself.
+    pub(crate) fn one_key_each(&self) -> Vec<(String, Self)> {
+        let own = &self.credentials;
+        let alone = |creds: ProviderCredentials| self.with_credentials(ProviderCredentials { api_keys: Vec::new(), credential_sets: Vec::new(), ..creds });
+        let keys = own.api_keys.iter().map(|entry| (entry.key.clone(), alone(own.with_api_key(entry.key.clone()))));
+        let pairs = own.credential_sets.iter().map(|entry| (entry.key_id.clone(), alone(own.with_signing(entry))));
+        let pool: Vec<_> = keys.chain(pairs).collect();
+        if !pool.is_empty() {
+            return pool;
+        }
+        let key = own.api_key.clone().or_else(|| own.key_id.clone()).unwrap_or_default();
+        vec![(key, self.clone())]
     }
 }
 
@@ -313,7 +370,7 @@ mod extra_fields_tests {
 pub const NO_MODEL_ID: &[(&str, &str)] = &[
     ("ideogram", "the endpoint (/v1/ideogram-v3/generate, /v2/image/generate/ideogram-4-6, /v2/video/generate/kling-4…) and rendering_speed pick the model"),
     ("pixellab", "one endpoint per model (/create-image-pixflux, /create-image-pixen, /inpaint…)"),
-    ("hunyuan", "Tencent Cloud's X-TC-Action names the job type (SubmitHunyuanImageJob, SubmitHunyuanToVideoJob…)"),
+    ("hunyuan", "Tencent Cloud's X-TC-Action names the job type (SubmitHunyuanToVideoJob, SubmitImageToVideoGeneralJob…)"),
     ("recraft/remove-background", "POST /images/removeBackground takes only the image"),
     ("recraft/erase-region", "POST /images/eraseRegion takes only the image and its mask"),
     ("recraft/vectorize", "POST /images/vectorize names its vectorizer in `version`"),
@@ -322,6 +379,11 @@ pub const NO_MODEL_ID: &[(&str, &str)] = &[
     ("recraft/upscale-creative", "POST /images/creativeUpscale takes only the image"),
     ("recraft/enhance-details", "POST /images/enhance always runs Recraft V4.1 Pro"),
     ("recraft/remix", "POST /images/variateImage picks its own model unless told, and litegen tells it none"),
+    ("tripo/multiview", "POST /generation/image-to-multiview takes only the image"),
+    ("tripo/animate", "POST /animations/retarget takes only the rig's task and its presets"),
+    ("meshy/rig", "POST /v2/rigging takes only the mesh and its skeleton"),
+    ("meshy/animate", "POST /v2/animations takes only the rig's task and its actions"),
+    ("meshy/remesh", "POST /v2/remesh takes only the mesh and what its new surface is made of"),
 ];
 
 /// Headers a default on every request would break: the framing and
@@ -347,26 +409,47 @@ fn extra_header_problem(name: &str, value: &str) -> Option<String> {
     if RESERVED_EXTRA_HEADERS.contains(&name.to_ascii_lowercase().as_str()) {
         return Some(format!("extra header '{name}' can't be set: it is worked out per request"));
     }
-    if reqwest::header::HeaderValue::from_str(value).is_err() {
+    if crate::util::header_value(value).is_err() {
         return Some(format!("extra header '{name}' has a value that is not valid HTTP"));
     }
     None
 }
 
 /// The operator's `extra_headers`, refused when any can't be sent: not
-/// valid HTTP, or a framing or hop-by-hop header. Startup and the admin
-/// API both use it, so a bad header is reported, never sent.
+/// valid HTTP, a framing or hop-by-hop header, or one header written twice
+/// (its name's case says nothing), which has no one value. Startup and the
+/// admin API both use it, so a bad header is reported, never sent.
 pub fn check_extra_headers(headers: &HashMap<String, String>) -> Result<(), String> {
     let mut problems: Vec<String> = headers.iter().filter_map(|(k, v)| extra_header_problem(k, v)).collect();
+    let mut names: Vec<&String> = headers.keys().collect();
+    names.sort_by_key(|name| (name.to_ascii_lowercase(), name.as_str()));
+    problems.extend(names.windows(2).filter(|two| two[0].eq_ignore_ascii_case(two[1])).map(|two| format!("extra header '{}' is '{}' again: send one of them", two[1], two[0])));
     problems.sort();
     if problems.is_empty() { Ok(()) } else { Err(problems.join("; ")) }
+}
+
+/// Follow a redirect only within the origin it came from. Sent on to another
+/// host, a request loses its `Authorization` and nothing else: a key in a
+/// header of its own (`x-key`, `x-goog-api-key`) and the operator's
+/// `extra_headers` would go along. Such an answer comes back as it is, an
+/// error status to whoever asked.
+fn within_one_origin() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|next| {
+        let hops = next.previous();
+        if hops.len() <= 10 && hops.last().is_some_and(|from| from.origin() == next.url().origin()) {
+            next.follow()
+        } else {
+            next.stop()
+        }
+    })
 }
 
 /// The client for a vendor's API: a total `timeout`, and the operator's
 /// `extra_headers` on every request it makes. A header a request sets itself
 /// (auth, `content-type`) wins over one of the same name, so these add to a
-/// request and never replace its auth. Result downloads use a separate
-/// client and never carry them. A header that can't be sent is skipped with
+/// request and never replace its auth. It follows a redirect only within one
+/// origin ([`within_one_origin`]). Result downloads use a separate client and
+/// never carry them. A header that can't be sent is skipped with
 /// a warning; startup and the admin API refuse it before it gets here.
 ///
 /// It is the process's one client for this timeout and header set
@@ -385,12 +468,17 @@ pub fn api_client(timeout: std::time::Duration, extra_headers: &HashMap<String, 
             }
             if let (Ok(n), Ok(v)) = (
                 reqwest::header::HeaderName::from_bytes(name.as_bytes()),
-                reqwest::header::HeaderValue::from_str(value),
+                crate::util::header_value(value),
             ) {
                 defaults.insert(n, v);
             }
         }
-        reqwest::Client::builder().timeout(timeout).default_headers(defaults).build().expect("failed to build HTTP client")
+        reqwest::Client::builder()
+            .timeout(timeout)
+            .default_headers(defaults)
+            .redirect(within_one_origin())
+            .build()
+            .expect("failed to build HTTP client")
     })
 }
 
@@ -423,6 +511,33 @@ pub enum ProviderError {
         status_code: Option<u16>,
         provider_error: Option<serde_json::Value>,
         retryable: bool,
+    },
+
+    /// The vendor's own word on work it took: it came to nothing. So it made
+    /// nothing, and bills nothing.
+    #[error("Request failed: {message}")]
+    Verdict {
+        message: String,
+        /// The status it came with, when that says so too.
+        status_code: Option<u16>,
+        /// The vendor's JSON that says so.
+        provider_error: Option<serde_json::Value>,
+    },
+
+    /// A billed call with nothing to show for it: it went out, and no answer
+    /// came, or one that broke off, isn't the vendor's, or names no job; or
+    /// the vendor is done, and litegen can't have what it made. The vendor may
+    /// be running it, or is done, and bills it. So it ends the request, as a
+    /// timeout does: it is sent neither again nor to another vendor.
+    #[error("Request failed: {message}")]
+    Lost {
+        message: String,
+        /// The vendor's own JSON, when that is what came.
+        provider_error: Option<serde_json::Value>,
+        /// Whether it says that the vendor is unwell, whoever's request it was:
+        /// silence, a page that isn't the vendor's, a host of its images that
+        /// is down. Its own JSON is the vendor at work.
+        unwell: bool,
     },
 
     /// A vendor's 429 that said when to come back (`Retry-After`): litegen
@@ -459,6 +574,7 @@ impl ProviderError {
     pub fn is_retryable(&self) -> bool {
         match self {
             Self::RequestFailed { retryable, .. } => *retryable,
+            Self::Verdict { .. } | Self::Lost { .. } => false,
             Self::RateLimited { .. } => true,
             Self::Timeout { .. } => true,
             Self::NotConfigured(_) => false,
@@ -480,22 +596,76 @@ impl ProviderError {
     }
 
     /// Whether this failure says the deployment itself is unwell, so it
-    /// counts toward its circuit breaker (E9): no answer, a timeout, a 5xx or
-    /// a 408, and a 401, 402, 403 or 429 (`RateLimited` too) to the
-    /// platform's own credential (`platform_credential`). Never a refusal of
-    /// one request (another 4xx, a verdict such as moderation, the adapter's
-    /// own refusal before any call), and never a key, credit or rate-limit
-    /// refusal of a tenant's own key (ruled 2026-11-12 for 402 and 429): one
-    /// tenant's requests must not cut a provider off for every tenant.
-    pub fn says_the_deployment_is_unhealthy(&self, platform_credential: bool) -> bool {
+    /// counts toward its circuit breaker (E9): no answer, or a web page for
+    /// one, a timeout, a 5xx or a 408. Never a refusal of one request (another
+    /// 4xx, a verdict such as moderation, the adapter's own refusal before any
+    /// call), and never what is wrong with the key it went out on, which is
+    /// read apart ([`KeyTrouble`]): one account's trouble says nothing of the
+    /// calls on another's.
+    pub fn says_the_deployment_is_unhealthy(&self) -> bool {
         match self {
             Self::Timeout { .. } => true,
-            Self::RateLimited { .. } => platform_credential,
-            Self::RequestFailed { status_code: Some(s), .. } => {
-                *s >= 500 || *s == 408 || (platform_credential && matches!(s, 401 | 402 | 403 | 429))
-            }
+            Self::RequestFailed { status_code: Some(s), .. } | Self::Verdict { status_code: Some(s), .. } => *s >= 500 || *s == 408,
             Self::RequestFailed { status_code: None, retryable, .. } => *retryable,
+            Self::Lost { unwell, .. } => *unwell,
+            Self::RateLimited { .. } | Self::Verdict { status_code: None, .. } => false,
             Self::NotConfigured(_) | Self::ModelNotSupported { .. } | Self::PricingUnavailable { .. } | Self::InvalidRequest(_) => false,
+        }
+    }
+
+    /// Whether this says only that one request won't be served, by the vendor (a 4xx that isn't about its key or its load) or
+    /// by the adapter before any call. That is its caller's matter: nothing is wrong with the vendor.
+    pub fn is_about_the_request(&self) -> bool {
+        match self {
+            Self::RequestFailed { status_code: Some(s), .. } | Self::Verdict { status_code: Some(s), .. } => (400..500).contains(s) && !matches!(s, 401 | 402 | 403 | 408 | 429),
+            _ => self.before_any_call(),
+        }
+    }
+
+    /// What the vendor made of the call that ended with this, and bills.
+    ///
+    /// An answer that turns a call away says that nothing was made. But about
+    /// work the vendor had `taken` before (a job it accepted, a call it answered
+    /// with a success) it says nothing, nor does anything else but the vendor's
+    /// word on that work.
+    pub fn made(&self, taken: bool) -> Made {
+        match self {
+            Self::Verdict { .. } => Made::Nothing,
+            Self::Lost { .. } | Self::Timeout { .. } => Made::Maybe,
+            Self::RequestFailed { .. }
+            | Self::RateLimited { .. }
+            | Self::NotConfigured(_)
+            | Self::ModelNotSupported { .. }
+            | Self::PricingUnavailable { .. }
+            | Self::InvalidRequest(_) => {
+                if taken { Made::Maybe } else { Made::Nothing }
+            }
+        }
+    }
+
+    /// What was said, by the vendor where it said anything.
+    pub fn words(&self) -> String {
+        match self {
+            Self::RequestFailed { message, .. } | Self::RateLimited { message, .. } | Self::Verdict { message, .. } | Self::Lost { message, .. } => message.clone(),
+            other => other.to_string(),
+        }
+    }
+
+    /// This refusal, which is the vendor's word on work it had taken, and not
+    /// on the call that asked about it.
+    pub(crate) fn by_vendor(self) -> Self {
+        match self {
+            Self::RequestFailed { message, status_code, provider_error, .. } => Self::Verdict { message, status_code, provider_error },
+            other => other,
+        }
+    }
+
+    /// This, as the end of a job that its vendor had taken.
+    pub(crate) fn of_a_job(self) -> Failure {
+        let made = self.made(true);
+        match self {
+            Self::RequestFailed { message, .. } | Self::RateLimited { message, .. } | Self::Verdict { message, .. } | Self::Lost { message, .. } => Failure::new(message, made),
+            other => Failure::new(other.to_string(), made),
         }
     }
 }
@@ -504,34 +674,58 @@ impl ProviderError {
 /// vendor's job id, the moment the vendor accepts it.
 ///
 /// The router reads it after a failure. A job the vendor accepted is never
-/// sent again, since the vendor may bill it, and a timeout reports its id.
-/// Adapters whose call is a single request-response leave it empty.
+/// sent to it again, nor to another vendor unless this one says that it came to
+/// nothing, since it may bill it; and a timeout reports its id. Adapters whose
+/// call is a single request-response leave it empty.
 #[derive(Debug, Clone, Default)]
 pub struct VendorJobSink(Arc<std::sync::Mutex<Option<RecordedJob>>>);
 
-/// A vendor job's id, and the state a late look resumes it from.
-type RecordedJob = (String, Option<serde_json::Value>);
+/// A job a vendor accepted.
+#[derive(Debug, Clone)]
+struct RecordedJob {
+    id: String,
+    /// The state a late look resumes it from.
+    resume: Option<serde_json::Value>,
+    /// The key it runs on ([`JobKey::fingerprint`]).
+    key: Option<String>,
+}
 
 impl VendorJobSink {
     /// The vendor accepted job `id`.
     pub fn record(&self, id: impl Into<String>) {
-        *self.0.lock().unwrap_or_else(|p| p.into_inner()) = Some((id.into(), None));
+        self.keep(id.into(), None);
     }
 
     /// The vendor accepted job `id`, which [`ImageProvider::poll_job`] can
     /// ask about again with `resume` (BFL's regional polling URL).
     pub fn record_resumable(&self, id: impl Into<String>, resume: serde_json::Value) {
-        *self.0.lock().unwrap_or_else(|p| p.into_inner()) = Some((id.into(), Some(resume)));
+        self.keep(id.into(), Some(resume));
+    }
+
+    /// Recorded by the call that submitted the job, on the job's own key.
+    fn keep(&self, id: String, resume: Option<serde_json::Value>) {
+        let key = JobKey::current().and_then(|job| job.fingerprint());
+        *self.0.lock().unwrap_or_else(|p| p.into_inner()) = Some(RecordedJob { id, resume, key });
+    }
+
+    fn job(&self) -> Option<RecordedJob> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
     /// The job id recorded since the last [`clear`](Self::clear), if any.
     pub fn get(&self) -> Option<String> {
-        self.0.lock().unwrap_or_else(|p| p.into_inner()).as_ref().map(|(id, _)| id.clone())
+        self.job().map(|job| job.id)
     }
 
     /// What [`record_resumable`](Self::record_resumable) kept, if anything.
     pub fn resume(&self) -> Option<serde_json::Value> {
-        self.0.lock().unwrap_or_else(|p| p.into_inner()).as_ref().and_then(|(_, r)| r.clone())
+        self.job().and_then(|job| job.resume)
+    }
+
+    /// The key the recorded job runs on, for its row
+    /// ([`JobKey::RECORDED_AS`]).
+    pub fn vendor_key(&self) -> Option<String> {
+        self.job().and_then(|job| job.key)
     }
 
     /// Forget the recorded id, before a fresh attempt.
@@ -548,8 +742,8 @@ pub enum ImageJobPoll {
     Running,
     /// Finished: the image, built as `generate` would have returned it.
     Done(GenerationOutput),
-    /// The vendor's verdict: it failed, with its reason.
-    Failed(String),
+    /// It ended with no image that litegen can have.
+    Failed(Failure),
 }
 
 tokio::task_local! {
@@ -561,6 +755,25 @@ tokio::task_local! {
     /// Set once the vendor call running in this task starts downloading a
     /// finished job's result ([`noting_result_download`]).
     static RESULT_DOWNLOAD: std::sync::Arc<std::sync::atomic::AtomicBool>;
+    /// Set once a vendor took work it bills, in the call running in this task
+    /// ([`noting_taken_work`]).
+    static TAKEN: std::sync::Arc<std::sync::atomic::AtomicBool>;
+}
+
+/// Run `call`, setting `taken` once its vendor took what it bills: it answered
+/// a billed call with a success. However the call fails from then on, that is no
+/// refusal of the work, and only the vendor's own word says that it made nothing
+/// ([`ProviderError::made`]).
+pub(crate) async fn noting_taken_work<F: std::future::Future>(taken: std::sync::Arc<std::sync::atomic::AtomicBool>, call: F) -> F::Output {
+    TAKEN.scope(taken, call).await
+}
+
+/// The vendor call running in this task was taken, and will be billed. An
+/// answer to a billed call says so by itself (`vendor_call::Answer`): one that
+/// takes it, and a refusal of what its vendor had taken and may bill, which is
+/// the adapter's to tell from another (`vendor_call::Refused::Taken`).
+pub(crate) fn note_taken() {
+    let _ = TAKEN.try_with(|taken| taken.store(true, std::sync::atomic::Ordering::SeqCst));
 }
 
 /// Run `call`, setting `started` once it starts downloading the result of a
@@ -700,7 +913,7 @@ pub struct ImageEdit {
     pub vendor_grow_px: Option<u32>,
     /// What `preserve_unmasked` pastes back (3D doc §4); never serialised.
     #[serde(skip)]
-    pub preserve: Option<crate::proxy::preserve::Preserve>,
+    pub preserve: Option<Arc<crate::proxy::preserve::Preserve>>,
 }
 
 /// A video operation's source clip (3D doc §5). Its measurements, read from
@@ -716,10 +929,6 @@ pub struct VideoSource {
     pub fps: Option<f64>,
     pub width: Option<u32>,
     pub height: Option<u32>,
-    /// The vendor's own job id, when the source is one of its generations on
-    /// the same account (Luma and Kling chain only those).
-    #[serde(skip)]
-    pub vendor_job_id: Option<String>,
 }
 
 /// Extra video-specific parameters extracted from a validated request.
@@ -761,6 +970,14 @@ pub trait ImageProvider: Send + Sync {
     /// Whether the provider has been configured with valid credentials.
     fn is_configured(&self) -> bool;
 
+    /// What is wrong with what stands beside this instance's key (a region, a
+    /// workspace, a bucket), in the words its calls are refused with. It is
+    /// asked when settings are saved, so that nobody stores one that can't
+    /// work. No vendor is called. Default: nothing.
+    fn settings_fault(&self) -> Option<String> {
+        None
+    }
+
     /// Generate an image from a normalized request.
     async fn generate(
         &self,
@@ -769,13 +986,6 @@ pub trait ImageProvider: Send + Sync {
         extras: &ImageExtras,
         materialized: &MaterializedRequest,
     ) -> Result<GenerationOutput, ProviderError>;
-
-    /// Estimate the cost of a generation request.
-    async fn estimate_cost(
-        &self,
-        model: &ModelSchema,
-        request: &ImageGenerationRequest,
-    ) -> Result<CostEstimate, ProviderError>;
 
     /// Ask the vendor, for free, whether it takes this instance's key
     /// ([`key_check`]): one request, never one that could start or bill a job.
@@ -852,6 +1062,12 @@ pub trait VideoProvider: Send + Sync {
     fn configure(&mut self, config: ProviderInstanceConfig);
     fn is_configured(&self) -> bool;
 
+    /// What is wrong with what stands beside this instance's key
+    /// ([`ImageProvider::settings_fault`]).
+    fn settings_fault(&self) -> Option<String> {
+        None
+    }
+
     /// Start a video generation (may be async/polling-based).
     async fn generate(
         &self,
@@ -875,12 +1091,6 @@ pub trait VideoProvider: Send + Sync {
         self.poll_status(handle).await
     }
 
-    async fn estimate_cost(
-        &self,
-        model: &ModelSchema,
-        request: &VideoGenerationRequest,
-    ) -> Result<CostEstimate, ProviderError>;
-
     /// Ask the vendor, for free, whether it takes this instance's key
     /// ([`key_check`]): one request, never one that could start or bill a job.
     /// It has no default, so a new adapter can't go without one.
@@ -892,6 +1102,12 @@ pub trait VideoProvider: Send + Sync {
     /// request is refused before the vendor runs.
     fn hands_out_links(&self, _model: &ModelSchema) -> bool {
         true
+    }
+
+    /// Whether the clip an operation works on goes to the vendor as text inside
+    /// its JSON, which takes room of its own ([`crate::util::room::Room::in_json`]).
+    fn inlines_source(&self) -> bool {
+        false
     }
 
     /// Refuse, with `InvalidRequest`, what this adapter would refuse at
@@ -928,10 +1144,47 @@ pub struct VideoGenerationPollResult {
     pub status: crate::types::GenerationStatus,
     pub progress: u8,
     pub video_url: Option<String>,
-    pub video_data: Option<Vec<u8>>,
+    pub video_data: Option<VideoData>,
     pub content_type: Option<String>,
-    pub error: Option<String>,
+    /// Why a job that ended without a video did. A vendor may bill for one that
+    /// doesn't say otherwise.
+    pub error: Option<Failure>,
     pub metadata: HashMap<String, serde_json::Value>,
+}
+
+/// A finished clip, where its adapter had to fetch it: the vendor hands it to
+/// nobody without the key.
+#[derive(Debug, Clone)]
+pub enum VideoData {
+    /// On disk, where it went as it arrived: it may be 1 GiB.
+    File(std::sync::Arc<SpooledVideo>),
+    /// In memory: the mock draws its clips.
+    Bytes(Vec<u8>),
+}
+
+/// A clip on disk, until it is kept or let go.
+#[derive(Debug)]
+pub struct SpooledVideo {
+    pub(crate) file: crate::store::TempFile,
+    pub len: u64,
+    /// Lowercase hex SHA-256 of it.
+    pub sha256: String,
+}
+
+impl From<SpooledVideo> for VideoData {
+    fn from(clip: SpooledVideo) -> Self {
+        Self::File(std::sync::Arc::new(clip))
+    }
+}
+
+#[cfg(test)]
+impl VideoData {
+    pub(crate) fn read(&self) -> Vec<u8> {
+        match self {
+            Self::File(clip) => std::fs::read(clip.file.path()).unwrap(),
+            Self::Bytes(bytes) => bytes.clone(),
+        }
+    }
 }
 
 /// The canonical 3D params of a validated request, as every adapter receives
@@ -990,6 +1243,10 @@ pub struct Model3dExtras {
     /// The units FBX light strengths are stored in
     /// (`types::Model3dLightUnits`), applied by litegen on delivery.
     pub fbx_light_units: Option<crate::types::Model3dLightUnits>,
+    /// Whether an FBX litegen writes is binary or text
+    /// (`types::Model3dFbxEncoding`), applied by litegen on delivery.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fbx_encoding: Option<crate::types::Model3dFbxEncoding>,
     /// The units USD light strengths are stored in
     /// (`types::Model3dLightUnits`), applied by litegen on delivery.
     pub usd_light_units: Option<crate::types::Model3dLightUnits>,
@@ -1061,6 +1318,7 @@ impl Model3dExtras {
             fps: None,
             fbx_color_space: None,
             fbx_light_units: None,
+            fbx_encoding: None,
             usd_light_units: None,
             dae_morphs: None,
             usdz_root: None,
@@ -1165,7 +1423,7 @@ impl AnimationClip {
 #[derive(Debug, Clone)]
 pub struct SourceInput {
     /// In `format`, a container the model takes.
-    pub bytes: Vec<u8>,
+    pub bytes: bytes::Bytes,
     pub format: String,
     /// SHA-256 of the source as the caller sent it.
     pub sha256: String,
@@ -1174,6 +1432,10 @@ pub struct SourceInput {
     /// provider on this same vendor account: Tripo and Meshy chain by it, and
     /// some of their operations accept nothing else.
     pub vendor_task_id: Option<String>,
+    /// The key that task was made on. The operation runs on it too, since its
+    /// vendor knows the task on no other account. Empty for any other source:
+    /// the first call for the operation then picks the key.
+    pub vendor_key: JobKey,
     /// The axis a litegen generation's delivered mesh faces, from its
     /// manifest (`+z`, or `unverified`); `None` for a file of the caller's own.
     pub front: Option<String>,
@@ -1239,15 +1501,11 @@ pub struct Model3dGenerationHandle {
     pub provider_job_id: String,
     pub provider: String,
     pub model: String,
-    /// Opaque per-provider continuation state, written by `generate` and
-    /// persisted on the row (`metadata.stage_context`) so the poller can
-    /// rebuild the handle after a restart — fal keeps its queue URLs here.
-    /// Only that provider's own `poll_status` / `start_stage` / `cancel` read it.
-    ///
-    /// Updated after submit through [`Model3dGenerationPollResult::stage_context`]
-    /// and [`Model3dProvider::start_stage`]; both observers of a job persist
-    /// the new value (see `proxy::model3d_stages`). By convention it records
-    /// the current stage's name under `"stage"`.
+    /// What the provider needs beside the id to find the job again, as
+    /// `generate` noted it: fal keeps its endpoint and queue URLs here. It goes
+    /// on the row at submit (`metadata.stage_context`) and never changes, so any
+    /// process can rebuild the handle. Only that provider's own `poll_status`
+    /// and `cancel` read it.
     pub stage_context: Option<serde_json::Value>,
 }
 
@@ -1256,30 +1514,45 @@ pub struct Model3dGenerationHandle {
 /// On `Completed`, `files` MUST carry at least one `Mesh` — whatever the vendor
 /// itself emitted, already downloaded (for a job that keeps nothing, its link
 /// checked: [`Fetch::LinksOnly`]). A completed generation without a mesh is
-/// a contract violation, not a degraded success: every observer of completion
-/// turns it into `failed`. Containers the caller asked for but the vendor did
-/// not emit are derived by the caller of `poll_status`, never by the adapter.
+/// a contract violation, not a degraded success: the delivery both observers
+/// run fails it (`proxy::model3d_deliver`). It also derives the containers the
+/// caller asked for that the vendor did not emit; an adapter never does.
 ///
-/// A vendor's own verdict that the job failed — including "finished, but its
-/// result cannot be retrieved" — is `Ok` with `status: Failed`, so it takes the
-/// normal terminal path (and its webhook). `Err` is for not knowing yet:
-/// retryable when asking again can help, non-retryable when it never will.
+/// A job that has ended without one — its vendor failed it, or it is finished
+/// and its result can't be retrieved — is `Ok` with `status: Failed`, so it
+/// takes the normal terminal path (and its webhook). Its [`Failure`] says which
+/// of the two it was. `Err` is for not knowing yet: retryable when asking again
+/// can help, non-retryable when it never will.
 #[derive(Debug, Clone)]
 pub struct Model3dGenerationPollResult {
     pub status: crate::types::GenerationStatus,
     pub progress: u8,
     pub files: Vec<Model3dFile>,
-    pub error: Option<String>,
+    pub error: Option<Failure>,
     pub metadata: HashMap<String, serde_json::Value>,
-    /// New continuation state, when this poll changed it (a vendor flow that
-    /// moved to its next free stage, say). The observer persists it on the row
-    /// and polls with it from then on.
-    pub stage_context: Option<serde_json::Value>,
-    /// The previous stage finished and this one, a BILLED vendor call, must
-    /// start next. The observer does not start it directly: it claims the
-    /// stage on the row first, and only the claimant calls
-    /// [`Model3dProvider::start_stage`], so two observers never bill it twice.
-    pub next_stage: Option<String>,
+    /// What the result lacks though the job is still worth delivering (one of
+    /// its textures is gone from the vendor's host, say), in words for the
+    /// caller: every mesh delivered lists them in its manifest.
+    pub notes: Vec<String>,
+}
+
+impl Model3dGenerationPollResult {
+    /// A job as its vendor reports it: no files, no error.
+    pub fn at(status: crate::types::GenerationStatus, progress: u8, metadata: HashMap<String, serde_json::Value>) -> Self {
+        Self { status, progress, files: Vec::new(), error: None, metadata, notes: Vec::new() }
+    }
+
+    /// A job that ended with nothing to deliver, and why. Its vendor may bill
+    /// for it, unless the failure is by the vendor's word.
+    pub fn failed(error: impl Into<Failure>, metadata: HashMap<String, serde_json::Value>) -> Self {
+        Self { error: Some(error.into()), ..Self::at(crate::types::GenerationStatus::Failed, 100, metadata) }
+    }
+
+    /// A finished job that another observer delivers: still processing, short
+    /// of done ([`Fetch::StandAside`]).
+    pub fn standing_aside(metadata: HashMap<String, serde_json::Value>) -> Self {
+        Self::at(crate::types::GenerationStatus::Processing, 99, metadata)
+    }
 }
 
 /// What an observer of a finished job may do with its files: download them
@@ -1312,6 +1585,11 @@ pub enum Fetch {
 #[async_trait]
 pub trait FetchGate: Send + Sync {
     async fn ask(&self) -> Fetch;
+
+    /// Where a clip goes as it arrives, until it is kept.
+    fn spool_dir(&self) -> std::path::PathBuf {
+        std::env::temp_dir()
+    }
 }
 
 /// A gate that always says go, at once: what a plain `poll_status` uses.
@@ -1340,6 +1618,12 @@ pub trait Model3dProvider: Send + Sync {
     fn name(&self) -> &str;
     fn configure(&mut self, config: ProviderInstanceConfig);
     fn is_configured(&self) -> bool;
+
+    /// What is wrong with what stands beside this instance's key
+    /// ([`ImageProvider::settings_fault`]).
+    fn settings_fault(&self) -> Option<String> {
+        None
+    }
 
     /// Start a 3D generation. Mode is inferred from `materialized.refs`: no refs
     /// → text-to-3D, an `init` ref → image-to-3D, `view-*` refs → multiview.
@@ -1375,37 +1659,22 @@ pub trait Model3dProvider: Send + Sync {
         self.poll_status(handle).await
     }
 
-    async fn estimate_cost(
-        &self,
-        model: &ModelSchema,
-        request: &Model3dGenerationRequest,
-    ) -> Result<CostEstimate, ProviderError>;
-
     /// Ask the vendor, for free, whether it takes this instance's key
     /// ([`key_check`]): one request, never one that could start or bill a job.
     /// It has no default, so a new adapter can't go without one.
     async fn check_key(&self) -> KeyCheck;
 
-    /// Start `stage` of a vendor flow whose previous stage finished — the
-    /// call a poll asked for with `next_stage`. Called only by the observer
-    /// that won the stage's claim. Returns the new stage context, which
-    /// replaces the handle's from then on.
-    ///
-    /// An `Err` fails the generation: litegen never re-sends a billed call it
-    /// cannot prove did not land. Providers without stages keep the default.
-    async fn start_stage(
-        &self,
-        _handle: &Model3dGenerationHandle,
-        stage: &str,
-    ) -> Result<serde_json::Value, ProviderError> {
-        Err(ProviderError::InvalidRequest(format!(
-            "{} has no stage '{stage}' to start", self.name()
-        )))
+    /// Whether the mesh an operation works on goes to the vendor as text inside
+    /// its JSON ([`VideoProvider::inlines_source`]).
+    fn inlines_source(&self) -> bool {
+        false
     }
 
     /// Run the vendor's free preflight (Tripo's rig-check) before the billed
     /// submit: once per request, after the source is prepared and the
-    /// caller's limits are checked. A refusal answers the caller 422 and
+    /// caller's limits are checked. It runs on the source's key
+    /// ([`SourceInput::vendor_key`]), and so does the submit after it, which
+    /// can use what this uploaded. A refusal answers the caller 422 and
     /// bills nothing. Providers without one proceed.
     async fn preflight(&self, _model: &ModelSchema, _extras: &Model3dExtras) -> Result<Preflight, ProviderError> {
         Ok(Preflight::Proceed { context: None })
@@ -1428,15 +1697,19 @@ pub enum Preflight {
     /// token, a detected rig type); it reaches `generate` as
     /// `Model3dExtras::preflight`.
     Proceed { context: Option<serde_json::Value> },
-    /// The vendor said no: the request is refused with `code` (422) and
-    /// nothing is billed.
+    /// The vendor said no: the request is refused with `code` (422, or 400
+    /// for a `param_…` one) and nothing is billed.
     Refuse { code: &'static str, message: String },
 }
 
 /// What a vendor said when asked to cancel a job.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CancelOutcome {
-    /// Accepted. A queued job will not run; a running one may still finish.
+    /// Accepted before the job ran, by the vendor's own answer: it never will,
+    /// and isn't billed.
+    NeverRan,
+    /// Accepted. The job may have begun, since the answer doesn't say that it
+    /// hadn't, and then it may still finish, and be billed.
     Requested,
     /// The job had already finished; there was nothing to stop.
     AlreadyFinished,
@@ -1446,90 +1719,23 @@ pub enum CancelOutcome {
     Unsupported,
 }
 
-// ─── Shared Helpers ─────────────────────────────────────────────────────────
-
-/// Whether a request that failed in transit may be sent again (PixelGenie
-/// L1). One that never connected reached nobody. Once sent, a `billed` call —
-/// a submit, or a generation answered in one call — may have been accepted
-/// and charged whatever the client saw, so its timeout is final; a read (a
-/// poll, a result download) may always be asked again.
-pub fn may_resend_after(e: &reqwest::Error, billed: bool) -> bool {
-    e.is_connect() || (!billed && e.is_timeout())
-}
-
-/// A vendor's 429 that says how long to wait (`Retry-After`), as
-/// `RateLimited`, so the retry waits at least that long
-/// (docs/gateway-settings.md). `None` for any other answer, which the caller
-/// turns into its own error. Read `retry_after_ms` from the response's
-/// headers before its body.
-pub(crate) fn rate_limited(
-    vendor: &str,
-    status: reqwest::StatusCode,
-    retry_after_ms: Option<u64>,
-    message: &str,
-    provider_error: Option<&serde_json::Value>,
-) -> Option<ProviderError> {
-    match (status.as_u16(), retry_after_ms) {
-        (429, Some(retry_after_ms)) => Some(ProviderError::RateLimited {
-            provider: vendor.to_string(),
-            retry_after_ms,
-            message: message.to_string(),
-            provider_error: provider_error.cloned(),
-        }),
-        _ => None,
+impl CancelOutcome {
+    /// Whether the vendor took the cancel.
+    pub fn accepted(self) -> bool {
+        matches!(self, Self::NeverRan | Self::Requested)
     }
-}
 
-/// A vendor's JSON answer, judged by its status before its body (PixelGenie
-/// L15): a 5xx — often a gateway's page that is not JSON —, a 408 or a 429
-/// turned the call away and may be sent again; any other error status is the
-/// vendor's own refusal, its body kept as `provider_error` when it is JSON.
-pub(crate) async fn read_vendor_json(resp: reqwest::Response, vendor: &str) -> Result<serde_json::Value, ProviderError> {
-    let status = resp.status();
-    let retry_after_ms = retry_after_ms(resp.headers());
-    let text = resp.text().await.map_err(|e| ProviderError::RequestFailed {
-        message: format!("{vendor}'s answer could not be read: {e}"),
-        status_code: Some(status.as_u16()),
-        provider_error: None,
-        retryable: false,
-    })?;
-    let body = serde_json::from_str::<serde_json::Value>(&text).ok();
-    if !status.is_success() {
-        let shown = body.as_ref().map(|b| b.to_string()).unwrap_or_else(|| text.chars().take(200).collect());
-        if let (429, Some(retry_after_ms)) = (status.as_u16(), retry_after_ms) {
-            return Err(ProviderError::RateLimited {
-                provider: vendor.to_string(),
-                retry_after_ms,
-                message: format!("{vendor} answered HTTP 429: {shown}"),
-                provider_error: body,
-            });
+    /// What the vendor made of the job, as far as this answer says. Of a job that
+    /// had already finished it doesn't say whether that failed: a poll does.
+    pub fn made(self) -> Made {
+        match self {
+            Self::NeverRan => Made::Nothing,
+            Self::Requested | Self::AlreadyFinished | Self::NotFound | Self::Unsupported => Made::Maybe,
         }
-        return Err(ProviderError::RequestFailed {
-            message: format!("{vendor} answered HTTP {}: {shown}", status.as_u16()),
-            status_code: Some(status.as_u16()),
-            provider_error: body,
-            retryable: status.is_server_error() || matches!(status.as_u16(), 408 | 429),
-        });
     }
-    body.ok_or_else(|| ProviderError::RequestFailed {
-        message: format!("{vendor} answered HTTP {} with a body that is not JSON", status.as_u16()),
-        status_code: Some(status.as_u16()),
-        provider_error: None,
-        retryable: false,
-    })
 }
 
-/// How long a vendor asked to be left alone (`Retry-After`, RFC 9110 §10.2.3):
-/// seconds, or an HTTP date (a date already past is 0). `None` when absent or
-/// unreadable.
-pub(crate) fn retry_after_ms(headers: &reqwest::header::HeaderMap) -> Option<u64> {
-    let value = headers.get(reqwest::header::RETRY_AFTER)?.to_str().ok()?.trim();
-    if let Ok(seconds) = value.parse::<u64>() {
-        return Some(seconds.saturating_mul(1000));
-    }
-    let at = chrono::DateTime::parse_from_rfc2822(value).ok()?;
-    Some((at.with_timezone(&chrono::Utc) - chrono::Utc::now()).num_milliseconds().max(0) as u64)
-}
+// ─── Shared Helpers ─────────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod poll_budget_tests {
@@ -1579,90 +1785,6 @@ mod poll_budget_tests {
     }
 }
 
-#[cfg(test)]
-mod rate_limit_tests {
-    use super::*;
-
-    fn answer(status: u16, retry_after: Option<String>) -> reqwest::Response {
-        let mut b = axum::http::Response::builder().status(status);
-        if let Some(v) = retry_after {
-            b = b.header("retry-after", v);
-        }
-        reqwest::Response::from(b.body(r#"{"error":{"message":"slow down"}}"#).unwrap())
-    }
-
-    #[tokio::test]
-    async fn a_429_with_retry_after_is_rate_limited_in_seconds_or_a_date() {
-        match read_vendor_json(answer(429, Some("2".into())), "acme").await {
-            Err(ProviderError::RateLimited { retry_after_ms, message, provider_error, .. }) => {
-                assert_eq!(retry_after_ms, 2000);
-                assert!(message.contains("429") && message.contains("slow down"), "{message}");
-                assert_eq!(provider_error, Some(serde_json::json!({ "error": { "message": "slow down" } })), "the vendor's body is kept");
-            }
-            other => panic!("{other:?}"),
-        }
-        // An HTTP date, a few seconds out.
-        let at = (chrono::Utc::now() + chrono::Duration::seconds(3)).to_rfc2822().replace("+0000", "GMT");
-        match read_vendor_json(answer(429, Some(at)), "acme").await {
-            Err(ProviderError::RateLimited { retry_after_ms, .. }) => assert!((1000..=3000).contains(&retry_after_ms), "{retry_after_ms}"),
-            other => panic!("{other:?}"),
-        }
-        // A date already past waits nothing; a 429 without one, or a 503, stays a plain refusal.
-        let past = (chrono::Utc::now() - chrono::Duration::seconds(30)).to_rfc2822().replace("+0000", "GMT");
-        assert!(matches!(read_vendor_json(answer(429, Some(past)), "acme").await, Err(ProviderError::RateLimited { retry_after_ms: 0, .. })));
-        for (status, header) in [(429, None), (503, Some("2".to_string())), (429, Some("soon".to_string()))] {
-            assert!(
-                matches!(read_vendor_json(answer(status, header.clone()), "acme").await, Err(ProviderError::RequestFailed { retryable: true, .. })),
-                "{status} {header:?}"
-            );
-        }
-    }
-}
-
-#[cfg(test)]
-mod resend_tests {
-    use super::may_resend_after;
-
-    #[tokio::test]
-    async fn a_timed_out_billed_call_is_never_sent_again_but_a_read_may_be() {
-        use wiremock::{matchers::any, Mock, MockServer, ResponseTemplate};
-        let server = MockServer::start().await;
-        Mock::given(any()).respond_with(ResponseTemplate::new(200).set_delay(std::time::Duration::from_secs(5))).mount(&server).await;
-        let client = reqwest::Client::builder().timeout(std::time::Duration::from_millis(100)).build().unwrap();
-        let timed_out = client.get(server.uri()).send().await.unwrap_err();
-        assert!(timed_out.is_timeout(), "{timed_out}");
-        assert!(!may_resend_after(&timed_out, true), "a submit that timed out may have been accepted and billed");
-        assert!(may_resend_after(&timed_out, false), "a poll or a download is asked again");
-        let refused = client.get("http://127.0.0.1:1/").send().await.unwrap_err();
-        assert!(refused.is_connect(), "{refused}");
-        assert!(may_resend_after(&refused, true), "a call that never connected reached nobody");
-    }
-
-    /// Every adapter takes the rule above rather than its own: an inline
-    /// `is_timeout()` resend re-bills a job the vendor accepted.
-    #[test]
-    fn no_adapter_decides_for_itself_that_a_timed_out_call_may_be_sent_again() {
-        fn walk(dir: &std::path::Path, found: &mut Vec<String>) {
-            for entry in std::fs::read_dir(dir).unwrap().flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    walk(&path, found);
-                } else if path.extension().is_some_and(|e| e == "rs") {
-                    let text = std::fs::read_to_string(&path).unwrap();
-                    for (n, line) in text.lines().enumerate() {
-                        if line.contains(concat!("retry", "able:")) && line.contains(concat!("is_time", "out()")) {
-                            found.push(format!("{}:{}", path.display(), n + 1));
-                        }
-                    }
-                }
-            }
-        }
-        let mut found = Vec::new();
-        walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/providers"), &mut found);
-        assert!(found.is_empty(), "use may_resend_after: {found:#?}");
-    }
-}
-
 /// Apply a configurable markup percentage to a base cost.
 pub fn apply_markup(base_cost_usd: f64, markup_percent: f64) -> (f64, f64) {
     let markup = base_cost_usd * (markup_percent / 100.0);
@@ -1690,227 +1812,6 @@ pub fn build_cost_estimate(
         cost_source,
         breakdown,
     }
-}
-
-// ─── Weighted round-robin pools ─────────────────────────────────────────────
-
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
-
-/// Process-global rotation cursors keyed by a fingerprint of a pool's entries.
-///
-/// The registry rebuilds a fresh provider instance — and therefore a fresh pool
-/// — on every per-app BYO request. A cursor owned by the instance would reset to
-/// 0 each time, so a weighted pool would always return its first key. Sharing
-/// the cursor process-wide (by credential fingerprint) lets rotation persist
-/// across those rebuilds. The credential *values* are still rebuilt per request,
-/// so editing a credential takes effect immediately; only the rotation index is
-/// shared. Stale entries for deleted credentials are harmless (just integers).
-static POOL_CURSORS: std::sync::OnceLock<std::sync::RwLock<std::collections::HashMap<u64, PoolCursor>>> =
-    std::sync::OnceLock::new();
-
-/// A shared rotation cursor, and when a pool last took it.
-struct PoolCursor {
-    at: Arc<AtomicUsize>,
-    /// [`CURSOR_CLOCK`] when a pool last took this cursor.
-    taken: std::sync::atomic::AtomicU64,
-}
-
-/// Counts the pools built on shared cursors: a cursor's `taken` is the count
-/// when a pool last took it.
-static CURSOR_CLOCK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// Test only: how many shared rotation cursors the process holds.
-#[cfg(test)]
-fn pool_cursor_count() -> usize {
-    POOL_CURSORS.get().map_or(0, |m| m.read().unwrap().len())
-}
-
-/// How many rotation cursors the process keeps (registry NEW 2): one per
-/// distinct key pool otherwise piled up for the life of the process, an
-/// org's own keys included. Past it, each new cursor drops the one no pool
-/// holds that a pool took longest ago (registry review #6).
-const MAX_POOL_CURSORS: usize = 1024;
-
-fn shared_cursor(fingerprint: u64) -> Arc<AtomicUsize> {
-    let map = POOL_CURSORS.get_or_init(|| std::sync::RwLock::new(std::collections::HashMap::new()));
-    let now = CURSOR_CLOCK.fetch_add(1, Ordering::Relaxed);
-    if let Some(c) = map.read().unwrap().get(&fingerprint) {
-        c.taken.store(now, Ordering::Relaxed);
-        return Arc::clone(&c.at);
-    }
-    let mut cursors = map.write().unwrap();
-    // A BYO pool lives for one call, so an org that keeps calling holds its
-    // cursor only during each call: the cursor taken longest ago goes, not
-    // every one no pool holds this instant, and the org keeps its place in
-    // the rotation. A pool in use holds its cursor, so it is never dropped.
-    while cursors.len() >= MAX_POOL_CURSORS && !cursors.contains_key(&fingerprint) {
-        let oldest = cursors
-            .iter()
-            .filter(|(_, c)| Arc::strong_count(&c.at) == 1)
-            .min_by_key(|(_, c)| c.taken.load(Ordering::Relaxed))
-            .map(|(fp, _)| *fp);
-        match oldest {
-            Some(fp) => {
-                cursors.remove(&fp);
-            }
-            None => break,
-        }
-    }
-    let c = cursors
-        .entry(fingerprint)
-        .or_insert_with(|| PoolCursor { at: Arc::new(AtomicUsize::new(0)), taken: std::sync::atomic::AtomicU64::new(now) });
-    c.taken.store(now, Ordering::Relaxed);
-    Arc::clone(&c.at)
-}
-
-fn hash_with<F: FnOnce(&mut std::collections::hash_map::DefaultHasher)>(tag: &str, f: F) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    tag.hash(&mut h);
-    f(&mut h);
-    h.finish()
-}
-
-/// Weighted round-robin API key pool for distributing requests across
-/// multiple keys to avoid per-key rate limits.
-pub struct ApiKeyPool {
-    entries: Vec<crate::types::ApiKeyEntry>,
-    schedule: Vec<usize>,
-    cursor: Arc<AtomicUsize>,
-}
-
-impl ApiKeyPool {
-    /// Pool with a private cursor that starts at 0 — deterministic rotation,
-    /// used for direct/unit construction.
-    pub fn new(entries: Vec<crate::types::ApiKeyEntry>) -> Self {
-        Self::build(entries, Arc::new(AtomicUsize::new(0)))
-    }
-
-    /// Pool whose rotation cursor is shared process-wide by credential
-    /// fingerprint, so rotation survives the per-request instance rebuilds the
-    /// registry performs for BYO credentials. Use this on the request path.
-    pub fn shared(entries: Vec<crate::types::ApiKeyEntry>) -> Self {
-        use std::hash::Hash;
-        let fp = hash_with("api_keys", |h| {
-            for e in &entries {
-                e.key.hash(h);
-                e.weight.hash(h);
-            }
-        });
-        let cursor = shared_cursor(fp);
-        Self::build(entries, cursor)
-    }
-
-    fn build(entries: Vec<crate::types::ApiKeyEntry>, cursor: Arc<AtomicUsize>) -> Self {
-        assert!(!entries.is_empty(), "ApiKeyPool requires at least one key");
-        let schedule = build_weighted_schedule(entries.iter().map(|e| e.weight));
-        Self { entries, schedule, cursor }
-    }
-
-    /// Get the next API key using weighted round-robin.
-    /// Thread-safe via atomic increment.
-    pub fn next(&self) -> &str {
-        let pos = self.cursor.fetch_add(1, Ordering::Relaxed);
-        let idx = self.schedule[pos % self.schedule.len()];
-        &self.entries[idx].key
-    }
-
-    pub fn size(&self) -> usize {
-        self.entries.len()
-    }
-}
-
-/// Build a weighted round-robin schedule: index `i` appears `weights[i].max(1)`
-/// times (so a weight of 0 still gets one slot — a key is never silently
-/// dropped). Shared by [`ApiKeyPool`] and [`CredentialPool`].
-fn build_weighted_schedule(weights: impl Iterator<Item = u32>) -> Vec<usize> {
-    let mut schedule = Vec::new();
-    for (i, w) in weights.enumerate() {
-        for _ in 0..w.max(1) {
-            schedule.push(i);
-        }
-    }
-    schedule
-}
-
-/// Weighted round-robin pool over signing credential *sets* (the SigV4/TC3/JWT
-/// analogue of [`ApiKeyPool`]). Distributes requests across multiple
-/// `key_id`/`key_secret`(/`region`) accounts to spread per-account limits.
-pub struct CredentialPool {
-    entries: Vec<crate::types::CredentialEntry>,
-    schedule: Vec<usize>,
-    cursor: Arc<AtomicUsize>,
-}
-
-impl CredentialPool {
-    /// Pool with a private cursor that starts at 0 (deterministic).
-    pub fn new(entries: Vec<crate::types::CredentialEntry>) -> Self {
-        Self::build(entries, Arc::new(AtomicUsize::new(0)))
-    }
-
-    /// Pool whose rotation cursor is shared process-wide by credential
-    /// fingerprint — see [`ApiKeyPool::shared`].
-    pub fn shared(entries: Vec<crate::types::CredentialEntry>) -> Self {
-        use std::hash::Hash;
-        let fp = hash_with("credential_sets", |h| {
-            for e in &entries {
-                e.key_id.hash(h);
-                e.key_secret.hash(h);
-                e.region.hash(h);
-                e.weight.hash(h);
-            }
-        });
-        let cursor = shared_cursor(fp);
-        Self::build(entries, cursor)
-    }
-
-    fn build(entries: Vec<crate::types::CredentialEntry>, cursor: Arc<AtomicUsize>) -> Self {
-        assert!(!entries.is_empty(), "CredentialPool requires at least one credential");
-        let schedule = build_weighted_schedule(entries.iter().map(|e| e.weight));
-        Self { entries, schedule, cursor }
-    }
-
-    /// Get the next credential set using weighted round-robin. Thread-safe.
-    pub fn next(&self) -> &crate::types::CredentialEntry {
-        let pos = self.cursor.fetch_add(1, Ordering::Relaxed);
-        let idx = self.schedule[pos % self.schedule.len()];
-        &self.entries[idx]
-    }
-
-    pub fn size(&self) -> usize {
-        self.entries.len()
-    }
-}
-
-/// Parse an env-style key string: "key1:weight1,key2:weight2,key3".
-pub fn parse_api_keys(raw: &str) -> Vec<crate::types::ApiKeyEntry> {
-    if raw.trim().is_empty() {
-        return Vec::new();
-    }
-    raw.split(',')
-        .map(|part| part.trim())
-        .filter(|part| !part.is_empty())
-        .map(|part| {
-            if let Some(colon_pos) = part.rfind(':') {
-                let maybe_weight = &part[colon_pos + 1..];
-                if let Ok(w) = maybe_weight.parse::<u32>() {
-                    if w > 0 {
-                        return crate::types::ApiKeyEntry {
-                            key: part[..colon_pos].to_string(),
-                            weight: w,
-                            label: None,
-                        };
-                    }
-                }
-            }
-            crate::types::ApiKeyEntry {
-                key: part.to_string(),
-                weight: 1,
-                label: None,
-            }
-        })
-        .collect()
 }
 
 #[cfg(test)]
@@ -1942,7 +1843,7 @@ mod instance_config_tests {
         let server = MockServer::start().await;
         Mock::given(method("GET")).respond_with(ResponseTemplate::new(200)).mount(&server).await;
         let headers: HashMap<String, String> =
-            [("cf-aig-authorization", "Bearer gw"), ("Authorization", "Bearer from-config")]
+            [("cf-aig-authorization", "Bearer gw"), ("Authorization", "Bearer from-config"), ("x-title", "Café")]
                 .into_iter()
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .collect();
@@ -1952,6 +1853,26 @@ mod instance_config_tests {
         assert_eq!(got.headers.get("cf-aig-authorization").unwrap(), "Bearer gw");
         let auth: Vec<_> = got.headers.get_all("authorization").iter().collect();
         assert_eq!(auth, vec!["Bearer from-request"], "a header the request sets wins, once");
+        assert_eq!(got.headers.get("x-title").map(|v| v.as_bytes()), Some("Café".as_bytes()), "any letter");
+    }
+
+    /// A redirect within the vendor's own origin is followed, key
+    /// and all; one to another host comes back as the answer.
+    #[tokio::test]
+    async fn a_redirect_is_followed_only_within_the_vendors_origin() {
+        use wiremock::matchers::path;
+        let (vendor, elsewhere) = (MockServer::start().await, MockServer::start().await);
+        Mock::given(path("/moved")).respond_with(ResponseTemplate::new(308).insert_header("location", "/v2/jobs")).mount(&vendor).await;
+        Mock::given(path("/v2/jobs")).respond_with(ResponseTemplate::new(200).set_body_string("made")).mount(&vendor).await;
+        let away = format!("{}/v2/jobs", elsewhere.uri());
+        Mock::given(path("/away")).respond_with(ResponseTemplate::new(307).insert_header("location", away.as_str())).mount(&vendor).await;
+        let client = api_client(std::time::Duration::from_secs(30), &[("x-gateway".to_string(), "gw".to_string())].into_iter().collect());
+        let post = |at: &str| client.post(format!("{}{at}", vendor.uri())).header("x-key", "secret").body("a prompt").send();
+        assert_eq!(post("/moved").await.unwrap().text().await.unwrap(), "made");
+        let last = vendor.received_requests().await.unwrap().pop().unwrap();
+        assert_eq!((last.method.as_str(), &last.headers["x-key"], last.body.as_slice()), ("POST", &"secret".parse().unwrap(), &b"a prompt"[..]));
+        assert_eq!(post("/away").await.unwrap().status(), 307);
+        assert!(elsewhere.received_requests().await.unwrap().is_empty());
     }
 
     /// P8: adapters configured alike share one client, so one pool: two asked
@@ -1990,60 +1911,14 @@ mod instance_config_tests {
         assert_eq!(headers_digest(&set(&[("a", "1"), ("b", "2")])), headers_digest(&set(&[("b", "2"), ("a", "1")])));
     }
 
-    /// Registry NEW 2 (code review 2026-11-11): the shared rotation cursors
-    /// are bounded. Every distinct key pool (one per org's stored key, with
-    /// hosted BYO) added one for the life of the process. A pool still in use
-    /// keeps its place in the rotation across the pruning.
-    #[test]
-    fn the_shared_rotation_cursors_are_bounded_and_a_live_pool_keeps_its_place() {
-        let _one = CURSOR_BOUND_TESTS.lock().unwrap_or_else(|p| p.into_inner());
-        let pool = |keys: &[&str]| ApiKeyPool::shared(keys.iter().map(|k| crate::types::ApiKeyEntry { key: k.to_string(), weight: 1, label: None }).collect());
-        let live = pool(&["new2-live-a", "new2-live-b"]);
-        assert_eq!(live.next(), "new2-live-a");
-        for i in 0..3000 {
-            let _ = pool(&[&format!("new2-gone-{i}")]);
-        }
-        let n = pool_cursor_count();
-        assert!(n <= 1025, "the process holds {n} rotation cursors after 3000 one-off pools");
-        assert_eq!(pool(&["new2-live-a", "new2-live-b"]).next(), "new2-live-b", "a pool in use kept its place in the rotation");
-        drop(live);
-    }
-
-    /// The cursor map is the process's: the tests that fill it to its bound
-    /// take turns, so one's thousands of pools never push out the other's.
-    static CURSOR_BOUND_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    /// Registry review #6: past the bound, the cursors used longest ago go,
-    /// not every cursor no pool holds this instant. A BYO pool lives for one
-    /// call, so an org that keeps calling holds its cursor only during each
-    /// call; it must keep its place in the rotation however many other pools
-    /// come and go, instead of starting again at its first key at every prune.
-    #[test]
-    fn an_org_that_keeps_calling_keeps_its_place_past_the_bound() {
-        let _one = CURSOR_BOUND_TESTS.lock().unwrap_or_else(|p| p.into_inner());
-        let pool = |keys: &[String]| ApiKeyPool::shared(keys.iter().map(|k| crate::types::ApiKeyEntry { key: k.clone(), weight: 1, label: None }).collect());
-        // More keys than calls, so a rotation that starts again shows at once.
-        let org: Vec<String> = (0..512).map(|n| format!("r6-org-{n}")).collect();
-        let call = || pool(&org).next().to_string();
-        let mut seen = vec![call()];
-        for i in 0..3000 {
-            let _ = pool(&[format!("r6-gone-{i}")]);
-            if i % 10 == 9 {
-                seen.push(call());
-            }
-        }
-        // Each call takes the next key, in order, with no restart.
-        let restarted: Vec<usize> = (0..seen.len()).filter(|&n| seen[n] != org[n]).collect();
-        assert!(restarted.is_empty(), "the org's rotation started again at its first key at calls {restarted:?} of {}", seen.len());
-        let n = pool_cursor_count();
-        assert!(n <= MAX_POOL_CURSORS + 1, "the process holds {n} rotation cursors");
-    }
-
     #[test]
     fn check_extra_headers_refuses_invalid_and_framing_headers() {
         let one = |k: &str, v: &str| -> HashMap<String, String> { [(k.to_string(), v.to_string())].into_iter().collect() };
         assert!(check_extra_headers(&one("Helicone-Auth", "Bearer x")).is_ok());
+        assert_eq!(check_extra_headers(&one("X-Title", "Café")), Ok(()));
         assert!(check_extra_headers(&HashMap::new()).is_ok());
+        let twice = HashMap::from([("Helicone-Auth", "Bearer a"), ("helicone-auth", "Bearer b"), ("x-team", "growth")].map(|(k, v)| (k.to_string(), v.to_string())));
+        assert_eq!(check_extra_headers(&twice).unwrap_err(), "extra header 'helicone-auth' is 'Helicone-Auth' again: send one of them");
         for (k, v) in [
             ("bad header", "x"),
             ("x-ok", "line\r\nbreak"),

@@ -144,6 +144,46 @@ models:
         assert_eq!(err.param.as_deref(), Some("size"));
     }
 
+    /// However a caller spells a size, the price, the vendor and the
+    /// log read it one way. A price rule compares text, so `02880x2880` was
+    /// made at 2880 × 2880 and charged as if no size had been sent.
+    #[test]
+    fn a_size_goes_on_in_one_spelling() {
+        let r = registry();
+        let m = r.get("t/strict").unwrap();
+        for spelling in ["1024x1024", "01024x1024", "+1024x+1024", "1024X1024"] {
+            let mut req = img("hi");
+            req.size = Some(spelling.into());
+            let out = validate_image(m, req).unwrap_or_else(|e| panic!("{spelling}: {}", e.message));
+            assert_eq!(out.request.size.as_deref(), Some("1024x1024"), "{spelling}");
+        }
+    }
+
+    /// Every other text a price rule compares comes from a list the
+    /// validator holds the request to, spelling and all.
+    #[test]
+    fn every_text_a_price_compares_has_one_spelling() {
+        let catalog = CapabilityRegistry::shipped();
+        let mut texts = 0;
+        for m in catalog.all() {
+            for (fact, want) in m.pricing.variable_pricing.iter().flat_map(|rule| &rule.when) {
+                if !want.as_str().is_some_and(|w| w != "*") {
+                    continue;
+                }
+                texts += 1;
+                let spec = fact.strip_prefix("extra.").map_or_else(|| m.params.get(fact), |extra| m.extra_params.get(extra));
+                let pinned = match spec {
+                    Some(ParamSpec::String(s)) => !s.enum_values.is_empty(),
+                    // `a_size_goes_on_in_one_spelling`; a ratio is one of the row's.
+                    Some(ParamSpec::Size(_) | ParamSpec::AspectRatio(_)) => true,
+                    _ => false,
+                };
+                assert!(pinned, "'{}' prices by {fact}: {want}, which a request may spell its own way", m.id);
+            }
+        }
+        assert!(texts > 1_000, "only {texts} rules compare text");
+    }
+
     #[test]
     fn size_enum_passes_when_matches() {
         let r = registry();
@@ -763,10 +803,7 @@ models:
     /// answer still does.
     #[test]
     fn a_refused_ratio_suggests_a_reference_only_where_one_may_go_with_the_frame() {
-        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        p.pop();
-        p.push("models");
-        let catalog = CapabilityRegistry::from_dir(&p).unwrap();
+        let catalog = CapabilityRegistry::shipped();
         let refused = |r: &CapabilityRegistry, model: &str| {
             let req: VideoGenerationRequest = serde_json::from_value(serde_json::json!({
                 "model": model, "prompt": "a fox", "aspect_ratio": "9:16", "strict": true,
@@ -1064,6 +1101,179 @@ models:
         assert!(ask("d/plain", None, &region).is_ok(), "an image without a role is the init where the default role is init");
     }
 
+    // ─── What a refusal says ─────────────────────────────────────────────────
+
+    fn wordy_registry() -> CapabilityRegistry {
+        CapabilityRegistry::from_yaml_strs(&[("w.yaml", r#"
+models:
+  - id: w/image
+    provider: w
+    media_type: image
+    display_name: W
+    pricing: { base_cost_usd: 0.01 }
+    capabilities: { text_to_image: true, image_to_image: true }
+    prompt: { required: true, min_length: 3, max_length: 20 }
+    params:
+      seed: { kind: seed, min: 0, max: 100 }
+      steps: { kind: int, min: 1, max: 50 }
+      guidance_scale: { kind: float, min: 0.5 }
+      quality: { kind: string, enum_values: [low, medium, high], default: low }
+      aspect_ratio: { kind: aspect_ratio, allowed: ["1:1", "16:9"] }
+      size: { kind: size, mode: enum, values: [[512, 512], [1024, 768]] }
+      negative_prompt: { kind: string, max_length: 5 }
+    extra_allowlist: [moderation, safety_tolerance]
+    ref_inputs:
+      max_total: 4
+      provider_format: { form: url }
+      roles:
+        init: { required: false, min_count: 0, max_count: 1 }
+        reference: { required: false, min_count: 2, max_count: 3 }
+  - id: w/free
+    provider: w
+    media_type: image
+    display_name: Free
+    pricing: { base_cost_usd: 0.01 }
+    capabilities: { text_to_image: true }
+    prompt: { required: true }
+    params:
+      size: { kind: size, mode: freeform, min_width: 256, max_width: 2048, min_height: 256, max_height: 1024, multiple_of: 16, min_pixels: 262144, max_pixels: 1048576, max_aspect: 3 }
+  - id: w/upscaler
+    provider: w
+    media_type: image
+    display_name: Upscaler
+    pricing: { base_cost_usd: 0.01 }
+    capabilities: { image_to_image: true }
+    prompt: { required: false, max_length: 0 }
+    params: {}
+    ref_inputs:
+      max_total: 1
+      default_role: init
+      provider_format: { form: url }
+      roles:
+        init: { required: true, min_count: 1, max_count: 1 }
+  - id: w/video
+    provider: w
+    media_type: video
+    display_name: Video
+    pricing: { base_cost_usd: 0.5 }
+    capabilities: { text_to_video: true, image_to_video: true }
+    prompt: { required: true }
+    params:
+      duration_seconds: { kind: int, min: 3, max: 9, default: 5 }
+      fps: { kind: int, min: 24, max: 30, values: [24, 30], default: 24 }
+    ref_inputs:
+      max_total: 1
+      provider_format: { form: url }
+      roles:
+        first_frame: { required: false, min_count: 0, max_count: 1 }
+  - id: w/mesh
+    provider: w
+    media_type: model3d
+    display_name: Mesh
+    pricing: { base_cost_usd: 0.5 }
+    capabilities: { text_to_3d: true }
+    prompt: { required: true }
+    params:
+      target_polycount: { kind: int, min: 100, max: 30000 }
+      output_formats: { kind: string_array, enum_values: [glb], default: [glb] }
+"#)]).unwrap()
+    }
+
+    /// Whoever is refused can be right the next time: every refusal says what is allowed, and one place words each kind.
+    #[test]
+    fn a_refusal_says_what_would_be_taken() {
+        let r = wordy_registry();
+        let picture = |role: &str| serde_json::json!({ "type": "url", "value": "https://example.com/a.png", "role": role });
+        for (model, sent, says) in [
+            // Out of range.
+            ("w/image", serde_json::json!({ "seed": 1000 }), "seed 1000 is out of range: 'w/image' takes 0 to 100"),
+            ("w/image", serde_json::json!({ "steps": 900 }), "steps 900 is out of range: 'w/image' takes 1 to 50"),
+            ("w/image", serde_json::json!({ "guidance_scale": 0.1 }), "guidance_scale 0.1 is out of range: 'w/image' takes 0.5 or more"),
+            ("w/video", serde_json::json!({ "duration_seconds": 2 }), "duration_seconds 2 is out of range: 'w/video' takes 3 to 9"),
+            ("w/mesh", serde_json::json!({ "target_polycount": 5 }), "target_polycount 5 is out of range: 'w/mesh' takes 100 to 30000"),
+            // None of a list.
+            ("w/image", serde_json::json!({ "quality": "ultra" }), "'w/image' takes no quality 'ultra': it takes low, medium or high"),
+            ("w/image", serde_json::json!({ "aspect_ratio": "3:2" }), "'w/image' takes no aspect_ratio '3:2': it takes 1:1 or 16:9"),
+            ("w/video", serde_json::json!({ "fps": 25 }), "'w/video' takes no fps 25: it takes 24 or 30"),
+            ("w/image", serde_json::json!({ "size": "9x9" }), "'w/image' makes no 9x9 image: it makes 512x512 or 1024x768"),
+            ("w/image", serde_json::json!({ "size": "big" }), "size 'big' is no width and height in pixels, as in 1024x1024: 'w/image' makes 512x512 or 1024x768"),
+            // A size among many.
+            ("w/free", serde_json::json!({ "size": "100x100" }), "'w/free' makes no 100x100 image: it makes 256 to 2048 pixels wide and 256 to 1024 high"),
+            ("w/free", serde_json::json!({ "size": "1000x1000" }), "'w/free' makes no 1000x1000 image: both sides are a multiple of 16"),
+            ("w/free", serde_json::json!({ "size": "256x256" }), "'w/free' makes no 256x256 image: that is 65536 pixels, and it makes 262144 to 1048576"),
+            ("w/free", serde_json::json!({ "size": "1600x400" }), "'w/free' makes no 1600x400 image: its long side is at most 3 times its short one"),
+            // Text.
+            ("w/image", serde_json::json!({ "prompt": "0123456789012345678901" }), "prompt has 22 characters: 'w/image' takes at most 20"),
+            ("w/image", serde_json::json!({ "prompt": "ab" }), "prompt has 2 characters: 'w/image' takes at least 3"),
+            ("w/image", serde_json::json!({ "negative_prompt": "blurry" }), "negative_prompt has 6 characters: 'w/image' takes at most 5"),
+            ("w/image", serde_json::json!({ "prompt": "" }), "'w/image' needs a prompt: what to make, in words"),
+            // What goes to the vendor as it is.
+            ("w/image", serde_json::json!({ "extra": { "colour": 1 } }), "'w/image' takes no `colour` in `extra`: it takes moderation and safety_tolerance"),
+            ("w/image", serde_json::json!({ "extra": { "steps": 1 } }), "'w/image' takes no `steps` in `extra`: it is a param of this model: send it as `steps`"),
+            ("w/free", serde_json::json!({ "extra": { "colour": 1 } }), "'w/free' takes no `colour` in `extra`: it takes nothing there"),
+            // Images.
+            ("w/free", serde_json::json!({ "reference_images": [picture("init")] }), "'w/free' takes no reference images. GET /v1/models?supports=image_to_image lists the models that do"),
+            ("w/mesh", serde_json::json!({ "reference_images": [picture("init")] }), "'w/mesh' takes no reference images. GET /v1/models?supports=image_to_3d lists the models that do"),
+            ("w/image", serde_json::json!({ "reference_images": [picture("mask")] }), "a mask or region edits an init image; send one with role init"),
+            ("w/image", serde_json::json!({ "reference_images": [picture("init"), picture("mask")] }), "'w/image' takes no image as `mask`: it takes them as `init` or `reference`. GET /v1/models?supports=inpainting lists the models that do"),
+            ("w/image", serde_json::json!({ "reference_images": [picture("photo")] }), "'w/image' takes no image as `photo`: it takes them as `init` or `reference`"),
+            ("w/image", serde_json::json!({ "reference_images": [{ "type": "url", "value": "https://example.com/a.png" }] }), "each reference image says what it is for: 'w/image' takes them with the `role` `init` or `reference`"),
+            ("w/image", serde_json::json!({ "reference_images": [picture("init"), picture("init")] }), "2 images as `init`: 'w/image' takes at most 1"),
+            ("w/image", serde_json::json!({ "reference_images": [picture("reference")] }), "1 image as `reference`: 'w/image' takes at least 2"),
+            ("w/video", serde_json::json!({ "reference_images": [picture("first_frame"), picture("first_frame")] }), "2 reference images: 'w/video' takes at most 1"),
+        ] {
+            let m = r.get(model).unwrap();
+            let mut request = serde_json::json!({ "model": model, "prompt": "a red cube" });
+            request.as_object_mut().unwrap().extend(sent.as_object().unwrap().clone());
+            let refused = match m.media_type {
+                crate::capabilities::MediaType::Image => validate_image(m, serde_json::from_value(request).unwrap()).map(drop),
+                crate::capabilities::MediaType::Video => validate_video(m, serde_json::from_value(request).unwrap()).map(drop),
+                crate::capabilities::MediaType::Model3d => validate_model3d(m, serde_json::from_value(request).unwrap()).map(drop),
+            };
+            assert_eq!(refused.unwrap_err().message, says, "{sent}");
+        }
+    }
+
+    /// A param that the model hasn't: which ones it has, and how to find a model that has it where the listing can tell.
+    #[test]
+    fn a_param_a_model_lacks_is_refused_with_those_it_has() {
+        let r = wordy_registry();
+        let refused = |model: &str, sent: serde_json::Value| {
+            let m = r.get(model).unwrap();
+            let mut request = serde_json::json!({ "model": model, "prompt": "a red cube" });
+            request.as_object_mut().unwrap().extend(sent.as_object().unwrap().clone());
+            let refused = match m.media_type {
+                crate::capabilities::MediaType::Image => validate_image(m, serde_json::from_value(request).unwrap()).map(drop),
+                crate::capabilities::MediaType::Video => validate_video(m, serde_json::from_value(request).unwrap()).map(drop),
+                crate::capabilities::MediaType::Model3d => validate_model3d(m, serde_json::from_value(request).unwrap()).map(drop),
+            };
+            let e = refused.unwrap_err();
+            assert_eq!(e.code, "param_unsupported", "{}", e.message);
+            e.message
+        };
+        assert_eq!(refused("w/image", serde_json::json!({ "style": "anime" })), "'w/image' takes no `style`. Its params are aspect_ratio, guidance_scale, negative_prompt, quality, seed, size and steps");
+        assert_eq!(
+            refused("w/free", serde_json::json!({ "background": "transparent" })),
+            "'w/free' takes no `background`. Its only param is size. GET /v1/models?supports=transparent_background lists the models that take it"
+        );
+        assert_eq!(
+            refused("w/video", serde_json::json!({ "loop": true })),
+            "'w/video' takes no `loop`. Its params are duration_seconds and fps. GET /v1/models?supports=loop lists the models that take it"
+        );
+        assert_eq!(refused("w/upscaler", serde_json::json!({ "prompt": "", "seed": 1 })), "'w/upscaler' takes no `seed`, nor any other param");
+        // What litegen adds to a 3D model's own is no param of the model that is missing.
+        let texture = refused("w/mesh", serde_json::json!({ "texture": true }));
+        assert_eq!(texture, "'w/mesh' takes no `texture`. Its params are center, ground, height_m, output_formats and target_polycount. GET /v1/models?supports=texture lists the models that take it");
+    }
+
+    /// What a refusal says to ask the listing for is something that it takes.
+    #[test]
+    fn a_model_that_takes_a_param_is_found_by_a_name_there_is() {
+        for (param, capability) in crate::api::middleware::refusals::FOUND_BY {
+            assert!(crate::api::handlers::is_a_capability(capability), "{param}: {capability}");
+        }
+    }
+
     // ─── Fields the request has no name for (E2) ─────────────────────────────
 
     fn allow_registry() -> CapabilityRegistry {
@@ -1158,8 +1368,67 @@ models:
         assert!(err.message.contains("`duration_seconds`"), "a field it begins: {}", err.message);
         let err = unknown(m, "VideoGenerationRequest", vec![("durationSeconds", serde_json::json!(10))], vec![], &mut None, true).unwrap_err();
         assert!(err.message.contains("`duration_seconds`"), "its snake_case form: {}", err.message);
-        let err = unknown(m, "VideoGenerationRequest", vec![("size", serde_json::json!("1024x1024"))], vec![], &mut None, true).unwrap_err();
+        let err = unknown(m, "VideoGenerationRequest", vec![("quality", serde_json::json!("hd"))], vec![], &mut None, true).unwrap_err();
         assert!(err.message.contains("an image request field"), "another family's field: {}", err.message);
+    }
+
+    /// The names that OpenAI, fal and Replicate have for litegen's fields: the refusal gives the right one, and doesn't
+    /// advise to leave the field out, which bills a picture without it.
+    #[test]
+    fn a_field_by_another_apis_name_is_told_its_own() {
+        let r = wordy_registry();
+        let (image, video, mesh) = ("ImageGenerationRequest", "VideoGenerationRequest", "Model3dGenerationRequest");
+        let as_an = |role: &str| format!(r#"send it in `reference_images`, as {{"type": "url", "value": "https://…", "role": "{role}"}}"#);
+        for (model, request, field, home) in [
+            ("w/image", image, "image_url", as_an("init")),
+            ("w/image", image, "image", as_an("init")),
+            ("w/image", image, "images", as_an("init")),
+            ("w/image", image, "input_image", as_an("init")),
+            ("w/image", image, "mask", as_an("mask")),
+            ("w/image", image, "mask_url", as_an("mask")),
+            ("w/image", image, "width", "send `size`, as in \"1024x1024\"".to_string()),
+            ("w/image", image, "height", "send `size`, as in \"1024x1024\"".to_string()),
+            ("w/image", image, "image_size", "send it as `size`".to_string()),
+            ("w/image", image, "num_images", "send it as `n`".to_string()),
+            ("w/image", image, "num_inference_steps", "send it as `steps`".to_string()),
+            ("w/image", image, "cfg_scale", "send it as `guidance_scale`".to_string()),
+            ("w/video", video, "seconds", "send it as `duration_seconds`".to_string()),
+            ("w/video", video, "size", "send `aspect_ratio` and `resolution`".to_string()),
+            ("w/video", video, "duration", "send it as `duration_seconds`".to_string()),
+            ("w/video", video, "durationSeconds", "send it as `duration_seconds`".to_string()),
+            ("w/video", video, "image_url", as_an("first_frame")),
+            ("w/video", video, "first_frame", as_an("first_frame")),
+            ("w/video", video, "tail_image_url", as_an("last_frame")),
+            ("w/video", video, "last_frame", as_an("last_frame")),
+            ("w/video", video, "generate_audio", "send it as `audio`".to_string()),
+            ("w/video", video, "video_url", r#"send it as `source_video`, as {"type": "url", "value": "https://…", "format": "mp4"}"#.to_string()),
+            ("w/mesh", mesh, "format", "send it as `output_formats`, a list".to_string()),
+            ("w/mesh", mesh, "image_url", as_an("init")),
+            ("w/image", image, "webhook_url", "set `webhook_url` on the API key instead".to_string()),
+            ("w/image", image, "callback_url", "set `webhook_url` on the API key instead".to_string()),
+            ("w/image", image, "end_user", "send it as the header X-Litegen-End-User".to_string()),
+            ("w/image", image, "user", "send it as the header X-Litegen-End-User".to_string()),
+            ("w/image", image, "tags", "send them as the header X-Litegen-Tags".to_string()),
+            ("w/image", image, "idempotency_key", "send it as the header Idempotency-Key".to_string()),
+        ] {
+            let err = unknown(r.get(model).unwrap(), request, vec![(field, serde_json::json!("x"))], vec![], &mut None, true).unwrap_err();
+            assert_eq!(err.param.as_deref(), Some(field));
+            assert!(err.message.ends_with(&format!("`{field}`: {home}")), "{model} {field}: {}", err.message);
+        }
+        // One with no home beside one that has: only then is leaving out the way.
+        let two = vec![("num_images", serde_json::json!(1)), ("colour", serde_json::json!("red"))];
+        let err = unknown(r.get("w/image").unwrap(), image, two, vec![], &mut None, true).unwrap_err();
+        assert!(err.message.contains("`num_images`: send it as `n`") && err.message.contains("`colour`") && err.message.contains("strict: false"), "{}", err.message);
+        let both = vec![("height", serde_json::json!(512)), ("width", serde_json::json!(512))];
+        let err = unknown(r.get("w/image").unwrap(), image, both, vec![], &mut None, true).unwrap_err();
+        assert_eq!(err.message, "an image request has no fields `height`, `width`: send `size`, as in \"1024x1024\"");
+        // What only looks like a field is a guess, so that both ways are told.
+        let err = unknown(r.get("w/mesh").unwrap(), mesh, vec![("texture_quality", serde_json::json!("high"))], vec![], &mut None, true).unwrap_err();
+        assert!(err.message.contains("`texture_quality`: did you mean `texture`? Leave it out, or send `strict: false`"), "{}", err.message);
+        // A field that this request has under the very name is another matter.
+        for (request, field) in [(image, "background"), (video, "audio"), (mesh, "output_formats")] {
+            assert!(crate::api::openapi::request_fields(request).contains(field), "{request} {field}");
+        }
     }
 
     /// One name that is no header value used to delete the whole report
@@ -1368,6 +1637,22 @@ models:
             let err = validate_segmentation(m, &seg(prompts.clone())).unwrap_err();
             assert_eq!((err.code.as_str(), err.param.as_deref()), (code, Some("prompts")), "{prompts}: {}", err.message);
         }
+    }
+
+    /// A text prompt names a thing. A segmentation costs what its row says,
+    /// however long that name is, and a vendor that bills text by the token
+    /// (Nano Banana 3 on fal) bills all of it: a longer one than its price has
+    /// room for is refused.
+    #[test]
+    fn a_segmentations_text_prompt_has_a_longest_length() {
+        use serde_json::json;
+        let r = segmenter("[point, box, text]");
+        let model = r.get("t/seg").unwrap();
+        let named = |chars: usize| validate_segmentation(model, &seg(json!([{ "type": "text", "text": "é".repeat(chars) }])));
+        assert!(named(4_000).is_ok());
+        let err = named(4_001).unwrap_err();
+        assert_eq!((err.code.as_str(), err.param.as_deref()), ("param_too_long", Some("prompts")), "{}", err.message);
+        assert!(err.message.contains("4000"), "{}", err.message);
     }
 
     #[test]
@@ -1605,7 +1890,7 @@ models:
     prompt: { required: true, max_length: 100 }
     params:
       source_video: { kind: source_video, formats: [mp4] }
-      time_range: { kind: time_range, min_window_s: 2, whole_seconds: true }
+      time_range: { kind: time_range, min_window_s: 2, max_window_s: 20, whole_seconds: true }
 "#)]).unwrap();
         let m = r.get("t/retake").unwrap();
         let ask = |start_s: f64, end_s: f64| {
@@ -1618,7 +1903,8 @@ models:
             validate_video(m, req)
         };
         assert!(ask(1.0, 3.0).is_ok());
-        for (s, e) in [(1.5, 3.5), (1.0, 2.0), (3.0, 1.0)] {
+        assert!(ask(1.0, 21.0).is_ok());
+        for (s, e) in [(1.5, 3.5), (1.0, 2.0), (3.0, 1.0), (1.0, 22.0)] {
             let err = ask(s, e).unwrap_err();
             assert_eq!((err.code.as_str(), err.param.as_deref()), ("param_out_of_range", Some("time_range")), "{s}–{e}");
         }
@@ -1688,7 +1974,7 @@ models:
         };
         let err = vid(30).unwrap_err();
         assert_eq!((err.code.as_str(), err.param.as_deref()), ("param_enum_mismatch", Some("fps")), "{}", err.message);
-        assert!(err.message.contains("[24, 25, 48, 50]"), "the error names the values: {}", err.message);
+        assert!(err.message.contains("24, 25, 48 or 50"), "the error names the values: {}", err.message);
         assert!(vid(48).is_ok());
 
         let mesh = |field: &str, v: u32| {
@@ -1704,10 +1990,7 @@ models:
 
     #[test]
     fn a_start_frame_row_refuses_init_and_first_frame_together() {
-        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        p.pop();
-        p.push("models");
-        let r = CapabilityRegistry::from_dir(&p).unwrap();
+        let r = CapabilityRegistry::shipped();
         let req: VideoGenerationRequest = serde_json::from_value(serde_json::json!({
             "model": "runway/gen4.5",
             "prompt": "a drone shot",
@@ -1766,6 +2049,168 @@ models:
         req.base.negative_prompt = Some("no blur".into());
         req.base.extra = Some(json!({ "code": "0a1b2c3d" }));
         validate_image(m, req).unwrap_or_else(|e| panic!("{}", e.message));
+    }
+
+    /// A prompt is kept with its request, and read back whole by the lists and
+    /// the poller: 122 models name no longest one, so a caller could have kept
+    /// 24 MiB with each. There is one for them all.
+    #[test]
+    fn a_prompt_has_a_longest_length_where_its_model_names_none() {
+        use serde_json::json;
+        let row = |id: &str, media: &str| {
+            format!(
+                r#"
+  - id: t/{id}
+    provider: t
+    media_type: {media}
+    display_name: T
+    pricing: {{ base_cost_usd: 0.01 }}
+    capabilities: {{ text_to_{media}: true }}
+    prompt: {{ required: true }}
+    params:
+      negative_prompt: {{ kind: string }}"#
+            )
+        };
+        let yaml = format!("models:{}{}", row("image", "image"), row("video", "video"));
+        let r = CapabilityRegistry::from_yaml_strs(&[("t.yaml", &yaml)]).expect("load");
+        let refused = |media: &str, prompt: usize, negative: usize| {
+            let id = format!("t/{media}");
+            let row = r.get(&id).unwrap();
+            let req = json!({ "model": id, "prompt": "é".repeat(prompt), "negative_prompt": "é".repeat(negative) });
+            let checked = match media {
+                "image" => validate_image(row, serde_json::from_value(req).unwrap()).map(drop),
+                _ => validate_video(row, serde_json::from_value(req).unwrap()).map(drop),
+            };
+            checked.err().map(|e| (e.code, e.param))
+        };
+        for media in ["image", "video"] {
+            assert_eq!(refused(media, 200_000, 200_000), None, "{media}");
+            assert_eq!(refused(media, 200_001, 1), Some(("prompt_too_long".into(), Some("prompt".into()))), "{media}");
+            assert_eq!(refused(media, 1, 200_001), Some(("param_too_long".into(), Some("negative_prompt".into()))), "{media}");
+        }
+    }
+
+    /// Clients that speak OpenAI's format write a picture as a URL that holds it,
+    /// `data:image/png;base64,…`. It is the file itself, so it is read as one sent
+    /// under `base64`, for every model and every kind of file, however long it is.
+    /// One that holds no file is refused, and told what to send.
+    #[test]
+    fn a_data_uri_under_url_is_the_file_itself() {
+        use serde_json::{json, Value};
+        let mocks = CapabilityRegistry::shipped();
+        // The kind and the value that each file of the request has once it is checked.
+        let checked = |model: &str, value: &str| -> Result<(Value, String), (String, String, String)> {
+            let row = mocks.get(model).unwrap();
+            let why = |e: ValidationError| (e.code, e.param.unwrap_or_default(), e.message);
+            let read = |kind: Value, value: String| (kind, value);
+            match model {
+                "mock/extend-video" => {
+                    let req = json!({ "model": model, "prompt": "on", "source_video": { "type": "url", "value": value, "format": "gif" } });
+                    let src = validate_video(row, serde_json::from_value(req).unwrap()).map_err(why)?.request.source_video.unwrap();
+                    Ok(read(json!(src.kind), src.value))
+                }
+                "mock/rig-3d" => {
+                    let req = json!({ "model": model, "source_model": { "type": "url", "value": value, "format": "glb" } });
+                    let src = validate_model3d(row, serde_json::from_value(req).unwrap()).map_err(why)?.request.source_model.unwrap();
+                    Ok(read(json!(src.kind), src.value))
+                }
+                _ => {
+                    let req = json!({ "model": model, "prompt": "a fox", "reference_images": [{ "type": "url", "value": value }] });
+                    let r = validate_image(row, serde_json::from_value(req).unwrap()).map_err(why)?.request.base.reference_images.remove(0);
+                    Ok(read(json!(r.kind), r.value))
+                }
+            }
+        };
+        let file = "QUFB".repeat(20_000);
+        for (model, param) in [("mock/url-refs-image", "reference_images[0].value"), ("mock/extend-video", "source_video.value"), ("mock/rig-3d", "source_model.value")] {
+            for head in ["data:image/png;base64,", "data:model/gltf-binary;base64,", "data:;base64,"] {
+                let sent = format!("{head}{file}");
+                assert_eq!(checked(model, &sent).map_err(|e| e.1), Ok((json!("base64"), sent)), "{model}: {head}");
+            }
+            assert_eq!(checked(model, &format!("DATA:image/PNG;Base64,{file}")).unwrap(), (json!("base64"), format!("data:image/png;base64,{file}")), "{model}");
+            for bad in ["data:image/svg+xml,<svg/>", "data:image/png;base64", "data:image/png;base64,", "data:image/png;base64,a picture", "data:image/png;base64,QUF"] {
+                let (code, at, message) = checked(model, bad).unwrap_err();
+                assert_eq!((&*code, &*at), ("param_invalid", param), "{model}: {bad}");
+                assert!(message.contains("data:image/png;base64,") && message.len() < 400, "{model}: {bad}: {message}");
+            }
+            assert_eq!(checked(model, "https://files.example/a").unwrap().0, "url", "{model}");
+        }
+    }
+
+    /// A job keeps its request, and whoever reads the job gets it back. So
+    /// what a request may bring besides files has an end in every field, also
+    /// where the model's row names none: a file's own bytes are not kept.
+    #[test]
+    fn what_a_job_keeps_of_its_request_has_a_length() {
+        use serde_json::{json, Value};
+        let mocks = CapabilityRegistry::shipped();
+        let own = CapabilityRegistry::from_yaml_strs(&[("t.yaml", r#"
+models:
+  - id: t/image
+    provider: t
+    media_type: image
+    display_name: T
+    pricing: { base_cost_usd: 0.01 }
+    capabilities: { text_to_image: true, image_to_image: true }
+    prompt: { required: true }
+    ref_inputs:
+      max_total: 2
+      default_role: init
+      provider_format: { form: url }
+      roles:
+        init: { required: false, min_count: 0, max_count: 2 }
+    params:
+      style: { kind: string }
+    extra_allowlist: [controls]
+"#)])
+        .expect("load");
+        let refused = |model: &str, fields: Value| {
+            // Neither a rig nor a clip takes a prompt.
+            let mut req = if ["mock/rig-3d", "mock/animate-3d"].contains(&model) { json!({ "model": model }) } else { json!({ "model": model, "prompt": "a cat" }) };
+            req.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
+            let row = own.get(model).or_else(|| mocks.get(model)).unwrap();
+            let checked = match model {
+                "t/image" | "mock/layout-image" => validate_image(row, serde_json::from_value(req).unwrap()).map(drop),
+                "mock/extend-video" => validate_video(row, serde_json::from_value(req).unwrap()).map(drop),
+                _ => validate_model3d(row, serde_json::from_value(req).unwrap()).map(drop),
+            };
+            checked.err().map(|e| (e.code, e.param.unwrap_or_default()))
+        };
+        let too_long = |param: &str| Some(("param_too_long".to_string(), param.to_string()));
+        let url = |len: usize| format!("https://files.example/{}", "a".repeat(len - 22));
+        let picture = |kind: &str, value: String| json!({ "reference_images": [{ "type": "url", "value": url(30) }, { "type": kind, "value": value }] });
+        let source = |field: &str, kind: &str, value: String, format: &str| json!({ field: { "type": kind, "value": value, "format": format } });
+        for kind in ["url", "generation", "upload"] {
+            assert_eq!(refused("t/image", picture(kind, url(8192))), None, "{kind}");
+            assert_eq!(refused("t/image", picture(kind, url(8193))), too_long("reference_images[1].value"), "{kind}");
+            assert_eq!(refused("mock/extend-video", source("source_video", kind, url(8193), "gif")), too_long("source_video.value"), "{kind}");
+            assert_eq!(refused("mock/rig-3d", source("source_model", kind, url(8193), "glb")), too_long("source_model.value"), "{kind}");
+        }
+        assert_eq!(refused("mock/extend-video", source("source_video", "url", url(8192), "gif")), None);
+        assert_eq!(refused("mock/rig-3d", source("source_model", "url", url(8192), "glb")), None);
+        assert_eq!(refused("t/image", picture("base64", "QUFB".repeat(10_000))), None, "a file itself");
+        assert_eq!(refused("mock/rig-3d", source("source_model", "base64", "QUFB".repeat(10_000), "glb")), None);
+
+        assert_eq!(refused("t/image", json!({ "style": "\u{e9}".repeat(200_000) })), None);
+        assert_eq!(refused("t/image", json!({ "style": "\u{e9}".repeat(200_001) })), too_long("style"));
+        // As JSON: a list of `{}` takes many times the memory of its text.
+        let controls = |bytes: usize| json!({ "extra": { "controls": "x".repeat(bytes - r#"{"controls":""}"#.len()) } });
+        assert_eq!(refused("t/image", controls(64 * 1024)), None);
+        assert_eq!(refused("t/image", controls(64 * 1024 + 1)), too_long("extra"));
+
+        // A box says what goes there, and a clip what moves: some words, and there are up to 32 of them.
+        let layout = |field: &str, len: usize| {
+            let mut one = json!({ "box": { "x": 0.0, "y": 0.0, "w": 0.5, "h": 0.5 }, "kind": "object", "prompt": "a cup", "text": "tea" });
+            one[field] = "\u{e9}".repeat(len).into();
+            json!({ "layout": [{ "box": { "x": 0.5, "y": 0.0, "w": 0.5, "h": 0.5 }, "kind": "object", "prompt": "a cat" }, one] })
+        };
+        for field in ["prompt", "text"] {
+            assert_eq!(refused("mock/layout-image", layout(field, 4000)), None, "{field}");
+            assert_eq!(refused("mock/layout-image", layout(field, 4001)), too_long(&format!("layout[1].{field}")));
+        }
+        let clip = |len: usize| json!({ "source_model": { "type": "url", "value": url(30), "format": "glb" }, "animations": [{ "preset": "walk" }, { "prompt": "m".repeat(len) }] });
+        assert_eq!(refused("mock/animate-3d", clip(4000)), None);
+        assert_eq!(refused("mock/animate-3d", clip(4001)), too_long("animations[1].prompt"));
     }
 
     /// Passthrough review #6: a string param's `max_length` counts
@@ -1925,10 +2370,7 @@ models:
     #[test]
     fn a_caller_cannot_route_results_or_publish_them_through_extra() {
         use serde_json::json;
-        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        p.pop();
-        p.push("models");
-        let r = CapabilityRegistry::from_dir(&p).unwrap();
+        let r = CapabilityRegistry::shipped();
         let frame = json!([{ "type": "url", "value": "https://example.test/a.png", "role": "first_frame" }]);
         for (model, key, value, why, refs) in [
             ("vidu/viduq3-turbo", "callback_url", json!("https://attacker.example/cb"), "webhook", json!([])),

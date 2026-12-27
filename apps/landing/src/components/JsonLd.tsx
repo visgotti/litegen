@@ -1,3 +1,5 @@
+import { useTranslations } from 'next-intl';
+import { COUNTS } from '@/config/counts';
 import { siteConfig } from '@/config/site';
 
 /**
@@ -7,8 +9,7 @@ import { siteConfig } from '@/config/site';
  * track the canonical domain automatically.
  */
 export function JsonLd() {
-  const description =
-    'Open-source, OpenAI-compatible proxy for AI image and video generation with routing, caching, and cost tracking.';
+  const description = useTranslations('meta')('description', COUNTS);
   const data = {
     '@context': 'https://schema.org',
     '@graph': [

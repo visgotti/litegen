@@ -1,716 +1,459 @@
 use super::*;
+use crate::proxy::delivery_lease::{claim_file_delivery, in_time, Delivery, DeliveryClaim};
+use crate::proxy::router::ClaimedPoll;
+use crate::providers::{Failure, ImageJobPoll, KeyTrouble, ProviderCredentials, ProviderError};
 
-/// Terminalise a stuck generation as `failed` so it leaves the active window.
-///
-/// Guarded on the row still being in flight: a reap decision is made from a row
-/// list fetched at the top of the tick, and `GET /v1/models3d/{id}` can have
-/// terminalised the row since. Without the guard a generation that already
-/// returned a mesh to its caller is flipped to `failed` with `result_url` NULL.
-pub(super) async fn reap_generation(db: &Arc<dyn DatabaseStore>, gen_id: &str, reason: &str, notify: &Notify<'_>) {
-    match db
-        .update_generation_if_active(
-            gen_id, "failed", 0, None, Some(reason), Some(chrono::Utc::now()), None,
-        )
-        .await
-    {
-        Ok(w) if w.owns_outcome() => {}
-        Ok(_) => {
-            // Another observer terminalised it first; it owns the log update.
-            info!(generation_id = %gen_id, "poller: not reaping an already-terminal generation");
-            return;
-        }
-        Err(e) => {
-            // Still active, so the next tick reaps it again — and marks the log then.
-            warn!(generation_id = %gen_id, error = %e, "poller: failed to reap stuck generation");
-            return;
-        }
-    }
-    // A reap is a terminal transition like any other: the request log (same
-    // id) must not keep reading `pending` for a generation that has failed,
-    // and what it was billed goes back.
-    settle_terminal(db, gen_id, "failed", Some(reason)).await;
-    forget_router_job(notify.presenting, gen_id).await;
-    // And its webhook goes out, as for any other end: a caller waiting on it
-    // would otherwise wait forever.
-    if let Ok(Some(row)) = db.get_generation(gen_id).await {
-        dispatch_terminal_webhook(db, notify.wh_client, notify.mode, row, notify.presenting.cloned()).await;
+/// End a stuck generation `failed`, with its `failure`, so it leaves the active
+/// window: refunded, and its webhook sent, as for any other end. `claim` is
+/// this poll's own claim on its delivery, if it has one; a job another observer
+/// is delivering is left to that one.
+pub(super) async fn reap_generation(db: &Arc<dyn DatabaseStore>, gen: &Generation, failure: Failure, notify: &Notify<'_>, claim: Option<DeliveryClaim>) {
+    use crate::db::JobEnded;
+    let ending = Ending { progress: Some(0), claim, yields: true, ..Ending::without_result(GenerationStatus::Failed, Some(failure)) };
+    match finish_generation(db, notify, gen, ending).await {
+        Ok(JobEnded::Here { .. }) => forget_router_job(notify.presenting, &gen.id).await,
+        Ok(JobEnded::Busy) => info!(generation_id = %gen.id, "poller: another observer is delivering this generation; leaving its end to it"),
+        Ok(_) => info!(generation_id = %gen.id, "poller: not reaping an already-terminal generation"),
+        // Still active, so a later round reaps it again.
+        Err(e) => warn!(generation_id = %gen.id, error = %e, "poller: failed to reap stuck generation"),
     }
 }
 
-/// Result of polling one row, normalised across modalities so the reaper, DB
-/// update, and webhook dispatch stay modality-agnostic. A completed video or
-/// 3D row always carries `assets`: the clip `rehost_video` kept, or every
-/// mesh (see the mesh guard in the `model3d` branch below).
-struct PollOutcome {
+/// What a row's poll came to, for this replica's claim on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Polled {
+    /// Its vendor was asked, or its job has ended: the claim stays, and this
+    /// replica's next round asks again.
+    Asked,
+    /// Its job has finished, but this replica can't deliver it now: no slot
+    /// came free, or another observer is at it. Any replica may ask next.
+    StoodAside,
+    /// This replica can't ask about it. Another may be able to: during an
+    /// upgrade one has a model or a provider that another hasn't, and a key
+    /// may be set, or readable, on one alone.
+    NotMine,
+}
+
+/// What a vendor's answer means for the row, normalised across modalities so
+/// the reaper, the DB update and the webhook dispatch stay modality-agnostic.
+/// A completed video or 3D row always carries `assets`: the clip
+/// `rehost_video` kept, or every mesh.
+struct Outcome {
     status: GenerationStatus,
     progress: u8,
     result_url: Option<String>,
-    error: Option<String>,
-    /// Video and 3D: the re-hosted asset list, persisted to `metadata.assets`.
+    error: Option<Failure>,
+    /// The kept files, as they go into the row's metadata.
     assets: Option<serde_json::Value>,
+    /// The files this poll stored, and where: deleted again when the job turns
+    /// out to have ended without them.
+    stored: Option<Stored>,
+    /// This poll's claim on the job's delivery, held until the outcome is
+    /// written.
+    claim: Option<DeliveryClaim>,
+    /// The job has finished and its delivery is left for later
+    /// ([`Polled::StoodAside`]).
+    stood_aside: bool,
 }
 
-/// Shared poll-error policy: a non-retryable upstream error fails the row now
-/// (the job is gone and retrying cannot recover it); a retryable one is left
-/// alone unless the row is past MAX_ACTIVE_AGE.
-async fn handle_poll_error(
-    db: &Arc<dyn DatabaseStore>,
-    gen: &crate::types::Generation,
-    e: &crate::providers::ProviderError,
-    over_age: bool,
-    notify: &Notify<'_>,
-) {
-    if !e.is_retryable() {
-        warn!(generation_id = %gen.id, error = %e, "poller: non-retryable poll error, marking failed");
-        reap_generation(db, &gen.id, &e.to_string(), notify).await;
-    } else if over_age {
-        warn!(generation_id = %gen.id, error = %e, "poller: poll failing past max age, reaping");
-        reap_generation(db, &gen.id, "timed out awaiting provider", notify).await;
-    } else {
-        warn!(generation_id = %gen.id, error = %e, "poller: poll_status failed, will retry");
+impl Outcome {
+    /// A status with nothing delivered.
+    fn plain(status: GenerationStatus, progress: u8, error: Option<Failure>) -> Self {
+        Self { status, progress, result_url: None, error, assets: None, stored: None, claim: None, stood_aside: false }
     }
 }
 
-/// One row's poll: its vendor's status, and on a terminal one the guarded
-/// write, the log update and the webhook.
-// The tick's shared handles plus the row, from its one call site.
-#[allow(clippy::too_many_arguments)]
-pub(super) async fn poll_row(
-    db: &Arc<dyn DatabaseStore>,
-    registry: &Arc<ProviderRegistry>,
-    secrets_key: Option<[u8; 32]>,
-    mode: crate::config::Mode,
-    model3d_store: &Arc<dyn crate::proxy::storage::ImageStorage>,
-    wh_client: &reqwest::Client,
-    presenting: Option<&crate::access::present::Presenting>,
-    gen: crate::types::Generation,
-    // Whether the row is older than MAX_ACTIVE_AGE on the database's clock.
-    // Rows that can never advance are reaped once they are, so they stop
-    // taking a share of every tick's claim (see reap_generation).
-    over_age: bool,
-    // How long a vendor has to answer each status check (STATUS_ANSWER_BUDGET).
-    answer_budget: std::time::Duration,
-    // Whether the row is younger than ACCOUNT_RECORD_GRACE_SECS on the
-    // database's clock.
-    just_made: bool,
-    // The multiple of SKIP_WARNING_EVERY_SECS the row's age has passed.
-    skip_mark: i64,
-) {
-    // A reap notifies as every other terminal transition does.
-    let notify = &Notify { wh_client, mode, presenting };
+/// One row's poll: what its vendor says of the job, and what that means for
+/// the row. A finished job is delivered here, and a job that ended ended.
+pub(super) async fn poll_row(poller: &Poller, gen: &Generation, age: Age, asking: &Asking) -> Polled {
+    let row = RowPoll { poller, gen, age, asking };
+    row.run().await.unwrap_or_else(|decided| decided)
+}
 
-    // A new row of an org may not carry its vendor account yet: the submit
-    // records it just after the insert. Read as a row from before litegen
-    // recorded one, it would be polled on a guessed key, so it waits for the
-    // next tick. A row that can only run on the gateway's key (no org, or no
-    // secrets key to read an org's key with) has nothing to guess and is
-    // polled at once. (The database gives a row with no org the default
-    // org, so here the secrets key is what usually decides.)
-    if just_made && gen.org_id.is_some() && secrets_key.is_some() && recorded_vendor_account(&gen).is_none() {
-        info!(generation_id = %gen.id, "poller: a new generation's vendor account isn't recorded yet, skipping it this tick");
-        return;
-    }
+/// A row being polled. Its steps end the poll early with what it came to, as
+/// an `Err`.
+struct RowPoll<'a> {
+    poller: &'a Poller,
+    gen: &'a Generation,
+    age: Age,
+    asking: &'a Asking,
+}
 
-    // The key of the vendor account this job ran on (`resolve_job_credential`):
-    // `None` is the gateway's own instance. With no key of that account to
-    // use now, the job is not asked about on another account's, which would
-    // answer 404 and fail a job the vendor ran: it is skipped this tick, and
-    // past the maximum age reaped with the reason.
-    // Skipped every tick, such a row warns at its first skip and at the first
-    // poll past each SKIP_WARNING_EVERY_SECS mark of its age, with what failed,
-    // and logs at debug between them; its reap always warns. The row records
-    // the mark it warned at, so each mark warns once whichever replica polls.
-    let mut loud = over_age;
-    let mut resolved = resolve_job_credential_logging(db, secrets_key, &gen, loud).await;
-    // A database that can't record the mark warns: never a skip unsaid.
-    if !loud && matches!(resolved, JobCredential::Unavailable(_)) && db.note_poll_skip_warning(&gen.id, skip_mark).await.unwrap_or(true) {
-        // This poll warns: the key is asked for again, out loud, so the
-        // warning says what failed (a lookup, a decrypt, a parse).
-        loud = true;
-        resolved = resolve_job_credential_logging(db, secrets_key, &gen, loud).await;
-    }
-    let app_creds = match resolved.into_request_credentials() {
-        Ok(creds) => creds,
-        Err(why) => {
-            if over_age {
-                warn!(generation_id = %gen.id, provider = %gen.provider, reason = %why, "poller: no key of the account this job ran on past max age, reaping");
-                reap_generation(db, &gen.id, &why, notify).await;
-            } else if loud {
-                warn!(generation_id = %gen.id, provider = %gen.provider, reason = %why, "poller: no key of the account this job ran on, skipping it until there is one (this warns at the first skip and at each 10 minutes of the job's age)");
-            } else {
-                tracing::debug!(generation_id = %gen.id, provider = %gen.provider, reason = %why, "poller: no key of the account this job ran on, skipping it this tick");
-            }
-            return;
+impl RowPoll<'_> {
+    async fn run(&self) -> Result<Polled, Polled> {
+        let gen = self.gen;
+        // A row this new and without its vendor account may still be waiting
+        // for it (ACCOUNT_RECORD_GRACE_SECS). Read as a row from before litegen
+        // recorded one, it would be polled on a guessed key. A row that can
+        // only run on the gateway's key (no org, or no secrets key to read an
+        // org's key with) has nothing to guess and is polled at once. (The
+        // database gives a row with no org the default org, so here the
+        // secrets key is what usually decides.)
+        if self.age.just_made() && gen.org_id.is_some() && self.poller.secrets_key.is_some() && recorded_vendor_account(gen).is_none() {
+            info!(generation_id = %gen.id, "poller: a new generation's vendor account isn't recorded yet, skipping it this round");
+            return Err(Polled::Asked);
         }
-    };
-
-    // A finished 3D job's delivery claim, or a finished video's, held until
-    // the outcome is written.
-    let mut delivery_claim: Option<crate::proxy::delivery_lease::DeliveryClaim> = None;
-
-    let outcome: Option<PollOutcome> = match gen.media_type.as_str() {
-        "video" => {
-            let provider = match registry
-                .video_provider_for_request(&gen.provider, app_creds)
-                .await
-            {
-                Some(p) => p,
-                None => {
-                    if over_age {
-                        warn!(generation_id = %gen.id, provider = %gen.provider, "poller: provider not found past max age, reaping");
-                        reap_generation(db, &gen.id, "provider no longer configured", notify).await;
-                    } else {
-                        warn!(generation_id = %gen.id, provider = %gen.provider, "poller: provider not found, skipping");
-                    }
-                    return;
-                }
-            };
-
-            let provider_job_id = match &gen.provider_job_id {
-                Some(id) => id.clone(),
-                None => {
-                    if over_age {
-                        warn!(generation_id = %gen.id, "poller: no provider_job_id past max age, reaping");
-                        reap_generation(db, &gen.id, "no provider job id was recorded", notify).await;
-                    } else {
-                        warn!(generation_id = %gen.id, "poller: no provider_job_id, skipping");
-                    }
-                    return;
-                }
-            };
-
-            let handle = VideoGenerationHandle {
-                provider_job_id,
-                provider: gen.provider.clone(),
-                model: gen.model.clone(),
-            };
-
-            // Kept or not as the request decided at submit. A finished video
-            // that is kept is claimed before any of it is downloaded: one
-            // observer keeps it; the others stand aside and write `processing`.
-            let keep = crate::access::row_keeps_outputs(gen.metadata.as_ref());
-            let mut poll = match crate::proxy::router::poll_video_claimed(
-                &provider, &handle, keep, db, &gen.id, crate::proxy::delivery_lease::Observer::Poller, Some(answer_budget),
-            ).await {
-                Ok((p, claim)) => {
-                    delivery_claim = claim;
-                    p
-                }
-                Err(e) => {
-                    handle_poll_error(db, &gen, &e, over_age, notify).await;
-                    return;
-                }
-            };
-
-            // Keep a finished video on litegen storage now, in the tick that
-            // saw it finish: the vendor's URL may expire within the hour.
-            if poll.status == GenerationStatus::Completed {
-                let default_aws = crate::config::AwsConfig::default();
-                let aws = presenting.map_or(&default_aws, |p| &p.router.config.aws);
-                let (store, prefix) = match gen.app_id.as_deref().filter(|_| keep) {
-                    Some(app_id) => match crate::api::handlers::app_store_for_writing(db, secrets_key, aws, tenant_bucket(mode, presenting), app_id).await {
-                        Ok(found) => found.unwrap_or_else(|| (model3d_store.clone(), None)),
-                        // Its bucket is down and litegen's store may not stand
-                        // in: the video waits for it, up to the maximum age.
-                        Err(reason) => {
-                            if over_age {
-                                reap_generation(db, &gen.id, &format!("the video finished but could not be kept: {reason}"), notify).await;
-                            } else {
-                                warn!(generation_id = %gen.id, reason = %reason, "poller: finished video has nowhere to be kept yet, will retry");
-                            }
-                            return;
-                        }
-                    },
-                    None => (model3d_store.clone(), None),
-                };
-                // The bytes move on: no copy of a video that may be 1 GiB.
-                let data = poll.video_data.take();
-                let public_only = !presenting.is_some_and(|p| p.router.config.storage_access.unchecked_vendor_hosts);
-                let keeping = crate::proxy::router::rehost_video(
-                    &store, prefix.as_deref(), &gen.id,
-                    data, poll.video_url.as_deref(), poll.content_type.as_deref(), keep, public_only,
-                );
-                let stored = match delivery_claim.as_ref() {
-                    Some(claim) => claim.renewing_while(keeping).await,
-                    None => keeping.await,
-                };
-                match stored {
-                    Ok(stored) => Some(PollOutcome {
-                        status: poll.status,
-                        progress: poll.progress,
-                        result_url: Some(stored.url),
-                        error: poll.error,
-                        assets: Some(serde_json::json!({ "assets": [stored.asset] })),
-                    }),
-                    // Nothing litegen can keep: the generation has failed, and
-                    // it ends now as any vendor failure does (refund, webhook).
-                    Err(crate::proxy::router::RehostError::Permanent(why)) => Some(PollOutcome {
-                        status: GenerationStatus::Failed,
-                        progress: poll.progress,
-                        result_url: None,
-                        error: Some(format!("the video finished but could not be kept: {why}")),
-                        assets: None,
-                    }),
-                    Err(e) => {
-                        if over_age {
-                            warn!(generation_id = %gen.id, error = %e, "poller: video still could not be kept past max age, reaping");
-                            reap_generation(db, &gen.id, &format!("the video finished but could not be kept: {e}"), notify).await;
-                        } else {
-                            warn!(generation_id = %gen.id, error = %e, "poller: finished video could not be kept, will retry");
-                        }
-                        return;
-                    }
-                }
-            } else {
-                Some(PollOutcome {
-                    status: poll.status,
-                    progress: poll.progress,
-                    result_url: poll.video_url,
-                    error: poll.error,
-                    assets: None,
-                })
-            }
-        }
-        "model3d" => {
-            let provider = match registry
-                .model3d_provider_for_request(&gen.provider, app_creds)
-                .await
-            {
-                Some(p) => p,
-                None => {
-                    if over_age {
-                        warn!(generation_id = %gen.id, provider = %gen.provider, "poller: 3d provider not found past max age, reaping");
-                        reap_generation(db, &gen.id, "provider no longer configured", notify).await;
-                    } else {
-                        warn!(generation_id = %gen.id, provider = %gen.provider, "poller: 3d provider not found, skipping");
-                    }
-                    return;
-                }
-            };
-            let provider_job_id = match gen.provider_job_id.clone() {
-                Some(id) => id,
-                None => {
-                    if over_age {
-                        warn!(generation_id = %gen.id, "poller: no provider_job_id past max age, reaping");
-                        reap_generation(db, &gen.id, "no provider job id was recorded", notify).await;
-                    } else {
-                        warn!(generation_id = %gen.id, "poller: no provider_job_id, skipping");
-                    }
-                    return;
-                }
-            };
-            let mut handle = crate::providers::Model3dGenerationHandle {
-                provider_job_id,
-                provider: gen.provider.clone(),
-                model: gen.model.clone(),
-                stage_context: gen
-                    .metadata
-                    .as_ref()
-                    .and_then(|m| m.get("stage_context").cloned()),
-            };
-            // What the delivery must do, read off the row: the poller cannot
-            // see the router's job map.
-            let delivery = crate::proxy::model3d_deliver::DeliveryPlan::from_row(&gen);
-            // An adapter that downloads a finished job's files asks the gate
-            // first, so the poller downloads only what it delivers, and holds
-            // no files while it waits for a slot. A job that keeps nothing
-            // hands out the vendor's links, so its adapter only checks them.
-            let gate = crate::proxy::delivery_lease::DeliveryGate::new(db, &gen.id, crate::proxy::delivery_lease::Observer::Poller)
-                .links_only(delivery.keep_nothing);
-            // The vendor has STATUS_ANSWER_BUDGET to answer, until the
-            // adapter asks the gate (AnswerBudget).
-            let check = AnswerBudget::gated(Some(answer_budget), &gate);
-            let mut poll = match check.answer(provider.poll_status_gated(&handle, &check)).await {
-                Ok(p) => p,
-                Err(e) => {
-                    handle_poll_error(db, &gen, &e, over_age, notify).await;
-                    return;
-                }
-            };
-            // A vendor flow's next billed stage, or its new continuation
-            // state — the same bookkeeping the client's poll applies. A
-            // start the vendor is slow to answer leaves this poll at the
-            // budget, and goes on, on a task of its own, to be recorded.
-            let advanced = AnswerBudget::whole(Some(answer_budget)).answer(async {
-                crate::proxy::model3d_stages::advance(db, &provider, &gen.id, &mut handle, &mut poll, "poller").await;
-                Ok::<(), crate::providers::ProviderError>(())
-            }).await;
-            if let Err(e) = advanced {
-                handle_poll_error(db, &gen, &e, over_age, notify).await;
-                return;
-            }
-
-            // A finished job is delivered by one observer: the poller only
-            // if it claims the delivery. It waits for a slot; a lease
-            // another observer holds makes it stand aside this tick. An
-            // adapter that never asked the gate is claimed for here.
-            match gate.into_outcome() {
-                crate::proxy::delivery_lease::GateState::Claimed(claim) => delivery_claim = Some(claim),
-                crate::proxy::delivery_lease::GateState::Refused => {
-                    info!(generation_id = %gen.id, "poller: another observer is delivering this 3d job");
-                    crate::proxy::model3d_deliver::stand_aside(&mut poll);
-                }
-                crate::proxy::delivery_lease::GateState::NotAsked if crate::proxy::model3d_deliver::needs_delivery(&poll) => {
-                    delivery_claim = crate::proxy::delivery_lease::claim_delivery(
-                        db, &gen.id, crate::proxy::delivery_lease::Observer::Poller,
-                    ).await;
-                    if delivery_claim.is_none() {
-                        info!(generation_id = %gen.id, "poller: another observer is delivering this 3d job");
-                        crate::proxy::model3d_deliver::stand_aside(&mut poll);
-                    }
-                }
-                crate::proxy::delivery_lease::GateState::NotAsked => {}
-            }
-
-            // Re-host NOW, in the same tick that observed completion: several
-            // vendors expire their download URLs within minutes, so the bytes
-            // `poll` already carries must be moved to litegen-owned storage
-            // before the next poll cycle rather than deferred.
-            // Normalise, measure and fill in the promised containers BEFORE
-            // rehost — the step the client's poll runs too, by the plan read
-            // off the row above.
-            let requested = delivery.requested_formats.clone();
-            let keep = !delivery.keep_nothing;
-            // The server's `mesh.draco` settings, from the router's config,
-            // as the client's poll reads them.
-            let draco = presenting.map_or_else(|| crate::config::DracoConfig::default().options(), |p| p.router.config.mesh.draco.options());
-            crate::proxy::model3d_deliver::deliver_poll(&mut poll, delivery, &gen.id, draco).await;
-            // Keeping nothing: the vendor's own files are the answer, or there is none.
-            let handed_out = if !keep && poll.status == GenerationStatus::Completed {
-                match crate::proxy::router::keep_nothing_model3d_assets(&poll.files) {
-                    Ok(a) => Some(a),
-                    Err(why) => {
-                        poll.status = GenerationStatus::Failed;
-                        poll.error = Some(why);
-                        None
-                    }
-                }
-            } else {
-                None
-            };
-
-            let assets = if handed_out.is_some() {
-                handed_out
-            } else if poll.status == GenerationStatus::Completed && !poll.files.is_empty() {
-                // Per-app BYO bucket (and its configured prefix) if the app set
-                // one up, else the shared global store passed in by the caller.
-                let default_aws = crate::config::AwsConfig::default();
-                let aws = presenting.map_or(&default_aws, |p| &p.router.config.aws);
-                let (store, prefix) = match gen.app_id.as_deref() {
-                    Some(app_id) => match crate::api::handlers::app_store_for_writing(db, secrets_key, aws, tenant_bucket(mode, presenting), app_id).await {
-                        Ok(found) => found.unwrap_or_else(|| (model3d_store.clone(), None)),
-                        // Its bucket is down and litegen's store may not stand
-                        // in: the mesh waits for it, up to the maximum age.
-                        Err(reason) => {
-                            if over_age {
-                                reap_generation(db, &gen.id, &format!("could not store the 3d assets: {reason}"), notify).await;
-                            } else {
-                                warn!(generation_id = %gen.id, reason = %reason, "poller: finished 3d job has nowhere to be kept yet, will retry");
-                            }
-                            return;
-                        }
-                    },
-                    None => (model3d_store.clone(), None),
-                };
-                // The files move on to the store, never copied.
-                match crate::proxy::router::rehost_model3d_files(
-                    &store, prefix.as_deref(), &gen.id, std::mem::take(&mut poll.files),
-                ).await {
-                    Ok(a) => Some(a),
-                    Err(e) => {
-                        // Storage failure is retryable — leave the row
-                        // non-terminal so the next tick tries again rather
-                        // than reporting a completed generation with no mesh.
-                        // But not forever: this `continue` skips the
-                        // over-age reap at the end of the loop, so a store
-                        // that never recovers (revoked BYO bucket key) would
-                        // keep the row re-downloading and re-converting every
-                        // tick and holding a slot in every tick's claim.
-                        if over_age {
-                            warn!(generation_id = %gen.id, error = %e, "poller: 3d asset upload still failing past max age, reaping");
-                            reap_generation(db, &gen.id, &format!("could not store the 3d assets: {e}"), notify).await;
-                        } else {
-                            warn!(generation_id = %gen.id, error = %e, "poller: 3d asset upload failed, will retry");
-                        }
-                        return;
-                    }
-                }
-            } else {
-                None
-            };
-
-            // Contract: a completed generation ALWAYS carries a mesh. If the
-            // provider reported success without one, that is a failure, not a
-            // degraded success — a paid generation the caller cannot use. This
-            // mirrors `get_3d_status` exactly so the two paths that can observe
-            // completion never disagree about the same job.
-            //
-            // This is routed through the normal terminal `PollOutcome` tail
-            // (status: Failed) rather than `reap_generation` + `continue`.
-            // `reap_generation` is for rows that are stuck or unreachable —
-            // no provider configured, no job id recorded, over-age with no
-            // terminal status — which genuinely have no provider verdict to
-            // report. A provider that answered `Completed` without a mesh DID
-            // give a verdict; it's just a failed one. Treating it as a normal
-            // terminal `Failed` (rather than a reap) is the more correct
-            // classification on its own, and it has the side effect of
-            // running the same webhook-dispatch path a provider-reported
-            // `Failed` gets — a caller watching webhooks, not polling, must
-            // still learn this generation failed. Do not "simplify" this back
-            // to `reap_generation`; that would silently drop the webhook.
-            // GLB first, matching `Model3dGenerationResponse::mesh()` — with
-            // several containers delivered, `result_url` must not depend on
-            // which one the adapter happened to push first.
-            let mesh_url = assets.as_ref().and_then(|a| {
-                let meshes = || a.iter().filter(|x| x.kind == crate::types::Model3dAssetKind::Mesh);
-                meshes()
-                    .find(|x| x.format.eq_ignore_ascii_case(crate::types::DEFAULT_MODEL3D_FORMAT))
-                    .or_else(|| meshes().next())
-                    .map(|m| m.url.clone())
-            });
-            let mesh_missing = poll.status == GenerationStatus::Completed && mesh_url.is_none();
-
-            // The second half of the same contract: every container the
-            // caller was promised at submit must be present, not merely one
-            // mesh. Read back off the row because the poller cannot see the
-            // router's in-flight job map. Same reasoning as the mesh guard
-            // above — a partial delivery is a paid generation the caller
-            // cannot use, so it takes the terminal `Failed` tail (and thus
-            // the webhook) rather than being reported as success. `requested`
-            // is the same binding the synthesis step above read, so what is
-            // enforced here is exactly what was attempted there.
-            let missing = if poll.status == GenerationStatus::Completed {
-                let delivered: Vec<String> = assets.as_ref().map(|a| {
-                    a.iter()
-                        .filter(|x| x.kind == crate::types::Model3dAssetKind::Mesh)
-                        .map(|x| x.format.to_ascii_lowercase())
-                        .collect()
-                }).unwrap_or_default();
-                crate::types::missing_model3d_formats(&requested, &delivered)
-            } else {
-                Vec::new()
-            };
-
-            if mesh_missing || !missing.is_empty() {
-                let reason = if mesh_missing {
-                    "provider reported success without a mesh asset".to_string()
-                } else {
-                    format!(
-                        "provider did not return the requested format(s): {}",
-                        missing.join(", ")
-                    )
-                };
-                warn!(generation_id = %gen.id, reason = %reason, "poller: failing the 3d row");
-                Some(PollOutcome {
-                    status: GenerationStatus::Failed,
-                    progress: poll.progress,
-                    result_url: None,
-                    error: Some(reason),
-                    assets: None,
-                })
-            } else {
-                Some(PollOutcome {
-                    status: poll.status,
-                    progress: poll.progress,
-                    result_url: mesh_url,
-                    error: poll.error,
-                    // The terminal write merges into metadata, so submit's
-                    // keys survive; `requested_formats` is re-stated so a row
-                    // whose submit-time write was lost still carries it.
-                    assets: assets.map(|a| serde_json::json!({
-                        "assets": a,
-                        "requested_formats": requested,
-                    })),
-                })
-            }
-        }
-        "image" => {
-            // A late image (docs/async-images.md): a job the vendor took
-            // after the call that submitted it had answered.
-            let provider = match registry.image_provider_for_request(&gen.provider, app_creds).await {
-                Some(p) => p,
-                None => {
-                    if over_age {
-                        reap_generation(db, &gen.id, "provider no longer configured", notify).await;
-                    } else {
-                        warn!(generation_id = %gen.id, provider = %gen.provider, "poller: image provider not found, skipping");
-                    }
-                    return;
-                }
-            };
-            // A row written `completed` at once that lost that write has no
-            // job to ask about: past max age it is reaped, not skipped forever.
-            let Some(job) = gen.provider_job_id.clone() else {
-                if over_age {
-                    reap_generation(db, &gen.id, "no provider job id was recorded", notify).await;
-                } else {
-                    warn!(generation_id = %gen.id, "poller: image row with no vendor job, skipping");
-                }
-                return;
-            };
-            let resume = gen
-                .metadata
-                .as_ref()
-                .and_then(|m| m.pointer("/image_job/resume"))
-                .filter(|v| !v.is_null())
-                .cloned();
-            // The vendor hands the image over in the same call: it has
-            // STATUS_ANSWER_BUDGET to say whether the image is done, and the
-            // image's download, once it starts, is not counted (AnswerBudget).
-            match AnswerBudget::whole(Some(answer_budget)).answer(provider.poll_job(&gen.model, &job, resume.as_ref())).await {
-                Ok(crate::providers::ImageJobPoll::Running) => Some(PollOutcome {
-                    status: GenerationStatus::Processing,
-                    progress: 50,
-                    result_url: None,
-                    error: None,
-                    assets: None,
-                }),
-                Ok(crate::providers::ImageJobPoll::Failed(why)) => Some(PollOutcome {
-                    status: GenerationStatus::Failed,
-                    progress: 0,
-                    result_url: None,
-                    error: Some(why),
-                    assets: None,
-                }),
-                Ok(crate::providers::ImageJobPoll::Done(output)) => {
-                    let default_aws = crate::config::AwsConfig::default();
-                    let aws = presenting.map_or(&default_aws, |p| &p.router.config.aws);
-                    match keep_late_image(db, secrets_key, aws, tenant_bucket(mode, presenting), model3d_store, &gen, output).await {
-                        Ok(assets) => Some(PollOutcome {
-                            status: GenerationStatus::Completed,
-                            progress: 100,
-                            result_url: assets.first().map(|a| a.url.clone()),
-                            error: None,
-                            assets: Some(serde_json::json!({ "assets": assets })),
-                        }),
-                        // Its bucket is down and litegen's store may not stand
-                        // in: the image waits for it, up to the maximum age.
-                        Err(reason) => {
-                            if over_age {
-                                reap_generation(db, &gen.id, &format!("the image finished but could not be kept: {reason}"), notify).await;
-                            } else {
-                                warn!(generation_id = %gen.id, reason = %reason, "poller: finished image has nowhere to be kept yet, will retry");
-                            }
-                            return;
-                        }
-                    }
-                }
-                Err(e) => {
-                    handle_poll_error(db, &gen, &e, over_age, notify).await;
-                    return;
-                }
-            }
-        }
-        other => {
-            // Only video, 3D and late images are async; a row of any other
-            // kind still active here lost its write, and past max age it is
-            // reaped rather than skipped forever.
-            if over_age {
-                warn!(generation_id = %gen.id, media_type = %other, "poller: a row with no async provider is past max age, reaping");
-                reap_generation(db, &gen.id, "no async provider drives this generation", notify).await;
-            } else {
-                warn!(generation_id = %gen.id, media_type = %other, "poller: no async provider for media type, skipping");
-            }
-            return;
-        }
-    };
-    let Some(outcome) = outcome else { return };
-
-    let is_terminal = matches!(
-        outcome.status,
-        GenerationStatus::Completed | GenerationStatus::Failed | GenerationStatus::Cancelled
-    );
-
-    // A row that is reachable and polling cleanly but still hasn't reached a
-    // terminal state after MAX_ACTIVE_AGE is treated as stuck and reaped.
-    if !is_terminal && over_age {
-        warn!(generation_id = %gen.id, "poller: still non-terminal past max age, reaping");
-        reap_generation(db, &gen.id, "timed out: no terminal status within max active age", notify).await;
-        return;
-    }
-    let completed_at = if is_terminal {
-        Some(chrono::Utc::now())
-    } else {
-        None
-    };
-
-    let status_str = outcome.status.to_string();
-    // ONE guarded, atomic write: status + result_url + assets together, and
-    // only while the row is still in flight. `GET /v1/models3d/{id}` is the
-    // other terminal observer and the SDK polls it faster than this loop
-    // ticks, so an unguarded write here would overturn a decided outcome
-    // (resurrect a cancel, revert a completed row to `processing`) and a
-    // split write could leave a row `completed` with no mesh.
-    let write = match db.update_generation_if_active(
-        &gen.id,
-        &status_str,
-        outcome.progress as i32,
-        outcome.result_url.as_deref(),
-        outcome.error.as_deref(),
-        completed_at,
-        outcome.assets.as_ref(),
-    ).await {
-        Ok(w) => w,
-        Err(e) => {
-            warn!(generation_id = %gen.id, error = %e, "poller: update_generation_if_active failed");
-            return;
-        }
-    };
-    // The outcome is written (or lost to another observer's): the claim
-    // has done its job, and releasing it now frees a row this write did
-    // not settle for the next tick.
-    drop(delivery_claim);
-    if !write.owns_outcome() {
-        // The other observer terminalised this row between this tick's claim
-        // of it and now. It owns the log update and the webhook; doing
-        // either here would duplicate them.
-        info!(generation_id = %gen.id, "poller: row already terminal, leaving it to the observer that wrote it");
-        return;
-    }
-    // This tick read the row, so a row gone now went with its org or app,
-    // deleted while the job was delivered: what the delivery stored is
-    // recorded for deletion (migration 031).
-    if write == crate::db::GenerationWrite::Missing && is_terminal {
-        crate::proxy::tenant_files::record_files_of_a_vanished_generation(
-            &**db, &gen.id, gen.org_id.as_deref(), gen.app_id.as_deref(), outcome.result_url.as_deref(), outcome.assets.as_ref(),
-        )
-        .await;
-    }
-
-    // The submit handler logged this request `pending` under the same id;
-    // move that row to the outcome too, or `/v1/logs` reads `pending`
-    // forever. Best-effort: the generation row above is the source of truth.
-    if is_terminal {
-        settle_terminal(db, &gen.id, &status_str, outcome.error.as_deref()).await;
-        forget_router_job(presenting, &gen.id).await;
-    }
-
-    info!(
-        generation_id = %gen.id,
-        status = %status_str,
-        progress = %outcome.progress,
-        "poller: updated generation status"
-    );
-
-    // Dispatch webhook if terminal and the key has a webhook_url. Reaching
-    // here means THIS observer wrote the terminal row (`wrote` above), so
-    // the delivery fires exactly once whichever path won the race.
-    if is_terminal {
-        // The webhook payload must carry the assets the same row now has:
-        // building it from the pre-poll snapshot with `..gen` shipped
-        // `metadata: None`, so a webhook consumer got `result_url` and no
-        // preview/polycount while `GET /v1/generations/{id}` had both.
-        let metadata = outcome.assets.clone().or_else(|| gen.metadata.clone());
-        let updated_gen = crate::types::Generation {
-            status: outcome.status,
-            progress: outcome.progress as i32,
-            result_url: outcome.result_url,
-            error_message: outcome.error,
-            completed_at,
-            metadata,
-            ..gen
+        let creds = self.credentials().await?;
+        let outcome = match gen.media_type.as_str() {
+            "video" => self.video(creds).await?,
+            "model3d" => self.model3d(creds).await?,
+            // A late image (docs/async-images.md): a job the vendor took after
+            // the call that submitted it had answered.
+            "image" => self.image(creds).await?,
+            // Nothing else is async: a row of any other kind that is still
+            // active here lost its write.
+            _ => return Err(self.wait("no async provider drives this generation", None).await),
         };
-        dispatch_terminal_webhook(db, wh_client, mode, updated_gen, presenting.cloned()).await;
+        Ok(self.settle(outcome).await)
+    }
+
+    // ─── Ends that need no answer ───────────────────────────────────────
+
+    /// Nothing more can be done about the row now. It is asked about again,
+    /// and past the maximum age it is failed, saying `why`.
+    async fn wait(&self, why: &str, claim: Option<DeliveryClaim>) -> Polled {
+        self.wait_logging(why, why, claim).await
+    }
+
+    /// [`wait`](Self::wait), with a `reason` for the log that whoever can read
+    /// the row isn't told.
+    async fn wait_logging(&self, why: &str, reason: &str, claim: Option<DeliveryClaim>) -> Polled {
+        let gen = self.gen;
+        if self.age.over() {
+            warn!(generation_id = %gen.id, provider = %gen.provider, reason = %reason, "poller: past the maximum age, reaping");
+            reap_generation(&self.poller.db, gen, why.into(), &self.poller.notify(), claim).await;
+        } else {
+            let polls = self.poller.rows().say_it_waits(&gen.id, why);
+            if let Some(polls) = polls {
+                warn!(generation_id = %gen.id, provider = %gen.provider, reason = %reason, polls, "poller: nothing came of this poll, will retry");
+            }
+        }
+        Polled::Asked
+    }
+
+    /// This replica can't ask about the job, saying `why`: it is left to the
+    /// others, and past the maximum age it is failed, when none of them could.
+    async fn not_mine(&self, why: &str) -> Polled {
+        if self.age.over() {
+            return self.wait(why, None).await;
+        }
+        warn!(generation_id = %self.gen.id, provider = %self.gen.provider, reason = %why, "poller: this replica can't ask about this generation; leaving it to another");
+        Polled::NotMine
+    }
+
+    /// A poll that failed. What the adapter says of this replica (it has no
+    /// such model, or no key) is not the vendor's word on the job. Nor is its
+    /// refusal of the key: the job goes on, and is there to be had once the key
+    /// is replaced or the account is paid. Any other error that can't pass ends
+    /// the job (it is gone, and asking again can't recover it), and one that can
+    /// waits for the next poll.
+    async fn failed(&self, e: ProviderError, claim: Option<DeliveryClaim>) -> Polled {
+        let provider = &self.gen.provider;
+        let refused = KeyTrouble::of(provider, &e).map(|trouble| if trouble.passes() { "takes no more requests for now" } else { "can't be used now" });
+        match (&e, refused) {
+            (ProviderError::ModelNotSupported { .. } | ProviderError::NotConfigured(_), _) => self.not_mine(&e.to_string()).await,
+            (_, Some(refused)) => {
+                let account = format!("the account at {provider} that it runs on {refused}");
+                // What the vendor says of the gateway's own is for its operator.
+                let tenants_own = recorded_vendor_account(self.gen).is_some_and(|account| account != "platform");
+                let why = if tenants_own { format!("{account}: {e}") } else { account.clone() };
+                self.wait_logging(&why, &format!("{account}: {e}"), claim).await
+            }
+            _ if e.is_retryable() => self.wait(&format!("timed out awaiting provider: {e}"), claim).await,
+            _ => {
+                warn!(generation_id = %self.gen.id, error = %e, "poller: non-retryable poll error, marking failed");
+                let failure = Failure::new(e.to_string(), e.made(true));
+                reap_generation(&self.poller.db, self.gen, failure, &self.poller.notify(), claim).await;
+                Polled::Asked
+            }
+        }
+    }
+
+    // ─── What asking the vendor needs ───────────────────────────────────
+
+    /// The key of the vendor account this job ran on
+    /// (`resolve_job_credential`): `None` is the gateway's own instance. With
+    /// no key of that account to use now, the job is not asked about on
+    /// another account's, which would answer 404 and fail a job the vendor
+    /// ran: this replica leaves it, and past the maximum age it is reaped with
+    /// the reason.
+    ///
+    /// Left again and again, such a row warns the first time and at the first
+    /// poll past each SKIP_WARNING_EVERY_SECS mark of its age, with what
+    /// failed, and logs at debug between them; its reap always warns. The row
+    /// records the mark it warned at, so each mark warns once whichever
+    /// replica polls.
+    async fn credentials(&self) -> Result<Option<ProviderCredentials>, Polled> {
+        let (gen, db, secrets_key) = (self.gen, &self.poller.db, self.poller.secrets_key);
+        let mut loud = self.age.over();
+        let mut resolved = resolve_job_credential_logging(db, secrets_key, gen, loud).await;
+        // A database that can't record the mark warns: never a skip unsaid.
+        if !loud && matches!(resolved, JobCredential::Unavailable(_)) && db.note_poll_skip_warning(&gen.id, self.age.skip_mark()).await.unwrap_or(true) {
+            // This poll warns: the key is asked for again, out loud, so the
+            // warning says what failed (a lookup, a decrypt, a parse).
+            loud = true;
+            resolved = resolve_job_credential_logging(db, secrets_key, gen, loud).await;
+        }
+        let why = match resolved.into_request_credentials() {
+            Ok(creds) => return Ok(creds),
+            Err(why) => why,
+        };
+        if self.age.over() {
+            return Err(self.wait(&why, None).await);
+        }
+        if loud {
+            warn!(generation_id = %gen.id, provider = %gen.provider, reason = %why, "poller: no key of the account this job ran on, leaving it until there is one (this warns the first time and at each 10 minutes of the job's age)");
+        } else {
+            tracing::debug!(generation_id = %gen.id, provider = %gen.provider, reason = %why, "poller: no key of the account this job ran on, leaving it");
+        }
+        Err(Polled::NotMine)
+    }
+
+    /// The vendor's id of the job. A row without one lost the write that named
+    /// it, and nobody can ask about it.
+    async fn vendor_job(&self) -> Result<String, Polled> {
+        match self.gen.provider_job_id.clone() {
+            Some(job) => Ok(job),
+            None => Err(self.wait("no provider job id was recorded", None).await),
+        }
+    }
+
+    /// `found`, this replica's adapter for the row's provider.
+    async fn adapter<P>(&self, found: Option<P>) -> Result<P, Polled> {
+        match found {
+            Some(adapter) => Ok(adapter),
+            None => Err(self.not_mine("provider no longer configured").await),
+        }
+    }
+
+    fn delivery(&self) -> Delivery<'_> {
+        Delivery { db: &self.poller.db, id: &self.gen.id, org_id: self.gen.org_id.as_deref() }
+    }
+
+    /// Where the job's files go: its app's own bucket and prefix, or `ours` in
+    /// litegen's store. An app's bucket that is down is an error where
+    /// litegen's store may not stand in for it.
+    async fn store(&self, ours: (Arc<dyn ImageStorage>, Option<String>)) -> Result<(Arc<dyn ImageStorage>, Option<String>), String> {
+        let Poller { db, secrets_key, mode, presenting, .. } = self.poller;
+        let Some(app_id) = self.gen.app_id.as_deref() else { return Ok(ours) };
+        let default_aws = crate::config::AwsConfig::default();
+        let aws = presenting.as_ref().map_or(&default_aws, |p| &p.router.config.aws);
+        // Whose this deployment's app buckets are: by the poller's mode, with
+        // the tests' switch read from the router's config when there is one.
+        let tenant = crate::api::handlers::tenant_bucket(*mode, presenting.as_ref().map(|p| p.router.config.as_ref()));
+        let own = crate::api::handlers::app_store_for_writing(db, *secrets_key, aws, tenant, app_id).await?;
+        Ok(own.unwrap_or(ours))
+    }
+
+    // ─── Each kind of job ───────────────────────────────────────────────
+
+    async fn video(&self, creds: Option<ProviderCredentials>) -> Result<Outcome, Polled> {
+        let (poller, gen) = (self.poller, self.gen);
+        let provider = self.adapter(poller.registry.video_provider_for_job(&gen.provider, creds).await).await?;
+        let handle = crate::providers::VideoGenerationHandle { provider_job_id: self.vendor_job().await?, provider: gen.provider.clone(), model: gen.vendor_model().to_string() };
+        // Kept or not as the request decided at submit. A finished video that
+        // is kept is claimed before any of it is downloaded: one observer
+        // keeps it, and the others stand aside.
+        let keep = crate::access::row_keeps_outputs(gen.metadata.as_ref());
+        let asked = crate::proxy::router::poll_video_claimed(&provider, &handle, keep, self.delivery(), poller.observer, self.asking).await;
+        let ClaimedPoll { mut poll, claim, stood_aside } = match asked {
+            Ok(asked) => asked,
+            Err((e, claim)) => return Err(self.failed(e, claim).await),
+        };
+        if poll.status != GenerationStatus::Completed {
+            return Ok(Outcome { result_url: poll.video_url, claim, stood_aside, ..Outcome::plain(poll.status, poll.progress, poll.error) });
+        }
+        // Keep it now, in the poll that saw it finish: the vendor's URL may
+        // expire within the hour.
+        let ours = (poller.model3d_store.clone(), None);
+        let kept_where = if keep { self.store(ours).await } else { Ok(ours) };
+        let (store, prefix) = match kept_where {
+            Ok(found) => found,
+            Err(why) => return Err(self.wait(&format!("the video finished but could not be kept: {why}"), claim).await),
+        };
+        // The clip moves on, wherever its adapter put it.
+        let data = poll.video_data.take();
+        let public_only = !poller.presenting.as_ref().is_some_and(|p| p.router.config.storage_access.unchecked_vendor_hosts);
+        let names = poller.file_names(&gen.id, crate::store::VIDEO_PATH_PREFIX, prefix.as_deref());
+        let keeping = crate::proxy::router::rehost_video(&store, &names, data, poll.video_url.as_deref(), poll.content_type.as_deref(), keep, public_only);
+        let kept = in_time(claim.as_ref(), keeping).await.unwrap_or_else(|late| Err(late.into()));
+        match kept {
+            Ok(kept) => Ok(Outcome {
+                assets: Some(serde_json::json!({ "assets": [kept.asset] })),
+                stored: keep.then(|| Stored { store, urls: vec![kept.url.clone()] }),
+                result_url: Some(kept.url),
+                claim,
+                ..Outcome::plain(poll.status, poll.progress, poll.error)
+            }),
+            // Nothing litegen can keep: the generation has failed, and it ends
+            // now as any vendor failure does (refund, webhook).
+            Err(crate::proxy::router::RehostError::Permanent(why)) => {
+                Ok(Outcome { claim, ..Outcome::plain(GenerationStatus::Failed, poll.progress, Some(format!("the video finished but could not be kept: {why}").into())) })
+            }
+            Err(passing) => Err(self.wait(&format!("the video finished but could not be kept: {passing}"), claim).await),
+        }
+    }
+
+    async fn model3d(&self, creds: Option<ProviderCredentials>) -> Result<Outcome, Polled> {
+        let (poller, gen) = (self.poller, self.gen);
+        let provider = self.adapter(poller.registry.model3d_provider_for_job(&gen.provider, creds).await).await?;
+        let handle = crate::providers::Model3dGenerationHandle {
+            provider_job_id: self.vendor_job().await?,
+            provider: gen.provider.clone(),
+            model: gen.vendor_model().to_string(),
+            stage_context: gen.metadata.as_ref().and_then(|m| m.get("stage_context").cloned()),
+        };
+        // What the delivery must do, read off the row: the poller cannot see
+        // the router's job map.
+        let plan = crate::proxy::model3d_deliver::DeliveryPlan::from_row(gen);
+        let asked = crate::proxy::router::poll_model3d_claimed(&provider, &handle, plan.keep_nothing, self.delivery(), poller.observer, self.asking).await;
+        let ClaimedPoll { mut poll, claim, stood_aside } = match asked {
+            Ok(asked) => asked,
+            Err((e, claim)) => return Err(self.failed(e, claim).await),
+        };
+        if poll.status != GenerationStatus::Completed {
+            return Ok(Outcome { claim, stood_aside, ..Outcome::plain(poll.status, poll.progress, poll.error) });
+        }
+        // Normalise, measure and fill in the promised containers BEFORE they
+        // are stored: the step the client's poll runs too, by the plan read
+        // off the row above. The server's `mesh.draco` settings come from the
+        // router's config, as the client's poll reads them.
+        let requested = plan.requested_formats.clone();
+        let keep = !plan.keep_nothing;
+        let draco = poller.presenting.as_ref().map_or_else(|| crate::config::DracoConfig::default().options(), |p| p.router.config.mesh.draco.options());
+        if let Err(late) = in_time(claim.as_ref(), crate::proxy::model3d_deliver::deliver_poll(&mut poll, plan, &gen.id, draco, claim.as_ref().map(DeliveryClaim::hold))).await {
+            return Err(self.wait(&format!("the 3d assets could not be delivered: {late}"), claim).await);
+        }
+        // A job without its mesh, or without a container it was promised, has
+        // failed there: a paid generation the caller can't use, which ends as
+        // any failure does (its refund, its webhook).
+        if poll.status != GenerationStatus::Completed {
+            return Ok(Outcome { claim, ..Outcome::plain(poll.status, poll.progress, poll.error) });
+        }
+        let (assets, stored) = if keep {
+            // Stored now, in the poll that observed completion: several
+            // vendors expire their download URLs within minutes.
+            let (store, prefix) = match self.store((poller.model3d_store.clone(), None)).await {
+                Ok(found) => found,
+                Err(why) => return Err(self.wait(&format!("could not store the 3d assets: {why}"), claim).await),
+            };
+            // The files move on to the store, never copied. A store that fails
+            // is tried again at a later poll, up to the maximum age: a job is
+            // never reported completed with no mesh.
+            let names = poller.file_names(&gen.id, crate::store::MODEL3D_PATH_PREFIX, prefix.as_deref());
+            let storing = crate::proxy::router::rehost_model3d_files(&store, &names, std::mem::take(&mut poll.files));
+            let assets = match in_time(claim.as_ref(), storing).await {
+                Ok(Ok(kept)) => kept,
+                Ok(Err(e)) => return Err(self.wait(&format!("could not store the 3d assets: {e}"), claim).await),
+                Err(late) => return Err(self.wait(&format!("could not store the 3d assets: {late}"), claim).await),
+            };
+            let stored = Stored { store, urls: assets.iter().map(|a| a.url.clone()).collect() };
+            (assets, Some(stored))
+        } else {
+            // Keeping nothing: the vendor's own files are the answer, or there is none.
+            match crate::proxy::router::keep_nothing_model3d_assets(&poll.files) {
+                Ok(handed_out) => (handed_out, None),
+                Err(why) => return Ok(Outcome { claim, ..Outcome::plain(GenerationStatus::Failed, poll.progress, Some(why.into())) }),
+            }
+        };
+        // GLB first, as `Model3dGenerationResponse::mesh()` picks it: with
+        // several containers delivered, `result_url` must not depend on which
+        // one the adapter happened to push first.
+        let meshes = || assets.iter().filter(|a| a.kind == crate::types::Model3dAssetKind::Mesh);
+        let mesh = meshes().find(|a| a.format.eq_ignore_ascii_case(crate::types::DEFAULT_MODEL3D_FORMAT)).or_else(|| meshes().next()).map(|a| a.url.clone());
+        Ok(Outcome {
+            result_url: mesh,
+            // The terminal write merges into the row's metadata, so what the
+            // submit put there stays; `requested_formats` is re-stated for a
+            // row whose submit's record of them was lost.
+            assets: Some(serde_json::json!({ "assets": assets, "requested_formats": requested })),
+            stored,
+            claim,
+            ..Outcome::plain(poll.status, poll.progress, poll.error)
+        })
+    }
+
+    async fn image(&self, creds: Option<ProviderCredentials>) -> Result<Outcome, Polled> {
+        let (poller, gen) = (self.poller, self.gen);
+        let provider = self.adapter(poller.registry.image_provider_for_job(&gen.provider, creds).await).await?;
+        let job = self.vendor_job().await?;
+        let resume = gen.metadata.as_ref().and_then(|m| m.pointer("/image_job/resume")).filter(|v| !v.is_null());
+        // The vendor hands the image over in the same call. It has the answer
+        // budget to say whether the image is done; the image's download, once
+        // it starts, isn't counted.
+        let output = match AnswerBudget::whole(self.asking).answer(provider.poll_job(gen.vendor_model(), &job, resume)).await {
+            Ok(ImageJobPoll::Running) => return Ok(Outcome::plain(GenerationStatus::Processing, 50, None)),
+            Ok(ImageJobPoll::Failed(failure)) => return Ok(Outcome::plain(GenerationStatus::Failed, 0, Some(failure))),
+            Ok(ImageJobPoll::Done(output)) => output,
+            Err(e) => return Err(self.failed(e, None).await),
+        };
+        // As a video is: a cancel from here on is told the job is finishing.
+        // It keeps its turn while it waits for a slot, since its bytes are in
+        // hand: the turns bound how many images wait so.
+        let Some(claim) = claim_file_delivery(self.delivery(), poller.observer).await else {
+            return Ok(Outcome { stood_aside: true, ..Outcome::plain(GenerationStatus::Processing, 99, None) });
+        };
+        self.asking.answered();
+        let keeping = async {
+            let ours = poller.presenting.as_ref().map_or_else(|| (poller.model3d_store.clone(), None), |p| p.router.image_home());
+            let (store, prefix) = self.store(ours).await?;
+            let names = poller.file_names(&gen.id, crate::store::IMAGE_PATH_PREFIX, prefix.as_deref());
+            let assets = keep_late_image(&store, &names, output).await?;
+            Ok::<_, String>((assets, store))
+        };
+        let kept = in_time(Some(&claim), keeping).await.unwrap_or_else(|late| Err(late.to_string()));
+        match kept {
+            Ok((assets, store)) => Ok(Outcome {
+                result_url: assets.first().map(|a| a.url.clone()),
+                assets: Some(serde_json::json!({ "assets": assets })),
+                stored: Some(Stored { store, urls: assets.iter().map(|a| a.url.clone()).collect() }),
+                claim: Some(claim),
+                ..Outcome::plain(GenerationStatus::Completed, 100, None)
+            }),
+            Err(why) => Err(self.wait(&format!("the image finished but could not be kept: {why}"), Some(claim)).await),
+        }
+    }
+
+    // ─── What the answer means for the row ──────────────────────────────
+
+    async fn settle(&self, outcome: Outcome) -> Polled {
+        let (db, gen) = (&self.poller.db, self.gen);
+        if outcome.status.is_terminal() {
+            let ending = Ending {
+                status: outcome.status,
+                progress: Some(outcome.progress as i32),
+                result_url: outcome.result_url,
+                failure: outcome.error,
+                metadata: outcome.assets,
+                stored: outcome.stored,
+                claim: outcome.claim,
+                yields: false,
+            };
+            match finish_generation(db, &self.poller.notify(), gen, ending).await {
+                Ok(crate::db::JobEnded::Here { .. }) => forget_router_job(self.poller.presenting.as_ref(), &gen.id).await,
+                Ok(_) => info!(generation_id = %gen.id, "poller: row already terminal, leaving it to the observer that wrote it"),
+                Err(e) => warn!(generation_id = %gen.id, error = %e, "poller: could not end a generation; the next poll sees it end again"),
+            }
+            return Polled::Asked;
+        }
+        // A row whose vendor still runs its job past the maximum age is stuck.
+        // One that only had to stand aside isn't: its vendor made the job, and
+        // a later poll delivers it.
+        if self.age.over() && !outcome.stood_aside {
+            return self.wait("timed out: no terminal status within max active age", outcome.claim).await;
+        }
+        // Still running. Only while the row is in flight: a cancel or a client's
+        // poll may have ended it since this round read it.
+        let status = outcome.status.to_string();
+        match db.update_generation_if_active(&gen.id, &status, outcome.progress as i32, outcome.result_url.as_deref(), outcome.error.as_deref(), None, None).await {
+            Ok(_) => info!(generation_id = %gen.id, status = %status, progress = %outcome.progress, "poller: updated generation status"),
+            Err(e) => warn!(generation_id = %gen.id, error = %e, "poller: update_generation_if_active failed"),
+        }
+        if outcome.stood_aside {
+            info!(generation_id = %gen.id, "poller: this finished generation is delivered elsewhere, or once a slot is free");
+            return Polled::StoodAside;
+        }
+        Polled::Asked
     }
 }
 
@@ -719,70 +462,25 @@ pub(super) async fn poll_row(
 /// answers from the row, as on any other replica, and the map holds no job
 /// (and no provider instance) that has ended. The router also lets any job go
 /// past its maximum age.
-async fn forget_router_job(presenting: Option<&crate::access::present::Presenting>, id: &str) {
+async fn forget_router_job(presenting: Option<&Presenting>, id: &str) {
     if let Some(presenting) = presenting {
         presenting.router.forget_video_job(id).await;
         presenting.router.forget_model3d_job(id).await;
     }
 }
 
-/// Whose this deployment's app buckets are (`handlers::tenant_bucket`): by the
-/// poller's mode, with the tests' switch read from the router's config when
-/// the poller has one.
-pub(super) fn tenant_bucket(mode: crate::config::Mode, presenting: Option<&crate::access::present::Presenting>) -> crate::api::handlers::TenantBucket {
-    crate::api::handlers::tenant_bucket(mode, presenting.map(|p| p.router.config.as_ref()))
-}
-
-/// A late image's files, kept where the call would have kept them: the app's
-/// own bucket, else litegen's store, at `{prefix}/{id}/image_{i}.{format}`.
+/// A late image's files, kept as the call would have kept them.
 pub(super) async fn keep_late_image(
-    db: &Arc<dyn DatabaseStore>,
-    secrets_key: Option<[u8; 32]>,
-    aws: &crate::config::AwsConfig,
-    tenant: crate::api::handlers::TenantBucket,
-    litegen_store: &Arc<dyn crate::proxy::storage::ImageStorage>,
-    gen: &crate::types::Generation,
+    store: &Arc<dyn ImageStorage>,
+    names: &crate::store::FileNames,
     mut output: crate::providers::GenerationOutput,
 ) -> Result<Vec<crate::types::GenerationAsset>, String> {
-    let (store, prefix) = match gen.app_id.as_deref() {
-        Some(app_id) => crate::api::handlers::app_store_for_writing(db, secrets_key, aws, tenant, app_id)
-            .await?
-            .unwrap_or_else(|| (litegen_store.clone(), None)),
-        None => (litegen_store.clone(), None),
-    };
-    let root = prefix.as_deref().unwrap_or(crate::proxy::storage::IMAGE_RESULT_PATH_PREFIX).trim_matches('/').to_string();
     let more = std::mem::take(&mut output.more);
     let mut assets = Vec::with_capacity(1 + more.len());
     for (i, image) in std::iter::once(output).chain(more).enumerate() {
-        // The bytes say what they are; an adapter's label can be wrong (L9).
-        let content_type = crate::proxy::router::image_content_type(&image.data).map_or_else(|| image.content_type.clone(), str::to_string);
-        let format = crate::proxy::storage::image_format(&content_type);
-        let key = format!("{root}/{}/image_{i}.{format}", gen.id);
-        // Measured first: the bytes then move into the store, never copied.
-        let size = image::ImageReader::new(std::io::Cursor::new(&image.data))
-            .with_guessed_format()
-            .ok()
-            .and_then(|r| r.into_dimensions().ok());
-        let (len, sha256) = (image.data.len() as u64, crate::proxy::router::sha256_hex(&image.data));
-        let url = store
-            .put(&key, &bytes::Bytes::from(image.data), &content_type)
-            .await
-            .map_err(|e| format!("storing image {i}: {e}"))?;
-        assets.push(crate::types::GenerationAsset {
-            expires_at: None,
-            index: i as u32,
-            kind: "image".into(),
-            format: format.into(),
-            url,
-            size_bytes: Some(len),
-            sha256: Some(sha256),
-            width: size.map(|s| s.0),
-            height: size.map(|s| s.1),
-            duration_s: None,
-            fps: None,
-            has_audio: None,
-            kept: true,
-        });
+        let content_type = image.image_type();
+        let kept = crate::store::keep_image(&**store, names, i, &bytes::Bytes::from(image.data), &content_type).await;
+        assets.push(kept.map_err(|e| format!("storing image {i}: {e}"))?);
     }
     Ok(assets)
 }

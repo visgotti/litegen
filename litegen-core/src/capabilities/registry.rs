@@ -1,12 +1,13 @@
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::Arc;
 
 use crate::capabilities::loader::{self, LoadError};
 use crate::capabilities::schema::*;
 
 #[derive(Debug, Default)]
 pub struct CapabilityRegistry {
-    models: HashMap<String, ModelSchema>,
+    models: HashMap<String, Arc<ModelSchema>>,
     by_provider: HashMap<String, Vec<String>>,
     /// Models created through the management API, layered over the catalog.
     /// `get`/`all`/`for_provider` stay catalog-only; serving paths use
@@ -29,7 +30,7 @@ struct Fingerprint {
 /// The runtime layer, and how many times it has changed.
 #[derive(Debug, Default)]
 struct Runtime {
-    models: HashMap<String, ModelSchema>,
+    models: HashMap<String, Arc<ModelSchema>>,
     /// Bumped by every `upsert_runtime` and `remove_runtime`, and by an
     /// update that changed the layer (see
     /// [`CapabilityRegistry::update_runtime_unless_changed`]).
@@ -62,6 +63,18 @@ impl CapabilityRegistry {
         Self::from_yaml_strs(&refs)
     }
 
+    /// This source tree's own catalog, `models/`, for the tests: they ask for it thousands of times, and reading 683 rows of
+    /// YAML takes most of a test's time. So it is read once a process. Each call answers a registry of its own over the same
+    /// rows, whose runtime models and switched-off ones are nobody else's.
+    #[doc(hidden)]
+    pub fn shipped() -> Self {
+        static ROWS: std::sync::LazyLock<CapabilityRegistry> = std::sync::LazyLock::new(|| {
+            let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../models");
+            CapabilityRegistry::from_dir(&dir).unwrap_or_else(|e| panic!("models/ doesn't load: {e}"))
+        });
+        Self { models: ROWS.models.clone(), by_provider: ROWS.by_provider.clone(), ..Default::default() }
+    }
+
     pub fn from_yaml_strs(files: &[(&str, &str)]) -> Result<Self, LoadError> {
         let mut all = Vec::new();
         let mut errors: Vec<LoadError> = Vec::new();
@@ -81,7 +94,7 @@ impl CapabilityRegistry {
             });
         }
 
-        let mut models: HashMap<String, ModelSchema> = HashMap::new();
+        let mut models: HashMap<String, Arc<ModelSchema>> = HashMap::new();
         let mut by_provider: HashMap<String, Vec<String>> = HashMap::new();
         for (path, m) in all {
             if models.contains_key(&m.id) {
@@ -91,51 +104,72 @@ impl CapabilityRegistry {
                 });
             }
             by_provider.entry(m.provider.clone()).or_default().push(m.id.clone());
-            models.insert(m.id.clone(), m);
+            models.insert(m.id.clone(), Arc::new(m));
         }
         for ids in by_provider.values_mut() { ids.sort(); }
         Ok(Self { models, by_provider, ..Default::default() })
     }
 
-    pub fn get(&self, id: &str) -> Option<&ModelSchema> { self.models.get(id) }
-    pub fn all(&self) -> impl Iterator<Item = &ModelSchema> { self.models.values() }
+    pub fn get(&self, id: &str) -> Option<&ModelSchema> { self.models.get(id).map(|m| &**m) }
+    pub fn all(&self) -> impl Iterator<Item = &ModelSchema> { self.models.values().map(|m| &**m) }
     pub fn for_provider<'a>(&'a self, provider: &str) -> impl Iterator<Item = &'a ModelSchema> {
         let ids = self.by_provider.get(provider).cloned().unwrap_or_default();
-        ids.into_iter().filter_map(move |id| self.models.get(&id))
+        ids.into_iter().filter_map(move |id| self.get(&id))
     }
     pub fn len(&self) -> usize { self.models.len() }
     pub fn is_empty(&self) -> bool { self.models.is_empty() }
 
     // ─── Runtime layer (management API) ─────────────────────────────────
 
-    /// The schema served for `id`: catalog first, then runtime. None when the
-    /// id is unknown or disabled.
-    pub fn resolve(&self, id: &str) -> Option<ModelSchema> {
+    /// The row for `id`, whether or not it is served: catalog first, then
+    /// runtime. The row itself, as every reader gets it: a catalog of hundreds
+    /// is never copied to be read.
+    pub fn row(&self, id: &str) -> Option<Arc<ModelSchema>> {
+        self.models.get(id).cloned().or_else(|| self.runtime_model(id))
+    }
+
+    /// Every row, served or not, by its id.
+    pub fn rows(&self) -> Vec<Arc<ModelSchema>> {
+        let runtime = self.runtime.read().unwrap_or_else(|p| p.into_inner());
+        let mut rows: Vec<Arc<ModelSchema>> = self.models.values().chain(runtime.models.values()).cloned().collect();
+        rows.sort_by(|a, b| a.id.cmp(&b.id));
+        rows
+    }
+
+    /// The schema served for `id`. None when the id is unknown or disabled.
+    pub fn resolve(&self, id: &str) -> Option<Arc<ModelSchema>> {
         if self.is_disabled(id) {
             return None;
         }
         // Past its vendor's shutdown, a model is no longer served (L14).
-        self.models
-            .get(id)
-            .cloned()
-            .or_else(|| self.runtime_model(id))
-            .filter(|m| m.status() != ModelStatus::Retired)
+        self.row(id).filter(|m| m.status() != ModelStatus::Retired)
+    }
+
+    /// The setting the row `id` needs beside its provider's key
+    /// ([`ModelSchema::needs_setting`]).
+    pub fn setting_needed_by(&self, id: &str) -> Option<String> {
+        match self.models.get(id) {
+            Some(m) => m.needs_setting.clone(),
+            None => self.runtime.read().unwrap_or_else(|p| p.into_inner()).models.get(id)?.needs_setting.clone(),
+        }
+    }
+
+    /// Whether any row of `provider`'s needs a setting beside its key.
+    pub fn needs_settings(&self, provider: &str) -> bool {
+        let needs = |m: &Arc<ModelSchema>| m.provider == provider && m.needs_setting.is_some();
+        self.models.values().any(needs) || self.runtime.read().unwrap_or_else(|p| p.into_inner()).models.values().any(needs)
     }
 
     /// The row for `id` when it is past its retirement (catalog or runtime):
     /// what a request for it is told instead of "not found".
-    pub fn retired(&self, id: &str) -> Option<ModelSchema> {
-        self.models
-            .get(id)
-            .cloned()
-            .or_else(|| self.runtime_model(id))
-            .filter(|m| m.status() == ModelStatus::Retired)
+    pub fn retired(&self, id: &str) -> Option<Arc<ModelSchema>> {
+        self.row(id).filter(|m| m.status() == ModelStatus::Retired)
     }
 
     /// A fingerprint of everything served: it changes whenever any served
     /// model's field does (L14), so a client can cache the listing by it.
     /// Kept until something served changes, since every listing carries it.
-    pub fn catalog_version(&self) -> std::sync::Arc<str> {
+    pub fn catalog_version(&self) -> Arc<str> {
         use sha2::Digest;
         // Read before the models: a change that lands meanwhile moves on from
         // this key, and the next call works it out again.
@@ -143,27 +177,22 @@ impl CapabilityRegistry {
         if let Some(last) = self.fingerprint.lock().unwrap_or_else(|p| p.into_inner()).as_ref().filter(|last| last.of == now) {
             return last.version.clone();
         }
-        let mut served = self.served();
-        served.sort_by(|a, b| a.id.cmp(&b.id));
-        // Over a key-sorted form: several fields are hash maps, whose order
-        // differs between processes, and so between replicas.
-        let bytes = serde_json::to_vec(&canonical(serde_json::to_value(&served).unwrap_or_default())).unwrap_or_default();
-        let digest = sha2::Sha256::digest(&bytes);
-        let version: std::sync::Arc<str> = digest.iter().take(8).map(|b| format!("{b:02x}")).collect::<String>().into();
+        // A row reads the same in every process, so replicas agree.
+        let mut digest = sha2::Sha256::new();
+        for model in self.served() {
+            digest.update(serde_json::to_vec(&*model).unwrap_or_default());
+        }
+        let version: Arc<str> = digest.finalize().iter().take(8).map(|b| format!("{b:02x}")).collect::<String>().into();
         *self.fingerprint.lock().unwrap_or_else(|p| p.into_inner()) = Some(Fingerprint { of: now, version: version.clone() });
         version
     }
 
-    /// Every served model (catalog + runtime, minus disabled).
-    pub fn served(&self) -> Vec<ModelSchema> {
+    /// Every served model (catalog + runtime, minus disabled), by its id.
+    pub fn served(&self) -> Vec<Arc<ModelSchema>> {
+        let mut served = self.rows();
         let disabled = self.disabled.read().unwrap_or_else(|p| p.into_inner());
-        let runtime = self.runtime.read().unwrap_or_else(|p| p.into_inner());
-        self.models
-            .values()
-            .chain(runtime.models.values())
-            .filter(|m| !disabled.ids.contains(&m.id) && m.status() != ModelStatus::Retired)
-            .cloned()
-            .collect()
+        served.retain(|m| !disabled.ids.contains(&m.id) && m.status() != ModelStatus::Retired);
+        served
     }
 
     /// Whether `id` is defined by the YAML catalog.
@@ -171,19 +200,20 @@ impl CapabilityRegistry {
         self.models.contains_key(id)
     }
 
-    pub fn runtime_model(&self, id: &str) -> Option<ModelSchema> {
+    pub fn runtime_model(&self, id: &str) -> Option<Arc<ModelSchema>> {
         self.runtime.read().unwrap_or_else(|p| p.into_inner()).models.get(id).cloned()
     }
 
-    pub fn runtime_models(&self) -> Vec<ModelSchema> {
-        let mut v: Vec<ModelSchema> = self.runtime.read().unwrap_or_else(|p| p.into_inner()).models.values().cloned().collect();
+    pub fn runtime_models(&self) -> Vec<Arc<ModelSchema>> {
+        let mut v: Vec<Arc<ModelSchema>> = self.runtime.read().unwrap_or_else(|p| p.into_inner()).models.values().cloned().collect();
         v.sort_by(|a, b| a.id.cmp(&b.id));
         v
     }
 
     /// Add or replace a runtime model. Callers validate it first and must
     /// never pass a catalog id.
-    pub fn upsert_runtime(&self, schema: ModelSchema) {
+    pub fn upsert_runtime(&self, schema: impl Into<Arc<ModelSchema>>) {
+        let schema = schema.into();
         let mut runtime = self.runtime.write().unwrap_or_else(|p| p.into_inner());
         runtime.models.insert(schema.id.clone(), schema);
         runtime.version += 1;
@@ -217,7 +247,7 @@ impl CapabilityRegistry {
         }
         let mut changed = !upserts.is_empty();
         for m in upserts {
-            runtime.models.insert(m.id.clone(), m);
+            runtime.models.insert(m.id.clone(), Arc::new(m));
         }
         for id in removals {
             changed |= runtime.models.remove(id).is_some();
@@ -240,13 +270,6 @@ impl CapabilityRegistry {
 
     pub fn is_disabled(&self, id: &str) -> bool {
         self.disabled.read().unwrap_or_else(|p| p.into_inner()).ids.contains(id)
-    }
-
-    /// Every disabled model id, sorted.
-    pub fn disabled_ids(&self) -> Vec<String> {
-        let mut ids: Vec<String> = self.disabled.read().unwrap_or_else(|p| p.into_inner()).ids.iter().cloned().collect();
-        ids.sort();
-        ids
     }
 
     /// How many times the disabled set has changed. A refresh reads it before
@@ -274,19 +297,6 @@ impl CapabilityRegistry {
         set.ids = ids;
         set.version += 1;
         Some(true)
-    }
-}
-
-/// `v` with every object's keys in order, at every depth.
-fn canonical(v: serde_json::Value) -> serde_json::Value {
-    match v {
-        serde_json::Value::Object(map) => {
-            let mut entries: Vec<_> = map.into_iter().collect();
-            entries.sort_by(|a, b| a.0.cmp(&b.0));
-            serde_json::Value::Object(entries.into_iter().map(|(k, v)| (k, canonical(v))).collect())
-        }
-        serde_json::Value::Array(items) => serde_json::Value::Array(items.into_iter().map(canonical).collect()),
-        other => other,
     }
 }
 
@@ -444,10 +454,11 @@ mod ship_tests {
             ("google/gemini-3.1-flash-image", serde_json::json!({ "resolution": "4K" }), none.clone(), 0.151),
             // Nano Banana 2.1: $0.0336 per 1K, $0.0504 per 2K, $0.113 per 4K.
             ("google/gemini-nano-banana-2.1", serde_json::json!({ "resolution": "2K" }), none.clone(), 0.0504),
-            // Nano Banana 3: the same three prices (2026-12-23), an edit's too.
+            // Nano Banana 3: the same three prices, and $0.00168 for each image
+            // sent, 1,120 tokens at "$1.50" per 1M (2026-12-23).
             ("google/gemini-nano-banana-3", serde_json::json!({}), none.clone(), 0.0336),
             ("google/gemini-nano-banana-3", serde_json::json!({ "resolution": "2K", "background": "transparent" }), none.clone(), 0.0504),
-            ("google/gemini-nano-banana-3", serde_json::json!({ "resolution": "4K" }), refs(2), 0.113),
+            ("google/gemini-nano-banana-3", serde_json::json!({ "resolution": "4K" }), refs(2), 0.11636),
             // Input images past the free ones (2026-11-03): Seedream 5.0 Pro "From the
             // second image: $0.003"; MiniMax H3 / Highspeed / Lite "The first 5 images
             // per task are free" ($0.04 / $0.03 / $0.02 each after), H3-Max "The first
@@ -977,6 +988,35 @@ models:
         assert_eq!(m.status_on(day("2030-01-01")), crate::capabilities::ModelStatus::Deprecated);
         let going = registry("2999-12-31");
         assert_eq!(going.get("x/old").unwrap().status_on(day("2019-01-01")), crate::capabilities::ModelStatus::Deprecated, "a shutdown date is announced at once");
+    }
+
+    /// Whoever asks for the models gets the rows there are: a copy of the whole
+    /// catalog takes megabytes, for each list that is made of it.
+    #[test]
+    fn reading_the_catalog_copies_none_of_it() {
+        let r = registry("2999-12-31");
+        let mut added = r.get("x/old").unwrap().clone();
+        added.id = "x/added".into();
+        r.upsert_runtime(added);
+        let (first, second) = (r.served(), r.served());
+        assert_eq!(first.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["x/added", "x/new", "x/old"]);
+        for (one, again) in first.iter().zip(&second) {
+            assert!(Arc::ptr_eq(one, again) && Arc::ptr_eq(one, &r.resolve(&one.id).unwrap()), "{}", one.id);
+        }
+    }
+
+    /// A row that reads otherwise on the next replica, or after a restart, is
+    /// taken for somebody else's change.
+    #[test]
+    fn a_model_reads_the_same_after_every_start() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../models");
+        let read = || {
+            let r = CapabilityRegistry::from_dir(&dir).unwrap();
+            r.all().map(|m| (m.id.clone(), serde_json::to_string(m).unwrap())).collect::<std::collections::BTreeMap<_, _>>()
+        };
+        let (first, second) = (read(), read());
+        let differ: Vec<&String> = first.iter().filter(|(id, text)| second.get(*id) != Some(*text)).map(|(id, _)| id).collect();
+        assert!(differ.is_empty(), "{} of {} models: {:?}", differ.len(), first.len(), &differ[..differ.len().min(5)]);
     }
 
     #[test]

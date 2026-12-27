@@ -46,6 +46,42 @@ def _parse_response(
         response_401 = ErrorResponse.from_dict(response.json())
 
         return response_401
+    if response.status_code == 403:
+        response_403 = ErrorResponse.from_dict(response.json())
+
+        return response_403
+    if response.status_code == 404:
+        response_404 = ErrorResponse.from_dict(response.json())
+
+        return response_404
+    if response.status_code == 408:
+        response_408 = ErrorResponse.from_dict(response.json())
+
+        return response_408
+    if response.status_code == 409:
+        response_409 = ErrorResponse.from_dict(response.json())
+
+        return response_409
+    if response.status_code == 413:
+        response_413 = ErrorResponse.from_dict(response.json())
+
+        return response_413
+    if response.status_code == 415:
+        response_415 = ErrorResponse.from_dict(response.json())
+
+        return response_415
+    if response.status_code == 422:
+        response_422 = ErrorResponse.from_dict(response.json())
+
+        return response_422
+    if response.status_code == 429:
+        response_429 = ErrorResponse.from_dict(response.json())
+
+        return response_429
+    if response.status_code == 503:
+        response_503 = ErrorResponse.from_dict(response.json())
+
+        return response_503
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
     else:
@@ -65,10 +101,10 @@ def _build_response(
 
 def sync_detailed(
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
     body: PatchAccountRequest,
 ) -> Response[Union[AccountUser, ErrorResponse]]:
-    """PATCH /v1/account — Update the current user's account (e.g. change password).
+    """PATCH /v1/account — Change your password, the address you sign in with, or both at once.
 
     Args:
         body (PatchAccountRequest):
@@ -94,10 +130,10 @@ def sync_detailed(
 
 def sync(
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
     body: PatchAccountRequest,
 ) -> Optional[Union[AccountUser, ErrorResponse]]:
-    """PATCH /v1/account — Update the current user's account (e.g. change password).
+    """PATCH /v1/account — Change your password, the address you sign in with, or both at once.
 
     Args:
         body (PatchAccountRequest):
@@ -118,10 +154,10 @@ def sync(
 
 async def asyncio_detailed(
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
     body: PatchAccountRequest,
 ) -> Response[Union[AccountUser, ErrorResponse]]:
-    """PATCH /v1/account — Update the current user's account (e.g. change password).
+    """PATCH /v1/account — Change your password, the address you sign in with, or both at once.
 
     Args:
         body (PatchAccountRequest):
@@ -145,10 +181,10 @@ async def asyncio_detailed(
 
 async def asyncio(
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
     body: PatchAccountRequest,
 ) -> Optional[Union[AccountUser, ErrorResponse]]:
-    """PATCH /v1/account — Update the current user's account (e.g. change password).
+    """PATCH /v1/account — Change your password, the address you sign in with, or both at once.
 
     Args:
         body (PatchAccountRequest):

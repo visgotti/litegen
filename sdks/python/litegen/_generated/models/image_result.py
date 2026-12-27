@@ -17,17 +17,19 @@ class ImageResult:
 
     Attributes:
         index (int): Index in the batch.
-        b64_json (Union[None, Unset, str]): Base64-encoded image data (if response_format=b64_json).
+        b64_json (Union[None, Unset, str]): The image itself, base64-encoded: always with `response_format:
+            b64_json`, and with `url` too when litegen has no object storage.
         content_type (Union[Unset, str]): Content type of the image (e.g. "image/png").
         direction (Union[None, Unset, str]): The facing this image shows, from a `directions` request: `south`
-            (towards the viewer), `south-east`, `east`, … (PixelGenie L16).
+            (towards the viewer), `south-east`, `east`, …
         expires_at (Union[None, Unset, datetime.datetime]): When a signed link stops working (`docs/storage-access.md`);
             read the
             generation again for a fresh one. Absent on every other URL.
         height (Union[None, Unset, int]):
         revised_prompt (Union[None, Unset, str]): Revised prompt (if provider modified the prompt, e.g. DALL-E 3).
-        url (Union[None, Unset, str]): URL of the generated image (if response_format=url).
-        view (Union[ImageView, None, Unset]):
+        url (Union[None, Unset, str]): Where the image is kept: always with `response_format: url`, unless the
+            request keeps nothing; otherwise when object storage holds it.
+        view (Union[ImageView, None, Unset]): The view this image shows, from a `multiview` model.
         width (Union[None, Unset, int]): The image's size in pixels, read from its bytes.
         yaw_deg (Union[None, Unset, float]): The camera's yaw for `view`, in degrees (see `ImageView`).
     """

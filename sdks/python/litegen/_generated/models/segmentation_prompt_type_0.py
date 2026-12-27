@@ -16,9 +16,9 @@ class SegmentationPromptType0:
 
         Attributes:
             type (SegmentationPromptType0Type):
-            x (int):
-            y (int):
-            label (Union[Unset, int]):
+            x (int): Pixels from the left.
+            y (int): Pixels from the top.
+            label (Union[Unset, int]): 1 for a spot on the object, 0 for one to leave out of it.
     """
 
     type: SegmentationPromptType0Type

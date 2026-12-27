@@ -13,16 +13,21 @@ class AccountUser:
     """Public user view for account responses.
 
     Attributes:
+        connected_providers (List[str]): The providers it signs in with: `github`, `google`. `POST
+            /v1/account/connections/{provider}` connects one.
         created_at (str):
         email (str):
+        has_password (bool): Whether it has a password to sign in with.
         id (str):
         is_active (bool):
         role (str):
         last_login_at (Union[None, Unset, str]):
     """
 
+    connected_providers: List[str]
     created_at: str
     email: str
+    has_password: bool
     id: str
     is_active: bool
     role: str
@@ -30,9 +35,13 @@ class AccountUser:
     additional_properties: Dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
+        connected_providers = self.connected_providers
+
         created_at = self.created_at
 
         email = self.email
+
+        has_password = self.has_password
 
         id = self.id
 
@@ -50,8 +59,10 @@ class AccountUser:
         field_dict.update(self.additional_properties)
         field_dict.update(
             {
+                "connected_providers": connected_providers,
                 "created_at": created_at,
                 "email": email,
+                "has_password": has_password,
                 "id": id,
                 "is_active": is_active,
                 "role": role,
@@ -65,9 +76,13 @@ class AccountUser:
     @classmethod
     def from_dict(cls: Type[T], src_dict: Dict[str, Any]) -> T:
         d = src_dict.copy()
+        connected_providers = cast(List[str], d.pop("connected_providers"))
+
         created_at = d.pop("created_at")
 
         email = d.pop("email")
+
+        has_password = d.pop("has_password")
 
         id = d.pop("id")
 
@@ -85,8 +100,10 @@ class AccountUser:
         last_login_at = _parse_last_login_at(d.pop("last_login_at", UNSET))
 
         account_user = cls(
+            connected_providers=connected_providers,
             created_at=created_at,
             email=email,
+            has_password=has_password,
             id=id,
             is_active=is_active,
             role=role,

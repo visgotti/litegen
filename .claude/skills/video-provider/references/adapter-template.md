@@ -21,16 +21,19 @@ old handle form still read).
 
 ```rust
 use async_trait::async_trait;
-use reqwest::Client;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::time::Duration;
 
 use crate::capabilities::ModelSchema;
-use crate::proxy::materializer::{MaterializedRefForm, MaterializedRequest};
-use crate::providers::auth::{AuthSpec, ProviderCredentials};
+use crate::proxy::materializer::MaterializedRequest;
+use crate::providers::auth::AuthSpec;
+use crate::providers::vendor_api::VendorApi;
+use crate::providers::vendor_call::{job_id, send, vendor_words, Call};
 use crate::providers::{
-    build_cost_estimate, ApiKeyPool, BaseGenerationRequest, KeyCheck, ProviderError,
-    ProviderInstanceConfig, VideoExtras, VideoGenerationHandle, VideoGenerationPollResult, VideoProvider,
+    BaseGenerationRequest, Failure, KeyCheck, ProviderError,
+    ProviderInstanceConfig, VideoExtras, VideoGenerationHandle,
+    VideoGenerationPollResult, VideoProvider,
 };
 use crate::types::*;
 
@@ -50,10 +53,9 @@ use crate::types::*;
 ///   Verbatim: "output.url remains available for 7 days"
 /// @see <https://docs.acme.example/errors> — `{"error": {"code", "message"}}`
 pub struct AcmeVideoProvider {
-    config: Option<ProviderInstanceConfig>,
-    key_pool: Option<ApiKeyPool>,
-    auth: AuthSpec,
-    client: Client,
+    /// Where Acme's API is, with which key, through which client
+    /// (`providers/vendor_api.rs`). A result's download never uses it.
+    api: VendorApi,
 }
 
 /// Which endpoint a job went to. It is also the poll path segment, so it is
@@ -87,41 +89,8 @@ impl Default for AcmeVideoProvider {
 }
 
 impl AcmeVideoProvider {
-    /// The client for Acme's API, carrying the operator's `extra_headers`
-    /// (result downloads use their own client and never carry them).
-    /// `providers::api_client` returns a shared, memoized client, one per
-    /// timeout and header set (`util/http_clients.rs`), so the poller's
-    /// instance for one row reuses the vendor connections.
-    fn api_client(extra_headers: &std::collections::HashMap<String, String>) -> Client {
-        crate::providers::api_client(std::time::Duration::from_secs(60), extra_headers)
-    }
-
     pub fn new() -> Self {
-        Self {
-            config: None,
-            key_pool: None,
-            auth: AuthSpec::bearer(),
-            client: Self::api_client(&Default::default()),
-        }
-    }
-
-    fn api_base(&self) -> &str {
-        self.config
-            .as_ref()
-            .and_then(|c| c.api_base.as_deref())
-            .unwrap_or("https://api.acme.example")
-    }
-
-    fn creds(&self) -> Result<ProviderCredentials, ProviderError> {
-        let base = self
-            .config
-            .as_ref()
-            .map(|c| c.credentials.clone())
-            .ok_or_else(|| ProviderError::NotConfigured("acme".into()))?;
-        if let Some(pool) = &self.key_pool {
-            return Ok(base.with_api_key(pool.next().to_string()));
-        }
-        Ok(base)
+        Self { api: VendorApi::new("acme", "https://api.acme.example", AuthSpec::bearer(), Duration::from_secs(60)) }
     }
 
     /// One arm per video row in models/acme.yaml. Unknown ids are errors,
@@ -135,20 +104,6 @@ impl AcmeVideoProvider {
             other => Err(ProviderError::ModelNotSupported { model: other.to_string(), provider: "acme".into() }),
         }
     }
-
-    /// Acme accepts `duration` of 5 or 10 only, and the catalog can only say
-    /// 5..=10. Snap deterministically; ties go to the shorter clip.
-    /// @see <https://docs.acme.example/openapi.json> — Verbatim: "duration: integer, one of 5, 10"
-    fn resolve_duration(requested: f64) -> u32 {
-        if requested <= 7.5 { 5 } else { 10 }
-    }
-}
-
-fn acme_error_message(body: &Value) -> String {
-    body["error"]["message"]
-        .as_str()
-        .map(str::to_string)
-        .unwrap_or_else(|| body.to_string().chars().take(300).collect())
 }
 
 #[async_trait]
@@ -158,17 +113,11 @@ impl VideoProvider for AcmeVideoProvider {
     }
 
     fn configure(&mut self, config: ProviderInstanceConfig) {
-        if !config.api_keys.is_empty() {
-            self.key_pool = Some(ApiKeyPool::shared(config.api_keys.clone()));
-        }
-        self.client = Self::api_client(&config.extra_headers);
-        self.config = Some(config);
+        self.api.configure(config);
     }
 
     fn is_configured(&self) -> bool {
-        self.config
-            .as_ref()
-            .is_some_and(|c| self.auth.is_satisfied_by(&c.credentials) || self.key_pool.is_some())
+        self.api.is_configured()
     }
 
     async fn generate(
@@ -178,22 +127,15 @@ impl VideoProvider for AcmeVideoProvider {
         extras: &VideoExtras,
         materialized: &MaterializedRequest,
     ) -> Result<VideoGenerationHandle, ProviderError> {
-        let creds = self.creds()?;
         let native = Self::resolve_model(&model.id)?;
 
         // Choose the endpoint from the roles present, and refuse a mode the
         // row doesn't support BEFORE any vendor call.
-        let frame = |role: &str| -> Result<Option<String>, ProviderError> {
-            match materialized.refs.iter().find(|r| r.role == role).map(|r| &r.form) {
-                None => Ok(None),
-                Some(MaterializedRefForm::Base64(b64)) => Ok(Some(b64.clone())),
-                Some(_) => Err(ProviderError::InvalidRequest(format!(
-                    "{}: {role} did not arrive as base64", model.id
-                ))),
-            }
-        };
-        let first = frame("first_frame")?;
-        let last = frame("last_frame")?;
+        // Whichever form a ref came in, `to_base64()` is what a base64 field
+        // takes, `to_url()` what a URL field takes (a link, or a data URI of the
+        // bytes' own type) and `to_part(name)` a file of a multipart form.
+        let frame = |role: &str| materialized.refs.iter().find(|r| r.role == role).map(|r| r.form.to_base64());
+        let (first, last) = (frame("first_frame"), frame("last_frame"));
         let kind = match (&first, &last) {
             (Some(_), _) => Kind::Image,
             (None, Some(_)) => {
@@ -218,9 +160,11 @@ impl VideoProvider for AcmeVideoProvider {
             crate::providers::extra_fields(extras.extra.as_ref(), owned).map(|(k, v)| (k.clone(), v.clone())).collect(),
         );
         // The operator's `model_mapping` may rename the model on the wire.
-        body["model"] = json!(crate::providers::wire_model(self.config.as_ref(), &model.id, native));
+        body["model"] = json!(self.api.wire_model(&model.id, native));
         body["prompt"] = json!(base.prompt);
-        body["duration"] = json!(Self::resolve_duration(extras.duration_seconds)); // an INTEGER on the wire
+        // An INTEGER on the wire. The row's `values` are the vendor's own (5
+        // or 10), so the validator has refused every other length.
+        body["duration"] = json!(extras.duration_seconds as u32);
         // Unasked, the row's declared default: what the request is priced at,
         // never a default the vendor picks for itself (`string_default`).
         if let Some(res) = extras.resolution.as_deref().or(model.string_default("resolution")) {
@@ -245,41 +189,12 @@ impl VideoProvider for AcmeVideoProvider {
             }
         }
 
-        let url = format!("{}/v2/videos/{}", self.api_base(), kind.as_str());
-        let builder = crate::providers::auth::apply(&self.auth, &creds, self.client.post(&url).json(&body))?;
-        let resp = crate::providers::inject_trace_headers(builder)
-            .send()
-            .await
-            .map_err(|e| ProviderError::RequestFailed {
-                message: format!("Acme submit failed: {e}"),
-                status_code: e.status().map(|s| s.as_u16()),
-                provider_error: None,
-                // Only a connect failure proves nothing was sent; a timeout
-                // after sending may hide a job Acme accepted and billed.
-                retryable: e.is_connect(),
-            })?;
-        let status = resp.status();
-        let retry_after = crate::providers::retry_after_ms(resp.headers());
-        let data: Value = resp.json().await.unwrap_or(Value::Null);
-        if !status.is_success() {
-            let message = format!("Acme API error (HTTP {status}): {}", acme_error_message(&data));
-            // A 429 that names its wait keeps it for the retry.
-            if let Some(e) = crate::providers::rate_limited("acme", status, retry_after, &message, Some(&data)) {
-                return Err(e);
-            }
-            return Err(ProviderError::RequestFailed {
-                message,
-                status_code: Some(status.as_u16()),
-                provider_error: Some(data),
-                retryable: status.is_server_error() || status.as_u16() == 429,
-            });
-        }
-        let id = data["id"].as_str().ok_or_else(|| ProviderError::RequestFailed {
-            message: "Acme submit response is missing `id`".into(),
-            status_code: Some(status.as_u16()),
-            provider_error: Some(data.clone()),
-            retryable: false,
-        })?;
+        let request = self.api.post(&format!("v2/videos/{}", kind.as_str()))?.json(&body);
+        // `Call::Billed`: once it may have reached Acme it is never sent again.
+        // A vendor that refuses in a 200's body reads that in `json_unless`
+        // (kling.rs, minimax.rs).
+        let data = send(request, "Acme", Call::Billed).await?.json()?;
+        let id = job_id(&data, "/id", "Acme")?;
 
         Ok(VideoGenerationHandle {
             // Everything poll_status needs. The poller rebuilds the handle
@@ -301,20 +216,9 @@ impl VideoProvider for AcmeVideoProvider {
                 provider_error: None,
                 retryable: false, // can never succeed; fail the row
             })?;
-        let creds = self.creds()?;
-        let url = format!("{}/v2/videos/{}/{id}", self.api_base(), kind.as_str());
-        let builder = crate::providers::auth::apply(&self.auth, &creds, self.client.get(&url))?;
-        let resp = crate::providers::inject_trace_headers(builder)
-            .send()
-            .await
-            .map_err(|e| ProviderError::RequestFailed {
-                message: format!("Acme poll failed: {e}"),
-                status_code: None,
-                provider_error: None,
-                retryable: true, // transient: the poller asks again next tick
-            })?;
-        // 4xx → terminal, 5xx/408/429 → retryable, non-JSON → error.
-        let data = super::read_poll_json(resp, "acme").await?;
+        let request = self.api.get(&format!("v2/videos/{}/{id}", kind.as_str()))?;
+        // 4xx → terminal; 5xx, 408, 429 or an answer that says nothing → asked again.
+        let data = send(request, "Acme", Call::Free).await?.json()?;
 
         let mut metadata = HashMap::new();
         metadata.insert("acme_job_id".to_string(), json!(id));
@@ -340,7 +244,8 @@ impl VideoProvider for AcmeVideoProvider {
                 video_url: None,
                 video_data: None,
                 content_type: None,
-                error: Some(format!("Acme job {id} succeeded without output.url")),
+                // It may have made one, and bill it: words alone.
+                error: Some(format!("Acme job {id} succeeded without output.url").into()),
                 metadata,
             });
         }
@@ -356,23 +261,17 @@ impl VideoProvider for AcmeVideoProvider {
             video_url,
             video_data: None,
             content_type: Some("video/mp4".into()),
-            error: (status == GenerationStatus::Failed).then(|| acme_error_message(&data)),
+            // By Acme's own word there is no video, and it bills none (its
+            // pricing page, quoted here).
+            error: (status == GenerationStatus::Failed).then(|| Failure::by_vendor(vendor_words(&data).unwrap_or("no reason given"))),
             metadata,
         })
-    }
-
-    async fn estimate_cost(
-        &self,
-        model: &ModelSchema,
-        _request: &VideoGenerationRequest,
-    ) -> Result<CostEstimate, ProviderError> {
-        Ok(build_cost_estimate(model.pricing.base_cost_usd, 0.0, CostSource::Estimated, Some(json!({ "model": model.id }))))
     }
 
     /// The question every Acme adapter asks about a key (rule 19). A vendor
     /// with only videos has its `KEY_QUESTION` here, as in the image template.
     async fn check_key(&self) -> KeyCheck {
-        crate::providers::image::acme::KEY_QUESTION.ask(&self.client, self.api_base(), &self.auth, self.creds()).await
+        self.api.check_key(&crate::providers::image::acme::KEY_QUESTION).await
     }
 }
 ```
@@ -386,11 +285,15 @@ video-specific cases:
 
 ```rust
 fn make_extras() -> VideoExtras {
-    VideoExtras { duration_seconds: 5.0, aspect_ratio: None, resolution: None, fps: None, extra: None }
+    VideoExtras {
+        source: None, direction: None, time_range: None, replace: None,
+        duration_seconds: 5.0, aspect_ratio: None, resolution: None, fps: None,
+        extra: None, camera: None, audio: None, r#loop: None,
+    }
 }
 
 fn frame(role: &str) -> MaterializedRef {
-    MaterializedRef { role: role.into(), form: MaterializedRefForm::Base64("QUJD".into()) }
+    MaterializedRef { role: role.into(), form: MaterializedRefForm::Base64("QUJD".into()), time_s: None }
 }
 
 #[tokio::test]
@@ -401,7 +304,7 @@ async fn a_first_frame_routes_to_image_to_video_and_aspect_ratio_is_not_sent() {
         .mount(&server).await;
     let mut extras = make_extras();
     extras.aspect_ratio = Some("16:9".into()); // set, so the absence check below means something
-    let refs = MaterializedRequest { refs: vec![frame("last_frame"), frame("first_frame")], cleanup: Cleanup::empty() };
+    let refs = MaterializedRequest { refs: vec![frame("last_frame"), frame("first_frame")] };
 
     let h = make_provider(&server.uri())
         .generate(&ref_schema("acme/clip-2"), &make_base("acme/clip-2"), &extras, &refs)
@@ -425,13 +328,6 @@ async fn a_text_only_request_to_an_image_only_row_is_refused_without_a_vendor_ca
         .unwrap_err();
     assert!(matches!(err, ProviderError::InvalidRequest(_)));
     assert!(server.received_requests().await.unwrap().is_empty(), "nothing may be billed");
-}
-
-#[test]
-fn durations_snap_to_the_two_values_acme_accepts() {
-    for (asked, sent) in [(5.0, 5), (6.0, 5), (7.5, 5), (7.6, 10), (10.0, 10)] {
-        assert_eq!(AcmeVideoProvider::resolve_duration(asked), sent, "asked {asked}");
-    }
 }
 
 #[tokio::test]
@@ -489,16 +385,19 @@ don't leak" test, all in the image template's shape.
     description: Acme Clip 2 text-to-video and image-to-video with an optional end frame.
     docs_url: https://docs.acme.example/models/clip-2
     # "$0.05 per second (720p)", "$0.09 per second (1080p)".
-    # Default request (720p, 5 s): $0.05 × 5 = $0.25. A 10 s 1080p clip costs
-    # $0.90 and is billed flat at the base.
+    # Default request (720p, 5 s): $0.05 × 5 = $0.25. By the rules, a 10 s
+    # 1080p clip costs $0.09 × 10 = $0.90.
     # @see https://acme.example/pricing.md (2026-10-12)
-    pricing: { base_cost_usd: 0.25 }
+    pricing:
+      base_cost_usd: 0.25
+      variable_pricing:
+        - { when: { resolution: 720p }, per_second_usd: 0.05 }
+        - { when: { resolution: 1080p }, per_second_usd: 0.09 }
     capabilities: { text_to_video: true, image_to_video: true }
     prompt: { required: true, max_length: 2000 }
     params:
-      # "duration: integer, one of 5, 10". The schema can only state a range;
-      # the adapter snaps to 5 or 10 (resolve_duration).
-      duration_seconds: { kind: float, min: 5.0, max: 10.0, default: 5.0 }
+      # "duration: integer, one of 5, 10"
+      duration_seconds: { kind: float, min: 5.0, max: 10.0, values: [5, 10], default: 5.0 }
       # The text and image endpoints accept the same resolution enum.
       resolution: { kind: string, enum_values: [720p, 1080p], default: 720p }
       # Text-to-video only. CreateImageVideo has no aspect_ratio (the first

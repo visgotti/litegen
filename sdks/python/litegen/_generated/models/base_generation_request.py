@@ -28,7 +28,7 @@ T = TypeVar("T", bound="BaseGenerationRequest")
 class BaseGenerationRequest:
     """
     Attributes:
-        model (str):
+        model (str): The model's id, as `GET /v1/models` lists it: `openai/gpt-image-2.6-flare`.
         extra (Union[Unset, Any]): Vendor fields with no canonical param, sent to the vendor as given:
             only the keys in the model's `extra_allowlist` (`GET /v1/models/{id}`),
             each of the type its `extra_params` entry gives, when it has one (a
@@ -36,23 +36,29 @@ class BaseGenerationRequest:
             Strict mode refuses any other key (`extra_key_unsupported`); `strict:
             false` drops it and names it in `X-Litegen-Dropped-Params`. Where a
             job's result is sent or stored, and whether the vendor publishes it,
-            are litegen's: it polls every job and fires your key's webhook.
-        metadata (Union['BaseGenerationRequestMetadataType0', None, Unset]): Your own labels for the job (PixelGenie
-            L17): a map of string values,
-            keys of letters, digits, `_`, `.` and `-`, at most 1 KB as JSON. Kept on
-            the generation, echoed on every answer and webhook, and filters
+            are litegen's: it polls every job and fires your key's webhook. At most
+            64 KiB as JSON.
+        metadata (Union['BaseGenerationRequestMetadataType0', None, Unset]): Your own labels for the job: a map of
+            string values,
+            keys of letters, digits, `_`, `.` and `-`, at most 1 KB as JSON. Sent
+            back as `metadata` on the answers to this request and its polls, kept on
+            the generation as `metadata.request.metadata` (in `GET
+            /v1/generations/{id}` and in the key's webhook), and filters
             `GET /v1/logs` and `GET /v1/stats` as `metadata.<key>=<value>`.
         n (Union[Unset, int]): One image, video or mesh per request: more than 1 is refused
             (`param_out_of_range`); send several requests for several. 0 is the
             same as 1.
-        negative_prompt (Union[None, Unset, str]):
-        prompt (Union[Unset, str]): Whether a prompt is required is decided per model, by its
-            `prompt.required` in `GET /v1/models/{id}` — never by the wire format.
-            Omitting it is the same as sending `""`, which an image-to-3D model
-            with no prompt field (TRELLIS, Hunyuan3D v2) accepts and a text model
-            answers with `prompt_required`.
-        reference_images (Union[Unset, List['ReferenceImage']]):
-        seed (Union[None, Unset, int]):
+        negative_prompt (Union[None, Unset, str]): What to keep out of the result, in words, on a model that takes it.
+        prompt (Union[Unset, str]): What to make, in words. Whether a model needs a prompt is its
+            `prompt.required` in `GET /v1/models/{id}`: one left out is the same as
+            `""`, which an image-to-3D model with no prompt field (TRELLIS, Hunyuan3D
+            v2) accepts and a text model answers with `prompt_required`.
+        reference_images (Union[Unset, List['ReferenceImage']]): Images the model works from: one to edit, a mask, a
+            style, the first
+            frame of a clip. How many it takes, and in which roles, is its
+            `ref_inputs` in `GET /v1/models/{id}`.
+        seed (Union[None, Unset, int]): A number to start from, on a model that takes one: the same request with
+            the same seed gives a like result.
         strict (Union[Unset, bool]): `true` (the default) refuses a field the request has no such name for,
             and a param the model does not take, with `param_unsupported`; `false`
             drops both and names them in `X-Litegen-Dropped-Params`. A field inside

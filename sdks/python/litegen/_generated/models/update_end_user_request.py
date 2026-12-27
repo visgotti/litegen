@@ -10,12 +10,16 @@ T = TypeVar("T", bound="UpdateEndUserRequest")
 
 @_attrs_define
 class UpdateEndUserRequest:
-    """Request body for `PATCH /v1/end-users/{id}`. Omitted fields are unchanged.
+    """Request body for `PATCH /v1/end-users/{id}`: a field left out stays as it
+    is, `null` clears `alias` or `metadata`, and a `metadata` given replaces the
+    old one whole.
 
-    Attributes:
-        alias (Union[None, Unset, str]):
-        blocked (Union[None, Unset, bool]):
-        metadata (Union[Unset, Any]):
+        Attributes:
+            alias (Union[None, Unset, str]): A name to tell them by; `null` takes it off.
+            blocked (Union[None, Unset, bool]): `true` refuses their requests (403 `end_user_blocked`), `false` lets them
+                through.
+            metadata (Union[Unset, Any]): Your own notes on it, as a JSON object of at most 16 KiB. litegen keeps them and
+                reads nothing in them.
     """
 
     alias: Union[None, Unset, str] = UNSET

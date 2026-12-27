@@ -19,7 +19,7 @@ T = TypeVar("T", bound="ImageSegmentationRequest")
 
 @_attrs_define
 class ImageSegmentationRequest:
-    """`POST /v1/images/segmentations` (PixelGenie L7). Answered at once.
+    """`POST /v1/images/segmentations`. Answered at once.
 
     Attributes:
         image (str): The image: base64, or a `data:` URI. PNG, JPEG, WebP or GIF.
@@ -28,7 +28,7 @@ class ImageSegmentationRequest:
             select. Point and box prompts together select one object;
             a text prompt selects every instance of what it names.
         metadata (Union['ImageSegmentationRequestMetadataType0', None, Unset]): Your own labels for the call, as on a
-            generation (L17).
+            generation.
         strict (Union[Unset, bool]): `true` (the default) refuses a field the request has no such name for
             (`prompt` for `prompts`, say) with `param_unsupported`; `false` drops
             it and names it in `X-Litegen-Dropped-Params`.

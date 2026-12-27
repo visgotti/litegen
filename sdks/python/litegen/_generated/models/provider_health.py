@@ -1,13 +1,5 @@
 import datetime
-from typing import (
-    Any,
-    Dict,
-    List,
-    Type,
-    TypeVar,
-    Union,
-    cast,
-)
+from typing import TYPE_CHECKING, Any, Dict, List, Type, TypeVar, Union, cast
 
 from attrs import define as _attrs_define
 from attrs import field as _attrs_field
@@ -17,6 +9,11 @@ from ..models.key_verdict import KeyVerdict
 from ..models.media_type import MediaType
 from ..types import UNSET, Unset
 
+if TYPE_CHECKING:
+    from ..models.key_health import KeyHealth
+    from ..models.recent_requests import RecentRequests
+
+
 T = TypeVar("T", bound="ProviderHealth")
 
 
@@ -24,32 +21,56 @@ T = TypeVar("T", bound="ProviderHealth")
 class ProviderHealth:
     """
     Attributes:
-        healthy (bool): Whether the vendor took the gateway's key (`key` is `accepted`).
+        healthy (bool): Whether the vendor takes a key of the gateway's, on an account that can
+            pay. It says nothing of any one model: see `circuits` and `recent`.
         key (KeyVerdict): What a vendor said about a key.
+        keys (List['KeyHealth']): Each of the gateway's keys at the provider.
         modality (MediaType):
+        no_credit (bool): The vendor takes the key, and its account can't pay: nothing is made on
+            it until somebody tops it up.
         provider (str):
+        recent (Union['RecentRequests', None]): What came of the last minutes' requests that this provider was to serve
+            in this modality. Null when the request log can't be read.
         last_checked (Union[None, Unset, datetime.datetime]):
-        latency_ms (Union[None, Unset, int]):
+        latency_ms (Union[None, Unset, int]): How long the vendor took to answer the check.
         message (Union[None, Unset, str]):
     """
 
     healthy: bool
     key: KeyVerdict
+    keys: List["KeyHealth"]
     modality: MediaType
+    no_credit: bool
     provider: str
+    recent: Union["RecentRequests", None]
     last_checked: Union[None, Unset, datetime.datetime] = UNSET
     latency_ms: Union[None, Unset, int] = UNSET
     message: Union[None, Unset, str] = UNSET
     additional_properties: Dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
+        from ..models.recent_requests import RecentRequests
+
         healthy = self.healthy
 
         key = self.key.value
 
+        keys = []
+        for keys_item_data in self.keys:
+            keys_item = keys_item_data.to_dict()
+            keys.append(keys_item)
+
         modality = self.modality.value
 
+        no_credit = self.no_credit
+
         provider = self.provider
+
+        recent: Union[Dict[str, Any], None]
+        if isinstance(self.recent, RecentRequests):
+            recent = self.recent.to_dict()
+        else:
+            recent = self.recent
 
         last_checked: Union[None, Unset, str]
         if isinstance(self.last_checked, Unset):
@@ -77,8 +98,11 @@ class ProviderHealth:
             {
                 "healthy": healthy,
                 "key": key,
+                "keys": keys,
                 "modality": modality,
+                "no_credit": no_credit,
                 "provider": provider,
+                "recent": recent,
             }
         )
         if last_checked is not UNSET:
@@ -92,14 +116,41 @@ class ProviderHealth:
 
     @classmethod
     def from_dict(cls: Type[T], src_dict: Dict[str, Any]) -> T:
+        from ..models.key_health import KeyHealth
+        from ..models.recent_requests import RecentRequests
+
         d = src_dict.copy()
         healthy = d.pop("healthy")
 
         key = KeyVerdict(d.pop("key"))
 
+        keys = []
+        _keys = d.pop("keys")
+        for keys_item_data in _keys:
+            keys_item = KeyHealth.from_dict(keys_item_data)
+
+            keys.append(keys_item)
+
         modality = MediaType(d.pop("modality"))
 
+        no_credit = d.pop("no_credit")
+
         provider = d.pop("provider")
+
+        def _parse_recent(data: object) -> Union["RecentRequests", None]:
+            if data is None:
+                return data
+            try:
+                if not isinstance(data, dict):
+                    raise TypeError()
+                recent_type_1 = RecentRequests.from_dict(data)
+
+                return recent_type_1
+            except:  # noqa: E722
+                pass
+            return cast(Union["RecentRequests", None], data)
+
+        recent = _parse_recent(d.pop("recent"))
 
         def _parse_last_checked(data: object) -> Union[None, Unset, datetime.datetime]:
             if data is None:
@@ -139,8 +190,11 @@ class ProviderHealth:
         provider_health = cls(
             healthy=healthy,
             key=key,
+            keys=keys,
             modality=modality,
+            no_credit=no_credit,
             provider=provider,
+            recent=recent,
             last_checked=last_checked,
             latency_ms=latency_ms,
             message=message,

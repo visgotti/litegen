@@ -96,3 +96,13 @@ describe("audit.exportCsv", () => {
     expect(await blob.text()).toBe(CSV_BODY);
   });
 });
+
+describe("the pages of an export", () => {
+  it.each(["logs", "audit"] as const)("%s.exportCsv asks for the page it is given, and for none otherwise", async (list) => {
+    const asked: string[] = [];
+    const client = new LiteGenClient({ apiKey: "lg-secret", fetch: csvMockFetch((r) => asked.push(r.url)) });
+    await client[list].exportCsv({ page: 2 });
+    await client[list].exportCsv();
+    expect(asked.map((url) => new URL(url).search)).toEqual(["?format=csv&page=2", "?format=csv"]);
+  });
+});

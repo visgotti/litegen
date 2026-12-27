@@ -56,6 +56,20 @@ and a 3D generation's `output_packages: true`, which adds an asset of kind `pack
 An OBJ package keeps its materials and textures, and Collada, USDA and USDC packages their
 textures, where the one file loses them.
 
+Such a zip, or one that somebody packed, is read as well, by the converter and as a 3D
+operation's `source_model` (`mesh::read_package`):
+
+- The model is the file of the container named (`from`, `format`), the one nearest to the top
+  where there are several; where two are as near, the zip is refused, naming them. A zip of
+  one file is that file. A USDZ and a 3MF are zips themselves and are read as such, unless
+  they hold a file named `.usdz` or `.3mf`.
+- The files it names are found by the paths it has for them, from its own folder or from the
+  top of the zip, then whatever the case of their letters, and at last by the file's name
+  alone, where one file has it: an MTL from another disk says `C:\work\wood.png`.
+- Each is unpacked when the model asks for it, held before that to the size the directory
+  gives it. Together with the model they may come to 128 MiB, as one file may
+  (`MAX_INPUT_BYTES`). One that can't be unpacked is an error, not a missing file.
+
 What each target keeps is a **capability set** (`MeshFormat::capabilities`), and what a
 writer encodes is exactly `MeshFormat::prepare(scene)`. Everything a target cannot hold is
 reported as a `Loss` (`mesh::write_scene` → `SceneWrite::losses`), computed from what the
@@ -92,13 +106,24 @@ the converter's `units`/`up` (and `from_units`/`from_up`) say otherwise for them
   decomposition, and the sRGB transfer.
 - `package.rs`: multi-file containers. Readers ask a `Sidecars` resolver for files named
   inside the model. `normalize_relative` refuses any reference that escapes the package
-  (`..`, absolute paths, schemes) before a resolver sees it.
+  (`..`, absolute paths, schemes) before a resolver sees it. `model_among` and `FileNames`
+  say which of several files is the model, and which one a path in it means.
 - `zip.rs` / `xml.rs`: ZIP (USDZ, 3MF) and XML (3MF, Collada). Both are bounded against
   hostile input:
   - zip: a lazy, size-capped inflate (no zip bombs); CRC checks; duplicate and escaping
     names refused;
-  - xml: namespaces resolved by URI, no entity expansion beyond XML's five, depth and
-    element caps.
+  - xml: namespaces resolved by URI, no entity expansion beyond XML's five, caps on depth,
+    elements and the namespaces declared around any one element.
+- `budget.rs`, `corners.rs`, `names.rs`, `ancestry.rs`: what the codecs share. One budget for
+  what a model may cost ("Memory and limits" below), one way to number a primitive's
+  distinct corners, one way to hand out free names and to quote a file's words, and one
+  search for who stands above whom in the node graph.
+- `memory.rs`: what writing a scene takes in memory, counted before it is begun ("Memory
+  and limits").
+- `webp.rs` and `vp8l.rs`: what a WebP is held to before the `image` crate decodes it. Its
+  decoder takes memory by what the file says: for a frame larger than the picture, for a
+  profile longer than the file, for more tables than any encoder makes. Every WebP that
+  litegen decodes goes through them, a caller's picture as well as a texture.
 - Dependencies: the module stays std-only except for crates **already linked into the
   binary** through other dependencies, each confined to the one file that needs it.
   `serde_json` is used by glb.rs, `miniz_oxide` by zip.rs and fbx.rs, `quick-xml` by
@@ -125,8 +150,29 @@ cargo run --release --example mesh_peak -- <file>...
 
 The bounds that make this a ceiling rather than a trend:
 
+- One budget a read (`budget.rs`). A file's length says little about what it asks for: a few
+  bytes can name a table of millions of entries, or play one curve through ten thousand
+  channels. So whatever grows with a number in the file, rather than with the file, is
+  charged before it is built or run: vertices, indices, keys, morph values, skin joints,
+  decoded values, unpacked bytes, images, primitives and parts, streamed XML elements,
+  curves evaluated, what the prims of a USD stage read or compose again, and the memory of
+  what is built around the data (a glTF's JSON is counted from its text before it is parsed,
+  a USD layer while it is). The module's docs list each cap and what it was chosen from; a
+  read past one is refused, naming the cap and what asked for it.
+- What starts from a scene (a writer, a pass over the textures, `mesh::inspect`) opens a
+  budget of its own with the same caps. A writer is charged for what it makes again for each
+  node that draws a mesh (its vertices, its blend shapes, a record for each joint of its
+  skin) before it makes any: 5,000 nodes on one skin of 5,000 joints are 200 KB of glTF and
+  25 million FBX clusters. So are its clips. A channel of one key is a hundred bytes of the
+  scene and, measured, 4 KB of a glTF's JSON while that is made, 10 KB of an FBX's curves
+  and 2 KB of Collada: glTF's, FBX's and Collada's channels are counted before anything
+  copies the scene, and the glTF writer then pays for each object of its JSON as it makes
+  it. USD's writer pays for what a skeleton says again in every clip, such as the names of
+  all its blend shapes. A clip is sampled at the nodes it moves, not over the whole scene,
+  so what a clip costs is what is written of it.
 - `MAX_INPUT_BYTES` (128 MiB) on every input, and the scene caps (4M vertices, 12M indices,
-  100k nodes, 20M animation keys, …) on what any reader builds.
+  100k nodes, 20M animation keys, …) on what any reader builds. The server takes less from a
+  caller on a machine with under 4 GB (`docs/gateway-settings.md`).
 - `MAX_EXPANDED_BYTES` (1 GiB) on what a compressed container expands to while it is read:
   FBX's zlib arrays and a zip package's entries. It is sized so that the scene caps, not this
   budget, bound reading litegen's own files: litegen's FBX of a dense textured mesh at the
@@ -135,9 +181,13 @@ The bounds that make this a ceiling rather than a trend:
   release-mode round trip at the caps, `every_container_reads_back_what_it_writes_at_the_scene_caps`).
   Text and uncompressed containers outgrow the 128 MB input cap first at the caps (GLB
   144 MB, OBJ 517 MB), which is that cap working.
-- A texture decodes within 256 MiB, a 64M-pixel RGBA map (`normalize::decode_image`).
+- A texture decodes within 256 MiB, a 64M-pixel RGBA map (`normalize::decode_image`), and
+  all of a scene's within 2^31 pixels, charged by the size each header gives. A file that
+  many images name is decoded once. A texture past the limit is left out and named, as one
+  that does not decode is.
 - A Draco primitive decodes within `mesh.draco`'s limits (`mesh::DracoOptions`): by default
-  4M points, 4M faces, 24 MB of decoded attributes and 5 faces per point, its header's
+  4M points, 4M faces, 24 MB of decoded attributes (the server allows less on a machine with
+  under 8 GB, `docs/gateway-settings.md`) and 5 faces per point, its header's
   counts checked before anything decodes. Real meshes have about 2 faces per point (at most
   1.96 in the testdata), and a double-sided mesh that shares its vertices about 4. The worst
   decode measured within the limits, at about 2 faces per point, took 1,494 MB; each face
@@ -147,9 +197,24 @@ The bounds that make this a ceiling rather than a trend:
   double-sided meshes (`draco.rs`'s `MAX_FACES_PER_POINT`). The converter, delivery and an
   operation's source mesh (`proxy/model3d_source.rs`) all read under the server's settings.
 - The callers bound how many run at once: the convert endpoint's conversion slots
-  (`available_parallelism`, 2–8), each held from before the upload is buffered until the
-  converted file is sent, and the delivery slots (2–4), shared by a client's poll and the
-  poller.
+  (`available_parallelism`, 2–8), each held while a file is converted; the source meshes'
+  slots, as many; and the delivery slots (3–4), shared by a client's poll and the poller.
+  All of them take their memory from one pool while they read and write
+  (`util/heavy.rs`). A delivery has its share by the size of the vendor's files. A caller's
+  file has one that grows with what the file turns out to take, and is refused where that is
+  more than there is.
+- A caller may say how much memory a read and a write may take (`ReadOptions::memory`,
+  `WriteOptions::memory`), and the library holds to it. The bounds above are for a machine
+  with memory to spare: a file at all of them takes gigabytes. A read counts what everything
+  it charges takes (`budget.rs`), and stops before the piece that would be too much. A write
+  is counted before it begins, by how many nodes, meshes, materials, channels and so on the
+  scene has (`memory.rs`). The numbers are measured on scenes with thousands of one thing
+  each (`fixtures::crowds`), and `tests/payload_memory.rs` holds every reader and writer to
+  them. What is counted is as a rule one to four times what is taken:
+
+```text
+cargo run --release --example mesh_peak -- --crowds 3000
+```
 
 ## 3. glTF, OBJ, PLY, STL
 
@@ -166,7 +231,8 @@ The bounds that make this a ceiling rather than a trend:
     read as a list, under absolute limits (the scene's vertex and index caps,
     24,000,000 bytes of decoded attributes a primitive, the ceiling set to bound the
     decoder's memory on the shapes measured, strips and grids, and 5 faces per point,
-    checked on the stream's header before it decodes; each limit, and Draco itself, is a
+    checked on the stream's header before it decodes, and 1,024 bytes of attributes a
+    point in a stream of more than 8 KiB; each limit but the last, and Draco itself, is a
     server setting, `mesh.draco`, in `docs/gateway-settings.md`), with a primitive in any
     mode but TRIANGLES or TRIANGLE_STRIP,
     a point cloud, a pre-2.2 bitstream and a stream past the limits refused by name, and
@@ -220,6 +286,9 @@ The bounds that make this a ceiling rather than a trend:
     KTX2 counts nowhere against the PNG budget, and every other container still gets PNG.
     Delivery records the choice in the row's delivery plan (`delivery.ktx2_textures`) so
     the poller delivers what the client's own poll would;
+  - a document with `nodes` but no `scenes`, which glTF allows, is read as the scene of every
+    node that is no other's child, with a warning; with neither, every mesh is placed at the
+    origin, with a warning;
   - points and lines (mesh-gaps item 10): POINTS (mode 0) is a points primitive, and LINES,
     LINE_LOOP and LINE_STRIP (modes 1 to 3) a lines primitive, with a triangle primitive's
     attributes, material, skin and morph targets. A loop of n vertices expands to n
@@ -254,6 +323,13 @@ The bounds that make this a ceiling rather than a trend:
     cone moved to `outer × (1 − 1e-4)` (Ruling R5). A directional light's `range`, which
     glTF ignores, is dropped with a warning, and `prepare` drops one from a scene it
     writes, unreported, as the writer leaves it out (Ruling R13).
+  - **What only another scene draws.** A file may hold several scenes, and the one it
+    names is read. The meshes that no node of that scene draws are counted in one warning,
+    here and in Collada.
+  - **Morph targets** move positions and normals. What else a target moves (tangents,
+    texture coordinates, colours) is named in one warning for each mesh.
+  - **Not carried, and not named:** `asset.copyright`, and every `extras` but a mesh's
+    `targetNames`.
 
   All previous hostile-input bounds are kept, plus a decode budget, so that
   aliasing accessors cannot amplify a small file into gigabytes. The writer validates clean
@@ -261,13 +337,19 @@ The bounds that make this a ceiling rather than a trend:
   harness's every-fixture run. An `--import` run's outputs are held to 0 errors, since a
   third-party source can carry warnings of its own into them. It also moves skinned
   meshes to untransformed roots, because three.js
-  multiplies a skinned node's transform in where the spec says to ignore it. A skin the
+  multiplies a skinned node's transform in where the spec says to ignore it. Which side of a
+  triangle shows is still its node's to say (glTF 2.0 §3.7.4), so a mesh moved off a node that
+  mirrors has its triangles turned round. With more than four influences on a vertex, the
+  first set holds the strongest, since a viewer may read that one alone (§3.7.3.3). A skin the
   scene names no skeleton for gets its joints' closest common root as `skeleton` (glTF 2.0
   §5.28.2). So does a skin whose named skeleton isn't an ancestor of every joint, which
   glTF forbids. A skin whose joints hang from different roots gets no `skeleton`.
 - **OBJ**:
   - each `o` becomes a mesh and each `usemtl` a primitive; MTL libraries and textures
-    resolve through sidecars;
+    resolve through sidecars. Faces of one material that differ in what they give (some with
+    texture coordinates or normals, some without) are primitives of their own, as a primitive
+    has either for all of its vertices or for none; a face whose own corners differ is drawn
+    without what only some of them give, and the read says so;
   - `v x y z r g b` vertex colours are read and written;
   - colours (`Kd`, `Ke`, vertex) are **sRGB**, as three.js, MeshLab and Unity read them.
     Blender reads `Kd` as linear: a real ecosystem disagreement, documented in `obj.rs`;
@@ -298,6 +380,13 @@ The bounds that make this a ceiling rather than a trend:
     `Kt` stay unread;
   - a package writes a BLEND material whose alpha lives in its base-colour texture alone
     as opaque, and reports it: MTL's `d` is the colour's alpha;
+  - a part is one object, of however many materials, named for the node that places it, as
+    a segmented model's labels are; a node with no name leaves it its mesh's;
+  - a package's normal map is `norm`, the PBR extension's key. Blender's importer doesn't
+    read it: it takes a normal map from `bump` alone, where other readers expect a height
+    map. The write reports it;
+  - an emission map under a black emissive factor, glTF's default, shows nothing and is
+    left out: `map_Ke` glows by itself in Blender, whatever `Ke` says;
   - a single-file OBJ (what the proxy delivers) bakes material colour into vertex colour
     rather than referencing an `.mtl` that will not be there;
   - points and lines (item 10): `p v…` is a point for each vertex it names, and `l v…` the
@@ -322,7 +411,10 @@ The bounds that make this a ceiling rather than a trend:
 - **PLY:** per-vertex colour in both directions, encoded **sRGB** (three.js, MeshLab and
   Blender). This fixed a bug: see §8. `binary_big_endian` is read too; the writer stays
   `binary_little_endian`, because every reader takes it. PLY keeps no material layer, and
-  reports each. Points and lines (item 10): an `edge` element (`vertex1`, `vertex2`,
+  reports each. The alpha written is the one the material draws with: 1 when it is OPAQUE,
+  0 or 1 by the cutoff under MASK. A part without normals beside one that has some gets flat
+  ones, as glTF asks (§3.7.2.1), each corner a vertex of its own. Points and lines (item
+  10): an `edge` element (`vertex1`, `vertex2`,
   optionally `red`/`green`/`blue`) is lines, and a file with no faces and no edges is a point
   cloud, a point per vertex with whatever the vertices carry (a file that used to read as
   `mesh_empty`: Stanford's `drill_1.6mm_0_cyb.ply` reads as its 4,223 points). A
@@ -347,7 +439,7 @@ assumption. The file layout follows what the Autodesk SDK writes (checked byte b
 against SDK-written Mixamo and 3ds Max files), and the reader is checked against DCC-evaluated
 ground truth.
 
-- **Write:** binary 7400 in the SDK's layout:
+- **Write:** 7400 in the SDK's layout, binary unless text is asked for (below):
   - header extension and NULL records, including the `AnimationLayer` one whose absence
     makes Assimp drop all animation;
   - the Blender/Assimp FileId/CreationTime/footer triple, and zlib arrays;
@@ -360,15 +452,29 @@ ground truth.
     (0.04, or the base colour for a metal) faded by `(1 − roughness)²`, all in
     `SpecularColor`, which is what three.js reads, so a fully rough surface has no
     highlight rather than a white wash; OBJ's `Ks` is the same;
-  - no material layer: FBX output stays Phong with Blender's PBR mapping, the form every
-    FBX reader understands, so each layer a scene has is reported lost, its base layer kept;
+  - no material layer: FBX output stays Phong with Blender's PBR mapping, the form most
+    FBX readers understand, so each layer a scene has is reported lost, its base layer kept;
+  - **What Blender makes of it.** Assimp, Unity and Blender's legacy importer take metalness
+    and opacity from that mapping. Blender's current importer reads through ufbx, which takes
+    them from plain Phong only in a file whose `Creator` is Blender's, so there a metal opens
+    dull and glass solid (measured in 5.2; roughness comes through). A write reports it.
+    litegen names itself as the creator, so the other way in is a material form that ufbx
+    reads whatever the exporter;
   - normals, tangents and binormals `ByPolygonVertex`/`IndexToDirect`, each distinct value
     once, as UVs and colours are: per-corner doubles cost 24 bytes a corner each, which put
     litegen's own textured FBX past its own reader above ~1.92M triangles;
   - uv sets ordered so the ones its kept maps sample come first (base colour's, then the
     normal map's and emission's), with the bindings renumbered, because three.js's
     FBXLoader samples every texture from set 0;
-  - Skin/Cluster with a BindPose (three.js mis-skins without one), and BlendShape channels
+  - Skin/Cluster with a BindPose (three.js mis-skins without one). The pose is in one
+    space, the world, as the SDK's is: the mesh stands where the space of its skin's inverse
+    bind matrices is in the scene, an armature's scale and place included, and so do its
+    bones. Blender places a mesh by its bind pose, and one bound in the armature's own space
+    opened out of size and place there. Each cluster also gives the armature's place
+    (`TransformAssociateModel`, as Blender's exporter does), which Blender's importer before
+    4.5, the legacy one since, needs where something above the armature is scaled, as
+    litegen's own placement is. A skinned mesh is on a model that nothing hangs from and no
+    clip moves, because Blender hangs it from its armature. BlendShape channels
     with `FullWeights` and `DeformPercent` written both ways;
   - animation curves at 46,186,158,000 ticks/s, resampled at 30 fps plus every source key,
     with Euler XYZ unwrapped, all axes keyed at identical times (three.js requires it), and
@@ -376,13 +482,27 @@ ground truth.
   - extra keys wherever a rotation curve strays from the scene's rotation by more than
     0.05° between keys. FBX readers interpolate each Euler angle on its own, the scene
     slerps, and near gimbal lock the two part by degrees inside one 30 fps step (see §8,
-    bugs);
+    bugs). The clips of a file have at most four times the keys they are sampled at, one
+    with another, and a few hundred beside: a blow of a fifth of a second uses what a walk
+    leaves, wherever it stands in the file;
   - takes that start at 0, with a key there holding the first pose, as playback does;
   - a node scaled to exactly zero written with a millionth instead: three.js composes
     and then decomposes every node transform, and its `Matrix4.decompose` turns a
     singular matrix into unit scale.
 
   Colours are written as sRGB, which is how three.js's FBXLoader reads them.
+- **As text, on request.** `fbx_encoding=ascii` (a converter query, which applies when `to`
+  is fbx, and a field of the generation request) spells the same tree of records in the
+  text form of 7.4, as the SDK writes it: `Name: values`, arrays as `*N { a: … }`,
+  `Class::Name` with `&quot;`, `&lf;` and `&cr;` for what would end a string, files in base64,
+  `KeyAttrDataFloat` as the integers of its bits, and every other number in the fewest
+  digits that read back to the bit. The binary form's FileId, CreationTime and footer have
+  no part in it. Each fixture read the same from both forms with this reader, ufbx v0.23.1,
+  Assimp 6, three.js r183 and Blender 5.2.0's own importer, down to its matrices, keys and
+  embedded files. Blender's Python importer, its only one before 4.5, refuses text ("ASCII FBX files
+  are not supported"), which is why binary is the default. Nothing in it is compressed: real
+  models come to one and a half to two and a half times their binary size, and long clips to
+  three and a half.
 - **Read:**
   - binary 7100–7700 (32- and 64-bit records) and ASCII;
   - the full FBX transform stack: pivots, offsets, pre/post rotation, rotation order,
@@ -419,13 +539,26 @@ ground truth.
   - skins (inverse bind = cluster `Transform`) and blend shapes, including **in-between
     shapes**, exact against Maya's own exported frames;
   - every animation stack, each its own clip (the active one first), with GlobalSettings
-    axes and units applied as one root correction; a take keyed before 0 starts at 0.
+    axes and units applied as one root correction; a take keyed before 0 starts at 0;
+  - every layer of a stack, blended into its clip (below).
 
   **Curves follow ufbx's reconstruction of the SDK's evaluation**: auto/clamped/TCB/user
   tangents and weighted handles, checked against Maya and MotionBuilder reference values on
   37 files, with a maximum error of 1.1e-3 and most under 1e-5. A 3ds Max skinned file
   matches Max's own OBJ exports at two frames to within 6e-5 of model size, where Assimp is
   9.7 % off because it interpolates cubic keys linearly.
+
+  **Layers follow ufbx's rules** (`fbx_read.rs`, "Animation layers"), the one open reader
+  that blends them: added, mixed or put in place by `BlendMode` and a `Weight` that may have
+  a curve, rotations turned one after the other or added by their angles, scales multiplied
+  or added. three.js plays the first layer, Assimp the last curve of each axis, and Blender
+  makes an action of each layer. The reader is held to ufbx on seven of its own Maya files
+  (`testdata/fbx/layers`), at ten times each between their keys: within 0.1 % and 0.1°. A
+  path that layers bend (a weight that fades, blended rotations, multiplied scales) is keyed
+  30 times a second at the least, and closer where the straight line between two keys would
+  stray by more than that. Where the SDK's guide says otherwise than ufbx, or something ufbx
+  doesn't read (the first layer's weight, the weight of an overriding one, `Mute`, `Solo`,
+  `BlendModeBypass`), a warning names the layer. A stack of one layer reads as before.
 - **Lights and cameras** are `NodeAttribute`s of class `Light` and `Camera`, each on a
   model of its class. The authority is the Autodesk SDK's convention as ufbx v0.23.1 and
   Blender 5.2.3's importer and exporter implement it, never three.js's FBXLoader;
@@ -499,7 +632,7 @@ ground truth.
   integer of its bit pattern. Reading those as numbers turned every Maya/Max ASCII curve
   with tangents into garbage.
 - **Not carried, and reported:** double-sided, alpha mask, unlit, mirrored wrap, texture
-  filters, a tint beside a texture, and every animation layer after the first. A sheared
+  filters, and a tint beside a texture. A clip is written as one layer. A sheared
   transform is baked into the meshes below it, or approximated by its nearest TRS where
   something animated or a joint hangs from it (`pose::bake_shear`), and reported.
 - **Points and lines** (mesh-gaps item 10): a `Geometry` of subclass `Line` is read as a
@@ -586,10 +719,15 @@ format name must work in both directions and mean one encoding.
     full glass invisible in every USD reader.
   - Skins are UsdSkel: Skeleton, SkelAnimation and joint influences. Morph targets are
     BlendShapes whose weights live in the SkelAnimation, so a morph-only mesh gets a
-    skeleton with no joints. `prepare` folds a non-joint node between two joints into the
-    child joint.
+    skeleton with no joints. A shape is bound to its weights by a token made of its name,
+    numbered where two come out alike in ASCII (every kana name of one length does). A plain
+    node between two joints is a joint of the skeleton without weights, so the limb below it
+    moves as the scene has it. A joint of an animated skeleton is a translation, a rotation
+    and a scale: a sheared one takes the nearest, and is reported. A mesh or a skeleton that
+    found no place in the layer refuses the write.
   - Animation clips (several, below). STEP keys become a hold plus a 1 ms ramp, and
-    CUBICSPLINE is resampled at 30 fps. Channels that never move their node are dropped.
+    CUBICSPLINE is resampled at 30 fps. Channels that never move their node are dropped, and
+    the clip keeps its length.
   - What the SkelAnimation carries is keyed from time 0, holding its first value, because
     SceneKit otherwise starts a skeleton's clip at its first sample. xformOps get no such
     key: with one, SceneKit stretches the op's animation (both measured, §8).
@@ -649,6 +787,11 @@ format name must work in both directions and mean one encoding.
     offset alone, and a layer without `timeCodesPerSecond` at its `framesPerSecond`. A site
     joins a prim's composition once, at its strongest occurrence, so arcs that rejoin cost
     linear time.
+  - Cost: a layer is charged to the read's budget (§2, "Memory and limits") while it is
+    parsed: its values, the prims, properties and paths kept of it, and a crate's tables by
+    the entries they declare, before one is made. What prims share is charged to each of
+    them: a prototype's arrays to every instance that reads them, a list op's items and an
+    arc to every prim that composes through them.
   - Values: the strongest opinion with any value decides, and in it time samples beat a
     default, as usdrecord shows the start time code. Animation the scene carries (transform
     ops, joint animation, blend shape weights) keeps a default beside its samples as the rest
@@ -776,7 +919,14 @@ format name must work in both directions and mean one encoding.
     are one `animation` loss, "rigid motion of clips [run, wave]", because USD "switches
     skeleton bindings between clips, not transforms; only the first clip's rigid motion
     is kept". Every clip's skeletal and blend-shape animation goes through the
-    SkelAnimations, which every reader sees. A scene whose clips are all rigid is written
+    SkelAnimations, which every reader sees. **What hangs from a joint goes with it** (a hat,
+    a sword, a robot's limbs): in a file of several clips such a part is bound to the
+    skeleton, to that one joint, its place below the joint in `geomBindTransform`. The
+    influence is written at every point, because three.js r183 reads any binding as a
+    point's, and the part's blend shapes are weighted by the skeleton's SkelAnimation. A
+    part on a joint that also moves by a channel of its own, and a light or camera on a
+    joint, follow the first clip in every clip, and are one `animation` loss that names the
+    first. A scene whose clips are all rigid is written
     as under `first`, with no variant set, whichever word was asked, and the other clips
     are reported as they were.
   - **Defaults.** `all` for usda and usdc. For usdz, `first`, because device behaviour of
@@ -963,8 +1113,8 @@ format name must work in both directions and mean one encoding.
     data in the USDA twin. It is not a litegen defect: litegen's crate packs an empty
     array as payload 0, as OpenUSD does (`usdc.rs`, `array()` and `array_at`).
 - **Not carried, and reported:** texture filters, the material layers other than
-  clearcoat and ior (above), the clips after the first under `usd_clips=first`, and the
-  rigid motion of the clips after the first under `all` (above). Tangents are not
+  clearcoat and ior (above), the clips after the first under `usd_clips=first`, and under
+  `all` the motion of the clips after the first that no skeleton carries (above). Tangents are not
   written, and not reported: readers derive them, as from every container that drops them.
   Resampling a clip into USD's linear interpolation is not a loss either: the clip is kept.
   Animated joint scales go through UsdSkel's `half3[]`, about 1e-3 relative. A
@@ -1071,6 +1221,9 @@ format name must work in both directions and mean one encoding.
   property (`pid`/`p1..p3`).
   - Several placements of one mesh become a single assembly of `<component>`s, so instancing
     survives (the spec lets consumers rearrange build items, not components).
+  - A part is named for the node that places it, as a segmented model's labels are, else for
+    its mesh. A `<component>` has no name, so parts that share a mesh each get an object of
+    their own name around the one that holds it.
   - Mirrored placements stay transforms (Core §3.3 allows them). Sheared ones are baked into
     their own object, because three.js decomposes transforms and loses shear.
 - **One property group per triangle** is the format's real limit, and `threemf::prepare`
@@ -1147,7 +1300,10 @@ official 1.4.1 XSD.
   - Material `<color>` is **sRGB**: three.js r183 loads 0.5 as 0.214, and SceneKit renders
     it as 127.
   - Vertex `COLOR` is **linear**, inside `<vertices>`: three.js reads it as-is there, and
-    SceneKit and assimp treat it as linear.
+    SceneKit and assimp treat it as linear. Its alpha is the one glTF draws with: 1 under an
+    OPAQUE material or none, 0 or 1 by the cutoff under MASK, because SceneKit draws whatever
+    alpha it finds, under an opaque material too. Only a BLEND material keeps its own, which
+    other readers ignore, and that is reported.
 - **Morph targets are baked by default, and written on request.** three.js's ColladaLoader
   fails the whole load on any morph controller (see "Who refuses it" below), and assimp
   6.0's morph import has a loop bug. So by default `prepare` bakes morphs at their
@@ -1755,8 +1911,8 @@ In the harness:
     read as clips; other variant sets read by their authored selection, as before;
   - **Switching rigid (xformOp) animation between clips.** Only the first clip's rigid
     motion is kept, and the others' is reported (§5). The follow-up would rig rigidly
-    animated nodes as joints with constant bindings (UsdSkel), so that every clip becomes
-    a SkelAnimation;
+    animated nodes as joints too, as the parts that hang from a joint are bound to it now, so
+    that every clip becomes a SkelAnimation;
   - **RealityKit's MaterialX unlit surface** (`ND_realitykit_unlit_surfaceshader`). It is
     exact in RealityKit, but it isn't UsdPreviewSurface: Storm renders it white and
     prefers `outputs:mtlx:surface` when both outputs exist, and three.js and SceneKit
@@ -1767,9 +1923,6 @@ In the harness:
   The work and its decisions:
   [`plans/2026-11-04-mesh-usd-usdc-clips-unlit.md`](plans/2026-11-04-mesh-usd-usdc-clips-unlit.md)
   and its [design](specs/2026-11-04-mesh-usd-usdc-clips-unlit-design.md).
-- **A package as converter input:** the converter reads one file. A zip of an `.obj` with
-  its `.mtl` and textures is not unpacked as input; packages go out, as zips, on request
-  (§1).
 - **Material variants, other shading models, and layers in FBX output:** since mesh-gaps
   item 4 (2026-11-05) the scene carries glTF's nine PBR layer extensions (§1), and each
   container keeps those it has a slot for (§3–§7, and the table in `mesh/mod.rs`). Still
@@ -1869,7 +2022,8 @@ failed first:
   memory. The response now streams in 64 KiB copies, declares its `Content-Length`, and
   holds its slot until the last byte or until a send deadline (120 s plus a second per MiB).
   At the deadline the file and the slot are freed, and the transfer fails rather than ending
-  short (tested over a real socket).
+  short (tested over a real socket). (Today the slot is free once the file is converted, and
+  the file has room of its own size while it is sent: `converted_budget` in `convert.rs`.)
 - **A finished 3D job is delivered once.** The client's poll and the poller each converted
   and re-hosted the same finished job. A delivery now claims a slot of the process's
   delivery slots and a lease on the row (`metadata.leases.delivery`, a compare-and-swap like

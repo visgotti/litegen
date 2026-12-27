@@ -1,0 +1,85 @@
+## Credit Unit Price
+| Credits | Price（USD） |
+| 1 | 0.005 |
+### ViduQ4 preview
+| Capability | Model Version | Duration | Resolution | Credit Consumption |
+| - Reference-to-video - Image-to-video | Viduq4-preview | 3-16 seconds | 4k | 64credits/second |
+| - Reference-to-video - Image-to-video | Viduq4-preview | 3-16 seconds | 2k | 32credits/second |
+| - Reference-to-video - Image-to-video | Viduq4-preview | 3-16 seconds | 1080p | 16credits/second |
+| - Reference-to-video - Image-to-video | Viduq4-preview | 3-16 seconds | 720p | 16credits/second |
+| - Reference-to-video - Image-to-video | Viduq4-preview | 3-16 seconds | 540p | 9credits/second |
+### ViduQ3
+For the viduq3-pro and viduq3-turbo models, off-peak pricing is only supported when the audio parameter is true.
+| Capability | Model Version | Duration | Resolution | Credit Consumption | Off-peak Credit Consumption |
+| - Image-to-video - Text-to-video - First-last frame | viduq3-pro | 1-16 seconds | 1080p | 24 credits/second | 12 credits/second |
+| - Image-to-video - Text-to-video - First-last frame | viduq3-pro | 1-16 seconds | 720p | 20 credits/second | 10 credits/second |
+| - Image-to-video - Text-to-video - First-last frame | viduq3-pro | 1-16 seconds | 540p | 9 credits/second | 5 credits/second |
+| - Image-to-video - Text-to-video - First-last frame | viduq3-turbo | 1-16 seconds | 1080p | 13 credits/second | 7 credits/second |
+| - Image-to-video - Text-to-video - First-last frame | viduq3-turbo | 1-16 seconds | 720p | 12 credits/second | 6 credits/second |
+| - Image-to-video - Text-to-video - First-last frame | viduq3-turbo | 1-16 seconds | 540p | 7 credits/second | 4 credits/second |
+| - Image-to-video | viduq3-pro-fast | 1-16 seconds | 1080p | 15 credits/second | 8 credits/second |
+| - Image-to-video | viduq3-pro-fast | 1-16 seconds | 720p | 12 credits/second | 6 credits/second |
+| Capability | Model Version | Duration | Resolution | Credit Consumption | Off-peak Credit Consumption |
+| - Reference-to-video | viduq3-mix | 3-16 | 720p | 24 credits/second | Off-peak not supported |
+| - Reference-to-video | viduq3-mix | 3-16 | 1080p | 29 credits/second | Off-peak not supported |
+| - Reference-to-video | viduq3-turbo | 3-16 | 540p | 4 credits/second | 2 credits/second |
+| - Reference-to-video | viduq3-turbo | 3-16 | 720p | 10 credits/second | 5 credits/second |
+| - Reference-to-video | viduq3-turbo | 3-16 | 1080p | 13 credits/second | 7 credits/second |
+| - Reference-to-video | viduq3 | 3-16 | 540p | 7 credits/second | 4 credits/second |
+| - Reference-to-video | viduq3 | 3-16 | 720p | 12 credits/second | 6 credits/second |
+| - Reference-to-video | viduq3 | 3-16 | 1080p | 15 credits/second | 7 credits/second |
+### ViduQ2
+A quick summary of ViduQ2 pricing is provided below; for detailed pricing information, see: Q2 Pricing Information
+Off-peak pricing is half of the standard generation price. If the resulting credit value has a decimal, it is rounded up.
+The direct audio/video output feature for image-to-video/reference-to-video consumes an additional 15 credits on top of the corresponding task.
+| Capability | Model | Resolution | Pricing |
+| Image-to-video & First-last frame | Q2-turbo | 540P | 6 credits for the 1st second, +2 credits/second thereafter |
+| Image-to-video & First-last frame | Q2-turbo | 720P | 8 credits for the 1st second, 10 credits for the 2nd second, +10 credits/second starting from the 3rd second |
+| Image-to-video & First-last frame | Q2-turbo | 1080P | 35 credits for the 1st second, +10 credits/second thereafter |
+| Image-to-video & First-last frame | Q2-pro | 540P | 8 credits for the 1st second, 10 credits for the 2nd second, +5 credits/second starting from the 3rd second |
+| Image-to-video & First-last frame | Q2-pro | 720P | 15 credits for the 1st second, +10 credits/second thereafter |
+| Image-to-video & First-last frame | Q2-pro | 1080P | 55 credits for the 1st second, +15 credits/second thereafter |
+| Image-to-video & First-last frame | Q2-pro-fast | 720P | 8 credits for the 1st second, +2 credits/second thereafter |
+| Image-to-video & First-last frame | Q2-pro-fast | 1080P | 16 credits for the 1st second, +4 credits/second thereafter |
+| Text-to-video | Q2 | 540P | 10 credits for the 1st second, +2 credits/second thereafter |
+| Text-to-video | Q2 | 720P | 15 credits for the 1st second, +5 credits/second thereafter |
+| Text-to-video | Q2 | 1080P | 20 credits for the 1st second, +10 credits/second thereafter |
+| Reference-to-video | Q2 | 540P | 15 credits for the 1st second, +5 credits/second thereafter |
+| Reference-to-video | Q2 | 720P | 25 credits for the 1st second, +5 credits/second thereafter |
+| Reference-to-video | Q2 | 1080P | 75 credits for the 1st second, +10 credits/second thereafter |
+| Reference-to-video | Q2-Pro | 540P | 20 credits for the 1st second, +5 credits/second thereafter |
+| Reference-to-video | Q2-Pro | 720P | 30 credits for the 1st second, +5 credits/second thereafter |
+| Reference-to-video | Q2-Pro | 1080P | 85 credits for the 1st second, +10 credits/second thereafter |
+### ViduQ1
+| Capability | Model Version | Duration | Resolution | Style | Credit Consumption | Off-peak Credit Consumption |
+| Reference-to-video | viduq1 | 5S | 1080p | General | 80 | 40 |
+| Image-to-video | viduq1 | 5S | 1080p | General | 80 | 40 |
+| Image-to-video | viduq1-classic | 5S | 1080p | General | 80 | 40 |
+| First-last frame | viduq1 | 5S | 1080p | General | 80 | 40 |
+| First-last frame | viduq1-classic | 5S | 1080p | General | 80 | 40 |
+| Text-to-video | viduq1 | 5S | 1080p | General | 80 | 40 |
+| Text-to-video | viduq1 | 5S | 1080p | Anime | 80 | 40 |
+### Vidu2.0
+| Capability | Model Version | Duration | Resolution | Style | Credit Consumption | Off-peak Credit Consumption |
+| Image-to-video | vidu2.0 | 4S | 360p | General | 20 | 10 |
+| Image-to-video | vidu2.0 | 4S | 720p | General | 40 | 20 |
+| Image-to-video | vidu2.0 | 4S | 1080p | General | 100 | 50 |
+| Image-to-video | vidu2.0 | 8S | 720p | General | 100 | 50 |
+| First-last frame | vidu2.0 | 4S | 360p | General | 20 | 10 |
+| First-last frame | vidu2.0 | 4S | 720p | General | 40 | 20 |
+| First-last frame | vidu2.0 | 4S | 1080p | General | 100 | 50 |
+| First-last frame | vidu2.0 | 8S | 720p | General | 100 | 50 |
+| Reference-to-video | vidu2.0 | 4S | 360p | General | 80 | 40 |
+| Reference-to-video | vidu2.0 | 4S | 720p | General | 80 | 40 |
+### Image Generation Capability
+| Capability | Model | Number of Input Images | Resolution | Credit Consumption |
+| Text-to-image | viduq2 | 0 | 1080p | 6 |
+| Text-to-image | viduq2 | 0 | 2K | 8 |
+| Text-to-image | viduq2 | 0 | 4K | 10 |
+| Reference-to-image | viduq2 | 1-3 images | 1080P | 8 |
+| Reference-to-image | viduq2 | 1-3 images | 2K | 12 |
+| Reference-to-image | viduq2 | 1-3 images | 4K | 20 |
+| Reference-to-image | viduq2 | 4-7 images | 1080P | 10 |
+| Reference-to-image | viduq2 | 4-7 images | 2K | 16 |
+| Reference-to-image | viduq2 | 4-7 images | 4K | 30 |
+| Reference-to-image | viduq1 | 1-7 images | 1080p | 20 |

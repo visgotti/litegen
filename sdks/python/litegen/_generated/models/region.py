@@ -13,10 +13,10 @@ class Region:
     disagree on axis order.
 
         Attributes:
-            h (int):
-            w (int):
-            x (int):
-            y (int):
+            h (int): Its height, at least 1.
+            w (int): Its width, at least 1.
+            x (int): Its left edge.
+            y (int): Its top edge.
     """
 
     h: int

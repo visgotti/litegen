@@ -20,18 +20,19 @@ export interface FlowHandle {
   id: string;
   el: HTMLElement;
   role: 'app' | 'gateway' | 'provider';
-  kind?: 'image' | 'video';
+  kind?: 'image' | 'video' | 'model3d';
   /** Input-vocab bitmask (text=1|image=2|multi=4); 0 for app/gateway. */
   inputsMask?: number;
-  /** Output-modality bitmask (image=1|video=2); varies the returning media tile. */
+  /** Output-modality bitmask (image=1|video=2|3D=4); varies the returning media tile. */
   outputsMask?: number;
 }
 
 // ---- std140 uniform layout (mirrored by shader.ts / shader-glsl.ts) ---------
-// There are 19 live nodes (app + gateway + 17 providers); the cap is 24 so every
-// provider gets links/halos/media with headroom. Bump this *and* the three
-// `array<vec4, N>` sizes in BOTH shaders together or the std140 layout desyncs.
-export const MAX_NODES = 24;
+// Room for the app, the gateway and every provider, which get links, halos and
+// media up to this many. Bump this *and* the three `array<vec4, N>` sizes in BOTH
+// shaders together or the std140 layout desyncs (derive-capabilities.test.mjs
+// compares them).
+export const MAX_NODES = 32;
 // res+ctl+mouse(12 floats) + geom[N] + meta[N] + flags[N], each vec4 = 4 floats.
 export const UNIFORM_FLOATS = 12 + MAX_NODES * 4 * 3;
 export const GEOM_BASE = 12;
@@ -41,8 +42,6 @@ export const FLAGS_BASE = 12 + MAX_NODES * 4 * 2;
 /** Options shared by both backend factories. */
 export interface BackendInit {
   canvas: HTMLCanvasElement;
-  /** Prefer the low-power GPU (mobile / low-end tier). */
-  lowPower: boolean;
   /** Fires on *unexpected* context/device loss (not our own teardown). */
   onLost: () => void;
   /** Aborts a half-finished async setup (WebGPU device acquisition). */

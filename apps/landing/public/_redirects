@@ -1,3 +1,5 @@
 # Locale entrypoint redirect — replaces the next-intl middleware that the
 # static export can no longer run. CF Pages serves /en as the default locale.
-/    /en    302
+/           /en            302
+# What people type.
+/reference  /en/reference  302

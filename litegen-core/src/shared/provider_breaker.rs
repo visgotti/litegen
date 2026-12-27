@@ -6,7 +6,8 @@
 //! breaker last opened, in Redis's own clock). It expires 24 hours after its
 //! last failure, and a success deletes it, unless a window is running: a
 //! success then is from a request sent before the breaker opened, and changes
-//! nothing, on any replica.
+//! nothing, on any replica. A sorted set under `key(["breakers-open"])` has the
+//! names whose breaker opened, by when: which are open now is asked of that.
 //!
 //! Two rules keep the replicas honest:
 //!
@@ -52,7 +53,9 @@ use crate::proxy::circuit_breaker::{BreakerStore, LocalBreakerStore};
 ///
 /// The breaker opens when `failures >= threshold` and `opened_ms` is missing or
 /// at least a window old: a failed half-open probe opens it again, and a
-/// failure during a window leaves the window's end where it was.
+/// failure during a window leaves the window's end where it was. It then
+/// returns how many failures that took, else 0, and puts the name (`ARGV[3]`)
+/// among those that opened (`KEYS[2]`).
 pub const SCRIPT_SOURCE: &str = r#"
 local threshold = tonumber(ARGV[1])
 local open_for = tonumber(ARGV[2])
@@ -60,10 +63,15 @@ local t = redis.call('TIME')
 local now = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
 local failures = redis.call('HINCRBY', KEYS[1], 'failures', 1)
 local opened = tonumber(redis.call('HGET', KEYS[1], 'opened_ms'))
+local opens = 0
 if failures >= threshold and (opened == nil or now - opened >= open_for) then
   redis.call('HSET', KEYS[1], 'opened_ms', string.format('%.0f', now))
+  redis.call('ZADD', KEYS[2], string.format('%.0f', now), ARGV[3])
+  redis.call('PEXPIRE', KEYS[2], 86400000)
+  opens = failures
 end
 redis.call('PEXPIRE', KEYS[1], 86400000)
+return opens
 "#;
 
 /// Whether the breaker for the provider in `KEYS[1]` is open: 1 or 0. It is
@@ -103,7 +111,8 @@ return 0
 /// Clears the streak of the provider in `KEYS[1]` after a success, unless a
 /// window is running: then it changes nothing, since the success is from a
 /// request sent before the breaker opened. `ARGV[1]` is how long a window
-/// lasts, in milliseconds. Returns 1 if it cleared, 0 if a window runs.
+/// lasts, in milliseconds. Returns 1 if that closed a breaker, else 0; its name
+/// (`ARGV[2]`) is then no longer among those that opened (`KEYS[2]`).
 pub const RECORD_SUCCESS_SCRIPT_SOURCE: &str = r#"
 local opened = tonumber(redis.call('HGET', KEYS[1], 'opened_ms'))
 if opened ~= nil then
@@ -114,7 +123,26 @@ if opened ~= nil then
   end
 end
 redis.call('DEL', KEYS[1])
+if opened == nil then
+  return 0
+end
+redis.call('ZREM', KEYS[2], ARGV[2])
 return 1
+"#;
+
+/// The names in `KEYS[1]` whose window of `ARGV[1]` milliseconds runs now, each
+/// with the milliseconds it has left, one after the other. Those that opened
+/// longer ago than a streak is kept go.
+pub const OPEN_SCRIPT_SOURCE: &str = r#"
+local open_for = tonumber(ARGV[1])
+local t = redis.call('TIME')
+local now = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', string.format('%.0f', now - 86400000))
+local opened = redis.call('ZRANGEBYSCORE', KEYS[1], string.format('(%.0f', now - open_for), '+inf', 'WITHSCORES')
+for i = 2, #opened, 2 do
+  opened[i] = string.format('%.0f', tonumber(opened[i]) + open_for - now)
+end
+return opened
 "#;
 
 /// Built once, so their SHA-1s are computed once.
@@ -122,6 +150,7 @@ static RECORD_FAILURE: LazyLock<redis::Script> = LazyLock::new(|| redis::Script:
 static IS_OPEN: LazyLock<redis::Script> = LazyLock::new(|| redis::Script::new(IS_OPEN_SCRIPT_SOURCE));
 static OPEN_REMAINING: LazyLock<redis::Script> = LazyLock::new(|| redis::Script::new(OPEN_REMAINING_SCRIPT_SOURCE));
 static RECORD_SUCCESS: LazyLock<redis::Script> = LazyLock::new(|| redis::Script::new(RECORD_SUCCESS_SCRIPT_SOURCE));
+static OPEN: LazyLock<redis::Script> = LazyLock::new(|| redis::Script::new(OPEN_SCRIPT_SOURCE));
 
 /// The breaker state the replicas share through Redis. See the module docs.
 pub struct RedisBreakerStore {
@@ -142,6 +171,11 @@ impl RedisBreakerStore {
 
     fn key(&self, provider: &str) -> String {
         self.shared.key(&["breaker", provider])
+    }
+
+    /// Where the names whose breaker opened are.
+    fn opened(&self) -> String {
+        self.shared.key(&["breakers-open"])
     }
 
     /// Say, at most once a minute, that the shared breaker did not answer.
@@ -195,35 +229,62 @@ impl BreakerStore for RedisBreakerStore {
         }
     }
 
-    async fn record_success(&self, provider: &str, open_for: Duration) {
-        self.local.record_success(provider, open_for).await;
-        let key = self.key(provider);
-        let cleared: Result<i64, SharedError> = self
+    async fn open(&self, open_for: Duration) -> Vec<(String, Duration)> {
+        let opened = self.opened();
+        let asked: Result<Vec<String>, SharedError> = self
             .shared
             .run(|mut connection| async move {
-                let mut invocation = RECORD_SUCCESS.prepare_invoke();
-                invocation.key(key.as_str()).arg(open_for.as_millis() as u64);
+                let mut invocation = OPEN.prepare_invoke();
+                invocation.key(opened.as_str()).arg(open_for.as_millis() as u64);
                 invocation.invoke_async(&mut connection).await
             })
             .await;
-        if let Err(error) = cleared {
-            self.note_fallback(&error);
+        match asked {
+            Ok(found) => found.as_chunks().0.iter().filter_map(|[id, left]| Some((id.clone(), Duration::from_millis(left.parse().ok()?)))).collect(),
+            Err(error) => {
+                self.note_fallback(&error);
+                self.local.open(open_for).await
+            }
         }
     }
 
-    async fn record_failure(&self, provider: &str, threshold: u32, open_for: Duration) {
-        self.local.record_failure(provider, threshold, open_for).await;
-        let key = self.key(provider);
-        let counted: Result<(), SharedError> = self
+    async fn record_success(&self, provider: &str, open_for: Duration) -> bool {
+        let closed_here = self.local.record_success(provider, open_for).await;
+        let (key, opened, name) = (self.key(provider), self.opened(), provider.to_string());
+        let closed: Result<i64, SharedError> = self
             .shared
             .run(|mut connection| async move {
-                let mut invocation = RECORD_FAILURE.prepare_invoke();
-                invocation.key(key.as_str()).arg(threshold).arg(open_for.as_millis() as u64);
+                let mut invocation = RECORD_SUCCESS.prepare_invoke();
+                invocation.key(key.as_str()).key(opened.as_str()).arg(open_for.as_millis() as u64).arg(name);
                 invocation.invoke_async(&mut connection).await
             })
             .await;
-        if let Err(error) = counted {
-            self.note_fallback(&error);
+        match closed {
+            Ok(closed) => closed == 1,
+            Err(error) => {
+                self.note_fallback(&error);
+                closed_here
+            }
+        }
+    }
+
+    async fn record_failure(&self, provider: &str, threshold: u32, open_for: Duration) -> Option<u32> {
+        let opened_here = self.local.record_failure(provider, threshold, open_for).await;
+        let (key, opened, name) = (self.key(provider), self.opened(), provider.to_string());
+        let counted: Result<u32, SharedError> = self
+            .shared
+            .run(|mut connection| async move {
+                let mut invocation = RECORD_FAILURE.prepare_invoke();
+                invocation.key(key.as_str()).key(opened.as_str()).arg(threshold).arg(open_for.as_millis() as u64).arg(name);
+                invocation.invoke_async(&mut connection).await
+            })
+            .await;
+        match counted {
+            Ok(failures) => Some(failures).filter(|failures| *failures > 0),
+            Err(error) => {
+                self.note_fallback(&error);
+                opened_here
+            }
         }
     }
 }
@@ -238,7 +299,6 @@ mod tests {
     use crate::proxy::cache::GenerationCache;
     use crate::proxy::registry::ProviderRegistry;
     use crate::proxy::router::ProxyRouter;
-    use crate::store::LocalStore;
 
     fn breaker(shared: Arc<SharedRedis>, threshold: u32, open_for: Duration) -> CircuitBreaker {
         CircuitBreaker::with_store(threshold, open_for, Arc::new(RedisBreakerStore::new(shared)))
@@ -258,7 +318,7 @@ mod tests {
 
     #[test]
     fn scripts_use_the_redis_clock() {
-        for source in [SCRIPT_SOURCE, IS_OPEN_SCRIPT_SOURCE, OPEN_REMAINING_SCRIPT_SOURCE, RECORD_SUCCESS_SCRIPT_SOURCE] {
+        for source in [SCRIPT_SOURCE, IS_OPEN_SCRIPT_SOURCE, OPEN_REMAINING_SCRIPT_SOURCE, RECORD_SUCCESS_SCRIPT_SOURCE, OPEN_SCRIPT_SOURCE] {
             assert!(source.contains("redis.call('TIME')"), "{source}");
         }
     }
@@ -280,6 +340,29 @@ mod tests {
         a.record_failure("v").await;
         assert!(!a.is_open("v").await && !b.is_open("v").await, "the success restarted the streak for both");
         assert!(!b.is_open("other").await, "other providers are unaffected");
+        flush_keys(&sa).await;
+    }
+
+    /// Whichever replica's failure opens a breaker, that one says so, and both
+    /// know which are open until one of them closes it.
+    #[tokio::test]
+    async fn the_replicas_say_once_what_opens_and_closes_and_both_know_what_is_open() {
+        let Some((sa, sb)) = two_shared().await else { return };
+        warm_up(&sa).await;
+        warm_up(&sb).await;
+        let window = Duration::from_millis(400);
+        let (a, b) = (breaker(sa.clone(), 2, window), breaker(sb, 2, window));
+        assert_eq!(a.record_failure("fal#fal/flux-dev").await, None);
+        assert_eq!(b.record_failure("fal#fal/flux-dev").await, Some(2), "the second in a row, whoever saw the first");
+        assert_eq!(a.record_failure("openai#gateway-key").await, None);
+        for replica in [&a, &b] {
+            let open = replica.open().await;
+            assert!(open.len() == 1 && open[0].0 == "fal#fal/flux-dev" && !open[0].1.is_zero() && open[0].1 <= window, "{open:?}");
+        }
+        assert!(!a.record_success("fal#fal/flux-dev").await, "sent before it opened");
+        tokio::time::sleep(window + Duration::from_millis(60)).await;
+        assert!(a.open().await.is_empty() && b.open().await.is_empty());
+        assert!(a.record_success("fal#fal/flux-dev").await && !b.record_success("fal#fal/flux-dev").await, "closed once");
         flush_keys(&sa).await;
     }
 
@@ -459,7 +542,6 @@ mod tests {
                 Arc::new(ProviderRegistry::new()),
                 Arc::new(GenerationCache::new(&CacheGlobalConfig::default())),
                 Arc::new(config),
-                Arc::new(LocalStore),
             )
             .with_shared(shared)
         };

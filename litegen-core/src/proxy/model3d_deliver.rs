@@ -23,6 +23,10 @@
 //!    every glTF litegen delivers is uncompressed.
 //! 4. Measure every delivered mesh into its manifest.
 //!
+//! A finished job without a mesh, or without a container promised at submit,
+//! fails here ([`deliver_poll`]): before anything is stored, and with the
+//! writer's own reason when it was litegen that couldn't write one.
+//!
 //! Only one observer runs it per job. Both can see the same finish, and a
 //! delivery is the costly part of a poll (1.2 s and ~205 MB for a
 //! 216k-triangle model, 2026-10-12 review #30), so each claims it first
@@ -101,6 +105,11 @@ pub struct DeliveryPlan {
     /// as from every plan recorded before it existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fbx_light_units: Option<crate::types::Model3dLightUnits>,
+    /// Whether an FBX litegen writes is binary or text (a vendor FBX delivered
+    /// as it is keeps its own). Absent when the request asked none, as from
+    /// every plan recorded before it existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fbx_encoding: Option<crate::types::Model3dFbxEncoding>,
     /// The units USD light strengths are stored in, for the vendor's USD when
     /// it is the source and for every usdz, usda and usdc litegen writes (a vendor
     /// USD delivered as it is keeps its own). Absent when the request asked
@@ -156,13 +165,15 @@ pub struct PlacementPlan {
 
 /// How delivery reads a vendor file: an FBX's colours in the requested space,
 /// an FBX's and a USD's lights in the requested units, and a Draco primitive
-/// as `draco` says (the server's settings, which the caller reads).
+/// as `draco` says (the server's settings, which the caller reads). It is paid
+/// for by now, so it is read whatever memory that takes.
 fn read_options(plan: &DeliveryPlan, draco: crate::mesh::DracoOptions) -> crate::mesh::ReadOptions {
     crate::mesh::ReadOptions {
         fbx_color_space: crate::proxy::model3d_convert::fbx_color_space(plan.fbx_color_space),
         fbx_light_units: crate::proxy::model3d_convert::light_units(plan.fbx_light_units),
         usd_light_units: crate::proxy::model3d_convert::light_units(plan.usd_light_units),
         draco,
+        memory: None,
     }
 }
 
@@ -209,6 +220,7 @@ impl DeliveryPlan {
             },
             fbx_color_space: extras.fbx_color_space,
             fbx_light_units: extras.fbx_light_units,
+            fbx_encoding: extras.fbx_encoding,
             usd_light_units: extras.usd_light_units,
             dae_morphs: extras.dae_morphs,
             usdz_root: extras.usdz_root,
@@ -225,6 +237,24 @@ impl DeliveryPlan {
             },
             ..Default::default()
         }
+    }
+
+    /// What a vendor's own `format` lacks when it is handed on as it came: the
+    /// options asked for that only litegen's writing of the container has, and
+    /// how to get a file with them.
+    fn without(&self, format: &str) -> Vec<String> {
+        use crate::types::{Model3dDaeMorphs, Model3dFbxEncoding, Model3dUsdClips, Model3dUsdzRoot};
+        let asked = [
+            ("fbx", "fbx_encoding", self.fbx_encoding == Some(Model3dFbxEncoding::Ascii)),
+            ("dae", "dae_morphs", self.dae_morphs == Some(Model3dDaeMorphs::Keep)),
+            ("usdz", "usdz_root", self.usdz_root == Some(Model3dUsdzRoot::Usdc)),
+            ("usdz", "usd_clips", self.usd_clips == Some(Model3dUsdClips::All)),
+        ];
+        asked
+            .iter()
+            .filter(|(of, _, asked)| *asked && *of == format)
+            .map(|(_, option, _)| format!("this {format} is the provider's own, as it came, without `{option}`: `format_source: \"glb\"` has litegen write it"))
+            .collect()
     }
 
     /// The plan a row recorded at submit, else just its promised formats.
@@ -247,6 +277,15 @@ impl DeliveryPlan {
         }
         plan
     }
+
+    /// The containers the caller was promised, in lower case: a glb when the
+    /// plan names none.
+    fn promised(&self) -> Vec<String> {
+        if self.requested_formats.is_empty() {
+            return vec![crate::types::DEFAULT_MODEL3D_FORMAT.to_string()];
+        }
+        self.requested_formats.iter().map(|f| f.to_ascii_lowercase()).collect()
+    }
 }
 
 /// What a delivery produced.
@@ -261,16 +300,46 @@ pub struct Delivered {
     pub failures: Vec<(String, String)>,
 }
 
-/// `extensionsUsed` and `extensionsRequired` of a glTF or GLB.
-fn gltf_extensions(bytes: &[u8], format: &str) -> (Vec<String>, Vec<String>) {
-    let json: Option<serde_json::Value> = match format {
+impl Delivered {
+    /// Why these files are not what the caller was promised, when they aren't:
+    /// no mesh at all, or not every container of `promised`. One that litegen
+    /// couldn't write is not the provider's fault, and is named with the
+    /// writer's reason.
+    fn shortfall(&self, promised: &[String]) -> Option<String> {
+        let have: Vec<String> = self.files.iter().filter(|f| f.kind == Model3dAssetKind::Mesh).map(|f| f.format.to_ascii_lowercase()).collect();
+        if have.is_empty() {
+            return Some("provider reported success without a mesh asset".to_string());
+        }
+        let missing = crate::types::missing_model3d_formats(promised, &have);
+        let unwritten: Vec<String> = missing
+            .iter()
+            .filter_map(|format| {
+                let (_, why) = self.failures.iter().find(|(what, _)| what.eq_ignore_ascii_case(format))?;
+                Some(format!("litegen could not write the requested {format}: {why}"))
+            })
+            .collect();
+        if !unwritten.is_empty() {
+            return Some(unwritten.join("; "));
+        }
+        (!missing.is_empty()).then(|| format!("provider did not return the requested format(s): {}", missing.join(", ")))
+    }
+}
+
+/// The JSON of a glTF or GLB.
+fn gltf_json<'a>(bytes: &'a [u8], format: &str) -> Option<&'a [u8]> {
+    match format {
         "glb" if bytes.len() >= 20 && &bytes[0..4] == b"glTF" => {
             let len = u32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]) as usize;
-            bytes.get(20..20 + len).and_then(|j| serde_json::from_slice(j).ok())
+            bytes.get(20..20 + len)
         }
-        "gltf" => serde_json::from_slice(bytes).ok(),
+        "gltf" => Some(bytes),
         _ => None,
-    };
+    }
+}
+
+/// `extensionsUsed` and `extensionsRequired` of a glTF or GLB.
+fn gltf_extensions(bytes: &[u8], format: &str) -> (Vec<String>, Vec<String>) {
+    let json: Option<serde_json::Value> = gltf_json(bytes, format).and_then(|json| serde_json::from_slice(json).ok());
     let list = |doc: &serde_json::Value, key: &str| -> Vec<String> {
         doc.get(key)
             .and_then(|v| v.as_array())
@@ -281,6 +350,17 @@ fn gltf_extensions(bytes: &[u8], format: &str) -> (Vec<String>, Vec<String>) {
         Some(doc) => (list(&doc, "extensionsUsed"), list(&doc, "extensionsRequired")),
         None => (Vec::new(), Vec::new()),
     }
+}
+
+/// A measure of a mesh, whose numbers are 32 bits wide, as the number it
+/// prints as. Merely widened, 0.47235292 would be 0.47235292196273804: digits
+/// nobody measured.
+fn measure(value: f32) -> f64 {
+    value.to_string().parse().unwrap_or(f64::from(value))
+}
+
+fn bounds((min, max): ([f32; 3], [f32; 3])) -> SceneBounds {
+    SceneBounds { min: min.map(measure), max: max.map(measure) }
 }
 
 /// Measure one delivered mesh, its sidecars read through `sidecars` (a
@@ -316,10 +396,10 @@ fn manifest(
                 // As the file names it: delivery renamed the clips already,
                 // and the manifest vouches only for what it read.
                 name: c.name.clone().unwrap_or_else(|| format!("clip_{i}")),
-                duration_s: c.duration_s,
+                duration_s: measure(c.duration_s),
                 in_place,
                 in_place_by: in_place.then(|| if by_litegen { "litegen" } else { "vendor" }.to_string()),
-                root_travel_m: c.root_travel_m,
+                root_travel_m: c.root_travel_m.map(measure),
                 loop_requested: plan.clips.get(i).and_then(|p| p.loop_requested),
             }
         })
@@ -329,7 +409,7 @@ fn manifest(
         up: "+y".into(),
         front: if plan.orientation.is_some() { "+z" } else { "unverified" }.into(),
         oriented_by: oriented_by.into(),
-        bounds: facts.bounds.map(|(min, max)| SceneBounds { min, max }),
+        bounds: facts.bounds.map(bounds),
         vertex_count: facts.vertex_count as u64,
         triangle_count: facts.triangle_count as u64,
         uv_sets: facts.uv_sets as u32,
@@ -352,7 +432,7 @@ fn manifest(
                         name: p.name.unwrap_or_else(|| format!("part_{n}")),
                         node: p.node as u32,
                         triangle_count: p.triangle_count as u64,
-                        bounds: p.bounds.map(|(min, max)| SceneBounds { min, max }),
+                        bounds: p.bounds.map(bounds),
                     })
                     .collect(),
             )
@@ -363,13 +443,9 @@ fn manifest(
     })
 }
 
-/// What an observer without the claim reports for a finished job: still
-/// processing, short of done, with nothing delivered and no error.
+/// What an observer without the claim reports for a finished job.
 pub fn stand_aside(poll: &mut crate::providers::Model3dGenerationPollResult) {
-    poll.status = crate::types::GenerationStatus::Processing;
-    poll.progress = poll.progress.min(99);
-    poll.files.clear();
-    poll.error = None;
+    *poll = crate::providers::Model3dGenerationPollResult::standing_aside(std::mem::take(&mut poll.metadata));
 }
 
 /// Whether `poll` is a finished job with files: the observation a delivery
@@ -380,28 +456,82 @@ pub fn needs_delivery(poll: &crate::providers::Model3dGenerationPollResult) -> b
 
 /// Deliver the files of the poll that saw a job complete — what both
 /// observers run, so whichever sees completion first delivers the same thing.
-/// The work is CPU-bound and runs on a blocking thread; a failed delivery
-/// fails the poll. A Draco-compressed vendor mesh is read as `draco` says:
-/// the server's settings, which each observer reads from its config.
-pub async fn deliver_poll(poll: &mut crate::providers::Model3dGenerationPollResult, plan: DeliveryPlan, id: &str, draco: crate::mesh::DracoOptions) {
-    if poll.status != crate::types::GenerationStatus::Completed || poll.files.is_empty() || plan.keep_nothing {
+/// The work is CPU-bound and runs on a blocking thread. A Draco-compressed
+/// vendor mesh is read as `draco` says: the server's settings, which each
+/// observer reads from its config. A generation that keeps nothing hands out
+/// the vendor's files as they came.
+///
+/// A poll still `Completed` after this has a mesh, and every container
+/// promised. One that falls short fails here, with no file left to store: a
+/// file stored for a failed job is named by no row, so nothing would ever
+/// delete it.
+///
+/// `hold` is what the delivery holds of the server's: its slot and its lease.
+/// Nothing can stop a conversion, so it keeps them until it ends, even when
+/// this is dropped in the middle of it (the delivery's time ran out).
+pub async fn deliver_poll(
+    poll: &mut crate::providers::Model3dGenerationPollResult,
+    plan: DeliveryPlan,
+    id: &str,
+    draco: crate::mesh::DracoOptions,
+    hold: impl Send + 'static,
+) {
+    if poll.status != crate::types::GenerationStatus::Completed {
         return;
     }
+    let promised = plan.promised();
     let files = std::mem::take(&mut poll.files);
-    let delivered = tokio::task::spawn_blocking(move || deliver_with(files, &plan, draco))
-        .await
-        .unwrap_or_else(|e| Delivered { fatal: Some(format!("the delivery step failed: {e}")), ..Default::default() });
+    let delivered = if plan.keep_nothing {
+        Delivered { files, ..Default::default() }
+    } else {
+        let len = files.iter().map(|file| file.bytes.len()).sum();
+        let memory = crate::util::heavy::share(crate::util::blocking::cpu_heavy(len, || delivery_memory(&files, draco))).await;
+        let convert = move || {
+            let _held = (hold, memory);
+            deliver_with(files, &plan, draco)
+        };
+        tokio::task::spawn_blocking(convert)
+            .await
+            .unwrap_or_else(|e| {
+                tracing::error!(generation_id = %id, error = %e, "3d delivery stopped");
+                Delivered { fatal: Some("the delivery step failed".into()), ..Default::default() }
+            })
+    };
     for (what, why) in &delivered.failures {
         tracing::warn!(generation_id = %id, what = %what, reason = %why, "3d delivery could not produce something");
     }
-    match delivered.fatal {
-        Some(e) => {
-            tracing::warn!(generation_id = %id, error = %e, "3d delivery failed");
-            poll.status = crate::types::GenerationStatus::Failed;
-            poll.error = Some(e);
-        }
-        None => poll.files = delivered.files,
+    for note in &poll.notes {
+        tracing::warn!(generation_id = %id, reason = %note, "3d delivery goes without something the provider made");
     }
+    if let Some(e) = delivered.fatal.clone().or_else(|| delivered.shortfall(&promised)) {
+        tracing::warn!(generation_id = %id, error = %e, "3d delivery failed");
+        poll.status = crate::types::GenerationStatus::Failed;
+        // Its vendor made what litegen can't deliver.
+        poll.error = Some(e.into());
+        return;
+    }
+    poll.files = delivered.files;
+    for manifest in poll.files.iter_mut().filter_map(|f| f.manifest.as_mut()) {
+        manifest.notes.extend(poll.notes.iter().cloned());
+    }
+}
+
+/// The memory a delivery of these files takes. It has 256 MiB for what their
+/// size says nothing of (a texture's pixels, a hundred clips), and 64 bytes for
+/// each of theirs: every container and package of one of 3.7 MB took 420 MB to
+/// make and to hold. Of large files that would be too much. They have what one
+/// conversion of the largest was measured to take, or 31 times their size where
+/// that is more, as every container of one did (`examples/mesh_peak.rs`). So has
+/// a compressed mesh, whose size says nothing at all.
+fn delivery_memory(files: &[Model3dFile], draco: crate::mesh::DracoOptions) -> u64 {
+    let bytes: u64 = files.iter().map(|file| file.bytes.len() as u64).sum();
+    let large = (crate::mesh::conversion_memory(draco) as u64).max(bytes.saturating_mul(31));
+    let small = (256u64 << 20).saturating_add(bytes.saturating_mul(64));
+    let compressed = |file: &Model3dFile| {
+        let names = |json: &[u8], extension: &str| json.windows(extension.len()).any(|at| at == extension.as_bytes());
+        gltf_json(&file.bytes, &file.format.to_ascii_lowercase()).is_some_and(|json| crate::mesh::glb::COMPRESSION_EXTENSIONS.iter().any(|extension| names(json, extension)))
+    };
+    if small >= large || files.iter().any(compressed) { large } else { small }
 }
 
 /// [`deliver_with`] under the mesh library's default Draco options: the
@@ -416,15 +546,11 @@ pub(crate) fn deliver(files: Vec<Model3dFile>, plan: &DeliveryPlan) -> Delivered
 /// A Draco-compressed vendor mesh is read as `draco` says: the server's
 /// `mesh.draco` settings, which the caller reads.
 pub fn deliver_with(files: Vec<Model3dFile>, plan: &DeliveryPlan, draco: crate::mesh::DracoOptions) -> Delivered {
-    let requested: Vec<String> = if plan.requested_formats.is_empty() {
-        vec![crate::types::DEFAULT_MODEL3D_FORMAT.to_string()]
-    } else {
-        plan.requested_formats.iter().map(|f| f.to_ascii_lowercase()).collect()
-    };
+    let requested = plan.promised();
     let (vendor_meshes, others): (Vec<Model3dFile>, Vec<Model3dFile>) =
         files.into_iter().partition(|f| f.kind == Model3dAssetKind::Mesh);
     if vendor_meshes.is_empty() {
-        // The completion guard names this ("success without a mesh asset").
+        // `Delivered::shortfall` names this.
         return Delivered { files: others, ..Default::default() };
     }
     let primary_ix = vendor_meshes
@@ -717,9 +843,10 @@ pub fn deliver_with(files: Vec<Model3dFile>, plan: &DeliveryPlan, draco: crate::
     };
     for f in out.iter_mut().filter(|f| f.kind == Model3dAssetKind::Mesh) {
         let format = f.format.to_ascii_lowercase();
-        let lost = losses.get(&format).cloned().unwrap_or_default();
+        // The vendor's own file as it came is none that was written here.
+        let said = losses.get(&format).cloned().unwrap_or_else(|| plan.without(&format));
         f.manifest = manifest(&f.bytes, &format, plan, oriented_by, &litegen_in_place, &crate::mesh::package::NoSidecars, draco)
-            .map(|m| annotate(m, &format, &lost));
+            .map(|m| annotate(m, &format, &said));
     }
     out.extend(others);
     // `output_packages`: every requested container written as a package too,
@@ -780,11 +907,12 @@ fn write_keyed(
 ) -> Result<crate::mesh::SceneWrite, crate::mesh::MeshError> {
     let fbx_color_space = crate::proxy::model3d_convert::fbx_color_space(plan.fbx_color_space);
     let fbx_light_units = crate::proxy::model3d_convert::light_units(plan.fbx_light_units);
+    let fbx_encoding = crate::proxy::model3d_convert::fbx_encoding(plan.fbx_encoding);
     let usd_light_units = crate::proxy::model3d_convert::light_units(plan.usd_light_units);
     let dae_morphs = crate::proxy::model3d_convert::dae_morphs(plan.dae_morphs);
     let usdz_root = crate::proxy::model3d_convert::usdz_root(plan.usdz_root);
     let usd_clips = crate::proxy::model3d_convert::usd_clips(plan.usd_clips);
-    let opts = |fps: Option<u32>| WriteOptions { self_contained, fps, fbx_color_space, fbx_light_units, usd_light_units, dae_morphs, usdz_root, usd_clips };
+    let opts = |fps: Option<u32>| WriteOptions { self_contained, fps, fbx_color_space, fbx_light_units, fbx_encoding, usd_light_units, dae_morphs, usdz_root, usd_clips, memory: None };
     match crate::mesh::write_scene(scene, target, opts(key_fps)) {
         Err(crate::mesh::MeshError::Unsupported(why)) if key_fps.is_some() => crate::mesh::write_scene(scene, target, opts(None)).map(|mut w| {
             w.losses.push(crate::mesh::Loss::new(
@@ -836,6 +964,21 @@ mod tests {
             source_url: None,
             size_bytes: None,
         }
+    }
+
+    /// A delivery's share follows the vendor's files. A Draco-compressed one
+    /// says nothing of what it takes, so it has what it always had.
+    #[test]
+    fn a_small_delivery_has_a_small_share() {
+        const MB: usize = 1_000_000;
+        let draco = crate::mesh::DracoOptions::default();
+        let of = |sizes: &[usize]| delivery_memory(&sizes.iter().map(|size| mesh("glb", vec![0; *size])).collect::<Vec<_>>(), draco) / MB as u64;
+        assert_eq!([of(&[2_000]), of(&[3 * MB]), of(&[2 * MB, MB])], [268, 460, 460]);
+        // What every container and package of one took (`mesh::MAX_INPUT_BYTES`).
+        assert!(of(&[3_700_000]) > 420);
+        assert_eq!((of(&[40 * MB]), of(&[80 * MB])), (1_744, 2_480), "as the largest was measured");
+        let compressed = include_bytes!("../providers/model3d/mock_data/skinned.draco.glb").to_vec();
+        assert_eq!(delivery_memory(&[mesh("glb", compressed)], draco), crate::mesh::conversion_memory(draco) as u64);
     }
 
     fn plan(formats: &[&str], orientation: Option<(&str, &str)>) -> DeliveryPlan {
@@ -893,6 +1036,77 @@ mod tests {
         crate::providers::model3d::humanoid::turned_humanoid_glb()
     }
 
+    /// A finished vendor job with these files, as the poll that saw it.
+    fn finished(files: Vec<Model3dFile>) -> crate::providers::Model3dGenerationPollResult {
+        crate::providers::Model3dGenerationPollResult {
+            status: crate::types::GenerationStatus::Completed,
+            progress: 100,
+            files,
+            error: None,
+            metadata: Default::default(),
+            notes: Vec::new(),
+        }
+    }
+
+    /// Every container promised is there before anything is
+    /// stored, or the job fails with no file handed on (one stored for a
+    /// failed job is named by no row, so nothing would ever delete it). One
+    /// litegen's own writer turned down fails it with the writer's reason:
+    /// the vendor did its part.
+    #[tokio::test]
+    async fn a_promised_container_that_cannot_be_written_fails_the_job_with_the_reason() {
+        let cube = crate::providers::model3d::glb::generate_cube_glb("a crate");
+        let mut poll = finished(vec![mesh("glb", cube.clone())]);
+        deliver_poll(&mut poll, plan(&["glb", "blend"], None), "g-1", Default::default(), ()).await;
+        assert_eq!(poll.status, crate::types::GenerationStatus::Failed, "{:?}", poll.error);
+        assert!(poll.files.is_empty(), "nothing is left to store");
+        let why = poll.error.unwrap();
+        assert!(why.contains("blend") && why.contains("not a container litegen writes") && !why.contains("provider did not"), "{why}");
+
+        let mut poll = finished(vec![mesh("glb", cube)]);
+        deliver_poll(&mut poll, plan(&["glb", "stl"], None), "g-2", Default::default(), ()).await;
+        assert_eq!((poll.status, poll.error), (crate::types::GenerationStatus::Completed, None));
+        assert_eq!(poll.files.iter().map(|f| f.format.as_str()).collect::<Vec<_>>(), ["glb", "stl"]);
+    }
+
+    /// The same promise when the generation keeps nothing, whose files are the
+    /// vendor's own: a mesh, and every container asked for, or it has failed.
+    #[tokio::test]
+    async fn a_job_that_keeps_nothing_is_held_to_its_promise_too() {
+        let cube = crate::providers::model3d::glb::generate_cube_glb("a crate");
+        let keeps_nothing = |formats: &[&str]| DeliveryPlan { keep_nothing: true, ..plan(formats, None) };
+        for (files, formats, error) in [
+            (vec![mesh("glb", cube.clone())], &["glb"][..], None),
+            (vec![mesh("glb", cube.clone())], &["glb", "fbx"][..], Some("provider did not return the requested format(s): fbx")),
+            (vec![Model3dFile { kind: Model3dAssetKind::Texture, ..mesh("png", vec![1]) }], &["glb"][..], Some("provider reported success without a mesh asset")),
+            (vec![], &["glb"][..], Some("provider reported success without a mesh asset")),
+        ] {
+            let mut poll = finished(files);
+            deliver_poll(&mut poll, keeps_nothing(formats), "g-1", Default::default(), ()).await;
+            assert_eq!(poll.error.as_deref(), error);
+            assert_eq!(poll.files.is_empty(), error.is_some(), "nothing is handed on for a failed job");
+            if error.is_none() {
+                assert_eq!(poll.files[0].bytes, cube, "as it came");
+            }
+        }
+    }
+
+    /// What the vendor's result lacks is said on every mesh, beside
+    /// what the delivery itself has to say.
+    #[tokio::test]
+    async fn what_the_vendors_result_lacks_is_noted_on_every_mesh() {
+        let cube = crate::providers::model3d::glb::generate_cube_glb("a crate");
+        let gone = "the roughness map could not be downloaded: its host answered HTTP 404".to_string();
+        let mut poll = finished(vec![mesh("glb", cube)]);
+        poll.notes = vec![gone.clone()];
+        deliver_poll(&mut poll, plan(&["glb", "stl"], None), "g-1", Default::default(), ()).await;
+        assert_eq!((poll.status, poll.error), (crate::types::GenerationStatus::Completed, None));
+        assert_eq!(poll.files.len(), 2);
+        for f in &poll.files {
+            assert!(f.manifest.as_ref().unwrap().notes.contains(&gone), "{}: {:?}", f.format, f.manifest);
+        }
+    }
+
     #[test]
     fn a_conforming_mesh_passes_through_with_a_measured_manifest() {
         let cube = crate::providers::model3d::glb::generate_cube_glb("a crate");
@@ -906,7 +1120,7 @@ mod tests {
         assert_eq!((s.units.as_str(), s.up.as_str(), s.front.as_str(), s.oriented_by.as_str()), ("m", "+y", "+z", "vendor"));
         // The mock cube exactly: 8 shared corners at ±its prompt-seeded scale,
         // 12 triangles, no UVs, one untextured material.
-        let half = crate::providers::model3d::glb::cube_scale("a crate");
+        let half = f64::from(crate::providers::model3d::glb::cube_scale("a crate"));
         let b = s.bounds.as_ref().unwrap();
         for axis in 0..3 {
             assert!((b.min[axis] + half).abs() < 1e-6 && (b.max[axis] - half).abs() < 1e-6, "{b:?} vs ±{half}");
@@ -1124,15 +1338,12 @@ mod tests {
 
     #[test]
     fn a_rig_no_table_knows_reports_the_requested_skeleton_and_no_humanoid_map() {
-        let mut models = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        models.pop();
-        models.push("models");
-        let schema = crate::capabilities::CapabilityRegistry::from_dir(&models).unwrap().get("mock/rig-3d").unwrap().clone();
+        let schema = crate::capabilities::CapabilityRegistry::shipped().get("mock/rig-3d").unwrap().clone();
         let extras = crate::providers::Model3dExtras {
             output_formats: vec!["glb".into()],
             texture: None, pbr: None, target_polycount: None, symmetry: None, topology: None, rig: None,
             skeleton: Some("quadruped".into()), joint_naming: None, height_m: None,
-            extra: None, source: None, preflight: None, fbx_color_space: None, fbx_light_units: None, usd_light_units: None, dae_morphs: None, usdz_root: None, usd_clips: None, format_source: None,output_packages: None, ktx2_textures: None,
+            extra: None, source: None, preflight: None, fbx_color_space: None, fbx_light_units: None, fbx_encoding: None, usd_light_units: None, dae_morphs: None, usdz_root: None, usd_clips: None, format_source: None,output_packages: None, ktx2_textures: None,
             animations: Vec::new(), fps: None,
             texture_resolution: None, keep_uvs: None,
             ground: None, center: None,
@@ -1151,22 +1362,20 @@ mod tests {
     /// come back unskinned or with a new skeleton.
     #[test]
     fn the_requested_naming_wins_and_only_an_animation_inherits_its_rigs() {
-        let mut models = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        models.pop();
-        models.push("models");
-        let catalog = crate::capabilities::CapabilityRegistry::from_dir(&models).unwrap();
+        let catalog = crate::capabilities::CapabilityRegistry::shipped();
         let naming = |model: &str, asked: Option<&str>, rig: Option<&str>| {
             let extras = crate::providers::Model3dExtras {
                 output_formats: vec!["glb".into()],
                 texture: None, pbr: None, target_polycount: None, symmetry: None, topology: None, rig: None,
                 skeleton: None, joint_naming: asked.map(str::to_string), height_m: None,
-                extra: None, preflight: None, fbx_color_space: None, fbx_light_units: None, usd_light_units: None, dae_morphs: None, usdz_root: None, usd_clips: None, format_source: None,output_packages: None, ktx2_textures: None,
+                extra: None, preflight: None, fbx_color_space: None, fbx_light_units: None, fbx_encoding: None, usd_light_units: None, dae_morphs: None, usdz_root: None, usd_clips: None, format_source: None,output_packages: None, ktx2_textures: None,
                 source: Some(crate::providers::SourceInput {
-                    bytes: Vec::new(),
+                    bytes: bytes::Bytes::new(),
                     format: "glb".into(),
                     sha256: "00".into(),
                     facts: Default::default(),
                     vendor_task_id: None,
+                    vendor_key: Default::default(),
                     front: None,
                     joint_naming: rig.map(str::to_string),
                     delivered: Default::default(),
@@ -1403,6 +1612,55 @@ mod tests {
         assert_eq!((back.fbx_light_units, back.usd_light_units), (Some(Blender), Some(Photometric)));
     }
 
+    /// The client's `fbx_encoding` is applied to the FBX delivery writes and to
+    /// no other file; a vendor's own FBX is handed on as it came. A plan that
+    /// asks none records none.
+    #[test]
+    fn the_requested_fbx_encoding_writes_every_derived_fbx() {
+        use crate::types::Model3dFbxEncoding::{Ascii, Binary};
+        let glb = crate::mesh::glb::write_scene(&crate::mesh::fixtures::clips()).unwrap();
+        let made = |fbx_encoding, vendor: (&str, &[u8]), format: &str| {
+            let d = deliver(vec![mesh(vendor.0, vendor.1.to_vec())], &DeliveryPlan { fbx_encoding, ..plan(&["glb", "fbx"], Some(("+y", "+z"))) });
+            assert!(d.fatal.is_none(), "{:?}", d.fatal);
+            d.files.iter().find(|f| f.kind == Model3dAssetKind::Mesh && f.format == format).unwrap_or_else(|| panic!("a {format}")).bytes.clone()
+        };
+        let (none, text) = (made(None, ("glb", &glb), "fbx"), made(Some(Ascii), ("glb", &glb), "fbx"));
+        assert!(none.starts_with(b"Kaydara FBX Binary") && none == made(Some(Binary), ("glb", &glb), "fbx"), "binary unless text is asked for");
+        assert!(text.starts_with(b"; FBX 7.4.0 project file\n"));
+        assert!(made(Some(Ascii), ("glb", &glb), "glb") == made(None, ("glb", &glb), "glb"), "the glb is the same either way");
+        assert!(made(Some(Ascii), ("fbx", &none), "fbx") == none, "a vendor's own FBX as it came");
+
+        let today = serde_json::to_value(plan(&["fbx"], None)).unwrap();
+        assert!(today.get("fbx_encoding").is_none(), "{today}");
+        assert_eq!(serde_json::from_value::<DeliveryPlan>(today).unwrap().fbx_encoding, None);
+        let asked = serde_json::to_value(DeliveryPlan { fbx_encoding: Some(Ascii), ..plan(&["fbx"], None) }).unwrap();
+        assert_eq!(asked["fbx_encoding"], serde_json::json!("ascii"));
+        assert_eq!(serde_json::from_value::<DeliveryPlan>(asked).unwrap().fbx_encoding, Some(Ascii));
+    }
+
+    /// Some options are for what litegen writes, and a vendor's own file is
+    /// handed on as it came. It says which of them it is without, and what asks
+    /// for a file that has them.
+    #[test]
+    fn a_vendors_own_file_says_which_options_it_is_without() {
+        use crate::types::{Model3dFbxEncoding::Ascii, Model3dUsdClips::All, Model3dUsdzRoot::Usdc};
+        let handed_on = |format: &str, options: DeliveryPlan| {
+            let opts = crate::mesh::WriteOptions::default();
+            let own = crate::mesh::write_scene(&crate::mesh::fixtures::cube(), MeshFormat::parse(format).unwrap(), opts).unwrap().package.files.remove(0).bytes;
+            let d = deliver(vec![mesh(format, own.clone())], &DeliveryPlan { requested_formats: vec!["glb".into(), format.into()], ..options });
+            let file = |of: &str| meshes(&d).into_iter().find(|f| f.format == of).unwrap_or_else(|| panic!("a {of}: {:?}", d.fatal)).clone();
+            assert!(file(format).bytes == own, "{format}: as it came");
+            assert!(file("glb").manifest.unwrap().notes.iter().all(|n| !n.contains("format_source")), "{format}: litegen's own glb lacks nothing");
+            let notes = file(format).manifest.unwrap().notes;
+            notes.into_iter().filter(|n| n.contains("`format_source: \"glb\"`")).collect::<Vec<_>>()
+        };
+        let fbx = handed_on("fbx", DeliveryPlan { fbx_encoding: Some(Ascii), usdz_root: Some(Usdc), ..Default::default() });
+        assert!(matches!(&fbx[..], [one] if one.contains("`fbx_encoding`")), "{fbx:?}");
+        let usdz = handed_on("usdz", DeliveryPlan { fbx_encoding: Some(Ascii), usdz_root: Some(Usdc), usd_clips: Some(All), ..Default::default() });
+        assert!(matches!(&usdz[..], [root, clips] if root.contains("`usdz_root`") && clips.contains("`usd_clips`")), "{usdz:?}");
+        assert_eq!(handed_on("fbx", DeliveryPlan::default()), Vec::<String>::new(), "nothing asked, nothing said");
+    }
+
     /// The client's `dae_morphs` is applied to the Collada delivery writes
     /// from a vendor GLB: `keep` writes the morph controllers, `bake` or
     /// nothing is today's bytes, and the GLB beside it is the same either way.
@@ -1445,17 +1703,14 @@ mod tests {
     /// model.
     #[test]
     fn the_plan_made_at_submit_records_dae_morphs() {
-        let mut models = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        models.pop();
-        models.push("models");
-        let catalog = crate::capabilities::CapabilityRegistry::from_dir(&models).unwrap();
+        let catalog = crate::capabilities::CapabilityRegistry::shipped();
         for model in ["mock/morph-3d", "mock/mesh-3d"] {
             let planned = |dae_morphs| {
                 let extras = crate::providers::Model3dExtras {
                     output_formats: vec!["glb".into(), "dae".into()],
                     texture: None, pbr: None, target_polycount: None, symmetry: None, topology: None, rig: None,
                     skeleton: None, joint_naming: None, height_m: None,
-                    extra: None, source: None, preflight: None, fbx_color_space: None, fbx_light_units: None, usd_light_units: None, dae_morphs, usdz_root: None, usd_clips: None, format_source: None,output_packages: None, ktx2_textures: None,
+                    extra: None, source: None, preflight: None, fbx_color_space: None, fbx_light_units: None, fbx_encoding: None, usd_light_units: None, dae_morphs, usdz_root: None, usd_clips: None, format_source: None,output_packages: None, ktx2_textures: None,
                     animations: Vec::new(), fps: None,
                     texture_resolution: None, keep_uvs: None,
                     ground: None, center: None,
@@ -1557,17 +1812,14 @@ mod tests {
     #[test]
     fn the_plan_made_at_submit_records_usdz_root_and_usd_clips() {
         use crate::types::{Model3dUsdClips, Model3dUsdzRoot};
-        let mut models = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        models.pop();
-        models.push("models");
-        let catalog = crate::capabilities::CapabilityRegistry::from_dir(&models).unwrap();
+        let catalog = crate::capabilities::CapabilityRegistry::shipped();
         for model in ["mock/morph-3d", "mock/mesh-3d"] {
             let planned = |usdz_root, usd_clips| {
                 let extras = crate::providers::Model3dExtras {
                     output_formats: vec!["glb".into(), "usdz".into()],
                     texture: None, pbr: None, target_polycount: None, symmetry: None, topology: None, rig: None,
                     skeleton: None, joint_naming: None, height_m: None,
-                    extra: None, source: None, preflight: None, fbx_color_space: None, fbx_light_units: None, usd_light_units: None, dae_morphs: None, usdz_root, usd_clips, format_source: None, output_packages: None, ktx2_textures: None,
+                    extra: None, source: None, preflight: None, fbx_color_space: None, fbx_light_units: None, fbx_encoding: None, usd_light_units: None, dae_morphs: None, usdz_root, usd_clips, format_source: None, output_packages: None, ktx2_textures: None,
                     animations: Vec::new(), fps: None,
                     texture_resolution: None, keep_uvs: None,
                     ground: None, center: None,
@@ -1756,6 +2008,8 @@ mod tests {
             app_id: None,
             files_deleted_at: None,
             files_deleted_reason: None,
+            files_left: None,
+            left_out: Vec::new(),
         };
         let p = DeliveryPlan::from_row(&row);
         assert!(p.unreadable.is_some());
@@ -2038,16 +2292,13 @@ mod tests {
         assert_eq!(asked["ktx2_textures"], "keep");
         assert_eq!(serde_json::from_value::<DeliveryPlan>(asked).unwrap().ktx2_textures, Some(Keep));
 
-        let mut models = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        models.pop();
-        models.push("models");
-        let schema = crate::capabilities::CapabilityRegistry::from_dir(&models).unwrap().get("mock/basisu-3d").unwrap().clone();
+        let schema = crate::capabilities::CapabilityRegistry::shipped().get("mock/basisu-3d").unwrap().clone();
         let planned = |ktx2_textures| {
             let extras = crate::providers::Model3dExtras {
                 output_formats: vec!["glb".into()],
                 texture: None, pbr: None, target_polycount: None, symmetry: None, topology: None, rig: None,
                 skeleton: None, joint_naming: None, height_m: None,
-                extra: None, source: None, preflight: None, fbx_color_space: None, fbx_light_units: None, usd_light_units: None, dae_morphs: None, usdz_root: None, usd_clips: None, format_source: None,output_packages: None, ktx2_textures,
+                extra: None, source: None, preflight: None, fbx_color_space: None, fbx_light_units: None, fbx_encoding: None, usd_light_units: None, dae_morphs: None, usdz_root: None, usd_clips: None, format_source: None,output_packages: None, ktx2_textures,
                 animations: Vec::new(), fps: None,
                 texture_resolution: None, keep_uvs: None,
                 ground: None, center: None,

@@ -12,16 +12,17 @@ from ...types import UNSET, Response, Unset
 
 def _get_kwargs(
     *,
-    user_id: Union[None, Unset, str] = UNSET,
+    user_id: Union[Unset, str] = UNSET,
+    page: Union[Unset, int] = 1,
+    per_page: Union[Unset, int] = 10000,
 ) -> Dict[str, Any]:
     params: Dict[str, Any] = {}
 
-    json_user_id: Union[None, Unset, str]
-    if isinstance(user_id, Unset):
-        json_user_id = UNSET
-    else:
-        json_user_id = user_id
-    params["user_id"] = json_user_id
+    params["user_id"] = user_id
+
+    params["page"] = page
+
+    params["per_page"] = per_page
 
     params = {k: v for k, v in params.items() if v is not UNSET and v is not None}
 
@@ -50,10 +51,18 @@ def _parse_response(
         response_400 = ErrorResponse.from_dict(response.json())
 
         return response_400
+    if response.status_code == 401:
+        response_401 = ErrorResponse.from_dict(response.json())
+
+        return response_401
     if response.status_code == 403:
         response_403 = ErrorResponse.from_dict(response.json())
 
         return response_403
+    if response.status_code == 503:
+        response_503 = ErrorResponse.from_dict(response.json())
+
+        return response_503
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
     else:
@@ -74,12 +83,16 @@ def _build_response(
 def sync_detailed(
     *,
     client: Union[AuthenticatedClient, Client],
-    user_id: Union[None, Unset, str] = UNSET,
+    user_id: Union[Unset, str] = UNSET,
+    page: Union[Unset, int] = 1,
+    per_page: Union[Unset, int] = 10000,
 ) -> Response[Union[ErrorResponse, List["ConnectedApp"]]]:
     """GET /v1/oauth/grants — The apps a person has connected through OAuth.
 
     Args:
-        user_id (Union[None, Unset, str]):
+        user_id (Union[Unset, str]):
+        page (Union[Unset, int]):  Default: 1.
+        per_page (Union[Unset, int]):  Default: 10000.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -91,6 +104,8 @@ def sync_detailed(
 
     kwargs = _get_kwargs(
         user_id=user_id,
+        page=page,
+        per_page=per_page,
     )
 
     response = client.get_httpx_client().request(
@@ -103,12 +118,16 @@ def sync_detailed(
 def sync(
     *,
     client: Union[AuthenticatedClient, Client],
-    user_id: Union[None, Unset, str] = UNSET,
+    user_id: Union[Unset, str] = UNSET,
+    page: Union[Unset, int] = 1,
+    per_page: Union[Unset, int] = 10000,
 ) -> Optional[Union[ErrorResponse, List["ConnectedApp"]]]:
     """GET /v1/oauth/grants — The apps a person has connected through OAuth.
 
     Args:
-        user_id (Union[None, Unset, str]):
+        user_id (Union[Unset, str]):
+        page (Union[Unset, int]):  Default: 1.
+        per_page (Union[Unset, int]):  Default: 10000.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -121,18 +140,24 @@ def sync(
     return sync_detailed(
         client=client,
         user_id=user_id,
+        page=page,
+        per_page=per_page,
     ).parsed
 
 
 async def asyncio_detailed(
     *,
     client: Union[AuthenticatedClient, Client],
-    user_id: Union[None, Unset, str] = UNSET,
+    user_id: Union[Unset, str] = UNSET,
+    page: Union[Unset, int] = 1,
+    per_page: Union[Unset, int] = 10000,
 ) -> Response[Union[ErrorResponse, List["ConnectedApp"]]]:
     """GET /v1/oauth/grants — The apps a person has connected through OAuth.
 
     Args:
-        user_id (Union[None, Unset, str]):
+        user_id (Union[Unset, str]):
+        page (Union[Unset, int]):  Default: 1.
+        per_page (Union[Unset, int]):  Default: 10000.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -144,6 +169,8 @@ async def asyncio_detailed(
 
     kwargs = _get_kwargs(
         user_id=user_id,
+        page=page,
+        per_page=per_page,
     )
 
     response = await client.get_async_httpx_client().request(**kwargs)
@@ -154,12 +181,16 @@ async def asyncio_detailed(
 async def asyncio(
     *,
     client: Union[AuthenticatedClient, Client],
-    user_id: Union[None, Unset, str] = UNSET,
+    user_id: Union[Unset, str] = UNSET,
+    page: Union[Unset, int] = 1,
+    per_page: Union[Unset, int] = 10000,
 ) -> Optional[Union[ErrorResponse, List["ConnectedApp"]]]:
     """GET /v1/oauth/grants — The apps a person has connected through OAuth.
 
     Args:
-        user_id (Union[None, Unset, str]):
+        user_id (Union[Unset, str]):
+        page (Union[Unset, int]):  Default: 1.
+        per_page (Union[Unset, int]):  Default: 10000.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -173,5 +204,7 @@ async def asyncio(
         await asyncio_detailed(
             client=client,
             user_id=user_id,
+            page=page,
+            per_page=per_page,
         )
     ).parsed

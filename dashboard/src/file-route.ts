@@ -14,3 +14,17 @@ export function fileRouteOf(url: string): { generationId: string; index: number 
 export function isFileRoute(url: string): boolean {
   return fileRouteOf(url) !== null;
 }
+
+/** The file a link is to: what signs a link is in its query. */
+export function fileOf(link: string): string {
+  return link.split(/[?#]/, 1)[0];
+}
+
+/**
+ * The links to show files by: the first ones given for them, while the newest
+ * are to the same files. A signed link is another on every read.
+ */
+export function firstLinks(first: readonly string[], newest: readonly string[]): readonly string[] {
+  const same = first.length === newest.length && first.every((link, i) => link === newest[i] || fileOf(link) === fileOf(newest[i]));
+  return same ? first : newest;
+}

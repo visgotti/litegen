@@ -1,20 +1,23 @@
-//! What a graceful stop waits for before the runtime goes away (`src/main.rs`).
+//! What a graceful stop waits for before the runtime goes away
+//! (`background::Background::finish`), and that it has come ([`announce`]).
 //!
 //! When `main` returns, the runtime drops every task still running, and a task
 //! spawned while it shuts down never runs. A billed request gives back what it
-//! reserved from its guards' drops (`QuotaHold`, `LimitGuard`), in tasks those
-//! drops spawn, and its settlement and rows are written in tasks of their own:
-//! dropped with the runtime, none of that happens. So that work, and the
+//! reserved from its guard's drop (`LimitGuard`), in a task that drop spawns,
+//! and its settlement and rows are written in tasks of their own: dropped with
+//! the runtime, none of that happens. So that work, and the
 //! billed requests themselves, are tracked here:
 //!
 //! - [`spawn_tracked`] spawns work a stop waits for: the release of a
-//!   reservation, a submit's settlement and rows, a request-log write, and a
-//!   failed settlement's retries, which go on until it lands. A stop waits no
+//!   reservation, a submit's settlement and rows, a request-log write, a
+//!   failed settlement's retries, which go on until it lands, and whatever
+//!   changes something (`api::middleware::finish_changes`). A stop waits no
 //!   longer than its grace's deadline plus a few seconds ([`finish`]'s
 //!   `then`); the runtime then drops what still runs, and the sweep gives
-//!   back the reservations it held.
+//!   back the reservations it held. Nothing takes up a change that was cut.
 //! - [`cut_at_stop`] runs a billed request (the idempotency layer wraps every
-//!   billed POST in it). At a stop it gets until the grace's deadline. One
+//!   billed POST in it), or a client's poll, which may be delivering its job
+//!   (`proxy::delivery_lease::client_poll`). At a stop it gets until the grace's deadline. One
 //!   still running then is cut: dropped while the runtime still runs, so the
 //!   releases its guards spawn as they drop are tracked and run.
 //! - [`finish`] is the stop's wait: until the deadline for both, then the cut,
@@ -24,6 +27,7 @@
 //! database instead, and given back by a sweep (`management::reservations`).
 
 use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -40,6 +44,8 @@ pub struct Stop {
     billed: watch::Sender<usize>,
     /// True from the cut on.
     cut: watch::Sender<bool>,
+    /// Set from the stop signal on.
+    announced: AtomicBool,
 }
 
 /// One of a stop's counts, held while a task runs and given back when it
@@ -75,7 +81,7 @@ pub struct Finished {
 impl Stop {
     /// A stop with nothing running.
     pub fn new() -> Arc<Self> {
-        Arc::new(Self { work: watch::channel(0).0, billed: watch::channel(0).0, cut: watch::channel(false).0 })
+        Arc::new(Self { work: watch::channel(0).0, billed: watch::channel(0).0, cut: watch::channel(false).0, announced: AtomicBool::new(false) })
     }
 
     fn count(&self, billed: bool) -> &watch::Sender<usize> {
@@ -190,7 +196,20 @@ pub async fn cut_at_stop<F: Future>(request: F) -> Option<F::Output> {
     process().cut_at_stop(request).await
 }
 
-/// This process's stop ([`Stop::finish`]). `main` calls it once, at the stop.
+/// Say that this process has been told to stop. From here on
+/// `GET /health/ready` answers 503, so a load balancer sends its requests to
+/// the other replicas.
+pub fn announce() {
+    process().announced.store(true, Ordering::Relaxed);
+}
+
+/// Whether this process has been told to stop ([`announce`]).
+pub fn announced() -> bool {
+    process().announced.load(Ordering::Relaxed)
+}
+
+/// This process's stop ([`Stop::finish`]). `background` calls it once, at the
+/// stop.
 pub async fn finish(deadline: Instant, then: Duration) -> Finished {
     process().finish(deadline, then).await
 }
@@ -200,7 +219,6 @@ mod tests {
     //! On paused time: each test's waits end at their deadlines, never on a
     //! loaded machine's clock.
     use super::*;
-    use std::sync::atomic::{AtomicBool, Ordering};
 
     /// Sets its flag when dropped: a guard whose drop gives something back.
     struct GivesBack(Arc<Stop>, Arc<AtomicBool>);

@@ -160,6 +160,7 @@ models:
     display_name: Luma Ray 2 (Bedrock)
     description: Luma's Ray 2 through Amazon Bedrock on your AWS account (us-west-2) — text-to-video or first/last-frame image-to-video, 5 or 9 s, 540p or 720p; the MP4 lands in your S3 bucket and litegen reads it back.
     docs_url: https://docs.aws.amazon.com/bedrock/latest/userguide/model-parameters-luma.html
+    needs_setting: s3_output_uri
     # "Luma AI models | Video resolution | Price per second of video
     # generated": "Luma Ray2 | 720p, 24 fps | $1.50", "540p, 24 fps | $0.75"
     # (AWS's metered unit map, US West (Oregon), published 2026-11-09). The

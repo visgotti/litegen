@@ -161,6 +161,12 @@ export function vscodeInstallLink(name: string, config: object): string {
   return `vscode:mcp/install?${encodeURIComponent(JSON.stringify({ name, ...config }))}`;
 }
 
+/** The variables the setups above read a preset's key from: one for each endpoint it is for. */
+export function keyVariables(preset: Exclude<ScopePreset, 'custom'>): string[] {
+  const fits = presetFits(preset);
+  return [...(fits !== 'admin' ? ['LITEGEN_API_KEY'] : []), ...(fits !== 'ai' ? ['LITEGEN_ADMIN_KEY'] : [])];
+}
+
 /** Which endpoint a key preset is for: `/mcp` (ai), `/admin/mcp` (admin), or both. */
 export function presetFits(preset: Exclude<ScopePreset, 'custom'>): 'ai' | 'admin' | 'both' {
   switch (preset) {

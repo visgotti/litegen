@@ -12,7 +12,7 @@ T = TypeVar("T", bound="RefInputSpecRoles")
 
 @_attrs_define
 class RefInputSpecRoles:
-    """ """
+    """The roles it takes, and how many images of each."""
 
     additional_properties: Dict[str, "RefRoleSpec"] = _attrs_field(
         init=False, factory=dict

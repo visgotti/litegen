@@ -30,17 +30,26 @@ class ModelInfo:
 
     Attributes:
         capabilities (ModelCapabilities):
-        id (str): Unique model ID (e.g. "openai/dall-e-3").
+        created (int): Always 0: litegen doesn't know when a vendor made a model.
+        id (str): The model's id, as a request names it: `openai/gpt-image-2.6-flare`.
         is_available (bool): Whether a generation with this model would reach a vendor for this
-            caller (L14): through a deployment of the model route that serves it,
-            when one does, else through the model's own provider.
+            caller: through a deployment of the model route that serves it,
+            when one does, else through the model's own provider. Not where the key
+            lacks what the model needs beside it (`needs_setting`), nor on the
+            gateway's key for an organization whose budget there is 0.
         media_type (MediaType):
         name (str): Human-readable name.
+        object_ (str): Always `model`. OpenAI's clients read this and the next two fields.
+        owned_by (str): The provider, by OpenAI's name for it: the same as `provider`.
         provider (str): Provider name.
-        status (ModelStatus): Where a model is in its vendor's lifecycle (L14).
+        status (ModelStatus): Where a model is in its vendor's lifecycle.
         deprecated_at (Union[None, Unset, str]): When the vendor deprecated it (`YYYY-MM-DD`).
         description (Union[Unset, str]): Description.
-        pricing (Union['ModelPricing', None, Unset]):
+        needs_setting (Union[None, Unset, str]): What the model needs beside its provider's key, by the name
+            `GET /v1/providers` lists it under (`settings`): a bucket
+            (`s3_output_uri`) or a workspace (`workspace_id`). Absent: the key is
+            enough.
+        pricing (Union['ModelPricing', None, Unset]): Pricing information.
         replaced_by (Union[None, Unset, str]): The catalog model to move to.
         retires_at (Union[None, Unset, str]): The vendor's shutdown date (`YYYY-MM-DD`): litegen stops serving it the
             day after.
@@ -48,14 +57,18 @@ class ModelInfo:
     """
 
     capabilities: "ModelCapabilities"
+    created: int
     id: str
     is_available: bool
     media_type: MediaType
     name: str
+    object_: str
+    owned_by: str
     provider: str
     status: ModelStatus
     deprecated_at: Union[None, Unset, str] = UNSET
     description: Union[Unset, str] = UNSET
+    needs_setting: Union[None, Unset, str] = UNSET
     pricing: Union["ModelPricing", None, Unset] = UNSET
     replaced_by: Union[None, Unset, str] = UNSET
     retires_at: Union[None, Unset, str] = UNSET
@@ -67,6 +80,8 @@ class ModelInfo:
 
         capabilities = self.capabilities.to_dict()
 
+        created = self.created
+
         id = self.id
 
         is_available = self.is_available
@@ -74,6 +89,10 @@ class ModelInfo:
         media_type = self.media_type.value
 
         name = self.name
+
+        object_ = self.object_
+
+        owned_by = self.owned_by
 
         provider = self.provider
 
@@ -86,6 +105,12 @@ class ModelInfo:
             deprecated_at = self.deprecated_at
 
         description = self.description
+
+        needs_setting: Union[None, Unset, str]
+        if isinstance(self.needs_setting, Unset):
+            needs_setting = UNSET
+        else:
+            needs_setting = self.needs_setting
 
         pricing: Union[Dict[str, Any], None, Unset]
         if isinstance(self.pricing, Unset):
@@ -116,10 +141,13 @@ class ModelInfo:
         field_dict.update(
             {
                 "capabilities": capabilities,
+                "created": created,
                 "id": id,
                 "is_available": is_available,
                 "media_type": media_type,
                 "name": name,
+                "object": object_,
+                "owned_by": owned_by,
                 "provider": provider,
                 "status": status,
             }
@@ -128,6 +156,8 @@ class ModelInfo:
             field_dict["deprecated_at"] = deprecated_at
         if description is not UNSET:
             field_dict["description"] = description
+        if needs_setting is not UNSET:
+            field_dict["needs_setting"] = needs_setting
         if pricing is not UNSET:
             field_dict["pricing"] = pricing
         if replaced_by is not UNSET:
@@ -147,6 +177,8 @@ class ModelInfo:
         d = src_dict.copy()
         capabilities = ModelCapabilities.from_dict(d.pop("capabilities"))
 
+        created = d.pop("created")
+
         id = d.pop("id")
 
         is_available = d.pop("is_available")
@@ -154,6 +186,10 @@ class ModelInfo:
         media_type = MediaType(d.pop("media_type"))
 
         name = d.pop("name")
+
+        object_ = d.pop("object")
+
+        owned_by = d.pop("owned_by")
 
         provider = d.pop("provider")
 
@@ -169,6 +205,15 @@ class ModelInfo:
         deprecated_at = _parse_deprecated_at(d.pop("deprecated_at", UNSET))
 
         description = d.pop("description", UNSET)
+
+        def _parse_needs_setting(data: object) -> Union[None, Unset, str]:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            return cast(Union[None, Unset, str], data)
+
+        needs_setting = _parse_needs_setting(d.pop("needs_setting", UNSET))
 
         def _parse_pricing(data: object) -> Union["ModelPricing", None, Unset]:
             if data is None:
@@ -209,14 +254,18 @@ class ModelInfo:
 
         model_info = cls(
             capabilities=capabilities,
+            created=created,
             id=id,
             is_available=is_available,
             media_type=media_type,
             name=name,
+            object_=object_,
+            owned_by=owned_by,
             provider=provider,
             status=status,
             deprecated_at=deprecated_at,
             description=description,
+            needs_setting=needs_setting,
             pricing=pricing,
             replaced_by=replaced_by,
             retires_at=retires_at,

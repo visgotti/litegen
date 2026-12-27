@@ -133,10 +133,15 @@ async fn send(app: &Router, method: &str, path: &str, body: Option<Value>, heade
 /// A single-tenant app behind the master key, and its first user (the owner):
 /// their session cookie and CSRF token.
 async fn app_and_owner() -> (Router, tempfile::TempDir, String, String) {
+    app_and_owner_with(|_| {}).await
+}
+
+/// [`app_and_owner`], with the config adjusted first.
+async fn app_and_owner_with(tweak: impl FnOnce(&mut litegen::config::AppConfig)) -> (Router, tempfile::TempDir, String, String) {
     install();
     let dir = tempfile::tempdir().unwrap();
     let db = Arc::new(SqliteDatabase::connect("sqlite::memory:").await.unwrap());
-    let app = harness::app_over_with(db, dir.path(), |_| {}, Some(MASTER_KEY), Mode::SingleTenant).await;
+    let app = harness::app_over_with(db, dir.path(), tweak, Some(MASTER_KEY), Mode::SingleTenant).await;
     let r = send(&app, "POST", "/v1/auth/signup", Some(json!({ "email": "owner@example.com", "password": PASSWORD })), &[]).await;
     assert_eq!(r.status, StatusCode::OK, "signup: {:?}", r.body);
     let cookie = r
@@ -203,4 +208,38 @@ async fn an_anonymous_file_request_reads_its_generation_and_access_in_one_statem
     let (status, selects) = selects_of(&app, req).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(selects.len(), 1, "an anonymous file request ran {} statements ({selects:?}); want 1", selects.len());
+}
+
+/// The listing says which models an org's own vendor keys can run, and a few
+/// models need a setting that is sealed with the key. A key is opened once for
+/// the whole listing, not once a model (Alibaba has six that need one), and one
+/// whose provider has no such model not at all. Guards the listing of a big
+/// catalog against a decryption, and a read, for each of its models.
+#[tokio::test]
+async fn a_model_listing_opens_an_orgs_vendor_key_once_at_most() {
+    use base64::Engine;
+    let _one = ONE_AT_A_TIME.lock().await;
+    let secrets_key = base64::engine::general_purpose::STANDARD.encode([7u8; 32]);
+    let (app, _dir, cookie, csrf) = app_and_owner_with(|c| c.secrets_key = Some(secrets_key)).await;
+    let signed_in = [("cookie", cookie.as_str()), ("x-csrf-token", csrf.as_str())];
+    let org = send(&app, "GET", "/v1/orgs", None, &signed_in).await.body[0]["id"].as_str().expect("the owner's org").to_string();
+    for (provider, credentials) in [
+        ("alibaba", json!({ "api_key": "sk-1", "workspace_id": "llm-1" })),
+        ("bedrock", json!({ "credential_sets": [{ "key_id": "AKIA", "key_secret": "s" }] })),
+        ("openai", json!({ "api_key": "sk-2" })),
+        ("fal", json!({ "api_key": "k-3" })),
+    ] {
+        let stored = send(&app, "POST", &format!("/v1/orgs/{org}/provider-credentials"), Some(json!({ "provider": provider, "credentials": credentials })), &signed_in).await;
+        assert_eq!(stored.status, StatusCode::OK, "{provider}: {:?}", stored.body);
+    }
+    let req = Request::get("/v1/models?available=true").header("cookie", &cookie).body(Body::empty()).unwrap();
+    let (status, selects) = selects_of(&app, req).await;
+    assert_eq!(status, StatusCode::OK);
+    let opened = selects.iter().filter(|s| s.contains("ciphertext")).count();
+    assert_eq!(opened, 2, "Alibaba's key and Bedrock's, once each, of {} statements: {selects:?}", selects.len());
+
+    let listed = send(&app, "GET", "/v1/models?available=true", None, &signed_in).await.body;
+    let ids: Vec<&str> = listed["data"].as_array().unwrap().iter().filter_map(|m| m["id"].as_str()).collect();
+    assert!(ids.contains(&"alibaba/happywan") && ids.contains(&"openai/gpt-image-2"), "both run on the org's keys");
+    assert!(!ids.contains(&"bedrock/luma.ray-v2:0"), "that key has no bucket beside it");
 }

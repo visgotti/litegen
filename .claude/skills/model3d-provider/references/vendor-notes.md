@@ -32,26 +32,23 @@ Meshy and Rodin return separate PBR maps, which become `Texture` files.
 
 ## First-party vendors
 
-**Meshy** (`meshy`, new; docs.meshy.ai)
+**Meshy** (`meshy`; docs.meshy.ai)
 - Auth: `Authorization: Bearer`. Self-serve, but API access may need the Pro
   tier (the docs disagree).
-- Text-to-3D is **two-stage**: `mode: "preview"`, then `mode: "refine"` with
-  `preview_task_id`, at `POST /openapi/v2/text-to-3d`. Build it on the stage
-  plumbing: the poll that sees the preview finish returns `next_stage`, and
-  `start_stage` makes the billed refine call (SKILL.md, "Multi-stage and
-  synchronous vendors").
-- Image-to-3D is single-stage (`POST /openapi/v1/image-to-3d`,
-  `should_texture`). Multi-image takes 1–4 views.
-- *Unverified*: whether text-to-3D is on v2 and image-to-3D on v1. Settle it
-  with a live call.
+- Everything is on API v2: `POST /openapi/v2/{text,image,multi-image}-to-3d`,
+  `/retexture`, `/remesh`, `/rigging` and `/animations`, then `GET
+  /openapi/v2/tasks/{id}`. With `should_texture`, the mesh and its texture
+  are one billed task (v1 billed text-to-3D as two, a preview and a refine).
+  API v1 stops on 2027-03-15.
+- Multi-image takes 1–4 views, the front first.
 - Output: per-format `model_urls`, `texture_urls` (base_color, metallic,
   normal, roughness, emission) and `thumbnail_url`.
 - Images go as a URL or a base64 data URI.
 - Params: `topology` (quad or triangle), `target_polycount` (100–300,000),
   `symmetry_mode` (**deprecated**), `texture_resolution` (2k, 4k, 8k),
   `art_style`, `should_remesh` and `pose_mode`.
-- Pricing: credits. Preview ≈ 20 credits; refine 10–15; image-to-3D 20
-  untextured or 30 textured.
+- Pricing: credits. Each row in `models/meshy.yaml` has its figure and where
+  it was read.
 - **No documented refund on failure.**
 
 **Tripo / VAST AI** (`tripo3d`, new; platform.tripo3d.ai)
@@ -144,7 +141,6 @@ has no API).
 This is the landscape doc's order, as of 2026-09-12:
 
 1. fal (done).
-2. **Meshy**, the only natural bundle vendor. Rig and animate are wired;
-   its two-stage text-to-3D can use `next_stage` / `start_stage`.
+2. Meshy (done, on API v2), the only natural bundle vendor.
 3. Tripo direct, only if billing for per-format conversion is acceptable.
 4. Rodin direct last, because of the $1,152-a-year floor.

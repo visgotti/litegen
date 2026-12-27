@@ -10,7 +10,7 @@ T = TypeVar("T", bound="ParamSpecExpand")
 
 @_attrs_define
 class ParamSpecExpand:
-    """`expand` on a model (3D doc §4): how its vendor grows a canvas.
+    """`expand` on a model: how its vendor grows a canvas.
 
     Attributes:
         centered_only (Union[Unset, bool]): The vendor only centres the source: left must equal right, and top

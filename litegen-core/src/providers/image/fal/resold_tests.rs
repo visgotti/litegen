@@ -11,14 +11,11 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::FalProvider;
 use crate::capabilities::{CapabilityRegistry, ModelSchema};
-use crate::proxy::materializer::{Cleanup, MaterializedRef, MaterializedRefForm, MaterializedRequest};
-use crate::providers::{BaseGenerationRequest, GenerationOutput, ImageExtras, ImageJobPoll, ImageProvider, ProviderError, ProviderInstanceConfig};
+use crate::proxy::materializer::{MaterializedRef, MaterializedRefForm, MaterializedRequest};
+use crate::providers::{BaseGenerationRequest, GenerationOutput, ImageExtras, ImageJobPoll, ImageProvider, Made, ProviderError, ProviderInstanceConfig};
 
 fn catalog() -> CapabilityRegistry {
-    let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    p.pop();
-    p.push("models");
-    CapabilityRegistry::from_dir(&p).expect("models/ loads")
+    CapabilityRegistry::shipped()
 }
 
 fn row(reg: &CapabilityRegistry, id: &str) -> ModelSchema {
@@ -98,7 +95,7 @@ fn data_uri(image: &MaterializedRef) -> String {
 }
 
 fn with(refs: Vec<MaterializedRef>) -> MaterializedRequest {
-    MaterializedRequest { refs, cleanup: Cleanup::empty() }
+    MaterializedRequest { refs }
 }
 
 /// A mock fal queue: every submit is taken as request `r1`, which is done at
@@ -210,12 +207,16 @@ async fn a_job_fal_took_is_never_sent_again() {
         ResponseTemplate::new(200).set_body_json(json!({ "request_id": "r1", "status_url": format!("{base}/status"), "response_url": base }))
     };
     let failed = json!({ "status": "COMPLETED", "error": "Runner disconnected", "error_type": "runner_disconnected" });
-    let blocked = json!({ "detail": [{ "loc": ["body", "prompt"], "msg": "The content was flagged", "type": "content_policy_violation" }] });
+    let refused = |says: &str, kind: &str| ResponseTemplate::new(422).set_body_json(json!({ "detail": [{ "loc": ["body", "prompt"], "msg": says, "type": kind }] }));
     let done = json!({ "status": "COMPLETED" });
-    for (status, result, says) in [
-        (ResponseTemplate::new(200).set_body_json(failed), ResponseTemplate::new(500), "Runner disconnected (runner_disconnected)"),
-        (ResponseTemplate::new(200).set_body_json(done), ResponseTemplate::new(422).set_body_json(blocked), "body.prompt: The content was flagged"),
-        (ResponseTemplate::new(404).set_body_json(json!({ "detail": "Request not found" })), ResponseTemplate::new(500), "Request not found"),
+    // fal never bills an error of its own, nor a field refused before anything ran; it may bill a run whose image it
+    // withholds. A question it turns down says nothing of the run.
+    for (status, result, says, made) in [
+        (ResponseTemplate::new(200).set_body_json(failed), ResponseTemplate::new(500), "Runner disconnected (runner_disconnected)", Made::Nothing),
+        (ResponseTemplate::new(200).set_body_json(&done), refused("The content was flagged", "content_policy_violation"), "body.prompt: The content was flagged", Made::Maybe),
+        (ResponseTemplate::new(200).set_body_json(&done), refused("Field required", "missing"), "body.prompt: Field required", Made::Nothing),
+        (ResponseTemplate::new(200).set_body_json(&done), ResponseTemplate::new(404).set_body_json(json!({ "detail": "Result expired" })), "Result expired", Made::Maybe),
+        (ResponseTemplate::new(404).set_body_json(json!({ "detail": "Request not found" })), ResponseTemplate::new(500), "Request not found", Made::Maybe),
     ] {
         let server = MockServer::start().await;
         Mock::given(method("POST")).respond_with(accepted(&server)).expect(1).mount(&server).await;
@@ -223,10 +224,8 @@ async fn a_job_fal_took_is_never_sent_again() {
         Mock::given(method("GET")).and(path("/bytedance/seedream/requests/r1")).respond_with(result).mount(&server).await;
         let (b, e) = request(id, "a lighthouse", json!({}));
         let err = provider(&server).generate(&row(&reg, id), &b, &e, &with(vec![])).await.expect_err(says);
-        match err {
-            ProviderError::RequestFailed { message, retryable: false, .. } => assert!(message.contains(says), "{says}: {message}"),
-            other => panic!("{says}: {other:?}"),
-        }
+        assert!(err.to_string().contains(says) && !err.is_retryable(), "{says}: {err:?}");
+        assert_eq!(err.made(true), made, "{says}: {err:?}");
     }
 
     // A status and a result that fail in passing are asked again.

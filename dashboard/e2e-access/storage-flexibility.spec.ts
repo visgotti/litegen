@@ -1,5 +1,6 @@
+import fs from 'fs';
 import { test, expect, type APIRequestContext, type Page } from '@playwright/test';
-import { feature, generateAndCapture } from '../e2e/support';
+import { chooseModel, feature, generateAndCapture } from '../e2e/support';
 
 // Keeping nothing, revoking links, deleting files and the IAM-role storage
 // form (docs/storage-access.md), driven from the dashboard against a real
@@ -37,23 +38,22 @@ async function signUpOwner(page: Page) {
 }
 
 async function saveAccess(page: Page) {
+  const saved = page.waitForResponse(r => r.request().method() === 'PUT' && /^\/v1\/apps\/[^/]+\/access$/.test(new URL(r.url()).pathname));
   await page.getByTestId('access-save').click();
-  await expect(page.getByTestId('access-error')).toHaveCount(0);
+  expect((await saved).status()).toBe(200);
+}
+
+/** What a press on `testid` saves: the file's name, and its bytes in base64. */
+async function savedBy(page: Page, testid: string): Promise<[name: string, bytes: string]> {
+  const saving = page.waitForEvent('download');
+  await page.getByTestId(testid).click();
+  const saved = await saving;
+  return [saved.suggestedFilename(), fs.readFileSync((await saved.path())!).toString('base64')];
 }
 
 test('keep nothing, revoke links, delete files, and an IAM role for the bucket', async ({ page, request, browser }) => {
-  await feature('Sign up an owner, turn on the mock models, mint a key');
+  await feature('Sign up an owner, mint an API key');
   await signUpOwner(page);
-  await page.goto('/providers');
-  await page.getByTestId('provider-toggle-mock').click();
-  await page.getByTestId('provider-key-field-mock-key-0').fill('sk-mock-keeps');
-  await page.getByTestId('provider-key-save-mock').click();
-  await expect(page.getByTestId('provider-section-mock')).toContainText('configured', { timeout: 15_000 });
-  for (const model of ['mock/mesh-3d', 'mock/visual-image-gen', 'mock/visual-video-gen']) {
-    const enable = page.getByTestId(`provider-model-enable-${model}`);
-    await enable.check();
-    await expect(enable).toBeChecked();
-  }
   await page.goto('/keys');
   await page.getByTestId('new-key-name').fill('keeps-key');
   await page.getByTestId('new-key-scopes').fill('generate,read');
@@ -66,15 +66,16 @@ test('keep nothing, revoke links, delete files, and an IAM role for the bucket',
   await saveAccess(page);
   await expect(page.getByTestId('access-effective')).toContainText('keeps nothing');
   await page.goto('/playground');
-  const select = page.getByTestId('playground-model');
-  await expect(select).toBeVisible({ timeout: 30_000 });
-  await select.selectOption('mock/visual-image-gen');
+  await chooseModel(page, 'mock/visual-image-gen');
   await page.getByTestId('playground-prompt').fill('a lighthouse at dusk');
   const run = await generateAndCapture(page, /^\/v1\/images\/generations$/);
   const answer = run.answer as { id: string; data: Array<{ url?: string | null; b64_json?: string }> };
   expect(answer.data[0].b64_json, 'the image itself').toBeTruthy();
   expect(answer.data[0].url ?? null, 'no link to a copy').toBeNull();
   await expect(page.getByTestId('playground-image')).toBeVisible();
+  // There is no file to open or to link to, only the picture itself to save.
+  await expect(page.getByTestId('playground-image-open')).toHaveCount(0);
+  expect(await savedBy(page, 'playground-image-download')).toEqual([expect.stringMatching(/^visual-image-gen-[0-9a-f]{8}\.png$/), answer.data[0].b64_json]);
   await page.goto('/logs');
   await page.getByTestId(`logs-row-${answer.id}`).click();
   await page.getByTestId('trace-tab-visual').click();
@@ -93,28 +94,42 @@ test('keep nothing, revoke links, delete files, and an IAM role for the bucket',
   expect(link).toContain('/assets/0/signed?');
   expect((await request.get(link)).status(), 'no credentials needed').toBe(200);
   await page.getByTestId('access-revoke').click();
+  await page.getByTestId('confirm-ok').click();
   await expect(page.getByTestId('access-revoked-at')).toBeVisible();
   const revoked = await request.get(link);
   expect(revoked.status()).toBe(403);
   expect((await revoked.json()).error.code).toBe('link_revoked');
 
-  await feature('Private: a GIF video previews as an image through the file route');
-  await page.getByTestId('access-mode').selectOption('private');
-  await saveAccess(page);
-  await page.goto('/playground');
-  await expect(select).toBeVisible({ timeout: 30_000 });
-  await select.selectOption('mock/visual-video-gen');
-  await page.getByTestId('playground-prompt').fill('a bouncing ball');
-  await generateAndCapture(page, /^\/v1\/videos\/generations$/, /^\/v1\/videos\/[^/]+$/);
-  const clip = page.getByTestId('playground-video');
-  await expect(clip).toBeVisible({ timeout: 30_000 });
-  await expect.poll(() => clip.evaluate(el => el.tagName)).toBe('IMG');
+  await feature('Signed and private: a GIF video previews as an image, though neither link says that it is one');
+  for (const mode of ['signed', 'private']) {
+    await page.goto('/organization');
+    await page.getByTestId('access-mode').selectOption(mode);
+    await saveAccess(page);
+    await page.goto('/playground');
+    await chooseModel(page, 'mock/visual-video-gen');
+    await page.getByTestId('playground-prompt').fill('a bouncing ball');
+    const { done } = await generateAndCapture(page, /^\/v1\/videos\/generations$/, /^\/v1\/videos\/[^/]+$/);
+    expect(String(done!.video_url).includes('/signed?'), `the link is ${mode}`).toBe(mode === 'signed');
+    const clip = page.getByTestId('playground-video');
+    await expect(clip).toBeVisible({ timeout: 30_000 });
+    await expect.poll(() => clip.evaluate((el: HTMLImageElement) => el.tagName === 'IMG' && el.naturalWidth > 0)).toBe(true);
+    // A signed link opens for whoever has it; a private file's address for nobody, so it can only be saved. Neither says what the file is: its type does.
+    await expect(page.getByTestId('playground-video-open')).toHaveCount(mode === 'signed' ? 1 : 0);
+    await expect(page.getByTestId('playground-video-copy')).toHaveCount(mode === 'signed' ? 1 : 0);
+    if (mode === 'signed') {
+      await page.getByTestId('playground-video-copy').click();
+      await expect(page.getByTestId('toast-info').last(), 'such a link stops working, which whoever gets it should know').toContainText('works until');
+    }
+    const [name, bytes] = await savedBy(page, 'playground-video-download');
+    expect(name).toMatch(/^visual-video-gen-[0-9a-f]{8}\.gif$/);
+    expect(Buffer.from(bytes, 'base64').subarray(0, 4).toString('latin1'), 'the clip itself').toBe('GIF8');
+  }
 
   await feature('Delete a generation\'s files from its trace');
   await page.goto('/logs');
   await page.getByTestId(`logs-row-${mesh.id}`).click();
-  page.once('dialog', d => void d.accept());
   await page.getByTestId('trace-delete-files').click();
+  await page.getByTestId('confirm-ok').click();
   await expect.poll(async () => {
     const g = await (await request.get(`${BACKEND}/v1/generations/${mesh.id}`, { headers: { authorization: `Bearer ${secret}` } })).json();
     return g.files_deleted_reason ?? null;
@@ -138,6 +153,7 @@ test('keep nothing, revoke links, delete files, and an IAM role for the bucket',
   await expect(adminPage.getByTestId('gateway-access-keep')).toBeVisible();
   await expect(adminPage.getByTestId('gateway-access-retention')).toBeVisible();
   await adminPage.getByTestId('gateway-revoke-links').click();
+  await adminPage.getByTestId('confirm-ok').click();
   await expect(adminPage.getByTestId('gateway-revoked-at')).toBeVisible();
   await admin.close();
 });

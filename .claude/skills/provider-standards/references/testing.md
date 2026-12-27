@@ -12,7 +12,6 @@ this.
 - [Rules that keep tests honest](#rules-that-keep-tests-honest)
 - [Conformance facts](#conformance-facts)
 - [Live verification](#live-verification)
-- [The param-mapping matrix](#the-param-mapping-matrix)
 - [Commands](#commands)
 - [Before you report](#before-you-report)
 
@@ -24,7 +23,7 @@ this.
 | Catalog conformance | `litegen-core/tests/catalog_conformance.rs`, plus `model3d_conformance.rs` for 3D | Every vendor fact the YAML encodes, as data: enums, bounds, prompt limits, required roles, mode-only capabilities, shutdown dates |
 | Registry and auth | `proxy/registry.rs` tests, `providers/auth/mod.rs` tests | The provider builds, sits in the right `*_PROVIDERS` list and has the right credential form; a BYO pool configures it; a new auth scheme matches the vendor's example |
 | Drift definition | `scripts/model-drift/test/*.test.mjs` | Every catalog id is mapped, and the definition is in sync with the YAML |
-| API (mock provider) | `tests/model3d_api.rs`, `tests/multitenant_api.rs`, `api/middleware/*_tests.rs` | Core behavior. Touch these only when you change core code. |
+| API (mock provider) | `tests/api/model3d_api.rs`, `tests/multitenant_api.rs`, `api/middleware/*_tests.rs` | Core behavior. Touch these only when you change core code. |
 | Live (billed) | `litegen-core/tests/live_providers.rs` (image, video); `litegen-core/tests/live_model3d.rs` (3D) | The real vendor accepts what we send and returns what we parse |
 
 ## Adapter test idioms
@@ -37,7 +36,7 @@ is new, and the closest existing pool test is in `image/openai.rs`.
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::proxy::materializer::{Cleanup, MaterializedRef};
+    use crate::proxy::materializer::{MaterializedRef, MaterializedRefForm};
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -70,7 +69,7 @@ mod tests {
     }
 
     fn empty_refs() -> MaterializedRequest {
-        MaterializedRequest { refs: vec![], cleanup: Cleanup::empty() }
+        MaterializedRequest { refs: vec![] }
     }
 
     #[tokio::test]
@@ -146,8 +145,8 @@ These come from tests in this repo that passed for the wrong reason:
   bug.
 - **Call the real function; don't copy its table into the test.** An
   integration test once verified the catalog against its own duplicate of the
-  adapter's ratio map. A unit test that can call `resolve_ratio` is the one
-  that proves the behavior.
+  adapter's ratio map. A unit test that can call the adapter's own function is
+  the one that proves the behavior.
 - **Take expected values from the vendor's docs, not from your code.** Cite
   the doc in the test's comment. A test written to confirm what the code did
   once asserted the wrong behavior, with a confident comment explaining why it
@@ -160,7 +159,7 @@ These come from tests in this repo that passed for the wrong reason:
   return a member.
 - **Name tests as the behavior they pin:** `seed_is_sent_as_random_seed`,
   `cancelled_task_reports_failed_rather_than_pending`,
-  `model_field_is_only_sent_to_the_sd3_route`.
+  `a_retake_sends_its_window_and_the_track_it_makes_again`.
 - **Write the test first and watch it fail.** A test that never failed has
   not been shown to test anything.
 
@@ -189,21 +188,17 @@ fn acme_photo_2_aspect_ratios_are_the_documented_enum() {
 - Assert the facts most likely to drift: enums, min/max, prompt limits,
   required roles, which capabilities a model must *not* claim, and the exact
   `extra_allowlist`.
-- `models_past_their_announced_shutdown_are_removed` depends on today's date.
-  It can be red on any given day for rows you never touched. Read the failure
-  before assuming you broke something, and report it rather than "fixing" it
-  by editing dates.
-- When a row is retired, adapter tests that load it with `ref_schema` panic.
-  Move the row into `litegen-core/tests/fixtures/retired-models.yaml` and
-  load it with `include_str!`, as `image/bedrock.rs` does. Otherwise repoint
-  or delete those tests.
+- No test depends on today's date: a row past its shutdown is
+  `scripts/model-drift/retired.mjs`'s to report (touchpoints.md, section C).
+- When a row is retired, adapter tests that load it with `ref_schema` panic:
+  repoint them to a row the adapter still serves, or delete them.
 
 ## Live verification
 
 `litegen-core/tests/live_providers.rs` (image and video) and
-`litegen-core/tests/live_model3d.rs` (3D: generate, poll, then run the
-downloaded GLB through `synthesize_missing_formats`) hit real vendors and cost
-real money. Every test is `#[ignore = "live…"]` and returns early when its
+`litegen-core/tests/live_model3d.rs` (3D: generate, poll, then have litegen's
+delivery step make the other containers from the downloaded GLB) hit real
+vendors and cost real money. Every test is `#[ignore = "live…"]` and returns early when its
 credential env var is missing (`skip_if_missing!` in `live_providers.rs`), so a
 normal `cargo test` never runs one.
 Credentials go in `litegen-core/.env` (git-ignored); the template is
@@ -230,23 +225,9 @@ Credentials go in `litegen-core/.env` (git-ignored); the template is
   send a request that breaks it and confirm the 4xx comes back before any
   vendor call.
 - **Record it:** in the report, give the date, the model, the cost, what was
-  checked, and what was *not* exercised. For params, also record it in the
-  param-mapping matrix.
+  checked, and what was *not* exercised.
 - If you didn't run it, write "not verified live", and say which tests stand
   in for it.
-
-## The param-mapping matrix
-
-`docs/superpowers/param-mapping-matrix.md` records, for every param ×
-provider cell, what proves the mapping. When you add or change a cell:
-
-- ✅ needs all of the criteria that apply: the YAML advertises it with the
-  right kind; a validator test covers the value rule; an adapter test
-  asserts the *outbound field name and value*; and a conformance test checks
-  enum values against the vendor's set. Name the tests in the cell.
-- Otherwise mark it 🟡, implemented but not fully proven, and name the
-  missing piece. ⬜ means not implemented.
-- Never tick a cell from documentation alone.
 
 ## Commands
 
@@ -267,7 +248,8 @@ cargo test --manifest-path $M --test model3d_conformance          # 3D rows
 
 # Validator and API, only if you touched core
 cargo test --manifest-path $M --lib api::middleware
-cargo test --manifest-path $M --test model3d_api --test model3d_validation
+cargo test --manifest-path $M --test api model3d_api::             # one suite of tests/api
+cargo test --manifest-path $M --test model3d_validation
 
 # Everything offline
 cargo test --manifest-path $M
@@ -296,8 +278,7 @@ fails in a file you didn't touch, check `git status` before you debug it.
 ## Before you report
 
 - [ ] Adapter tests pass, and each new one failed before the code existed.
-- [ ] `catalog_conformance` passes, or the only failure is a date-driven
-      shutdown you've reported. For 3D, `model3d_conformance` passes too.
+- [ ] `catalog_conformance` passes. For 3D, `model3d_conformance` passes too.
 - [ ] `proxy::registry`, `providers::auth` and `capabilities` lib tests pass.
 - [ ] For a new vendor or family: its key check is tested, and
       `proxy::config_conformance` passes.
@@ -307,4 +288,3 @@ fails in a file you didn't touch, check `git status` before you debug it.
 - [ ] The consistency sweep is done (see touchpoints.md).
 - [ ] The live run is done with its output inspected, or "not verified live"
       is stated.
-- [ ] The param-mapping matrix is updated.

@@ -1,9 +1,18 @@
 # Production compose for the LiteGen hosted droplet.
-# deploy.js writes this file + a sibling `.env` (the substitution source) to
-# /opt/litegen on the droplet, then runs `docker compose pull && up -d`.
+# deploy.js sends this file, `.env` (what the ${…} below are filled in with) and
+# `litegen.env` to the droplet, dumps the database, then puts them in /opt/litegen
+# and runs `docker compose up -d`.
 # The litegen image is built off-box (buildx amd64) and pulled from GHCR.
+
+# Docker keeps every line a container has written unless it is told otherwise,
+# and on the disk that the database is on.
+x-logging: &logging
+  driver: local
+  options: { max-size: 50m, max-file: "5" }
+
 services:
   litegen:
+    logging: *logging
     image: ${LITEGEN_IMAGE:?LITEGEN_IMAGE must be set}
     restart: unless-stopped
     # A stop gives open requests and the poller's current rows litegen's
@@ -15,42 +24,22 @@ services:
     # the container; litegen refuses to start if it cannot write here.
     volumes:
       - litegen_assets:/app/data
+    # On the server itself only: the public comes in over HTTPS, through Caddy
+    # (docker-compose.web.yml), which reaches litegen on this stack's network.
     ports:
-      - "4000:4000"
+      - "127.0.0.1:4000:4000"
+    # Every setting of litegen's in the deploy env file, by its own name. What
+    # `environment` sets below wins.
+    env_file: litegen.env
     environment:
       LITEGEN__SERVER__HOST: "0.0.0.0"
       LITEGEN__SERVER__PORT: "4000"
-      # The origin clients reach this proxy at (e.g. https://app.litegen.ai/api).
-      # Locally stored 3D asset URLs are minted from it; unset, they point at
-      # http://127.0.0.1:4000, which no remote client can open.
-      LITEGEN__SERVER__PUBLIC_BASE_URL: "${LITEGEN__SERVER__PUBLIC_BASE_URL:-}"
-      LITEGEN__DATABASE_URL: "postgres://litegen:${POSTGRES_PASSWORD}@db:5432/litegen"
-      LITEGEN__MASTER_KEY: "${LITEGEN__MASTER_KEY:?LITEGEN__MASTER_KEY must be set}"
-      LITEGEN_CORS_ORIGINS: "${LITEGEN_CORS_ORIGINS:-}"
-      # Hosted multi-tenant mode (defaults to single_tenant when unset).
-      LITEGEN__MODE: "${LITEGEN__MODE:-single_tenant}"
-      LITEGEN__SECRETS_KEY: "${LITEGEN__SECRETS_KEY:-}"
-      LITEGEN__COOKIE_INSECURE_DEV: "${LITEGEN__COOKIE_INSECURE_DEV:-}"
-      # OAuth-only auth (Google + GitHub; no password) for the hosted platform.
-      LITEGEN__AUTH__ALLOW_PASSWORD: "${LITEGEN__AUTH__ALLOW_PASSWORD:-true}"
-      LITEGEN__OAUTH__CALLBACK_BASE: "${LITEGEN__OAUTH__CALLBACK_BASE:-}"
-      LITEGEN__OAUTH__GOOGLE__CLIENT_ID: "${LITEGEN__OAUTH__GOOGLE__CLIENT_ID:-}"
-      LITEGEN__OAUTH__GOOGLE__CLIENT_SECRET: "${LITEGEN__OAUTH__GOOGLE__CLIENT_SECRET:-}"
-      LITEGEN__OAUTH__GITHUB__CLIENT_ID: "${LITEGEN__OAUTH__GITHUB__CLIENT_ID:-}"
-      LITEGEN__OAUTH__GITHUB__CLIENT_SECRET: "${LITEGEN__OAUTH__GITHUB__CLIENT_SECRET:-}"
-      # Object storage: Scaleway S3 for generated-image artifacts (S3-compatible).
-      LITEGEN__IMAGE_STORAGE__BACKEND: "${LITEGEN__IMAGE_STORAGE__BACKEND:-local}"
-      LITEGEN_S3_BUCKET: "${LITEGEN_S3_BUCKET:-}"
-      LITEGEN_S3_REGION: "${LITEGEN_S3_REGION:-}"
-      LITEGEN_S3_ENDPOINT_URL: "${LITEGEN_S3_ENDPOINT_URL:-}"
-      LITEGEN_S3_ACCESS_KEY_ID: "${LITEGEN_S3_ACCESS_KEY_ID:-}"
-      LITEGEN_S3_SECRET_ACCESS_KEY: "${LITEGEN_S3_SECRET_ACCESS_KEY:-}"
-      # Optional provider keys — passed through from .env.deploy when present.
-      OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
-      REPLICATE_API_TOKEN: "${REPLICATE_API_TOKEN:-}"
-      GOOGLE_API_KEY: "${GOOGLE_API_KEY:-}"
-      FAL_KEY: "${FAL_KEY:-}"
-      RUST_LOG: "info"
+      # The stack's own Postgres, as parts: in a URL, a password with a / or an @
+      # in it would have to be encoded.
+      LITEGEN_DB_HOST: db
+      LITEGEN_DB_USER: litegen
+      LITEGEN_DB_NAME: litegen
+      LITEGEN_DB_PASSWORD: "${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}"
     depends_on:
       db:
         condition: service_healthy
@@ -62,6 +51,7 @@ services:
       start_period: 30s
 
   db:
+    logging: *logging
     image: postgres:16-alpine
     restart: unless-stopped
     environment:

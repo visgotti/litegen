@@ -1,17 +1,16 @@
 use async_trait::async_trait;
-use base64::{engine::general_purpose::STANDARD as B64, Engine};
-use reqwest::Client;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
 use crate::capabilities::ModelSchema;
-use crate::providers::auth::{AuthSpec, ProviderCredentials};
+use crate::providers::auth::AuthSpec;
 use crate::providers::key_check::{KeyCheck, Question};
+use crate::providers::vendor_api::VendorApi;
+use crate::providers::vendor_call::{send, with_json, Answer, Call, Refusal, Refused};
 use crate::providers::{
-    build_cost_estimate, ApiKeyPool, BaseGenerationRequest, GenerationOutput, ImageExtras, ImageProvider, ProviderError, ProviderInstanceConfig,
+    BaseGenerationRequest, GenerationOutput, ImageExtras, ImageProvider, ProviderError, ProviderInstanceConfig,
 };
-use crate::proxy::materializer::{base64_data_uri, sniff_image_mime, strip_data_prefix, MaterializedRef, MaterializedRefForm, MaterializedRequest};
-use crate::types::*;
+use crate::proxy::materializer::{MaterializedRef, MaterializedRequest};
 
 /// xAI's API, by the name its docs and SDK use since 2026-12-18
 /// ("`https://api.x.ai/v1` keeps working").
@@ -53,22 +52,16 @@ pub(crate) fn vendor_model(id: &str) -> &str {
 /// @see <https://docs.grok.com/openapi.json> (ImageUrl, 2026-12-23)
 /// @see <https://docs.grok.com/developers/sdk/typescript/images-and-video.md> (2026-12-23)
 pub(crate) fn image_input(model: &str, image: &MaterializedRef) -> Result<Value, ProviderError> {
-    let url = match &image.form {
-        MaterializedRefForm::Url(url) => url.clone(),
-        MaterializedRefForm::Base64(data) => base64_data_uri(strip_data_prefix(data), None),
-        MaterializedRefForm::MultipartField { bytes, .. } => base64_data_uri(&B64.encode(bytes), None),
-    };
-    if let Some((kind, _)) = url.strip_prefix("data:").and_then(|data| data.split_once(';')) {
-        if !["image/jpeg", "image/png", "image/webp"].contains(&kind) {
-            let what = if kind.starts_with("image/") { kind } else { "none of them" };
-            let an = if image.role == "init" { "an" } else { "a" };
-            return Err(ProviderError::InvalidRequest(format!(
-                "{model}: xAI reads JPEG, PNG and WebP images; {an} {} image is {what}",
-                image.role
-            )));
-        }
+    let kind = image.form.image_type();
+    if !image.form.is_link() && !matches!(kind, Some("image/jpeg" | "image/png" | "image/webp")) {
+        let an = if image.role == "init" { "an" } else { "a" };
+        return Err(ProviderError::InvalidRequest(format!(
+            "{model}: xAI reads JPEG, PNG and WebP images; {an} {} image is {}",
+            image.role,
+            kind.unwrap_or("none of them")
+        )));
     }
-    Ok(json!({ "url": url }))
+    Ok(json!({ "url": image.form.to_url() }))
 }
 
 /// A size tier by xAI's name for it (`ImageResolution`).
@@ -80,6 +73,21 @@ fn vendor_tier(tier: &str) -> Option<&'static str> {
         "2K" => Some("2k"),
         _ => None,
     }
+}
+
+/// Whether xAI's `words` for a failure say that the request broke its
+/// guidelines: "we will still charge for the generation of the request".
+/// @see <https://docs.grok.com/developers/pricing.md> (2026-12-26)
+pub(crate) fn charged_all_the_same(words: &str) -> bool {
+    let words = words.to_lowercase();
+    ["moderation", "guideline", "content policy", "content_policy"].iter().any(|said| words.contains(said))
+}
+
+/// xAI's refusal of a generation that broke its guidelines, which it charges for
+/// all the same.
+pub(crate) fn charged_refusal(answer: &Answer) -> Option<Refusal> {
+    let why = answer.words();
+    (!answer.status.is_success() && charged_all_the_same(&why)).then_some(Refusal { why, refused: Refused::Taken })
 }
 
 /// xAI (Grok Imagine) direct image provider.
@@ -96,56 +104,35 @@ fn vendor_tier(tier: &str) -> Option<&'static str> {
 /// @see <https://docs.grok.com/developers/model-capabilities/images/editing.md> (2026-12-23)
 /// @see <https://docs.grok.com/openapi.json> (GenerateImageRequest, EditImageRequest, 2026-12-23)
 pub struct XaiImageProvider {
-    config: Option<ProviderInstanceConfig>,
-    key_pool: Option<ApiKeyPool>,
-    auth: AuthSpec,
-    client: Client,
+    api: VendorApi,
 }
 
 impl XaiImageProvider {
-    /// The client for xAI's API, carrying the operator's `extra_headers`. The
-    /// image is made while the call is open.
-    fn api_client(extra_headers: &HashMap<String, String>) -> Client {
-        crate::providers::api_client(std::time::Duration::from_secs(300), extra_headers)
-    }
-
     pub fn new() -> Self {
-        Self { config: None, key_pool: None, auth: AuthSpec::bearer(), client: Self::api_client(&Default::default()) }
-    }
-
-    fn api_base(&self) -> &str {
-        self.config.as_ref().and_then(|c| c.api_base.as_deref()).unwrap_or(XAI_API_BASE)
-    }
-
-    fn creds(&self) -> Result<ProviderCredentials, ProviderError> {
-        let base = self.config.as_ref().map(|c| c.credentials.clone()).ok_or_else(|| ProviderError::NotConfigured("xai".into()))?;
-        if let Some(pool) = &self.key_pool {
-            return Ok(base.with_api_key(pool.next().to_string()));
-        }
-        Ok(base)
+        Self { api: VendorApi::new("xai", XAI_API_BASE, AuthSpec::bearer(), super::LONGEST_CALL) }
     }
 
     /// The image in xAI's answer, typed by its own bytes, with what xAI charged
     /// for it (`usage`) beside it. An answer without one was made, and charged
-    /// ("we will still charge for the generation of the request"), so its
-    /// failure is final.
+    /// ("we will still charge for the generation of the request"), so nobody is
+    /// sent the request again.
     /// @see <https://docs.grok.com/developers/pricing.md> (2026-12-23)
     fn image_of(model: &str, answer: &Value) -> Result<GenerationOutput, ProviderError> {
-        let failed = |message: String| ProviderError::RequestFailed { message, status_code: None, provider_error: None, retryable: false };
         let made = &answer["data"][0];
-        let encoded = made["b64_json"].as_str().map(strip_data_prefix).unwrap_or_default();
-        if encoded.is_empty() {
+        let encoded = made["b64_json"].as_str().filter(|b64| !b64.is_empty()).ok_or_else(|| {
             // The flag is the SDK's; the REST schema has none.
-            return Err(failed(if made["respect_moderation"] == false {
-                "xAI's moderation withheld the image it made".to_string()
-            } else {
-                "xAI answered with no image; its moderation may have withheld it".to_string()
-            }));
-        }
-        let data = B64.decode(encoded).map_err(|e| failed(format!("xAI's image could not be decoded: {e}")))?;
-        let content_type = sniff_image_mime(&data).or(made["mime_type"].as_str()).unwrap_or("image/jpeg").to_string();
+            super::failed(
+                if made["respect_moderation"] == false {
+                    "xAI's moderation withheld the image it made"
+                } else {
+                    "xAI answered with no image; its moderation may have withheld it"
+                },
+                answer,
+            )
+        })?;
+        let data = super::inline_image(encoded, "xAI")?;
         let metadata = HashMap::from([("model".to_string(), json!(model)), ("xai_usage".to_string(), answer["usage"].clone())]);
-        Ok(GenerationOutput { data, content_type, metadata, more: Vec::new() })
+        Ok(super::output(data, made["mime_type"].as_str().unwrap_or("image/jpeg"), metadata))
     }
 }
 
@@ -162,15 +149,11 @@ impl ImageProvider for XaiImageProvider {
     }
 
     fn configure(&mut self, config: ProviderInstanceConfig) {
-        if !config.api_keys.is_empty() {
-            self.key_pool = Some(ApiKeyPool::shared(config.api_keys.clone()));
-        }
-        self.client = Self::api_client(&config.extra_headers);
-        self.config = Some(config);
+        self.api.configure(config);
     }
 
     fn is_configured(&self) -> bool {
-        self.config.as_ref().is_some_and(|c| self.auth.is_satisfied_by(&c.credentials) || self.key_pool.is_some())
+        self.api.is_configured()
     }
 
     /// What xAI's image endpoints can't make, refused before anything is
@@ -198,15 +181,14 @@ impl ImageProvider for XaiImageProvider {
         extras: &ImageExtras,
         materialized: &MaterializedRequest,
     ) -> Result<GenerationOutput, ProviderError> {
-        let creds = self.creds()?;
         // The quote asked the same before anything was reserved.
-        let roles: Vec<&str> = materialized.refs.iter().map(|r| r.role.as_str()).collect();
+        let roles = materialized.roles();
         self.preflight(model, base, extras, &roles)?;
         // In the request's order, which the prompt counts them by (<IMAGE_0>…).
         let mut images = materialized.refs.iter().map(|r| image_input(&model.id, r)).collect::<Result<Vec<_>, _>>()?;
 
         let mut body = json!({
-            "model": crate::providers::wire_model(self.config.as_ref(), &model.id, vendor_model(&model.id)),
+            "model": self.api.wire_model(&model.id, vendor_model(&model.id)),
             "prompt": base.prompt,
             "response_format": "b64_json",
         });
@@ -236,32 +218,23 @@ impl ImageProvider for XaiImageProvider {
             }
         }
 
-        let url = format!("{}/images/{endpoint}", self.api_base());
-        let builder = crate::providers::auth::apply(&self.auth, &creds, self.client.post(&url).json(&body))?;
-        let resp = crate::providers::inject_trace_headers(builder).send().await.map_err(|e| ProviderError::RequestFailed {
-            message: format!("xAI image request failed: {e}"),
-            status_code: e.status().map(|s| s.as_u16()),
-            provider_error: None,
-            retryable: crate::providers::may_resend_after(&e, true),
-        })?;
-        Self::image_of(&model.id, &crate::providers::read_vendor_json(resp, "xAI").await?)
-    }
-
-    async fn estimate_cost(&self, model: &ModelSchema, _request: &ImageGenerationRequest) -> Result<CostEstimate, ProviderError> {
-        Ok(build_cost_estimate(model.pricing.base_cost_usd, 0.0, CostSource::Estimated, Some(json!({ "model": model.id }))))
+        let request = with_json(self.api.post(&format!("images/{endpoint}"))?, body);
+        Self::image_of(&model.id, &send(request, "xAI", Call::Billed).await?.json_unless(charged_refusal)?)
     }
 
     async fn check_key(&self) -> KeyCheck {
-        KEY_QUESTION.ask(&self.client, self.api_base(), &self.auth, self.creds()).await
+        self.api.check_key(&KEY_QUESTION).await
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::*;
+    use crate::providers::auth::ProviderCredentials;
     use crate::capabilities::ParamSpec;
     use crate::providers::key_check::{testing, KeyVerdict};
-    use crate::proxy::materializer::{Cleanup, MaterializedRef, MaterializedRefForm};
+    use crate::proxy::materializer::{MaterializedRef, MaterializedRefForm};
     use base64::{engine::general_purpose::STANDARD as B64, Engine};
     use wiremock::matchers::{header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -270,10 +243,7 @@ mod tests {
     const IMAGE_1: &str = "xai/grok-imagine-image";
 
     fn catalog() -> crate::capabilities::CapabilityRegistry {
-        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        p.pop();
-        p.push("models");
-        crate::capabilities::CapabilityRegistry::from_dir(&p).expect("load")
+        crate::capabilities::CapabilityRegistry::shipped()
     }
 
     fn ref_schema(id: &str) -> ModelSchema {
@@ -325,7 +295,6 @@ mod tests {
                 .iter()
                 .map(|bytes| MaterializedRef { role: "init".into(), form: MaterializedRefForm::Base64(B64.encode(bytes)), time_s: None })
                 .collect(),
-            cleanup: Cleanup::empty(),
         }
     }
 
@@ -371,7 +340,7 @@ mod tests {
     /// @see <https://raw.githubusercontent.com/xai-org/xai-sdk-ts/main/CHANGELOG.md> (0.2.17, 2026-12-23)
     #[test]
     fn the_default_base_is_the_one_xai_documents() {
-        assert_eq!(XaiImageProvider::new().api_base(), "https://api.grok.com/v1");
+        assert_eq!(XaiImageProvider::new().api.base(), "https://api.grok.com/v1");
     }
 
     /// Text goes to `POST /v1/images/generations`. The resolution is always
@@ -541,8 +510,8 @@ mod tests {
 
     /// An answer with no image in it was made, and charged: "When your request
     /// is deemed to be in violation of our usage guideline by our system, we
-    /// will still charge for the generation of the request." So it fails, and is
-    /// never sent again.
+    /// will still charge for the generation of the request." So it is lost: sent
+    /// neither again nor to another vendor.
     /// @see <https://docs.grok.com/developers/pricing.md> (2026-12-23)
     #[tokio::test]
     async fn an_answer_without_an_image_fails_for_good() {
@@ -550,14 +519,37 @@ mod tests {
             (json!({ "data": [] }), "no image"),
             (json!({ "data": [{ "b64_json": "" }] }), "no image"),
             (json!({ "data": [{ "respect_moderation": false }] }), "moderation"),
-            (json!({ "data": [{ "b64_json": "%%%" }] }), "could not be decoded"),
+            (json!({ "data": [{ "b64_json": "%%%" }] }), "not base64"),
         ] {
             let server = MockServer::start().await;
             Mock::given(method("POST")).respond_with(ResponseTemplate::new(200).set_body_json(body.clone())).mount(&server).await;
             match make_provider(&server.uri()).generate(&ref_schema(IMAGE_2), &make_base(IMAGE_2), &make_extras(), &inits(&[])).await {
-                Err(ProviderError::RequestFailed { message, retryable: false, .. }) => assert!(message.contains(says), "{body}: {message}"),
+                Err(ProviderError::Lost { message, .. }) => assert!(message.contains(says), "{body}: {message}"),
                 other => panic!("{body}: {other:?}"),
             }
+        }
+    }
+
+    /// So is a request it turns down for its guidelines, which it charges for all
+    /// the same. Any other refusal is of nothing.
+    #[tokio::test]
+    async fn a_refusal_for_its_guidelines_is_charged_all_the_same() {
+        use crate::providers::Made;
+        use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+        for (says, made) in [
+            ("Generated image rejected by content moderation.", Made::Maybe),
+            ("The request violates our usage guidelines", Made::Maybe),
+            ("n must be 1", Made::Nothing),
+        ] {
+            let server = MockServer::start().await;
+            let refusal = ResponseTemplate::new(400).set_body_json(json!({ "code": "invalid-argument", "error": says }));
+            Mock::given(method("POST")).respond_with(refusal).mount(&server).await;
+            let (provider, taken) = (make_provider(&server.uri()), std::sync::Arc::new(AtomicBool::new(false)));
+            let (model, base, extras, no_images) = (ref_schema(IMAGE_2), make_base(IMAGE_2), make_extras(), inits(&[]));
+            let call = provider.generate(&model, &base, &extras, &no_images);
+            let e = crate::providers::noting_taken_work(taken.clone(), call).await.expect_err(says);
+            assert!(e.to_string().contains(says) && !e.is_retryable(), "{e:?}");
+            assert_eq!(e.made(taken.load(SeqCst)), made, "{says}: {e:?}");
         }
     }
 
@@ -573,7 +565,7 @@ mod tests {
             let server = MockServer::start().await;
             Mock::given(method("POST")).respond_with(answer).mount(&server).await;
             let mut p = make_provider(&server.uri());
-            p.client = reqwest::Client::builder().timeout(std::time::Duration::from_millis(500)).build().unwrap();
+            p.api.client = reqwest::Client::builder().timeout(std::time::Duration::from_millis(500)).build().unwrap();
             p.generate(&ref_schema(IMAGE_2), &make_base(IMAGE_2), &make_extras(), &inits(&[])).await.expect_err("an error")
         };
         let missing = ask(ResponseTemplate::new(404).set_body_json(json!({ "code": "not-found", "error": "The model grok-imagine-image-2.0 does not exist" }))).await;

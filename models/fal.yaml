@@ -2128,6 +2128,9 @@ models:
         - { when: { references: 12 }, add_usd: 0.024 }
         - { when: { references: 13 }, add_usd: 0.026 }
         - { when: { references: 14 }, add_usd: 0.028 }
+        # The prompt and a `system_prompt` past their first 1,000 tokens, at
+        # $1.764 per 1M.
+        - { add_per_item_usd: 0.000001764, per_item: prompt_tokens_over_1000 }
     capabilities: { text_to_image: true, image_to_image: true, inpainting: true }
     prompt: { required: true, min_length: 3, max_length: 50000 }
     params:
@@ -2200,6 +2203,9 @@ models:
         - { when: { references.init: 12 }, add_usd: 0.024 }
         - { when: { references.init: 13 }, add_usd: 0.026 }
         - { when: { references.init: 14 }, add_usd: 0.028 }
+        # The prompt and a `system_prompt` past their first 1,000 tokens, at
+        # $1.764 per 1M.
+        - { add_per_item_usd: 0.000001764, per_item: prompt_tokens_over_1000 }
     capabilities: { text_to_image: true, image_to_image: true }
     prompt: { required: true, min_length: 3, max_length: 50000 }
     params:
@@ -2259,6 +2265,9 @@ models:
         - { when: { references.init: 12 }, add_usd: 0.0048 }
         - { when: { references.init: 13 }, add_usd: 0.0052 }
         - { when: { references.init: 14 }, add_usd: 0.0056 }
+        # The prompt and a `system_prompt` past their first 1,000 tokens, at
+        # $0.3125 per 1M.
+        - { add_per_item_usd: 0.0000003125, per_item: prompt_tokens_over_1000 }
     capabilities: { text_to_image: true, image_to_image: true }
     prompt: { required: true, min_length: 3, max_length: 50000 }
     params:
@@ -2289,15 +2298,14 @@ models:
     provider: fal
     media_type: image
     display_name: Nano Banana 2 (fal)
-    description: Google's Nano Banana 2 (Gemini 3.1 Flash Image) on fal — text-to-image, or edits from up to 14 images, from 0.5K to 4K, optionally grounded in a web search.
+    description: Google's Nano Banana 2 (Gemini 3.1 Flash Image) on fal — text-to-image, or edits from up to 14 images, from 0.5K to 4K, optionally grounded in a web or image search.
     docs_url: https://fal.ai/models/fal-ai/nano-banana-2/api
-    # "Your request will cost $0.08 per image. … 2K and 4K outputs will be charged
-    # at 1.5 times and 2 times the standard rate, respectively. 0.5K (512px)
-    # resolution outputs will be charged at 0.75 times the standard rate. If web
-    # search is used, an additional $0.015 will be charged. If high thinking is
-    # used, an additional $0.002 will be charged." Input images cost nothing.
-    # @see https://fal.ai/models/fal-ai/nano-banana-2/llms.txt (2026-12-23)
-    # @see https://fal.ai/models/fal-ai/nano-banana-2/edit/llms.txt (2026-12-23)
+    # "Pricing per output image is $0.06 at 0.5K (512px), $0.08 at 1K, $0.12 at 2K
+    # and $0.16 at 4K. Web or image search adds $0.015 per image, and high thinking
+    # adds $0.002 per image. The same rates apply to generation and editing". So
+    # both searches at once, one tool of Google's, add it once.
+    # @see https://fal.ai/models/fal-ai/nano-banana-2/llms.txt (2026-12-27)
+    # @see https://fal.ai/models/fal-ai/nano-banana-2/edit/llms.txt (2026-12-27)
     pricing:
       base_cost_usd: 0.08
       variable_pricing:
@@ -2305,6 +2313,8 @@ models:
         - { when: { resolution: 2K }, usd: 0.12 }
         - { when: { resolution: 4K }, usd: 0.16 }
         - { when: { extra.enable_web_search: true }, add_usd: 0.015 }
+        - { when: { extra.enable_image_search: true }, add_usd: 0.015 }
+        - { when: { extra.enable_web_search: true, extra.enable_image_search: true }, add_usd: -0.015 }
         - { when: { extra.thinking_level: high }, add_usd: 0.002 }
     capabilities: { text_to_image: true, image_to_image: true }
     prompt: { required: true, min_length: 3, max_length: 50000 }
@@ -2320,10 +2330,11 @@ models:
       provider_format: { form: url }
       roles:
         init: { required: false, min_count: 0, max_count: 14 }
-    # Not enable_image_search, which has no published price.
-    extra_allowlist: [enable_web_search, thinking_level, safety_tolerance, system_prompt]
+    extra_allowlist: [enable_web_search, enable_image_search, thinking_level, safety_tolerance, system_prompt]
     extra_params:
       enable_web_search: { kind: bool, default: false }
+      # "Ground image generation with Google Image Search. Can be combined with enable_web_search".
+      enable_image_search: { kind: bool, default: false }
       # "Omit to use the provider default ('minimal'); thinking cannot be disabled."
       thinking_level: { kind: string, enum_values: ["minimal", "high"] }
       safety_tolerance: { kind: string, enum_values: ["1", "2", "3", "4", "5", "6"], default: "4" }
@@ -2341,11 +2352,11 @@ models:
     display_name: Nano Banana Pro (fal)
     description: Google's Nano Banana Pro (Gemini 3 Pro Image) on fal — text-to-image, or edits from up to 14 images, at 1K, 2K or 4K, optionally grounded in a web search.
     docs_url: https://fal.ai/models/fal-ai/nano-banana-pro/api
-    # "Your request will cost $0.15 per image. … 4K outputs will be charged at
-    # double the standard rate. If web search is used, an additional $0.015 will be
-    # charged." Input images cost nothing.
-    # @see https://fal.ai/models/fal-ai/nano-banana-pro/llms.txt (2026-12-23)
-    # @see https://fal.ai/models/fal-ai/nano-banana-pro/edit/llms.txt (2026-12-23)
+    # "Pricing per output image is $0.15 at 1K and 2K and $0.30 at 4K. If web
+    # search is used, an additional $0.015 will be charged. The same rates apply to
+    # generation and editing".
+    # @see https://fal.ai/models/fal-ai/nano-banana-pro/llms.txt (2026-12-27)
+    # @see https://fal.ai/models/fal-ai/nano-banana-pro/edit/llms.txt (2026-12-27)
     pricing:
       base_cost_usd: 0.15
       variable_pricing:
@@ -2445,6 +2456,9 @@ models:
         - { when: { references.init: 14 }, add_usd: 0.168 }
         - { when: { references.init: 15 }, add_usd: 0.18 }
         - { when: { references.init: 16 }, add_usd: 0.192 }
+        # The prompt past its first 1,000 tokens: "Text tokens (per 1M): $5.00 input".
+        # @see https://fal.ai/models/openai/gpt-image-2.6/sunburst/text-to-image/llms.txt (2026-12-26)
+        - { add_per_item_usd: 0.000005, per_item: prompt_tokens_over_1000 }
     capabilities: { text_to_image: true, image_to_image: true, inpainting: true }
     prompt: { required: true, max_length: 32000 }
     params:
@@ -2535,6 +2549,9 @@ models:
         - { when: { references.init: 14 }, add_usd: 0.168 }
         - { when: { references.init: 15 }, add_usd: 0.18 }
         - { when: { references.init: 16 }, add_usd: 0.192 }
+        # The prompt past its first 1,000 tokens: "Text tokens (per 1M): $5.00 input".
+        # @see https://fal.ai/models/openai/gpt-image-2.6/flare/text-to-image/llms.txt (2026-12-26)
+        - { add_per_item_usd: 0.000005, per_item: prompt_tokens_over_1000 }
     capabilities: { text_to_image: true, image_to_image: true, inpainting: true }
     prompt: { required: true, max_length: 32000 }
     params:
@@ -2623,6 +2640,9 @@ models:
         - { when: { references.init: 14 }, add_usd: 0.168 }
         - { when: { references.init: 15 }, add_usd: 0.18 }
         - { when: { references.init: 16 }, add_usd: 0.192 }
+        # The prompt past its first 1,000 tokens: "Text tokens (per 1M): $5.00 input".
+        # @see https://fal.ai/models/openai/gpt-image-2.5/sunburst/text-to-image/llms.txt (2026-12-26)
+        - { add_per_item_usd: 0.000005, per_item: prompt_tokens_over_1000 }
     capabilities: { text_to_image: true, image_to_image: true, inpainting: true }
     prompt: { required: true, max_length: 32000 }
     params:
@@ -2707,6 +2727,9 @@ models:
         - { when: { references.init: 14 }, add_usd: 0.168 }
         - { when: { references.init: 15 }, add_usd: 0.18 }
         - { when: { references.init: 16 }, add_usd: 0.192 }
+        # The prompt past its first 1,000 tokens: "Text tokens (per 1M): $5.00 input".
+        # @see https://fal.ai/models/openai/gpt-image-2.5/flare/text-to-image/llms.txt (2026-12-26)
+        - { add_per_item_usd: 0.000005, per_item: prompt_tokens_over_1000 }
     capabilities: { text_to_image: true, image_to_image: true, inpainting: true }
     prompt: { required: true, max_length: 32000 }
     params:
@@ -2791,6 +2814,9 @@ models:
         - { when: { references.init: 14 }, add_usd: 0.168 }
         - { when: { references.init: 15 }, add_usd: 0.18 }
         - { when: { references.init: 16 }, add_usd: 0.192 }
+        # The prompt past its first 1,000 tokens: "Text tokens (per 1M): $5.00 input".
+        # @see https://fal.ai/models/openai/gpt-image-2/llms.txt (2026-12-26)
+        - { add_per_item_usd: 0.000005, per_item: prompt_tokens_over_1000 }
     capabilities: { text_to_image: true, image_to_image: true, inpainting: true }
     prompt: { required: true, max_length: 32000 }
     params:
@@ -3527,6 +3553,8 @@ models:
         - { when: { references.init: 3 }, add_usd: 0.0246 }
         - { when: { references.init: 4 }, add_usd: 0.0328 }
         - { when: { references.init: 5 }, add_usd: 0.041 }
+        # The prompt past its first 1,000 tokens, at $5 per 1M.
+        - { add_per_item_usd: 0.000005, per_item: prompt_tokens_over_1000 }
     capabilities: { text_to_image: true, image_to_image: true }
     prompt: { required: true, max_length: 20000 }
     params:
@@ -3574,6 +3602,8 @@ models:
         - { when: { references.init: 3 }, add_usd: 0.0078 }
         - { when: { references.init: 4 }, add_usd: 0.0104 }
         - { when: { references.init: 5 }, add_usd: 0.013 }
+        # The prompt past its first 1,000 tokens, at $1.75 per 1M.
+        - { add_per_item_usd: 0.00000175, per_item: prompt_tokens_over_1000 }
     capabilities: { text_to_image: true, image_to_image: true }
     prompt: { required: true, max_length: 20000 }
     params:
@@ -3642,6 +3672,8 @@ models:
         - { when: { references: 14 }, add_usd: 0.0836 }
         - { when: { references: 15 }, add_usd: 0.0912 }
         - { when: { references: 16 }, add_usd: 0.0988 }
+        # The prompt past its first 1,000 tokens, at $2.30 per 1M.
+        - { add_per_item_usd: 0.0000023, per_item: prompt_tokens_over_1000 }
     capabilities: { text_to_image: true, image_to_image: true }
     prompt: { required: true, max_length: 32000 }
     params:
@@ -3705,6 +3737,8 @@ models:
         - { when: { references: 14 }, add_usd: 0.11 }
         - { when: { references: 15 }, add_usd: 0.12 }
         - { when: { references: 16 }, add_usd: 0.13 }
+        # The prompt past its first 1,000 tokens, at $2.30 per 1M.
+        - { add_per_item_usd: 0.0000023, per_item: prompt_tokens_over_1000 }
     capabilities: { text_to_image: true, image_to_image: true }
     prompt: { required: true, max_length: 32000 }
     params:
@@ -5759,17 +5793,19 @@ models:
   # middle frames.
   # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=kling/v4.5-preview/text-to-video (2026-12-23)
   # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=kling/v4.5-preview/image-to-video (2026-12-23)
+  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=kling/v4.5-preview/reference-to-video (2026-12-27)
   - id: fal/kling-video-v4.5-preview
     provider: fal
     media_type: video
     display_name: Kling 4.5 Preview (fal)
     docs_url: https://fal.ai/models/kling/v4.5-preview/text-to-video/api
-    description: Kling 4.5 Preview on fal — video from text, or from a first frame and a last one; 3 to 45 s, as a 480p draft or at 1080p.
+    description: Kling 4.5 Preview on fal — video from text, from a first frame and a last one, or from up to 9 reference images, which the prompt names @Image1, @Image2; 3 to 45 s, as a 480p draft or at 1080p.
     # "Video generation costs $0.066 per second of output at 480p (Draft Mode)
     # and $0.246 per second at 1080p." The default request (1080p, 10 s) is 10 ×
     # $0.246 = $2.46.
     # @see https://fal.ai/models/kling/v4.5-preview/text-to-video/llms.txt (2026-12-23)
     # @see https://fal.ai/models/kling/v4.5-preview/image-to-video/llms.txt (2026-12-23)
+    # @see https://fal.ai/models/kling/v4.5-preview/reference-to-video/llms.txt (2026-12-27), at the same rates
     pricing:
       base_cost_usd: 2.46
       variable_pricing:
@@ -5791,11 +5827,15 @@ models:
         # image-to-video has no ratio: the frame sets the shape.
         frames_set_shape: without_references
     ref_inputs:
-      max_total: 2
+      max_total: 9
       default_role: first_frame
       provider_format: { form: url }
       roles:
         first_frame: { required: false, min_count: 0, max_count: 1 }
+        # "1 to 9 reference images (characters, props, settings, products).", on
+        # an endpoint with no frames. The prompt is required beside them.
+        # @see https://fal.ai/models/kling/v4.5-preview/reference-to-video/llms.txt (2026-12-27)
+        reference: { required: false, min_count: 0, max_count: 9, not_with: [first_frame, last_frame] }
         # fal says it animates "a start frame, an end frame or both"; Kling's
         # own page says "Providing only a last frame is not supported.", so a
         # last frame needs a first here too. With one, the prompt is "Required
@@ -5804,7 +5844,7 @@ models:
         # @see https://kling.ai/document-api/api/video/4-5-preview/image-to-video.md (2026-12-23)
         last_frame: { required: false, min_count: 0, max_count: 1, needs_first_frame: true }
     extra_allowlist: []
-    tags: [text-to-video, image-to-video, premium, preview]
+    tags: [text-to-video, image-to-video, reference-to-video, premium, preview]
 
   # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=kling/v4/text-to-video (2026-12-23)
   # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=kling/v4/image-to-video (2026-12-23)
@@ -6460,10 +6500,11 @@ models:
     # per second; for 1080p, $0.1229 per second; and for 4K, $0.2457 per
     # second." Of image-to-video, "the input images are not billed". "You will
     # also be charged for input tokens at a rate of $1.50 per million tokens
-    # (tokens of text / image / video)." Prompt tokens are not modelled: a
-    # 1,000-character prompt is about $0.0004. Its reference-to-video isn't
-    # offered: it bills "text and thought output tokens" too, at no published
-    # rate. The default request (720p, 8 s) is 8 × $0.0819 = $0.6552.
+    # (tokens of text / image / video)." A 1,000-character prompt is about
+    # $0.0004, and only what is past 1,000 tokens is charged. Its
+    # reference-to-video isn't offered: it bills "text and thought output tokens"
+    # too, at no published rate. The default request (720p, 8 s) is 8 × $0.0819 =
+    # $0.6552.
     # @see https://fal.ai/models/google/gemini-omni-flash/v1.2/text-to-video/llms.txt (2026-12-23)
     # @see https://fal.ai/models/google/gemini-omni-flash/v1.2/image-to-video/llms.txt (2026-12-23)
     # @see https://fal.ai/models/google/gemini-omni-flash/v1.2/reference-to-video/llms.txt (2026-12-23)
@@ -6474,6 +6515,8 @@ models:
         - { when: { resolution: 360p }, per_second_usd: 0.0273 }
         - { when: { resolution: 1080p }, per_second_usd: 0.1229 }
         - { when: { resolution: 4k }, per_second_usd: 0.2457 }
+        # The prompt past its first 1,000 tokens, at $1.50 per 1M.
+        - { add_per_item_usd: 0.0000015, per_item: prompt_tokens_over_1000 }
     capabilities: { text_to_video: true, image_to_video: true }
     prompt: { required: true, max_length: 20000 }
     params:
@@ -6911,7 +6954,7 @@ models:
     media_type: video
     display_name: MiniMax H3 Max (fal)
     docs_url: https://fal.ai/models/minimax/h3-max/text-to-video/api
-    description: H3 Max, fal's post-trained MiniMax H3 — video with optional sound from text, a first frame, a last frame or both, or up to 9 reference images; 0.92 to 15 s, 480P to 1080P.
+    description: H3 Max, fal's post-trained MiniMax H3 — video with optional sound from text, a first frame, a last frame or both, or up to 9 reference images, or a seamless loop; 0.92 to 15 s, 480P to 1080P.
     # "Billing is calculated per second of generated video. Video costs $0.05
     # per second at 480p, $0.08 per second at 768p and $0.16 per second at
     # 1080p." "Each request includes 4,096 reference tokens, shared across all
@@ -6920,11 +6963,15 @@ models:
     # tokens at its widest accepted shape, 1,824 at 16:9 and 1,024 square;
     # litegen can't read its shape at the quote, so the row bills the widest: 2
     # images add $0.02048, 9 add $0.37888, and nine square ones cost $0.2765
-    # less at fal. The default request (768P, 5 s) is 5 × $0.08 = $0.40.
-    # @see https://fal.ai/models/minimax/h3-max/text-to-video/llms.txt (2026-12-23)
-    # @see https://fal.ai/models/minimax/h3-max/image-to-video/llms.txt (2026-12-23)
+    # less at fal. The default request (768P, 5 s) is 5 × $0.08 = $0.40. A loop
+    # costs the same: "The discount ends October 31, after which 480p is
+    # $0.05/second, 768p is $0.08/second, and 1080p is $0.16/second."
+    # @see https://fal.ai/models/minimax/h3-max/text-to-video/llms.txt (2026-12-27)
+    # @see https://fal.ai/models/minimax/h3-max/image-to-video/llms.txt (2026-12-27)
     # @see https://fal.ai/models/minimax/h3-max/reference-to-video/llms.txt (2026-12-23)
     # @see https://fal.ai/models/minimax/h3-max/reference-to-video (2026-12-23)
+    # @see https://fal.ai/models/minimax/h3-max/text-to-video/loop/llms.txt (2026-12-27)
+    # @see https://fal.ai/models/minimax/h3-max/image-to-video/loop/llms.txt (2026-12-27)
     pricing:
       base_cost_usd: 0.4
       variable_pricing:
@@ -6951,6 +6998,14 @@ models:
         allowed: ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"]
         # image-to-video has no ratio: "the output canvas follows this image".
         frames_set_shape: without_references
+      # Two endpoints of their own, minimax/h3-max/{text,image}-to-video/loop:
+      # "Seamless loop: one shot whose last frame flows back into its first."
+      # They take a first frame at most, one of six lengths (2.125 s and its
+      # multiples up to 12.75) and no `generate_audio` (fal.rs `route` refuses
+      # the rest).
+      # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=minimax/h3-max/text-to-video/loop (2026-12-27)
+      # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=minimax/h3-max/image-to-video/loop (2026-12-27)
+      loop: { kind: bool, default: false, label: Loop, description: "The clip runs on from its end into its start. Name a duration of 2.125, 4.25, 6.375, 8.5, 10.625 or 12.75 s, send a first frame at most, and leave audio out." }
       # A whole number, with no range stated.
       seed: { kind: seed, min: 0, max: 2147483647 }
     ref_inputs:
@@ -7758,37 +7813,32 @@ models:
     media_type: video
     display_name: Luma Ray 3.2 (fal)
     docs_url: https://fal.ai/models/luma/agent/ray/v3.2/text-to-video/api
-    description: Luma Ray 3.2 on fal — cinematic video from text (5 or 10 s, or a 5 s loop) or from a first frame and a last one (5 s), 540p to 1080p.
-    # Text-to-video: "A 5-second video costs $0.50 at 540p, $1.00 at 720p, or
-    # $2.00 at 1080p; a 10-second video costs $1.00, $2.00, or $4.00,
-    # respectively." image-to-video: "For 5s video your request will cost $0.15
-    # for 540p, $0.30 for 720p and $1.20 for 1080p. 10s is not available for
-    # image-to-video". The default request (540p, 5 s) is $0.50.
-    # @see https://fal.ai/models/luma/agent/ray/v3.2/text-to-video/llms.txt (2026-12-23)
-    # @see https://fal.ai/models/luma/agent/ray/v3.2/image-to-video/llms.txt (2026-12-23)
+    description: Luma Ray 3.2 on fal — a cinematic 5 s clip from text or from a first frame, optionally ending on a last one or running as a loop, 540p to 1080p.
+    # From text: "For a 5-second video your request will cost $0.15 for 540p,
+    # $0.30 for 720p and $1.20 for 1080p." From a frame: "For 5s video your
+    # request will cost $0.15 for 540p, $0.30 for 720p and $1.20 for 1080p. 10s is
+    # not available for image-to-video".
+    # @see https://fal.ai/models/luma/agent/ray/v3.2/text-to-video/llms.txt (2026-12-27)
+    # @see https://fal.ai/models/luma/agent/ray/v3.2/image-to-video/llms.txt (2026-12-27)
     pricing:
-      base_cost_usd: 0.5
+      base_cost_usd: 0.15
       variable_pricing:
-        - { per_second_usd: 0.1 }
-        - { when: { resolution: 720p }, per_second_usd: 0.2 }
-        - { when: { resolution: 1080p }, per_second_usd: 0.4 }
-        - { when: { references.first_frame: "*" }, usd: 0.15 }
-        - { when: { references.first_frame: "*", resolution: 720p }, usd: 0.3 }
-        - { when: { references.first_frame: "*", resolution: 1080p }, usd: 1.2 }
+        - { when: { resolution: 720p }, usd: 0.3 }
+        - { when: { resolution: 1080p }, usd: 1.2 }
     capabilities: { text_to_video: true, image_to_video: true }
     prompt: { required: true, max_length: 6000 }
     params:
-      # `5s` or `10s` at fal. From a frame, 5 s only: a 10 s one "requires
-      # multi-keyframe input", which has no price.
-      duration_seconds: { kind: int, min: 5, max: 10, default: 5, values: [5, 10] }
+      # `5s` alone: `10s` has no published price, from text since 2026-12-27, and
+      # from an image it "requires multi-keyframe input".
+      duration_seconds: { kind: int, min: 5, max: 5, default: 5 }
       resolution: { kind: string, enum_values: [540p, 720p, 1080p], default: 540p }
       aspect_ratio:
         kind: aspect_ratio
         allowed: ["3:4", "4:3", "1:1", "9:16", "16:9", "21:9"]
         default: "16:9"
       # "Only valid for 5s, standard-dynamic-range generations without an end
-      # frame." (fal.rs `route` refuses the rest).
-      loop: { kind: bool, default: false }
+      # frame." (fal.rs `route` refuses a last frame).
+      loop: { kind: bool, default: false, label: Loop, description: "The clip runs on from its end into its start. Takes no last frame." }
     ref_inputs:
       max_total: 2
       default_role: first_frame
@@ -8113,6 +8163,7 @@ models:
         kind: source_video
         formats: [mp4]
         max_duration_s: 15
+        max_bytes: 49999999 # "MP4, under 50 MB and under 15 seconds."
         extend_output: added
         label: Source clip
         description: The MP4 to continue, under 50 MB and under 15 seconds.
@@ -8155,6 +8206,7 @@ models:
       source_video:
         kind: source_video
         formats: [mp4]
+        max_bytes: 52428800 # "URL or data URI of the source MP4, at most 50 MiB."
         extend_output: added
         label: Source clip
         description: The MP4 to continue, at most 50 MiB.
@@ -8201,6 +8253,7 @@ models:
         kind: source_video
         formats: [mp4]
         max_duration_s: 8
+        max_bytes: 50000000 # litegen's own limit: fal names none
         extend_output: full
         label: Source clip
         description: "The Veo clip to continue: an MP4 of up to 8 s at 720p or 1080p, 16:9 or 9:16."
@@ -8251,6 +8304,7 @@ models:
         kind: source_video
         formats: [mp4]
         max_duration_s: 8
+        max_bytes: 50000000 # litegen's own limit: fal names none
         extend_output: full
         label: Source clip
         description: "The Veo clip to continue: an MP4 of up to 8 s at 720p or 1080p, 16:9 or 9:16."
@@ -8302,12 +8356,15 @@ models:
         - { when: { resolution: 1080p }, per_second_usd: 0.1229 }
         - { when: { resolution: 4k }, per_second_usd: 0.2457 }
         - { add_usd: 0.004 }
+        # The prompt past its first 1,000 tokens, at $1.50 per 1M.
+        - { add_per_item_usd: 0.0000015, per_item: prompt_tokens_over_1000 }
     capabilities: {}
     prompt: { required: true, max_length: 20000 }
     params:
       source_video:
         kind: source_video
         formats: [mp4]
+        max_bytes: 50000000 # litegen's own limit: fal names none
         extend_output: full
         label: Source clip
         description: "The MP4 to continue; the model reads its last 10 s."
@@ -8349,6 +8406,7 @@ models:
         formats: [mp4]
         min_duration_s: 1.625
         max_duration_s: 60
+        max_bytes: 50000000 # "up to 50 MB"
         extend_output: full
         label: Source clip
         description: "The MP4 to continue: 1.625 to 60 s long, up to 50 MB, with an aspect ratio of 0.4 to 2.5."
@@ -8407,6 +8465,7 @@ models:
         kind: source_video
         formats: [mp4]
         max_duration_s: 25
+        max_bytes: 50000000 # litegen's own limit: fal names none
         extend_output: full
         label: Source clip
         description: "The MP4 to continue, up to 25 s and 50 MB."
@@ -8449,6 +8508,7 @@ models:
       source_video:
         kind: source_video
         formats: [mp4]
+        max_bytes: 50000000 # litegen's own limit: fal names none
         extend_output: full
         label: Source clip
         description: "The MP4 to continue."
@@ -8488,6 +8548,7 @@ models:
         kind: source_video
         formats: [mp4]
         max_duration_s: 10
+        max_bytes: 50000000 # litegen's own limit: fal names none
         label: Source clip
         description: "The MP4 to edit, up to 10 s."
       duration_seconds: { kind: int, min: 5, max: 10, default: 5, values: [5, 10], label: Length (s), description: The length of the edited video. }
@@ -8532,6 +8593,7 @@ models:
         formats: [mp4]
         min_duration_s: 2
         max_duration_s: 10
+        max_bytes: 50000000 # litegen's own limit; fal's is "Max file size: 100.0MB"
         label: Source clip
         description: "The MP4 to edit, 2 to 10 s and up to 50 MB."
       duration_seconds: { kind: int, min: 2, max: 10, default: 5, label: Length (s), description: How much of the source to edit from its start; no more than it has. }
@@ -8579,6 +8641,7 @@ models:
         kind: source_video
         formats: [mp4]
         max_duration_s: 15
+        max_bytes: 49999999 # "MP4, under 50 MB and under 15 seconds."
         label: Source clip
         description: "The MP4 to edit, under 50 MB and under 15 seconds."
     extra_allowlist: [safety_tolerance]
@@ -8622,6 +8685,7 @@ models:
         formats: [mp4]
         min_duration_s: 3
         max_duration_s: 30
+        max_bytes: 50000000 # litegen's own limit; fal's is "Max file size: 300.0MB"
         label: Source clip
         description: "The MP4 to edit, 3 to 30 s and up to 50 MB, at least 700 pixels a side. The prompt calls it @Video1."
       resolution: { kind: string, enum_values: [720p, 1080p, 4k], default: 1080p }
@@ -8669,6 +8733,7 @@ models:
         formats: [mp4]
         min_duration_s: 3
         max_duration_s: 20
+        max_bytes: 50000000 # litegen's own limit; fal's is "Max file size: 300.0MB"
         label: Source clip
         description: "The MP4 to edit, 3 to 20 s and up to 50 MB, at least 700 pixels a side. The prompt calls it @Video1."
     ref_inputs:
@@ -8709,6 +8774,7 @@ models:
         formats: [mp4, mov]
         min_duration_s: 3
         max_duration_s: 15
+        max_bytes: 50000000 # litegen's own limit; fal's is "Max file size: 200.0MB"
         label: Source clip
         description: "The clip to edit: MP4 or MOV, 3 to 15 s, 720 to 3840 pixels a side, up to 50 MB. The prompt calls it @Video1."
     ref_inputs:
@@ -8749,6 +8815,7 @@ models:
         formats: [mp4, mov]
         min_duration_s: 3
         max_duration_s: 15
+        max_bytes: 50000000 # litegen's own limit; fal's is "Max file size: 200.0MB"
         label: Source clip
         description: "The clip to edit: MP4 or MOV, 3 to 15 s, 720 to 3840 pixels a side, up to 50 MB. The prompt calls it @Video1."
     ref_inputs:
@@ -8789,6 +8856,7 @@ models:
         formats: [mp4, mov]
         min_duration_s: 3
         max_duration_s: 15
+        max_bytes: 50000000 # litegen's own limit; fal's is "Max file size: 200.0MB"
         label: Source clip
         description: "The clip to edit: MP4 or MOV, 3 to 15 s, 720 to 3840 pixels a side, up to 50 MB. The prompt calls it @Video1."
     ref_inputs:
@@ -8833,6 +8901,7 @@ models:
         kind: source_video
         formats: [mp4]
         max_duration_s: 15
+        max_bytes: 50000000 # litegen's own limit: fal names none
         label: Source clip
         description: "The MP4 to edit, up to 15 s and 50 MB."
       resolution: { kind: string, enum_values: [360p, 720p, 1080p, 4k], default: 720p }
@@ -8866,6 +8935,8 @@ models:
         - { when: { resolution: 1080p }, per_second_usd: 0.1229 }
         - { when: { resolution: 4k }, per_second_usd: 0.2457 }
         - { add_per_item_usd: 0.0004, per_item: source_seconds }
+        # The prompt past its first 1,000 tokens, at $1.50 per 1M.
+        - { add_per_item_usd: 0.0000015, per_item: prompt_tokens_over_1000 }
     capabilities: {}
     prompt: { required: true, max_length: 20000 }
     params:
@@ -8873,6 +8944,7 @@ models:
         kind: source_video
         formats: [mp4]
         max_duration_s: 15
+        max_bytes: 50000000 # litegen's own limit: fal names none
         label: Source clip
         description: "The MP4 to edit, up to 15 s and 50 MB."
       resolution: { kind: string, enum_values: [360p, 720p, 1080p, 4k], default: 720p }
@@ -8913,6 +8985,7 @@ models:
         formats: [mp4, mov]
         min_duration_s: 2
         max_duration_s: 45
+        max_bytes: 50000000 # litegen's own limit: fal names none
         label: Source clip
         description: "The clip to edit: MP4 or MOV, 2 to 45 s, up to 50 MB. The prompt calls it Video 1."
       # Sent as audio; the price is the same either way.
@@ -8962,6 +9035,7 @@ models:
         formats: [mp4, mov]
         min_duration_s: 2
         max_duration_s: 45
+        max_bytes: 50000000 # litegen's own limit: fal names none
         extend_output: added
         label: Source clip
         description: "The clip to continue: MP4 or MOV, 2 to 45 s, up to 50 MB. The prompt calls it Video 1."
@@ -9006,6 +9080,7 @@ models:
         formats: [mp4, mov]
         min_duration_s: 2
         max_duration_s: 45
+        max_bytes: 50000000 # litegen's own limit: fal names none
         label: Source clip
         description: "The clip to edit: MP4 or MOV, 2 to 45 s, up to 50 MB. The prompt calls it Video 1."
       # Sent as audio; the price is the same either way.
@@ -9061,6 +9136,7 @@ models:
         formats: [mp4, mov]
         min_duration_s: 2
         max_duration_s: 45
+        max_bytes: 50000000 # litegen's own limit: fal names none
         extend_output: added
         label: Source clip
         description: "The clip to continue: MP4 or MOV, 2 to 45 s, up to 50 MB. The prompt calls it Video 1."
@@ -9106,6 +9182,7 @@ models:
         formats: [mp4, mov]
         min_duration_s: 3
         max_duration_s: 15
+        max_bytes: 50000000 # litegen's own limit; fal's is "Max file size: 100.0MB"
         label: Source clip
         description: "The clip to edit: MP4 or MOV, 3 to 15 s, 320 to 2160 pixels a side, up to 50 MB."
       resolution: { kind: string, enum_values: [720p, 1080p], default: 1080p }
@@ -9154,6 +9231,7 @@ models:
         kind: source_video
         formats: [mp4]
         max_duration_s: 8
+        max_bytes: 50000000 # litegen's own limit: fal names none
         label: Source clip
         description: "The MP4 to edit, up to 8 s and 50 MB. fal shrinks it to 480p first."
       resolution: { kind: string, enum_values: [480p, 720p], default: 480p }
@@ -9194,6 +9272,7 @@ models:
         formats: [mp4]
         min_duration_s: 2
         max_duration_s: 15
+        max_bytes: 50000000 # litegen's own limit: fal names none
         extend_output: full
         label: Source clip
         description: "The MP4 to continue, 2 to 15 s and up to 50 MB."
@@ -9232,6 +9311,7 @@ models:
         kind: source_video
         formats: [mp4]
         min_duration_s: 4
+        max_bytes: 50000000 # litegen's own limit: fal names none
         extend_output: added
         label: Source clip
         description: "The MP4 to continue, at least 4 s and up to 50 MB; its last 30 s are read."
@@ -9279,6 +9359,7 @@ models:
         formats: [mp4]
         min_duration_s: 4
         max_duration_s: 30
+        max_bytes: 50000000 # litegen's own limit: fal names none
         label: Source clip
         description: "The MP4 to edit, 4 to 30 s and up to 50 MB. The prompt calls it @Video1."
       duration_seconds: { kind: int, min: 4, max: 30, default: 5, label: Length (s), description: The length of the edited video; name the source's to keep it. }
@@ -9324,6 +9405,7 @@ models:
         kind: source_video
         formats: [mp4]
         max_duration_s: 10
+        max_bytes: 50000000 # litegen's own limit: fal names none
         label: Source clip
         description: "The MP4 to reframe, up to 10 s and 50 MB."
       resolution: { kind: string, enum_values: [540p, 720p, 1080p], default: 540p }
@@ -9345,7 +9427,7 @@ models:
     display_name: Bria Erase Video (fal)
     docs_url: https://fal.ai/models/bria/video/erase/prompt/api
     description: Bria on fal erases the object a prompt names from a clip of up to 5 s and fills in what was behind it.
-    # Per second, "$0.14". A 5 s source is 5 × $0.14 = $0.70.
+    # Billed by the "second | $0.14": a 5 s source is 5 × $0.14 = $0.70.
     # @see https://fal.ai/models/bria/video/erase/prompt/llms.txt (2026-12-23)
     pricing:
       base_cost_usd: 0.7
@@ -9358,6 +9440,7 @@ models:
         kind: source_video
         formats: [mp4, mov]
         max_duration_s: 5
+        max_bytes: 50000000 # litegen's own limit: fal names none
         label: Source clip
         description: "The clip to erase from: MP4 or MOV, up to 5 s and 50 MB."
     extra_allowlist: [preserve_audio]
@@ -9365,6 +9448,55 @@ models:
       # "If true, audio will be preserved in the output video."
       preserve_audio: { kind: bool, default: true }
     tags: [video-edit, erase]
+
+  # LTX-2.3's retake: a window of a clip made again, the rest kept.
+  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/ltx-2.3/retake-video (2026-12-27)
+  #   (Ltx23RetakeVideoInput): video_url and prompt (1 to 5000 characters), both
+  #   REQUIRED; start_time 0–20 (default 0) and duration 2–20 (default 5), in
+  #   seconds; retake_mode replace_audio | replace_video |
+  #   replace_audio_and_video (the default). Output: video.
+  # @see https://docs.ltx.io/api-documentation/api-reference/async-video-generation/submit-retake.md
+  #   (2026-12-27): "The output video is 1920x1080 or 1080x1920 (see
+  #   `resolution`). The input video is center-cropped to that aspect ratio.";
+  #   "Maximum resolution: 3840x2160 (4K) - Minimum frame count: 73 (around 3
+  #   seconds at 24fps)"; "The edited section can be at most 505 frames at the
+  #   input video's frame rate (about 21 seconds at 24fps)", which video/fal.rs
+  #   refuses beyond.
+  - id: fal/ltx-2.3-retake-video
+    provider: fal
+    media_type: video
+    task: retake
+    display_name: LTX-2.3 Retake Video (fal)
+    docs_url: https://fal.ai/models/fal-ai/ltx-2.3/retake-video/api
+    description: >-
+      Lightricks LTX-2.3 on fal makes 2 to 20 s of a clip again from a prompt:
+      the picture, the sound or both. The whole clip comes back at 1080p,
+      cropped to 16:9 or 9:16.
+    # "Your request will cost **$0.10 per second.**" Of what, Lightricks says:
+    # "Pricing is based on the **duration of the input video**." A 5 s source is
+    # 5 × $0.10 = $0.50, however short its window.
+    # @see https://fal.ai/models/fal-ai/ltx-2.3/retake-video/llms.txt (2026-12-27)
+    # @see https://docs.ltx.io/pricing.md (2026-12-27)
+    pricing:
+      base_cost_usd: 0.5
+      variable_pricing:
+        - { per_second_usd: 0.10 }
+    capabilities: {}
+    prompt: { required: true, max_length: 5000 }
+    params:
+      source_video:
+        kind: source_video
+        formats: [mp4, mov]
+        min_duration_s: 3.04 # 73 frames at 24 a second
+        # "Video input is capped at 32 MB on most endpoints."
+        # @see https://docs.ltx.io/input-formats.md (2026-12-27)
+        max_bytes: 32000000
+        label: Source clip
+        description: "The clip to retake a window of: MP4 or MOV, at least 73 frames, up to 4K and 32 MB."
+      time_range: { kind: time_range, min_window_s: 2, max_window_s: 20, label: Window, description: "The 2 to 20 seconds to make again, 505 frames at most (16.8 s at 30 a second), starting in the clip's first 20 seconds." }
+      replace: { kind: string, enum_values: [both, video, audio], default: both, label: Replace, description: The track to make again. }
+    extra_allowlist: []
+    tags: [video-edit, retake]
 
   # ─── Background removal (PixelGenie L8) ───────────────────────────────────
   # Input: image_url (required), prompt (optional: "Change what the cutout
@@ -9577,7 +9709,8 @@ models:
     # Billed by the token, as fal/nano-banana-3: "$1.764 input, $8.823 output" per
     # 1M text tokens and "$1.764 input, $35.294 output" per 1M image tokens. One
     # cutout at 2K, 1,680 tokens, with 200 of text and 1,120 for the image sent,
-    # is $0.0632.
+    # is $0.0632. litegen takes a text prompt of at most 4,000 characters, some 1,000
+    # tokens, so no text costs much more.
     # @see https://fal.ai/models/google/nano-banana-3/segment/llms.txt (2026-12-23)
     # @see https://fal.ai/models/google/nano-banana-2.1/edit (its token counts, 2026-12-23)
     pricing: { base_cost_usd: 0.0632 }
@@ -10144,10 +10277,10 @@ models:
     # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=meshy/v7.1/image-to-3d (2026-12-23)
     # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=meshy/v7.1/multi-image-to-3d (2026-12-23)
     #   (V71TextTo3dInput / V71ImageTo3dInput / V71MultiImageTo3dInput): as 7.5,
-    #   but prompt at most 600, should_remesh on by default (30000 faces),
-    #   symmetry_mode off | auto | on on every endpoint, no texture size and no
-    #   target_formats (every container comes back). Left out: seed (text
-    #   only), and geometry_resolution, whose surcharge the price does not name.
+    #   but prompt at most 600, should_remesh on by default (30000 faces), no
+    #   texture size and no target_formats (every container comes back). Left
+    #   out: seed (text only) and symmetry_mode, which Meshy accepts and ignores,
+    #   and geometry_resolution, whose surcharge the price does not name.
     # @see https://fal.ai/models/meshy/v7.1/image-to-3d/llms.txt (2026-12-23), the
     #   same on the text and multi-image endpoints: "A base model without
     #   textures costs **$0.80**. Adding textures brings the total to
@@ -10171,7 +10304,6 @@ models:
       texture: { kind: bool, default: true, label: Textures, description: "Off makes the mesh alone, for $0.80." }
       pbr: { kind: bool, default: false, label: PBR materials, description: Sends `enable_pbr`. No extra charge. }
       topology: { kind: string, enum_values: [triangle, quad], default: triangle, label: Topology, description: The remeshed model's faces. A glb holds each quad as two triangles; Meshy's own fbx keeps quads. }
-      symmetry: { kind: string, enum_values: ["off", "auto", "on"], default: auto, label: Symmetry, description: Sends `symmetry_mode`. }
       target_polycount:
         kind: int
         min: 100
@@ -10633,7 +10765,7 @@ models:
     #   view-* references go front first, unlabelled.
     # @see https://fal.ai/models/fal-ai/hyper3d/rodin/v2.5/llms.txt (2026-12-23), the
     #   same on the text endpoint: "Your request will cost **$0.4** per
-    #   generation."
+    #   generation.", whatever the tier (2026-12-27).
     pricing: { base_cost_usd: 0.40 }
     capabilities: { text_to_3d: true, image_to_3d: true, multiview_to_3d: true }
     prompt: { required: false, max_length: 1024 }
@@ -10668,9 +10800,9 @@ models:
         view-bottom: { required: false, min_count: 0, max_count: 1 }
     extra_allowlist: [tier, quality_mesh_option, texture_mode, hd_texture, texture_delight, TAPose, enable_creative_mode, is_micro, bbox_condition]
     extra_params:
-      # The same on both endpoints' schemas (above); bbox_condition (an object
-      # of width, height and length) stays untyped.
-      tier: { kind: string, enum_values: ["Gen-2.5-Minimum", "Gen-2.5-Extreme-Low", "Gen-2.5-Low", "Gen-2.5-Medium", "Gen-2.5-High", "Gen-2.5-Extreme-High"], default: "Gen-2.5-High" }
+      # The same on both endpoints' schemas (above; Max since 2026-12-27);
+      # bbox_condition (an object of width, height and length) stays untyped.
+      tier: { kind: string, enum_values: ["Gen-2.5-Minimum", "Gen-2.5-Extreme-Low", "Gen-2.5-Low", "Gen-2.5-Medium", "Gen-2.5-High", "Gen-2.5-Extreme-High", "Gen-2.5-Max"], default: "Gen-2.5-High" }
       quality_mesh_option: { kind: string, enum_values: ["Auto", "4K Quad", "8K Quad", "18K Quad", "50K Quad", "100K Quad", "200K Quad", "2K Triangle", "20K Triangle", "50K Triangle", "150K Triangle", "500K Triangle", "1M Triangle", "2M Triangle"], default: "Auto" }
       texture_mode: { kind: string, enum_values: ["legacy", "extreme-low", "low", "medium", "high"] }
       hd_texture: { kind: bool, default: false }
@@ -11122,11 +11254,10 @@ models:
     # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/meshy/rigging
     #   (MeshyRiggingInput / MeshyRiggingOutput, read 2026-11-09): model_url
     #   (GLB), height_meters (default 1.7), enable_animation (default false).
-    #   Seen 2026-11-16, two optional fields litegen sends neither of:
-    #   skeleton_template ("Leave unset for Meshy's default skeleton
-    #   (meshyrig)", the rig joint_naming's table reads) and include_fingers
-    #   (default false).
-    # @see https://fal.ai/models/fal-ai/meshy/rigging/llms.txt (2026-11-16)
+    #   Seen 2026-12-27, two optional fields litegen sends neither of:
+    #   skeleton_template ("Leave unset for meshyrig.", the rig joint_naming's
+    #   table reads) and include_fingers (default false).
+    # @see https://fal.ai/models/fal-ai/meshy/rigging/llms.txt (2026-12-27)
     # @see https://docs.meshy.ai/en/api/rigging (2026-11-09), the limits fal
     #   forwards: "100 MB as a data URI"; "The model can have at most 380,000
     #   triangles (a quad counts as 2), and a model with more returns `400`."
@@ -11478,10 +11609,10 @@ models:
       (one or the other), at 2K with PBR maps. The mesh comes back centred and
       two units across; `height_m` sets its size.
     docs_url: https://fal.ai/models/meshy/v6-lite/retexture/api
-    # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=meshy/v6-lite/retexture (2026-12-23)
+    # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=meshy/v6-lite/retexture (2026-12-27)
     #   (V6LiteRetextureInput / V6LiteRetextureOutput): the fields of
-    #   fal/meshy-v7-retexture; texture_resolution "4k and 8k require Meshy 6
-    #   or 7", so 2k alone.
+    #   fal/meshy-v7-retexture; texture_resolution "4k and 8k require Meshy 7",
+    #   so 2k alone.
     # @see https://docs.meshy.ai/api/deprecations.md (2026-12-23) "`meshy-6-lite`
     #   is a separate model, and this retirement doesn't affect it."
     # @see https://fal.ai/models/meshy/v6-lite/retexture/llms.txt (2026-12-23)
@@ -11632,6 +11763,153 @@ models:
       tex_slat_guidance_strength: { kind: float, min: 0, max: 10, default: 1 }
       tex_slat_sampling_steps: { kind: int, min: 1, max: 50, default: 12 }
     tags: [3d, texture, trellis, 3d-operation]
+
+  # ─── Remesh and split (3D doc §3F: tasks remesh and segment) ───────────────
+  # A mesh goes in, and comes back built anew at a face count, or in parts.
+  - id: fal/hyper3d-lowpoly-remesh
+    provider: fal
+    media_type: model3d
+    task: remesh
+    native_orientation:
+      up: source
+      front: source
+      evidence: in fal's own sample every vertex of the result lies on its source, centred and scaled but not turned (compared 2026-12-27)
+    display_name: Hyper3D Low-Poly Remesh (Fal)
+    description: >-
+      Deemos's low-poly remesher via Fal: rebuilds any mesh at 200 to 10,000
+      faces, in quads or triangles, and carries its textures over. The mesh
+      comes back centred, two units across; `height_m` sets its size.
+    docs_url: https://fal.ai/models/hyper3d/lowpoly/mesh-to-3d/api
+    # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=hyper3d/lowpoly/mesh-to-3d (2026-12-27)
+    #   (LowpolyMeshTo3dInput / LowpolyMeshTo3dOutput): model_url (REQUIRED)
+    #   "URL of the mesh to simplify: OBJ, GLB, STL, FBX, USD, USDA, USDZ, or
+    #   USDC.", face_count 200–10000 (default 4000), geometry_file_format fbx |
+    #   glb | obj | stl | usdz, mesh_mode Quad (default) | Raw ("Raw uses
+    #   triangles") | NGon, resolution "Basic gives 2K textures and High gives
+    #   4K textures.", transfer_texture (default true): "Disable to return
+    #   geometry only." Left out: rigging, which returns a second model, and
+    #   NGon, which litegen's topology does not name. Output: model_mesh,
+    #   textures.
+    # @see https://fal.ai/models/hyper3d/lowpoly/mesh-to-3d/llms.txt (2026-12-27)
+    #   "Your request will cost $0.20 per generation."
+    pricing: { base_cost_usd: 0.20 }
+    capabilities: {}
+    prompt: { required: false, max_length: 0 }
+    params:
+      source_model:
+        kind: source_model
+        formats: [glb]
+        # litegen's own bound for a file sent inline: fal states none.
+        max_bytes: 100000000
+        label: Source mesh
+        description: The mesh to rebuild, sent to fal inline (at most 100 MB). Anything litegen reads is converted to glb.
+      # The page's own sample asks for 4,000 in quads, and its glb holds 3,902
+      # triangles.
+      target_polycount: { kind: int, min: 200, max: 10000, default: 4000, label: Target polycount, description: "Sends `face_count`: about as many triangles as the glb will hold, whichever the topology." }
+      topology: { kind: string, enum_values: [quad, triangle], default: quad, label: Topology, description: Sends `mesh_mode` Quad or Raw. A glb holds each quad as two triangles. }
+      texture: { kind: bool, default: true, label: Textures, description: Carry the source's textures over to the new mesh. Off returns its geometry alone. }
+      texture_resolution: { kind: int, values: [2048, 4096], default: 2048, label: Texture resolution, description: "Each texture's size in pixels (`resolution` Basic or High)." }
+      output_formats:
+        kind: string_array
+        # geometry_file_format is a scalar: one container per job.
+        enum_values: [glb, usdz, fbx, obj, stl]
+        max_items: 1
+        default: [glb]
+        label: Output formats
+    extra_allowlist: []
+    tags: [3d, remesh, hyper3d, low-poly, 3d-operation]
+
+  # Hi3D's splitter: one endpoint, two kinds of split, each with fields the
+  # other ignores ("used when model is 'character'"), so each is a row.
+  # @see https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=hitem3d/hi3d/split (2026-12-27)
+  #   (Hi3dSplitInput / Hi3dSplitOutput): mesh_url (REQUIRED) "GLB, STL and OBJ
+  #   formats are supported, up to 200MB."; model character (default) | general;
+  #   part a–f and joint none | ball | dovetail for a character, level low |
+  #   medium | high for the rest; export_format glb | obj | stl | fbx | usdz:
+  #   "Character split currently supports only 'glb'." Output: model_mesh. How
+  #   the parts lie in it no page says (unverified): litegen names each node
+  #   that has a mesh.
+  # @see https://docs.hi3d.ai/en/api/api-reference/list/split-create-task.md
+  #   (2026-12-27), Hi3D's own page of it
+  # @see https://fal.ai/models/hitem3d/hi3d/split/llms.txt (2026-12-27) "Your
+  #   request will cost **$0.4** per generation."
+  - id: fal/hi3d-split
+    provider: fal
+    media_type: model3d
+    task: segment
+    native_orientation:
+      up: source
+      front: source
+      evidence: "fal's page: \"Split a 3D model into parts.\" The parts it returns have not been compared with an uploaded source."
+    display_name: Hi3D Split (Fal)
+    description: >-
+      Hitem3D's Hi3D splitter via Fal: takes any mesh apart, into few parts or
+      many by `level`. The result's manifest lists its parts.
+    docs_url: https://fal.ai/models/hitem3d/hi3d/split/api
+    pricing: { base_cost_usd: 0.40 }
+    capabilities: {}
+    prompt: { required: false, max_length: 0 }
+    params:
+      source_model:
+        kind: source_model
+        formats: [glb]
+        max_bytes: 100000000
+        label: Source mesh
+        description: The mesh to split, sent to fal inline (at most 100 MB). Anything litegen reads is converted to glb.
+      output_formats:
+        kind: string_array
+        enum_values: [glb]
+        max_items: 1
+        default: [glb]
+        label: Output formats
+        description: litegen asks for a glb and derives the other containers.
+    extra_allowlist: [level]
+    extra_params:
+      # "Split granularity (used when model is 'general')."
+      level: { kind: string, enum_values: [low, medium, high], default: medium }
+    tags: [3d, segment, hi3d, 3d-operation]
+
+  - id: fal/hi3d-character-split
+    provider: fal
+    media_type: model3d
+    task: segment
+    native_orientation:
+      up: source
+      front: source
+      evidence: "fal's page: \"Split a 3D model into parts.\" The parts it returns have not been compared with an uploaded source."
+    display_name: Hi3D Character Split (Fal)
+    description: >-
+      Hitem3D's Hi3D splitter for humanoids via Fal: takes a character apart by
+      a template of 2 to 6 body parts, and gives them ball or dovetail joints
+      to print, or none. The result's manifest lists its parts.
+    docs_url: https://fal.ai/models/hitem3d/hi3d/split/api
+    # "Your request will cost **$0.4** per generation.", either kind of split.
+    # @see https://fal.ai/models/hitem3d/hi3d/split/llms.txt (2026-12-27)
+    pricing: { base_cost_usd: 0.40 }
+    capabilities: {}
+    prompt: { required: false, max_length: 0 }
+    params:
+      source_model:
+        kind: source_model
+        formats: [glb]
+        max_bytes: 100000000
+        label: Source mesh
+        description: The humanoid to split, sent to fal inline (at most 100 MB). Anything litegen reads is converted to glb.
+      output_formats:
+        kind: string_array
+        enum_values: [glb]
+        max_items: 1
+        default: [glb]
+        label: Output formats
+        description: The character split makes a glb; litegen derives the other containers.
+    extra_allowlist: [part, joint]
+    extra_params:
+      # "'a' 6 parts, 'b' 5 parts, 'c' 4 parts excluding head, 'd' 4 parts
+      # including head, 'e' 3 parts, 'f' 2 parts."
+      part: { kind: string, enum_values: [a, b, c, d, e, f], default: a }
+      # "Joint type added between character parts".
+      joint: { kind: string, enum_values: [none, ball, dovetail], default: ball }
+    tags: [3d, segment, hi3d, 3d-operation]
 
   # FLUX 3 on fal, carried as fal routes beside bfl/flux-3-* and
   # replicate/flux-3-image (the user, 2026-11-04: "like how litellm can still

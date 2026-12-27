@@ -3,10 +3,10 @@ import { LiteGenAPIError, type OAuthRequestView } from '@litegen/sdk';
 import {
   approveBody,
   choiceForOrg,
-  consentError,
   consentTitle,
   describeScope,
   initialChoice,
+  isOver,
   scopeRows,
   selectableOrgs,
   toggleScope,
@@ -41,7 +41,7 @@ describe('the OAuth consent page', () => {
 
   it('describes each scope in plain words', () => {
     expect(describeScope('ai:generate')).toBe("Generate images, video and 3D models (spends this org's budget)");
-    expect(describeScope('ai:read')).toBe('See models and your generations');
+    expect(describeScope('ai:read')).toBe('See models, and every generation you can see, prompts included');
     expect(describeScope('admin:read')).toBe('See keys, budgets, spend, logs and members');
     expect(describeScope('admin:write')).toBe('Change keys, budgets, end users, members and settings');
     expect(describeScope('something:new')).toBe('something:new');
@@ -87,14 +87,12 @@ describe('the OAuth consent page', () => {
     expect(approveBody({ orgId: 'o1', appId: null, scopes: ['ai:read'] })).toEqual({ org_id: 'o1', scopes: ['ai:read'] });
   });
 
-  it('turns an expired or decided request into the go-back message', () => {
-    const apiError = (status: number, code: string, message: string) => new LiteGenAPIError(status, { message, type: 'request_error', code });
-    const expired = 'This sign-in request has expired. Go back to the app and connect again.';
-    expect(consentError(apiError(404, 'request_not_found', 'gone'))).toBe(expired);
-    expect(consentError(apiError(409, 'request_decided', 'decided'))).toBe(expired);
-    expect(consentError(apiError(403, 'scope_not_grantable', "Your role in this organization can't grant admin:write."))).toBe(
-      "Your role in this organization can't grant admin:write.",
-    );
-    expect(consentError(new Error('network down'))).toBe('network down');
+  it('takes a request for over once it is decided or out of time, and for nothing else', () => {
+    const refused = (status: number, code: string) => new LiteGenAPIError(status, { message: 'no', type: 'request_error', code });
+    expect(isOver(refused(404, 'request_not_found'))).toBe(true);
+    expect(isOver(refused(409, 'request_decided'))).toBe(true);
+    expect(isOver(refused(403, 'scope_not_grantable'))).toBe(false);
+    expect(isOver(refused(500, 'internal_error'))).toBe(false);
+    expect(isOver(new Error('network down'))).toBe(false);
   });
 });

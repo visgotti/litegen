@@ -88,7 +88,7 @@ When LiteGen's tools change (a new version, or a different
 [chatgpt.com/plugins](https://chatgpt.com/plugins) and select **Refresh**.
 
 To disconnect ChatGPT, revoke it under **Connected apps** on LiteGen's
-dashboard (**Connect AI tools**): its tokens stop working at once.
+dashboard (**Connect**): its tokens stop working at once.
 
 ## Self-hosted servers
 

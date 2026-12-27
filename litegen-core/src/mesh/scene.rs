@@ -178,6 +178,21 @@ impl SceneMesh {
     pub fn target_count(&self) -> usize {
         self.primitives.first().map_or(0, |p| p.targets.len())
     }
+
+    /// Vertices, over its primitives.
+    pub fn vertex_count(&self) -> usize {
+        self.primitives.iter().map(|p| p.positions.len()).sum()
+    }
+
+    /// Indices, over its primitives.
+    pub fn index_count(&self) -> usize {
+        self.primitives.iter().map(|p| p.indices.len()).sum()
+    }
+
+    /// The numbers its morph targets hold, as [`MAX_MORPH_VALUES`] counts them.
+    pub fn morph_values(&self) -> usize {
+        self.primitives.iter().flat_map(|p| &p.targets).map(|t| 3 * (t.positions.len() + t.normals.as_ref().map_or(0, Vec::len))).sum()
+    }
 }
 
 /// One draw: triangles, line segments or points ([`Topology`]) with one
@@ -503,11 +518,17 @@ impl Material {
     /// MASK draws a constant colour wholly or not at all (glTF 2.0 §3.9.4).
     /// What a container with only a colour's alpha to say it with writes.
     pub fn drawn_alpha(&self) -> f32 {
+        self.drawn_alpha_over(1.0)
+    }
+
+    /// The same where a vertex colour of alpha `vertex` multiplies it.
+    pub fn drawn_alpha_over(&self, vertex: f32) -> f32 {
+        let alpha = self.base_color[3] * vertex;
         match self.alpha_mode {
             AlphaMode::Opaque => 1.0,
-            AlphaMode::Mask if self.base_color[3] >= self.alpha_cutoff => 1.0,
+            AlphaMode::Mask if alpha >= self.alpha_cutoff => 1.0,
             AlphaMode::Mask => 0.0,
-            AlphaMode::Blend => self.base_color[3],
+            AlphaMode::Blend => alpha,
         }
     }
 
@@ -971,6 +992,12 @@ pub struct Channel {
 }
 
 impl Channel {
+    /// Bytes a channel takes beside its times and values, which are counted
+    /// as keys: itself, and what an allocation of each list rounds up to. A
+    /// reader holds it for every channel it pushes: a file may make one of a
+    /// single key for each path of each node of each clip.
+    pub(super) const RECORD: usize = std::mem::size_of::<Channel>() + 2 * 32;
+
     /// Floats per value: 3 for translation/scale, 4 for a rotation quaternion,
     /// one per morph target for weights.
     pub fn stride(&self, target_count: usize) -> usize {
@@ -1257,6 +1284,13 @@ pub fn ior_in_schema(ior: f32) -> bool {
     ior.is_finite() && (ior == 0.0 || ior >= 1.0)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How often a mesh's weights were gone through on this thread for the
+    /// joints they name, for the tests to count.
+    static WEIGHTS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Scene {
     /// The triangles in the scene; lines and points are not counted
     /// ([`Scene::drawable_count`] counts them).
@@ -1506,18 +1540,25 @@ impl Scene {
             )));
         }
 
-        // Skinned primitives must point at joints their node's skin has.
+        // Skinned primitives must point at joints their node's skin has. The
+        // largest joint a mesh names answers for every skin and every node, so
+        // its weights are read once, not by each node that draws it.
+        let mut largest: Vec<Option<Option<u16>>> = vec![None; self.meshes.len()];
         for (i, node) in self.nodes.iter().enumerate() {
-            let Some(m) = node.mesh else { continue };
-            let joints = node.skin.map(|s| self.skins[s].joints.len());
-            for (pi, p) in self.meshes[m].primitives.iter().enumerate() {
-                if let (Some(sw), Some(count)) = (&p.skin, joints) {
-                    if let Some(bad) = sw.joints.iter().find(|j| **j as usize >= count) {
-                        return Err(malformed(format!(
-                            "node {i} mesh {m} primitive {pi} uses joint {bad} of a {count}-joint skin"
-                        )));
-                    }
-                }
+            let (Some(m), Some(skin)) = (node.mesh, node.skin) else { continue };
+            let count = self.skins[skin].joints.len();
+            let weights = || self.meshes[m].primitives.iter().enumerate().filter_map(|(pi, p)| Some((pi, p.skin.as_ref()?)));
+            let named = *largest[m].get_or_insert_with(|| {
+                #[cfg(test)]
+                WEIGHTS_READ.set(WEIGHTS_READ.get() + 1);
+                weights().flat_map(|(_, sw)| sw.joints.iter().copied()).max()
+            });
+            if named.is_some_and(|j| usize::from(j) >= count) {
+                let first = weights().find_map(|(pi, sw)| Some((pi, *sw.joints.iter().find(|j| usize::from(**j) >= count)?)));
+                let (pi, bad) = first.unwrap_or_default();
+                return Err(malformed(format!(
+                    "node {i} mesh {m} primitive {pi} uses joint {bad} of a {count}-joint skin"
+                )));
             }
         }
 
@@ -2189,8 +2230,10 @@ pub fn losses(scene: &Scene, caps: &Capabilities, target: &str) -> Vec<Loss> {
         if !caps.texture_wrap && wrapped > 0 {
             push(LossKind::TextureSampling, format!("wrap modes of {wrapped} texture(s)"), "cannot hold them; readers repeat textures");
         }
-        if !caps.texture_transforms {
-            let conflicts = conflicting_texture_transforms(scene);
+        // USD names its own (`usd::losses`), which knows that an unlit
+        // material samples its base colour alone.
+        if !caps.texture_transforms && !target.starts_with("usd") {
+            let conflicts = conflicting_texture_transforms(scene, &written_slots(caps, target));
             if conflicts > 0 {
                 push(
                     LossKind::TextureTransforms,
@@ -2227,14 +2270,29 @@ pub fn losses(scene: &Scene, caps: &Capabilities, target: &str) -> Vec<Loss> {
     out
 }
 
-/// Materials that apply two different texture transforms to one UV set: the
-/// case `pose::bake_texture_transforms` cannot make lossless.
-fn conflicting_texture_transforms(scene: &Scene) -> usize {
+/// The maps `target` writes: those its material model keeps
+/// (`pose::kept_texture_slots`), less what its codec leaves out of them, which
+/// is every normal map for Collada and every map of a layer for OBJ.
+fn written_slots(caps: &Capabilities, target: &str) -> Vec<TextureSlot> {
+    let mut slots = super::pose::kept_texture_slots(caps);
+    match target {
+        "dae" => slots.retain(|s| *s != TextureSlot::Normal),
+        "obj" => slots.retain(|s| matches!(s, TextureSlot::BaseColor | TextureSlot::Normal | TextureSlot::Emissive)),
+        _ => {}
+    }
+    slots
+}
+
+/// Materials that apply two different texture transforms to one UV set through
+/// maps in `slots`: the case `pose::bake_texture_transforms` cannot make
+/// lossless. An emission map under a black factor shows nothing.
+fn conflicting_texture_transforms(scene: &Scene, slots: &[TextureSlot]) -> usize {
     scene
         .materials
         .iter()
         .filter(|m| {
-            let refs: Vec<&TextureRef> = m.texture_refs().map(|(_, r)| r).collect();
+            let shows = |slot: TextureSlot| slots.contains(&slot) && (slot != TextureSlot::Emissive || m.emissive != [0.0; 3]);
+            let refs: Vec<&TextureRef> = m.texture_refs().filter(|(slot, _)| shows(*slot)).map(|(_, r)| r).collect();
             refs.iter().enumerate().any(|(i, a)| refs[i + 1..].iter().any(|b| b.uv_set == a.uv_set && b.transform != a.transform))
         })
         .count()
@@ -2622,11 +2680,11 @@ mod tests {
             1,
         );
         let baked = Capabilities { texture_transforms: false, ..Capabilities::full() };
-        let what: Vec<String> = losses(&s, &baked, "usdz").into_iter().map(|l| l.what).collect();
+        let what: Vec<String> = losses(&s, &baked, "fbx").into_iter().map(|l| l.what).collect();
         assert_eq!(what, ["texture transforms on 1 material(s)"]);
         // One shift on both is one transform, baked without loss.
         s.materials[0].base_color_texture.as_mut().unwrap().transform = shifted;
-        assert!(losses(&s, &baked, "usdz").is_empty());
+        assert!(losses(&s, &baked, "fbx").is_empty());
     }
 
     // ─── lights and cameras ─────────────────────────────────────────────────
@@ -3012,5 +3070,32 @@ mod tests {
             }
             assert_eq!(blender_energy(&kind, 0.0), 0.0, "{kind:?}");
         }
+    }
+
+    /// A mesh's weights are read once for all the nodes that draw it,
+    /// and each node's skin is still held to them: the node, the primitive and
+    /// the joint are named as they were. A crowd of three hundred is checked
+    /// for the work of one: read again for each, the weights of a mesh of 4M
+    /// vertices that 100,000 nodes draw are 10^12 steps.
+    #[test]
+    fn a_joint_past_a_nodes_skin_is_found_whichever_node_draws_it() {
+        let mut s = super::super::fixtures::skinned();
+        let drawn = s.nodes.iter().position(|n| n.skin.is_some()).unwrap();
+        let mesh = s.nodes[drawn].mesh.unwrap();
+        for _ in 0..300 {
+            s.add_root(Node { mesh: Some(mesh), skin: s.nodes[drawn].skin, ..Default::default() });
+        }
+        let before = WEIGHTS_READ.get();
+        s.validate().unwrap();
+        assert_eq!(WEIGHTS_READ.get() - before, 1, "one mesh, however many nodes draw it");
+        let largest = s.meshes[mesh].primitives.iter().filter_map(|p| p.skin.as_ref()).flat_map(|sw| &sw.joints).max().copied().unwrap();
+        let mut short = s.skins[s.nodes[drawn].skin.unwrap()].clone();
+        short.joints.truncate(usize::from(largest));
+        short.inverse_bind_matrices.truncate(usize::from(largest));
+        s.skins.push(short);
+        s.validate().unwrap();
+        let second = s.add_root(Node { mesh: Some(mesh), skin: Some(s.skins.len() - 1), ..Default::default() });
+        let e = s.validate().unwrap_err().to_string();
+        assert!(e.contains(&format!("node {second} mesh {mesh} primitive 0 uses joint {largest} of a {largest}-joint skin")), "{e}");
     }
 }

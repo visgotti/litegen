@@ -10,7 +10,8 @@ import { fileURLToPath } from "node:url";
  *
  * How it works (purely static — no network, no running server):
  *   1. Parse `sdks/openapi.json` into a set of `METHOD /normalized/path`.
- *   2. Scan `src/client.ts` for every `request("METHOD", "/path")` call and
+ *   2. Scan `src/client.ts` for every `request("METHOD", "/path")` call, and
+ *      every list it reads to its end (`everyRow(client, "/path")`, a GET), and
  *      normalize the same way (strip query string, collapse `${id}`/`{id}` → `{}`).
  *   3. Diff the two sets, honoring two ratchets in `sdks/contract-allowlist.json`:
  *        - known_uncovered.typescript — spec ops with no method yet
@@ -64,6 +65,9 @@ function facadeOperations(): Set<string> {
   while ((m = re.exec(src)) !== null) {
     ops.add(`${m[1]} ${normalizePath(m[2] ?? "")}`);
   }
+  for (const list of src.matchAll(/everyRow\([^,]+,\s*[`"'](\/[^`"']+)[`"']/g)) {
+    ops.add(`GET ${normalizePath(list[1] ?? "")}`);
+  }
   return ops;
 }
 
@@ -108,6 +112,20 @@ describe("LiteGenClient ↔ OpenAPI contract", () => {
     expect(nowDocumented.join("\n")).toBe(""); // spec now documents it → remove
     const unused = [...knownUndocumented].filter((op) => !facade.has(op)).sort();
     expect(unused.join("\n")).toBe(""); // facade no longer calls it → remove
+  });
+
+  it("gives an interface that is written by hand every field of its schema", () => {
+    const { components } = JSON.parse(readFileSync(SPEC_PATH, "utf8")) as { components: { schemas: Record<string, { properties?: object }> } };
+    const missing: Record<string, string[]> = {};
+    for (const [, name, body] of readFileSync(FACADE_PATH, "utf8").matchAll(/^export interface (\w+) \{\n(.*?)^\}/gms)) {
+      const { properties } = components.schemas[name!] ?? {};
+      if (!properties) continue;
+      const code = body!.replace(/\/\*\*.*?\*\//gs, "");
+      const fields = [...code.matchAll(/^  (\w+)\??:/gm)].map(([, field]) => field!);
+      missing[name!] = Object.keys(properties).filter((field) => !fields.includes(field));
+    }
+    expect(Object.keys(missing)).toEqual(expect.arrayContaining(["AuditLogEntry", "Generation", "RequestArtifact", "WebhookDelivery"]));
+    expect(Object.fromEntries(Object.entries(missing).filter(([, fields]) => fields.length > 0))).toEqual({});
   });
 
   it("parsed a non-trivial spec (guards against an empty/locator bug)", () => {

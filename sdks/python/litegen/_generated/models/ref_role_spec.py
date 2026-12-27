@@ -21,9 +21,11 @@ T = TypeVar("T", bound="RefRoleSpec")
 class RefRoleSpec:
     """
     Attributes:
-        max_count (int):
-        min_count (int):
-        convention (Union[MaskConvention, None, Unset]):
+        max_count (int): The most images of this role.
+        min_count (int): The fewest images of this role, where a request carries any.
+        convention (Union[MaskConvention, None, Unset]): The mask role's VENDOR convention: which pixels it edits.
+            Callers
+            always send white-edits masks; litegen converts.
         max_time_s (Union[None, Unset, float]): The latest a `keyframe` may sit, for a model with no duration param
             to bound its clip: the longest clip it makes or prices.
         native_grow (Union[Unset, bool]): The mask role's vendor grows masks itself (FLUX erase's `dilate_pixels`):
@@ -42,10 +44,11 @@ class RefRoleSpec:
             refused with `ref_role_conflict` before anything is quoted or
             reserved. Absent (empty): images of any roles go to the vendor
             together.
-        required (Union[Unset, bool]):
+        required (Union[Unset, bool]): Whether a request must carry one.
         time_step_s (Union[None, Unset, float]): The `keyframe` role's time grid, when the vendor takes only multiples
             of it (PixVerse: whole seconds). A time off it is refused.
-        timing (Union[KeyframeTiming, None, Unset]):
+        timing (Union[KeyframeTiming, None, Unset]): The `keyframe` role's timing: `any` time each, or `even`
+            spacing over the clip. Required on that role, refused on others.
     """
 
     max_count: int

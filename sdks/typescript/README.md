@@ -4,9 +4,15 @@ First-party TypeScript/JavaScript SDK for **[LiteGen](https://litegen.ai)** — 
 
 ## Install
 
+The package isn't on npm yet. Until it is, build it from the repository:
+
 ```bash
-npm install @litegen/sdk
+git clone --depth 1 https://github.com/visgotti/litegen
+(cd litegen/sdks/typescript && npm ci && npm run build)
+npm install ./litegen/sdks/typescript
 ```
+
+It runs on Node 18 and later, Bun, Deno, edge runtimes and in browsers, as ESM or CommonJS, and depends on nothing.
 
 ## Quick start
 
@@ -14,30 +20,96 @@ npm install @litegen/sdk
 import { LiteGenClient } from '@litegen/sdk';
 
 const litegen = new LiteGenClient({
-  baseUrl: 'https://app.litegen.ai/api', // your LiteGen instance
-  apiKey: process.env.LITEGEN_API_KEY,   // a sk_live_… secret key
+  baseUrl: 'http://localhost:4000',    // your LiteGen; LITEGEN_BASE_URL when left out
+  apiKey: process.env.LITEGEN_API_KEY, // a sk_live_… key; read from there when left out too
 });
 
-// Generate an image
+// An image: the answer holds it.
 const image = await litegen.images.generate({
-  model: 'fal/flux/schnell',
+  model: 'openai/gpt-image-2.6-flare',
   prompt: 'a red panda coding at night, cinematic lighting',
 });
-console.log(image);
+console.log(image.data[0]?.url);
 
-// Generate a video — await the final result…
+// A video is a job. Await it for the finished clip…
 const video = await litegen.videos.generate({
-  model: 'replicate/kling-v1',
+  model: 'runway/gen4.5',
   prompt: 'a timelapse of a city skyline at dusk',
 });
+console.log(video.status, video.video_url ?? video.error);
 
-// …or stream progress updates as they arrive
-for await (const update of litegen.videos.generate({ model: 'replicate/kling-v1', prompt: '…' })) {
-  console.log(update.status);
+// …or go through it to see how far it is.
+for await (const update of litegen.videos.generate({ model: 'runway/gen4.5', prompt: '…' })) {
+  console.log(update.status, update.progress);
 }
 ```
 
-The client is fully typed (ESM + CJS builds, bundled `.d.ts`). It also exposes namespaces for managing organizations, applications, API keys, members, and per-app provider credentials on hosted multi-tenant instances.
+`litegen.models.list({ available: true })` lists the models that work on your LiteGen, and `litegen.images.estimateCost({ … })` prices a request without running it.
+
+## What comes next
+
+**Save the file.** Your LiteGen key is enough, also where the links are private:
+
+```ts
+import { writeFile } from 'node:fs/promises';
+
+const file = await litegen.generations.downloadAsset(image.id, 0); // a Blob
+await writeFile('panda.png', Buffer.from(await file.arrayBuffer()));
+```
+
+**Edit a picture of your own.** Send it first, then name it as the `init` image:
+
+```ts
+import { openAsBlob } from 'node:fs';
+
+const photo = await litegen.uploads.send(await openAsBlob('photo.png'));
+const edited = await litegen.images.generate({
+  model: 'openai/gpt-image-2.6-flare',
+  prompt: 'make it night',
+  reference_images: [{ ...photo.reference, role: 'init' }],
+});
+```
+
+**Say which of your customers it is for.** Their budget, block and spend count only the requests that name them:
+
+```ts
+await litegen.endUsers.create({ id: 'customer-42', limits: { max_budget_usd: 5, budget_duration: '30d' } });
+await litegen.images.generate(
+  { model: 'openai/gpt-image-2.6-flare', prompt: 'a birthday card' },
+  { endUser: 'customer-42', tags: ['cards'] },
+); // 402 budget_exceeded once the $5 of these 30 days are spent
+const spend = await litegen.spend.report({ groupBy: 'end_user' });
+```
+
+**Try again when it fails for the moment.** A rate limit, a full server, a deploy that cuts the connection:
+
+```ts
+const steady = new LiteGenClient({ maxRetries: 4 });
+```
+
+Reads are sent again by themselves, twice at most. With `maxRetries`, so is what costs money: the client gives all tries of a request one `Idempotency-Key`, so it is made and billed once, and a try cut off in the middle is answered with what the server made of it. It waits as long as the server's `Retry-After` says. A key you make yourself (`idempotencyKey`) does the same across a restart of your program.
+
+**Don't wait for a slow image.** Some vendors run images as jobs. On a platform that cuts long requests, take the id and come back for it:
+
+```ts
+import { isAccepted } from '@litegen/sdk';
+
+const answer = await litegen.images.submit({ model: 'bfl/flux-pro-1.1', prompt: 'a lighthouse' });
+const lighthouse = isAccepted(answer) ? await litegen.images.waitForCompletion(answer.id) : answer;
+console.log(lighthouse.data[0]?.url);
+```
+
+**Go through all of a list.** Awaited, a list is one page. Gone through, it is every row, page after page:
+
+```ts
+for await (const generation of litegen.generations.list({ per_page: 100 })) {
+  console.log(generation.id, generation.status, generation.cost_usd);
+}
+```
+
+**Test your app without a vendor.** Start LiteGen with an empty `LITEGEN__PROVIDERS__MOCK__API_KEY=` in its environment, and these models answer for nothing: `mock/visual-image-gen` (a picture), `mock/visual-video-gen` (a clip), `mock/mesh-3d` (a mesh), `mock/fail-3d` (a job that fails) and, with `wait=60000` in the prompt, `mock/rate-limited-image` (a 429 the first time, a picture the next).
+
+The client also manages keys, organizations, applications, members, budgets and the gateway itself: `litegen.keys`, `orgs`, `apps`, `limits`, `admin` and so on, all typed.
 
 ## 3D models
 
@@ -68,18 +140,44 @@ for await (const update of litegen.models3d.generate({
 - **Formats:** `output_formats` is typed with `Model3dFormat`, the full container vocabulary. What one model can deliver is its `params.output_formats.enum_values`; the containers litegen converts locally are its `derivable_values`, and any subset of those costs one provider job — so `max_items` counts provider jobs, not files. Read both from `models.get(id)` rather than hard-coding them: they grow as litegen learns new containers.
 - **Lax mode:** with `strict: false` the server drops what strict mode refuses (params the model does not take, and fields the request has no such name for, one inside an object by its path, such as `animations[0].duration`) instead of rejecting the request; `await job.droppedParams` lists them: at most 32 names, then a last `+N more` counting the rest.
 - **Converting a mesh you already have:** `litegen.models3d.convert(bytes, { from: 'glb', to: 'stl' })` returns `{ blob, format, filename, losses }` — a standalone utility, nothing generated or billed. `losses` names what the target container could not keep (e.g. `uvs`). `litegen.models3d.convertFormats()` lists the containers it handles and its size cap. Pass `package: 'zip'` to get a zip holding the file and whatever goes beside it (an OBJ's `.mtl` and textures); the SDK hands it back unopened.
-- **Polling and cancelling:** a poll waits up to `JOB_DEFAULT_TIMEOUT_MS` (2 hours 5 minutes) by default, past the 2 hours after which the server fails a job itself; pass `{ timeoutMs }` to change it. Cancel a pending job with `litegen.generations.cancel(id)`: it resolves to the row as settled (a cancelled job is refunded) and `vendor_cancelled`, whether the vendor took the cancel.
+- **Polling and cancelling:** a poll waits up to `JOB_DEFAULT_TIMEOUT_MS` (2 hours 5 minutes) by default, past the 2 hours after which the server fails a job itself; pass `{ timeoutMs }` to change it. It reads the job's state every 2 seconds at first and less often the longer the job runs, at most 10 seconds apart; `{ intervalMs }` sets a pace of your own. Cancel a pending job with `litegen.generations.cancel(id)`: it resolves to the row as settled (a cancelled job is refunded) and `vendor_cancelled`, whether the vendor took the cancel.
 - **Waiting with a read-only key:** a video or 3D job's polls (awaiting or iterating the job, `videos.waitForCompletion`, `videos.poll`, `models3d.waitForCompletion`, `models3d.poll`) read its status route, `GET /v1/videos/{id}` or `GET /v1/models3d/{id}`. That route takes the `generate` scope, because a status read can move the job on. A key without it gets 403 `forbidden_scope` on the first poll: a Read-only key, or any key whose owner is a Viewer. Such a key waits with `litegen.generations.waitForCompletion(id)`, which reads the job's row (`GET /v1/generations/{id}`, a `Generation`) while the server's own poller moves the job on.
 
 See [`examples/generate-3d.ts`](./examples/generate-3d.ts).
 
-## Timeouts, headers and metadata
+## Timeouts, headers and errors
 
-- **Timeouts:** a request waits up to `DEFAULT_TIMEOUT_MS` (11.5 minutes) unless `timeoutMs` says otherwise: a synchronous call can take three vendor attempts of up to 120 s each, after fetching a 3D operation's URL source for up to 300 s.
-- **Response headers:** `onResponse` in the client options sees every response, errors included; `readResponseMeta(headers)` reads litegen's (`droppedParams`, `rateLimit`, `idempotentReplayed`, `retryAfterMs`). A `LiteGenAPIError` carries its response's `headers`. Quotes (`estimateCost`), `images.segment` and image generations name what lax mode dropped there, in the same header.
-- **Errors:** a non-2xx answer throws `LiteGenAPIError` with its `status`, `code`, `retryable` and `retryAfterMs`. `retryable` is true for a vendor's 5xx, 429 or timeout and for a 503 `circuit_open` (every deployment of a model route cooling down; `retryAfterMs` says when the first is back), and false for a refusal. A 503 `server_at_capacity` also sets `retryAfterMs`. A status poll waits out `Retry-After` itself; a submit is never sent twice.
-- **Idempotency:** `idempotencyKey` on `images.generate`, `videos.generate` and `models3d.generate` replays the first answer to a repeated request, billed once.
-- **Metadata:** send `metadata` (a string map, at most 1 KB) with any generation; it is echoed on every answer, and `logs.list({ metadata })` / `stats.get({ metadata })` split logs and spend by it.
+- **Timeouts:** a request waits up to `DEFAULT_TIMEOUT_MS` (11.5 minutes) unless `timeoutMs` says otherwise, its answer read to the end: a synchronous call can take three vendor attempts of up to 120 s each, after fetching a 3D operation's URL source for up to 300 s. For a file being downloaded (`generations.downloadAsset` and `downloadSigned`, `logs.exportCsv`, `audit.exportCsv`) `timeoutMs` is the longest silence instead, before the first byte or between two pieces, so a large file takes as long as it needs. Node's own `fetch` gives up after 300 s; the client lifts that for its requests. A `fetch` you pass in yourself keeps its own limits.
+- **For one call:** `images.generate`, `submit` and `segment`, `videos.generate`, `models3d.generate` and `estimateCost` take `timeoutMs`, `headers`, `maxRetries` and `signal` of their own. For a job `timeoutMs` is how long to wait for it, and `requestTimeoutMs` how long each of its requests may take.
+- **Errors:** a non-2xx answer throws `LiteGenAPIError` with its `status`, `code`, `param`, `retryable` and `retryAfterMs`. `retryable` says whether the same request may work later: true for a rate limit, a server at capacity, a vendor's 5xx or a 503 `circuit_open` (the model keeps failing at its vendors, so litegen leaves them alone for a moment), false for a refusal. `LiteGenConnectionError` is a server that isn't there or a connection that was cut, `LiteGenTimeoutError` a request that took longer than it may, `LiteGenPollingTimeoutError` a wait that ran out. All are `LiteGenError`s.
+- **Finding a failure again:** `err.requestId` is in every line the server logged about the request, and `err.generationId` is its row, `litegen.logs.get(err.generationId)`, when it came as far as a vendor. On an image's 504 `vendor_timeout` that is the picture still to come: `litegen.images.waitForCompletion(err.generationId)`.
+- **Response headers:** `onResponse` in the client options sees every response, errors included; `readResponseMeta(headers)` reads litegen's (`droppedParams`, `rateLimit`, `idempotentReplayed`, `retryAfterMs`, `requestId`). A `LiteGenAPIError` carries its response's `headers`. Quotes (`estimateCost`), `images.segment` and image generations name what lax mode dropped there, in the same header.
+- **Rate limits:** a key's own `rpm_limit` counts every request made with it, except those that ask how a job is doing. They have a bound of their own, ten times as high, so waiting for jobs doesn't use up what new ones need.
+- **Metadata:** send `metadata` (a string map, at most 1 KB) with any generation; it is echoed on every answer, and `logs.list({ metadata })` / `stats.get({ metadata })` split logs and spend by it. `stats.get` counts the last 30 days unless you give it `days` (1 to 365), so pass `{ metadata, days: 365 }` for a project older than that; its `since` says from when it counted.
+
+## Webhooks
+
+Anyone who learns your key's `webhook_url` can post to it, so check that a webhook comes from litegen before you trust it. `verifyWebhook(body, signature, apiKey)` says whether it was signed for your key. Give it the raw request body, before anything parses it, and the `X-Litegen-Signature` header:
+
+```ts
+import { verifyWebhook } from '@litegen/sdk';
+
+app.post('/litegen-webhook', express.raw({ type: '*/*' }), async (req, res, next) => {
+  try {
+    if (!(await verifyWebhook(req.body, req.header('X-Litegen-Signature'), process.env.LITEGEN_API_KEY!))) {
+      return res.sendStatus(401);
+    }
+    const generation = JSON.parse(req.body.toString());
+    res.sendStatus(204);
+  } catch (err) {
+    next(err); // Express 4 doesn't catch an async handler's error, and Node would end the process.
+  }
+});
+```
+
+A JSON parser in front of this route leaves nothing to verify: after `app.use(express.json())`, `req.body` is an object, and `verifyWebhook` answers `false` to genuine webhooks too. Put the route before it. The answer is `false` as well for anything else that isn't text or bytes, and when the API key you pass is empty.
+
+Every attempt of one delivery carries the same `X-Litegen-Delivery-Id`: drop a repeat by that id. `litegen.keys.listWebhookDeliveries(keyId)` lists what was sent.
 
 ## Versions
 
@@ -87,14 +185,15 @@ The package follows semantic versioning, and [CHANGELOG.md](./CHANGELOG.md) list
 
 ## Authentication
 
-- **API key** (server-side): pass `apiKey` (a `sk_live_…` secret) — sent as `Authorization: Bearer …`.
-- **Session** (browser dashboards): omit `apiKey` and the client uses cookie-based sessions with CSRF handling.
+- **API key** (server-side): pass `apiKey` (a `sk_live_…` secret), or set `LITEGEN_API_KEY` — sent as `Authorization: Bearer …`.
+- **Session** (browser dashboards): omit `apiKey` and the client uses cookie-based sessions with CSRF handling. A client that is given a session (`getCsrfToken`, `getAuthToken` or a `litegen_session` cookie) reads no key from the environment.
+- **A person's routes** (`auth.me`, `account`, `orgs.list`) take a session. An API key gets a 403 `session_required` there: it belongs to an organization, so nobody was signed out.
 - **Who you are:** `client.auth.me()` returns the signed-in person (`MeResponse`): each organization they belong to with their `role` there and the `permissions` it holds (`org:write`, `generation:create`, …), worked out as the server checks every request, and the `active_org` and `active_app` the request acts in. The deployment's own permissions (`system:config`, `cache:clear`, `user:read:any`, …) are listed only for a single-tenant deployment's default organization. Offer what `permissions` lists; the server still checks each call.
 
 ## Links
 
 - Website: https://litegen.ai
-- Issues: https://github.com/visgotti/litegen-first/issues
+- Issues: https://github.com/visgotti/litegen/issues
 
 ## License
 

@@ -5,21 +5,16 @@
  */
 import type { RefEntry } from './types';
 
-/** What a request carries besides its uploaded images: the prompt, the params
- *  and the JSON around them, well within a megabyte. */
+/** What a request carries besides its image, well within a megabyte. */
 const REQUEST_ENVELOPE_BYTES = 1024 * 1024;
 
 /**
- * How many bytes of uploaded images fit in one request. The server says how
- * large a request it takes (`capabilities.max_request_bytes` on
- * `GET /v1/models`, N2), and an uploaded image travels inside the request as
- * base64, 4/3 its size; a megabyte stays free for the rest of the request.
- * Anything bigger goes as a URL, which the server fetches itself.
- * `undefined` when the server states no limit: then its own answer
- * (413 `body_too_large`) is what says a request is too large.
+ * How large an image may go inside a request, for the endpoint that takes no
+ * other (a segmentation). The server says how large a request it takes
+ * (`capabilities.max_request_bytes` on `GET /v1/models`, N2), and an image in
+ * it is base64, 4/3 its size.
  */
-export function inlineBudget(maxRequestBytes: number | undefined): number | undefined {
-  if (typeof maxRequestBytes !== 'number' || !(maxRequestBytes > 0)) return undefined;
+export function inlineBudget(maxRequestBytes: number): number {
   return Math.max(0, Math.floor(((maxRequestBytes - REQUEST_ENVELOPE_BYTES) * 3) / 4));
 }
 
@@ -38,8 +33,6 @@ export function formatMiB(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-/** Raw bytes the inline (base64) entries carry: a data URL's payload is 4/3
- *  the size of the bytes it encodes. */
 /**
  * The references in a role the selected models take. A model switch can leave
  * others behind; they are never sent (`refsForModel`), so they mustn't count
@@ -47,17 +40,6 @@ export function formatMiB(bytes: number): string {
  */
 export function refsOfRoles(refs: RefEntry[], roles: ReadonlyArray<{ role: string }>): RefEntry[] {
   return refs.filter(x => roles.some(r => r.role === x.role));
-}
-
-export function inlineBytes(refs: RefEntry[]): number {
-  let total = 0;
-  for (const r of refs) {
-    if (r.type !== 'base64') continue;
-    const comma = r.value.indexOf(',');
-    const payload = comma === -1 ? r.value.length : r.value.length - comma - 1;
-    total += Math.floor((payload * 3) / 4);
-  }
-  return total;
 }
 
 /** A file as a `data:` URL — the form the API accepts for `type: "base64"`
@@ -73,43 +55,15 @@ export function readAsDataUrl(file: Blob): Promise<string> {
 }
 
 /**
- * A request body fit for localStorage: inline (base64) reference images are
- * removed, URL ones kept. History is capped by entry count, not size, and the
- * origin's quota is ~5 MB, so a single uploaded photo would make the save throw
- * — after the generation it records had already succeeded and been billed.
- * Re-running such an entry asks for the image again rather than failing on a
- * mangled one.
+ * A request as history keeps it: without the image a segmentation carries
+ * inside it. This browser has some 5 MB for everything it keeps. Every other
+ * request names its images, and is kept as it was sent.
  */
-export function withoutInlineRefs(body: Record<string, unknown>): Record<string, unknown> {
-  let rest = body;
-  // A segmentation's `image` is always the image itself.
-  if (inlineImage(body)) {
-    rest = { ...rest };
-    delete rest.image;
-  }
-  const refs = body.reference_images;
-  if (!Array.isArray(refs)) return rest;
-  const kept = refs.filter(r => (r as { type?: unknown } | null)?.type !== 'base64');
-  if (kept.length === refs.length) return rest;
-  rest = { ...rest };
-  if (kept.length) rest.reference_images = kept;
-  else delete rest.reference_images;
+export function withoutInlineImage(body: Record<string, unknown>): Record<string, unknown> {
+  if (typeof body.image !== 'string') return body;
+  const rest = { ...body };
+  delete rest.image;
   return rest;
-}
-
-/** Whether `body` carries a segmentation's inline `image`. */
-function inlineImage(body: Record<string, unknown>): boolean {
-  return typeof body.image === 'string' && !isFetchableUrl(body.image);
-}
-
-/** How many inline (base64) reference images `withoutInlineRefs` would remove
- *  from `body` — what a history entry must ask for again before re-running. */
-export function inlineRefCount(body: Record<string, unknown>): number {
-  const refs = body.reference_images;
-  const inline = Array.isArray(refs)
-    ? refs.filter(r => (r as { type?: unknown } | null)?.type === 'base64').length
-    : 0;
-  return inline + (inlineImage(body) ? 1 : 0);
 }
 
 /** A segmentation answer without its mask PNGs, which are as large as the

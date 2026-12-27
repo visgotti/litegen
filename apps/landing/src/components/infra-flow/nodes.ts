@@ -18,7 +18,7 @@
 import { PROVIDER_CAPABILITIES } from './capabilities.generated';
 
 export type NodeRole = 'app' | 'gateway' | 'provider';
-export type MediaKind = 'image' | 'video';
+export type MediaKind = 'image' | 'video' | 'model3d';
 
 /** Which input packet shapes a provider accepts (drives the streamed glyphs). */
 export interface InputVocab {
@@ -27,11 +27,7 @@ export interface InputVocab {
   multi: boolean;
 }
 
-/**
- * Which output modalities a provider produces (many do more than one). The
- * shader streams image and video tiles; `model3d` only tags the node and its
- * panel.
- */
+/** Which output modalities a provider produces (many do more than one). */
 export interface OutputModalities {
   image: boolean;
   video: boolean;
@@ -58,9 +54,8 @@ export interface FlowNode {
   /** Full-colour brand logo filename under public/logos/ (preferred over initial). */
   logo?: string;
   /**
-   * Headline modality — drives the radial layout (image hemisphere up, video
-   * down) and the node's halo tint. A provider may still *return* both kinds of
-   * media; see `outputs`.
+   * Headline modality: the tint of the node's halo. A provider may still
+   * *return* other kinds of media; see `outputs`.
    */
   kind?: MediaKind;
   model?: string;
@@ -74,14 +69,14 @@ export const APP_NODE: FlowNode = {
   id: 'app',
   role: 'app',
   pos: { x: 7, y: 50 },
-  posMobile: { x: 50, y: 6 },
+  posMobile: { x: 50, y: 4.7 },
 };
 
 export const GATEWAY_NODE: FlowNode = {
   id: 'gateway',
   role: 'gateway',
   pos: { x: 50, y: 50 },
-  posMobile: { x: 50, y: 22 },
+  posMobile: { x: 50, y: 17.3 },
 };
 
 /**
@@ -93,41 +88,56 @@ export const GATEWAY_NODE: FlowNode = {
  * ring or a grid, so it reads as an organic mesh of services. Requests route
  * *through the middle* and media streams back out along every spoke.
  *
- * Desktop (`pos`) values are the baked output of a deterministic seeded layout
- * (mulberry32): each provider gets a random angle + elliptical radius, rejected
- * if it lands in the app→gateway corridor (x<48 & |y-50|<13), too near/far from
- * the hub, off-stage, or within ~13% of another node. Mobile (`posMobile`,
- * <=920px) is a staggered, jittered stack (alternating rows offset) — again not
- * a rigid grid. Regenerate both with the same seed if retuning; the renderer
- * reads each node's live on-screen rect, so the spokes follow wherever they land.
+ * A position is the center of a node's label, in percent of the stage. In the
+ * wide layout (`pos`) no label covers another, the gateway's card or the corridor;
+ * the stacked one (`posMobile`, <=920px) has rows of three, each a little off its
+ * neighbours'. scripts/derive-capabilities.test.mjs holds both to that, from the
+ * narrowest stage to the widest, and the list to the catalog. The renderer reads
+ * each node's live on-screen rect, so the spokes follow wherever a node lands.
  *
- * Each provider may produce more than one modality: `kind` is the headline
- * (drives the halo tint); the Image/Video *tags* on the node and the kind of
- * media that streams back come from `outputs` (attached below). Node array order
- * is irrelevant to layout — the shader reads per-slot `kind`/flags, not position.
+ * `kind` is the headline modality and tints the halo; the tags on the node and
+ * the media that streams back come from `outputs` (attached below). The order of
+ * the array is irrelevant to the layout.
  */
 const PROVIDER_NODES_RAW: FlowNode[] = [
-  // Scattered around the hub (deterministic seeded jitter, not a ring/grid):
-  // varied radius + angle per provider, with the left app→gateway corridor and a
-  // minimum node separation respected. `kind` is the headline modality (halo
-  // tint); the Image/Video tags shown on each node come from `outputs` below.
-  { id: 'openai', role: 'provider', name: 'OpenAI', initial: 'OA', logo: 'openai.png', kind: 'image', pos: { x: 60.7, y: 87.7 }, posMobile: { x: 13, y: 37.3 } },
-  { id: 'replicate', role: 'provider', name: 'Replicate', initial: 'Re', logo: 'replicate.png', kind: 'image', pos: { x: 48.6, y: 21.6 }, posMobile: { x: 76.1, y: 36.8 } },
-  { id: 'bfl', role: 'provider', name: 'BFL', initial: 'BF', logo: 'black-forest-labs.png', kind: 'image', pos: { x: 45, y: 88.9 }, posMobile: { x: 24.9, y: 45.3 } },
-  { id: 'ideogram', role: 'provider', name: 'Ideogram', initial: 'Id', logo: 'ideogram.svg', kind: 'image', pos: { x: 21.2, y: 74 }, posMobile: { x: 54.5, y: 46.3 } },
-  { id: 'recraft', role: 'provider', name: 'Recraft', initial: 'Rc', logo: 'recraft.png', kind: 'image', pos: { x: 82.5, y: 68.3 }, posMobile: { x: 85, y: 46.8 } },
-  { id: 'leonardo', role: 'provider', name: 'Leonardo', initial: 'Le', logo: 'leonardo-ai.png', kind: 'image', pos: { x: 86.4, y: 52.9 }, posMobile: { x: 13, y: 54.5 } },
-  { id: 'google', role: 'provider', name: 'Google', initial: 'Go', logo: 'google.png', kind: 'image', pos: { x: 58.5, y: 13.4 }, posMobile: { x: 42.4, y: 56.9 } },
-  { id: 'fal', role: 'provider', name: 'Fal', initial: 'Fa', logo: 'fal.png', kind: 'image', pos: { x: 37.5, y: 14.1 }, posMobile: { x: 75, y: 54.6 } },
-  { id: 'runway', role: 'provider', name: 'Runway', initial: 'Rw', logo: 'runway.png', kind: 'video', pos: { x: 77.9, y: 39.3 }, posMobile: { x: 23.4, y: 66.6 } },
-  { id: 'luma', role: 'provider', name: 'Luma', initial: 'Lu', logo: 'luma.png', kind: 'video', pos: { x: 73.5, y: 23.2 }, posMobile: { x: 52.7, y: 64.1 } },
-  { id: 'kling', role: 'provider', name: 'Kling', initial: 'Kl', logo: 'kling.png', kind: 'video', pos: { x: 29.2, y: 84.5 }, posMobile: { x: 83.2, y: 63.6 } },
-  { id: 'minimax', role: 'provider', name: 'MiniMax', initial: 'MM', logo: 'minimax.png', kind: 'video', pos: { x: 40, y: 75.9 }, posMobile: { x: 13, y: 74.6 } },
-  { id: 'bytedance', role: 'provider', name: 'ByteDance', initial: 'BD', logo: 'bytedance.svg', kind: 'video', pos: { x: 65, y: 72.7 }, posMobile: { x: 39.5, y: 76 } },
-  { id: 'hunyuan', role: 'provider', name: 'Hunyuan', initial: 'Hy', logo: 'tencent-hunyuan.svg', kind: 'video', pos: { x: 78.7, y: 83 }, posMobile: { x: 23.3, y: 84.5 } },
-  { id: 'vidu', role: 'provider', name: 'Vidu', initial: 'Vd', logo: 'vidu.png', kind: 'video', pos: { x: 89.4, y: 31.4 }, posMobile: { x: 60.9, y: 83.9 } },
-  { id: 'pixverse', role: 'provider', name: 'PixVerse', initial: 'Px', logo: 'pixverse.png', kind: 'video', pos: { x: 73.6, y: 56.6 }, posMobile: { x: 87, y: 84.6 } },
+  { id: 'openai', role: 'provider', name: 'OpenAI', initial: 'OA', logo: 'openai.png', kind: 'image', pos: { x: 60.7, y: 88 }, posMobile: { x: 15.4, y: 31.8 } },
+  { id: 'replicate', role: 'provider', name: 'Replicate', initial: 'Re', logo: 'replicate.png', kind: 'image', pos: { x: 56.6, y: 25.6 }, posMobile: { x: 50.8, y: 39.5 } },
+  { id: 'bfl', role: 'provider', name: 'BFL', initial: 'BF', logo: 'black-forest-labs.png', kind: 'image', pos: { x: 48.1, y: 89.1 }, posMobile: { x: 86.4, y: 38.7 } },
+  { id: 'ideogram', role: 'provider', name: 'Ideogram', initial: 'Id', logo: 'ideogram.svg', kind: 'image', pos: { x: 19.6, y: 70.5 }, posMobile: { x: 13.5, y: 47.6 } },
+  { id: 'recraft', role: 'provider', name: 'Recraft', initial: 'Rc', logo: 'recraft.png', kind: 'image', pos: { x: 88.2, y: 70 }, posMobile: { x: 50.8, y: 31.2 } },
+  { id: 'leonardo', role: 'provider', name: 'Leonardo', initial: 'Le', logo: 'leonardo-ai.png', kind: 'image', pos: { x: 92.1, y: 48.6 }, posMobile: { x: 49.9, y: 47 } },
+  { id: 'google', role: 'provider', name: 'Google', initial: 'Go', logo: 'google.png', kind: 'image', pos: { x: 54.9, y: 11.4 }, posMobile: { x: 85.9, y: 32 } },
+  { id: 'fal', role: 'provider', name: 'Fal', initial: 'Fa', logo: 'fal.png', kind: 'image', pos: { x: 34.5, y: 12.2 }, posMobile: { x: 14.3, y: 80.8 } },
+  { id: 'runway', role: 'provider', name: 'Runway', initial: 'Rw', logo: 'runway.png', kind: 'video', pos: { x: 77.8, y: 39.8 }, posMobile: { x: 51.3, y: 80.2 } },
+  { id: 'luma', role: 'provider', name: 'Luma', initial: 'Lu', logo: 'luma.png', kind: 'video', pos: { x: 76, y: 21.7 }, posMobile: { x: 86.4, y: 47.8 } },
+  { id: 'kling', role: 'provider', name: 'Kling', initial: 'Kl', logo: 'kling.png', kind: 'video', pos: { x: 24.3, y: 85.9 }, posMobile: { x: 15.5, y: 55.4 } },
+  { id: 'minimax', role: 'provider', name: 'MiniMax', initial: 'MM', logo: 'minimax.png', kind: 'video', pos: { x: 12.5, y: 86.1 }, posMobile: { x: 51.3, y: 56 } },
+  { id: 'bytedance', role: 'provider', name: 'ByteDance', initial: 'BD', logo: 'bytedance.svg', kind: 'video', pos: { x: 61, y: 73 }, posMobile: { x: 83.8, y: 55.2 } },
+  { id: 'hunyuan', role: 'provider', name: 'Hunyuan', initial: 'Hy', kind: 'video', pos: { x: 76.4, y: 72.9 }, posMobile: { x: 48.4, y: 71.8 } },
+  { id: 'vidu', role: 'provider', name: 'Vidu', initial: 'Vd', logo: 'vidu.png', kind: 'video', pos: { x: 90, y: 25.3 }, posMobile: { x: 14.9, y: 64.1 } },
+  { id: 'pixverse', role: 'provider', name: 'PixVerse', initial: 'Px', logo: 'pixverse.png', kind: 'video', pos: { x: 77, y: 56.9 }, posMobile: { x: 84.1, y: 71 } },
+  { id: 'alibaba', role: 'provider', name: 'Alibaba', initial: 'Al', kind: 'video', pos: { x: 9.5, y: 28.6 }, posMobile: { x: 49.2, y: 63.5 } },
+  { id: 'bedrock', role: 'provider', name: 'Bedrock', initial: 'Be', logo: 'amazon-bedrock.png', kind: 'image', pos: { x: 44.3, y: 27.9 }, posMobile: { x: 85.1, y: 64.3 } },
+  { id: 'meshy', role: 'provider', name: 'Meshy', initial: 'Ms', kind: 'model3d', pos: { x: 7.6, y: 67.3 }, posMobile: { x: 85.9, y: 79.5 } },
+  { id: 'pixellab', role: 'provider', name: 'PixelLab', initial: 'PL', kind: 'image', pos: { x: 21.6, y: 8.5 }, posMobile: { x: 16.4, y: 38.2 } },
+  { id: 'tokenhub', role: 'provider', name: 'TokenHub', initial: 'TH', kind: 'video', pos: { x: 91.2, y: 89.5 }, posMobile: { x: 30.9, y: 89.9 } },
+  { id: 'tripo', role: 'provider', name: 'Tripo', initial: 'Tr', kind: 'model3d', pos: { x: 79, y: 87.3 }, posMobile: { x: 69, y: 89.8 } },
+  { id: 'xai', role: 'provider', name: 'xAI', initial: 'xA', kind: 'image', pos: { x: 36.1, y: 80.5 }, posMobile: { x: 15.2, y: 72 } },
 ];
+
+/**
+ * From where on, in percent of the stage, a node's list of models opens another
+ * way than down and centred under it: above it (`up`), or from its left (`start`)
+ * or right (`end`) edge. The list is 190px wide and up to 320px high, and the
+ * stage cuts off what leaves it.
+ */
+export const PANEL_TURNS = { wide: { up: 56, start: 12, end: 88 }, stacked: { up: 70, start: 34, end: 66 } } as const;
+
+/** Where the list of a node at `pos` opens in a layout. */
+export function panelPlace({ x, y }: Coord, layout: keyof typeof PANEL_TURNS): { side: 'up' | 'down'; align: 'start' | 'center' | 'end' } {
+  const turns = PANEL_TURNS[layout];
+  return { side: y > turns.up ? 'up' : 'down', align: x < turns.start ? 'start' : x > turns.end ? 'end' : 'center' };
+}
 
 /** Safe default for any provider missing from the generated snapshot. */
 function vocabFor(id: string): InputVocab {
@@ -140,9 +150,7 @@ function vocabFor(id: string): InputVocab {
  * returns at least its own modality.
  */
 function outputsFor(id: string, kind: MediaKind | undefined): OutputModalities {
-  const o = PROVIDER_CAPABILITIES[id]?.outputs;
-  if (o && (o.image || o.video)) return o;
-  return { image: kind !== 'video', video: kind === 'video', model3d: o?.model3d ?? false };
+  return PROVIDER_CAPABILITIES[id]?.outputs ?? { image: kind === 'image', video: kind === 'video', model3d: kind === 'model3d' };
 }
 
 /** Provider nodes with input vocabulary + output modalities attached from the registry. */
@@ -187,13 +195,12 @@ export function inputsMask(node: FlowNode): number {
 }
 
 /**
- * Pack a node's output modalities into the 2-bit mask the shader reads to vary
- * the returning media tile: image = 1, video = 2 (a both-capable provider = 3
- * alternates image/video returns). Falls back to the headline `kind` for
- * app/gateway or providers without an `outputs` set.
+ * Pack a node's output modalities into the 3-bit mask the shader reads to vary
+ * the returning media tile: image = 1, video = 2, 3D = 4 (a provider of several
+ * alternates them). 0 for app/gateway, which send nothing back.
  */
 export function outputsMask(node: FlowNode): number {
   const o = node.outputs;
-  if (!o) return node.kind === 'video' ? 2 : 1;
-  return (o.image ? 1 : 0) | (o.video ? 2 : 0);
+  if (!o) return 0;
+  return (o.image ? 1 : 0) | (o.video ? 2 : 0) | (o.model3d ? 4 : 0);
 }

@@ -12,7 +12,7 @@ class CacheStatus:
 
     Attributes:
         enabled (bool):
-        entries (int):
+        entries (int): How many answers it holds, on this replica.
     """
 
     enabled: bool

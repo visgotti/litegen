@@ -8,6 +8,7 @@ use super::auth::Caller;
 use super::catalog::{Gate, Http, ToolDef};
 use super::Surface;
 use crate::api::handlers::management::require_gateway_admin;
+use crate::api::handlers::may_clear_cache;
 use crate::api::handlers::users::may_manage_users;
 use crate::api::middleware::{is_deployment_reader, is_platform_admin, AppState, KeyContext, Scope};
 use crate::auth::permissions::Permission;
@@ -24,8 +25,7 @@ pub fn visible(def: &ToolDef, caller: &Caller, state: &AppState) -> bool {
     }
     let ctx = &caller.ctx;
     // The AI tools act inside a tenant. The hosted master key has none, so of
-    // them it can only use the catalog (403 everywhere else: `no_active_org`
-    // on the generation routes, `forbidden_no_org` on the generation reads).
+    // them it can only use the catalog (403 `no_active_org` everywhere else).
     if caller.surface == Surface::Ai && ctx.org_id.is_none() && def.toolset != "catalog" {
         return false;
     }
@@ -50,6 +50,8 @@ fn passes(def: &ToolDef, ctx: &KeyContext, state: &AppState) -> bool {
         // grant never shows them, whatever its scopes.
         Gate::Scope(Scope::Generate) => has(Scope::Generate) && (ctx.user.is_none() || key || ctx.permissions.contains(&Permission::GenerationCreate)),
         Gate::Scope(scope) => has(scope),
+        Gate::OrgScope(scope) => has(scope) && ctx.org_id.is_some(),
+        Gate::ClearCache => has(Scope::Admin) && may_clear_cache(ctx, state.mode),
         Gate::AnyScope(scopes) => scopes.iter().any(|s| has(*s)),
         Gate::OrgRead(perm) => is_platform_admin(ctx) || user_may(perm, Scope::Read) || (key && may(Scope::Read)),
         Gate::OrgWrite(perm) => is_platform_admin(ctx) || user_may(perm, Scope::Admin) || (key && has(Scope::Admin)),
@@ -66,6 +68,7 @@ fn passes(def: &ToolDef, ctx: &KeyContext, state: &AppState) -> bool {
         // A person's own things: reading needs no particular scope (it is
         // their account), changing needs `admin`.
         Gate::User => ctx.user.is_some() && (def.method == Http::Get || may(Scope::Admin)),
+        Gate::Key => ctx.user.is_none(),
         Gate::Any => true,
     }
 }

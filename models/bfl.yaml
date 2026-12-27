@@ -788,10 +788,11 @@ models:
     display_name: FLUX 3.1 Image
     description: Black Forest Labs FLUX 3.1 Image — generation and editing up to 4K with a painted mask, up to ten references, placed objects and text, and a fast mode.
     docs_url: https://docs.bfl.ml/api-reference/utility/generate-an-image-with-flux-3-1
-    # Per image, by size and mode: $0.03 at 1K, $0.042 at 1.5K, $0.06 at 2K,
-    # $0.13 at 2.5K, $0.203 at 3.5K and $0.28 at 4K; fast $0.015, $0.024, $0.04,
-    # $0.066, $0.089 and $0.11, references included. Those sizes are 1, 2, 4, 8,
-    # 12 and 16 MP, and "Sizes between tiers are billed at the nearest tier (for
+    # Per image, by size and mode: "1K | $0.03", "1.5K | $0.042", "2K | $0.06",
+    # "2.5K | $0.13", "3.5K | $0.203" and "4K | $0.28"; fast "1K | $0.015",
+    # "1.5K | $0.024", "2K | $0.04", "2.5K | $0.066", "3.5K | $0.089" and
+    # "4K | $0.11", references included. Those sizes are 1, 2, 4, 8, 12 and
+    # 16 MP, and "Sizes between tiers are billed at the nearest tier (for
     # example, a 5 MP image is billed at the 2K price).": a `size` takes the
     # tier nearest its pixels, and wins over a named one, as width and height
     # do ("overrides `aspect_ratio` and `resolution`"). List prices: BFL takes
@@ -1067,6 +1068,7 @@ models:
         kind: source_video
         formats: [mp4]
         max_duration_s: 15
+        max_bytes: 50000000 # "mp4 as a public URL or base64, ≤ 50 MB"
         extend_output: added
         label: Source clip
         description: The MP4 to continue, at most 50 MB and 15 seconds.
@@ -1119,6 +1121,7 @@ models:
         formats: [mp4]
         min_duration_s: 0.71
         max_duration_s: 15
+        max_bytes: 50000000 # "mp4 as a public URL or base64, ≤ 50 MB"
         label: Source clip
         description: "The MP4 to edit, 0.71 to 15 s and up to 50 MB, at least 160 pixels a side."
     extra_allowlist: [safety_tolerance]

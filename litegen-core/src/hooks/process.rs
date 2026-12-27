@@ -8,12 +8,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::Value;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 use tokio::sync::{mpsc, oneshot};
 
 use super::config::{ResolvedHook, Runtime};
 use super::protocol::{Answer, Call, Ready};
+use crate::util::locked;
 
 const RUNNER_PY: &str = include_str!("runners/runner.py");
 const RUNNER_MJS: &str = include_str!("runners/runner.mjs");
@@ -22,8 +23,10 @@ const RUNNER_MJS: &str = include_str!("runners/runner.mjs");
 const READY_TIMEOUT: Duration = Duration::from_secs(10);
 /// Restart backoff: from the first value, doubling, up to the second.
 const RESTART_BACKOFF: (Duration, Duration) = (Duration::from_millis(100), Duration::from_secs(5));
-/// Lines of a hook's stderr kept for error messages.
+/// Lines of a hook's stderr kept for the log line of a crash.
 const STDERR_TAIL: usize = 5;
+/// The most of a line a hook prints that is logged as one, in bytes.
+const MAX_LINE: u64 = 8 * 1024;
 /// Timeouts in a row after which a hook counts as hung: litegen kills it,
 /// and the supervisor starts it again.
 const HANG_LIMIT: u32 = 3;
@@ -88,6 +91,20 @@ impl std::fmt::Display for HookCallError {
 
 impl std::error::Error for HookCallError {}
 
+impl HookCallError {
+    /// What the caller is told. The rest, such as the hook's traceback or the
+    /// last lines it printed, is the operator's and goes to litegen's log:
+    /// `pre_call` runs before anyone has said who they are.
+    pub fn outcome(&self) -> &'static str {
+        match self {
+            HookCallError::Timeout => "did not answer in time",
+            HookCallError::Crashed(_) => "crashed",
+            HookCallError::Raised(_) => "raised an error",
+            HookCallError::Malformed(_) => "gave an answer litegen can't use",
+        }
+    }
+}
+
 /// Write the runner for `runtime` into `dir`, returning its path.
 pub fn write_runner(dir: &Path, runtime: Runtime) -> std::io::Result<PathBuf> {
     let (file, source) = match runtime {
@@ -123,7 +140,7 @@ struct Shared {
 
 impl Shared {
     fn tail(&self) -> String {
-        let tail = self.stderr_tail.lock().unwrap();
+        let tail = locked(&self.stderr_tail);
         if tail.is_empty() { String::new() } else { format!("; last output: {}", tail.iter().cloned().collect::<Vec<_>>().join(" | ")) }
     }
 }
@@ -185,12 +202,12 @@ impl HookProcess {
     }
 
     /// Run `f` with `args`. Calls overlap; each waits at most `timeout`.
-    pub async fn call(&self, f: HookFn, args: Vec<Value>, timeout: Duration) -> Result<HookOutcome, HookCallError> {
+    pub async fn call(&self, f: HookFn, args: &[&Value], timeout: Duration) -> Result<HookOutcome, HookCallError> {
         let id = self.shared.next_id.fetch_add(1, Ordering::SeqCst);
-        let line = serde_json::to_string(&Call { id, function: f.name(), args: &args })
+        let line = serde_json::to_string(&Call { id, function: f.name(), args })
             .map_err(|e| HookCallError::Malformed(format!("cannot encode the call: {e}")))?;
         let rx = {
-            let mut conn = self.shared.conn.lock().unwrap();
+            let mut conn = locked(&self.shared.conn);
             let Some(writer) = conn.writer.clone() else {
                 return Err(HookCallError::Crashed("the hook process is restarting".into()));
             };
@@ -205,7 +222,7 @@ impl HookProcess {
         };
         let answer = match tokio::time::timeout(timeout, rx).await {
             Err(_) => {
-                self.shared.conn.lock().unwrap().pending.remove(&id);
+                locked(&self.shared.conn).pending.remove(&id);
                 // A hook stuck in a loop never exits, so the crash restart
                 // can't see it: enough timeouts in a row restart it instead.
                 if self.shared.timeouts_in_a_row.fetch_add(1, Ordering::SeqCst) + 1 >= HANG_LIMIT {
@@ -228,7 +245,7 @@ impl Drop for HookProcess {
         // The supervisor owns the child, spawned with kill_on_drop.
         self.supervisor.abort();
         {
-            let mut conn = self.shared.conn.lock().unwrap();
+            let mut conn = locked(&self.shared.conn);
             conn.writer = None;
             for (_, (_, tx)) in conn.pending.drain() {
                 let _ = tx.send(Err(HookCallError::Crashed("the hook was shut down".into())));
@@ -298,7 +315,7 @@ async fn spawn(hook: &ResolvedHook, runner: &Path, shared: &Arc<Shared>) -> Resu
     let stdin = child.stdin.take().expect("piped stdin");
     let stdout = child.stdout.take().expect("piped stdout");
     let stderr = child.stderr.take().expect("piped stderr");
-    shared.stderr_tail.lock().unwrap().clear();
+    locked(&shared.stderr_tail).clear();
     tokio::spawn(forward_stderr(shared.clone(), stderr));
 
     let mut lines = BufReader::new(stdout).lines();
@@ -321,7 +338,7 @@ async fn spawn(hook: &ResolvedHook, runner: &Path, shared: &Arc<Shared>) -> Resu
     let (tx, rx) = mpsc::unbounded_channel::<String>();
     tokio::spawn(write_lines(stdin, rx));
     let generation = {
-        let mut conn = shared.conn.lock().unwrap();
+        let mut conn = locked(&shared.conn);
         conn.generation += 1;
         conn.writer = Some(tx);
         conn.generation
@@ -374,13 +391,24 @@ async fn write_lines(mut stdin: ChildStdin, mut rx: mpsc::UnboundedReceiver<Stri
 /// Deliver answers to their calls; when the child's stdout ends, fail the
 /// calls that generation still owed.
 async fn read_answers(shared: Arc<Shared>, mut lines: Lines<BufReader<ChildStdout>>, generation: u64) {
-    while let Ok(Some(line)) = lines.next_line().await {
+    loop {
+        let line = match lines.next_line().await {
+            Ok(Some(line)) => line,
+            Ok(None) => break,
+            // Nothing more can be read from a child that may still be
+            // running: killed, it is started again.
+            Err(e) => {
+                tracing::warn!(target: "litegen::hooks", hook = %shared.name, error = %e, "the hook's answers can no longer be read; restarting it");
+                shared.kill.notify_waiters();
+                break;
+            }
+        };
         if line.trim().is_empty() {
             continue;
         }
         match serde_json::from_str::<Answer>(&line) {
             Ok(answer) => {
-                if let Some((_, tx)) = shared.conn.lock().unwrap().pending.remove(&answer.id) {
+                if let Some((_, tx)) = locked(&shared.conn).pending.remove(&answer.id) {
                     let _ = tx.send(Ok(answer));
                 }
             }
@@ -388,7 +416,7 @@ async fn read_answers(shared: Arc<Shared>, mut lines: Lines<BufReader<ChildStdou
         }
     }
     let reason = format!("the hook process exited{}", shared.tail());
-    let mut conn = shared.conn.lock().unwrap();
+    let mut conn = locked(&shared.conn);
     if conn.generation == generation {
         conn.writer = None;
     }
@@ -400,11 +428,22 @@ async fn read_answers(shared: Arc<Shared>, mut lines: Lines<BufReader<ChildStdou
     }
 }
 
+/// Log what the hook prints, a line at a time, for as long as it runs. A
+/// library or a subprocess may print anything, so bytes that aren't UTF-8
+/// are replaced and a line is logged in pieces past [`MAX_LINE`]. Stopping
+/// early would close the pipe, and the hook's next `print` would then fail.
 async fn forward_stderr(shared: Arc<Shared>, stderr: ChildStderr) {
-    let mut lines = BufReader::new(stderr).lines();
-    while let Ok(Some(line)) = lines.next_line().await {
+    let mut reader = BufReader::new(stderr);
+    let mut bytes = Vec::new();
+    loop {
+        bytes.clear();
+        match (&mut reader).take(MAX_LINE).read_until(b'\n', &mut bytes).await {
+            Ok(0) | Err(_) => return,
+            Ok(_) => {}
+        }
+        let line = String::from_utf8_lossy(&bytes).trim_end_matches(['\r', '\n']).to_string();
         tracing::info!(target: "litegen::hooks", hook = %shared.name, "{line}");
-        let mut tail = shared.stderr_tail.lock().unwrap();
+        let mut tail = locked(&shared.stderr_tail);
         if tail.len() == STDERR_TAIL {
             tail.pop_front();
         }

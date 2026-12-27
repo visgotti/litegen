@@ -1,30 +1,26 @@
 import { defineConfig } from '@playwright/test';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { recording } from './e2e/recording';
+import { BINARY_PATH, SERVER_ENV } from './e2e/server';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-// The release binary by default; LITEGEN_E2E_BINARY points at another build,
-// as in playwright.config.ts.
-const BINARY_PATH = process.env.LITEGEN_E2E_BINARY
-  ? path.resolve(process.env.LITEGEN_E2E_BINARY)
-  : path.resolve(__dirname, '../litegen-core/target/release/litegen');
 const BACKEND_CWD = path.resolve(__dirname, '../litegen-core'); // so embedded ./migrations/sqlite resolves
-const MODELS_DIR = path.resolve(__dirname, '../models');
 const DB_PATH = '/tmp/litegen-e2e-mt.db';
 
 export default defineConfig({
   testDir: './e2e-mt',
+  // A test.only left in a spec fails CI instead of hiding the rest.
+  forbidOnly: !!process.env.CI,
+  // A machine that is building something else at the same time answers slowly.
+  expect: { timeout: 10_000 },
   timeout: 240_000,
   reporter: [['list'], ['html', { open: 'never' }]],
   use: {
     baseURL: 'http://127.0.0.1:5274/',
-    video: 'on',
-    trace: 'on',
-    launchOptions: {
-      slowMo: 250,
-    },
+    ...recording(true),
   },
   webServer: [
     {
@@ -38,7 +34,7 @@ export default defineConfig({
       reuseExistingServer: false,
       timeout: 60_000,
       env: {
-        LITEGEN__SERVER__HOST: '127.0.0.1',
+        ...SERVER_ENV,
         LITEGEN__SERVER__PORT: '5199',
         // As in production, the public URL is the dashboard's origin + /api
         // (vite proxies /api like Caddy does): the MCP OAuth issuer, and the
@@ -48,11 +44,9 @@ export default defineConfig({
         LITEGEN__MODE: 'hosted',
         LITEGEN__MASTER_KEY: 'mt-master-key',
         LITEGEN__SECRETS_KEY: 'MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=', // 32 bytes base64
-        LITEGEN_MODELS_DIR: MODELS_DIR,
-        LITEGEN__PROVIDERS__MOCK__API_KEY: '', // enable the credential-free mock provider
+        // The one file operator.spec.ts may import provider keys from.
+        LITEGEN__PROVIDER_KEY_FILES: path.resolve(__dirname, 'e2e-mt/fixtures/provider-keys.yaml'),
         LITEGEN_CORS_ORIGINS: 'http://localhost:5274,http://127.0.0.1:5274',
-        LITEGEN__CORS__ALLOW_CREDENTIALS: 'true',
-        LITEGEN__COOKIE_INSECURE_DEV: 'true',
       },
     },
     {

@@ -9,8 +9,9 @@
 // routes only those ids there).
 // Every page is read the same way: ids from its embedded spec's request
 // `model` enum — the values that endpoint accepts, whatever their spelling —
-// and the snapshot is that spec with prose keys pruned.
-import { markdownExcerpt, openapiModelIds, parseYaml, yamlPrune } from '../extract.mjs';
+// and the snapshot is that spec with prose keys pruned. The pay-as-you-go page
+// holds every price: its Video and Image tables are the `pricing` snapshot.
+import { htmlTableRows, markdownExcerpt, openapiModelIds, parseYaml, yamlPrune } from '../extract.mjs';
 
 const DOCS = 'https://platform.minimax.io/docs/api-reference';
 const page = (key, slug, path) => ({
@@ -20,6 +21,25 @@ const page = (key, slug, path) => ({
   extract: (_md, body) => openapiModelIds(parseYaml(markdownExcerpt(body, { lang: 'yaml' })), { paths: [path] }),
   snapshot: (_md, body) => yamlPrune(markdownExcerpt(body, { lang: 'yaml' })),
 });
+
+/**
+ * The price page's Video and Image sections: each table row beside its model,
+ * and the notes on what is free. A table without a price (the tasks a model
+ * runs) is left out.
+ */
+function priceLines(md) {
+  const text = md.replace(/^> ?/gm, '').replace(/\*\*/g, '').replace(/\\\$/g, '$');
+  const sections = text.split(/^(?=## )/m).filter((s) => /^## (?:Video|Image)\s*$/.test(s.split('\n', 1)[0]));
+  const lines = sections.flatMap((section) =>
+    section
+      .replace(/<table>[\s\S]*?<\/table>/g, (table) => (table.includes('$') ? htmlTableRows(table).map((r) => `| ${r.join(' | ')} |`).join('\n') : ''))
+      .split('\n')
+      .map((l) => l.trim())
+      .filter((l) => /^(?:#{2,3} |\* |Model: )/.test(l) || (l.startsWith('| ') && (l.includes('$') || /^\| (?:Model|Task) \| (?:Output|Input)/.test(l)))),
+  );
+  if (sections.length !== 2 || !lines.some((l) => /^\| .*\$\d/.test(l))) throw new Error('no Video and Image price tables — the price page was restructured');
+  return lines;
+}
 
 export default {
   provider: 'minimax',
@@ -55,6 +75,15 @@ export default {
     page('first-last-frame', 'video-generation-fl2v', '/v1/video_generation'),
     page('subject-reference', 'video-generation-s2v', '/v1/video_generation'),
     page('video-v2', 'video-generation-v2-create', '/v2/video_generation'),
+    {
+      key: 'pricing',
+      index: true,
+      prices: true,
+      url: 'https://platform.minimax.io/docs/pricing/overview.md',
+      expect: 'text',
+      extract: (md) => priceLines(md).filter((l) => l.startsWith('| ')).flatMap((l) => l.split(' | ')[0].match(/\b(?:MiniMax|[TIS]2V|image)-[\w.-]*\w/g) ?? []),
+      snapshot: (md) => priceLines(md).join('\n') + '\n',
+    },
     {
       key: 'pages',
       index: true,

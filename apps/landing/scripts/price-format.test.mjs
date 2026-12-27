@@ -84,9 +84,16 @@ test('a price rule reads as the engine applies it', () => {
     [en, 'en', { when: [], effect: { kind: 'perItem', value: 0.06, list: 'animations' } }, 'always: $0.06 per entry in animations'],
     // A count is of a list's entries, a measure of its own unit.
     [en, 'en', { when: [], effect: { kind: 'addPerItem', value: 0.01, list: 'references' } }, 'always: + $0.01 per entry in references'],
+    [en, 'en', { when: [], effect: { kind: 'addPerItem', value: 0.012, list: 'references.init' } }, 'always: + $0.012 per entry in references.init'],
     [en, 'en', { when: [], effect: { kind: 'addPerItem', value: 0.01, list: 'source_seconds' } }, 'always: + $0.01 × source_seconds'],
     [en, 'en', { when: [], effect: { kind: 'perItem', value: 0.06, list: 'source_seconds_started' } }, 'always: $0.06 × source_seconds_started'],
     [es, 'es', { when: [], effect: { kind: 'addPerItem', value: 0.01, list: 'source_seconds' } }, 'siempre: + 0,01 US$ × source_seconds'],
+    // A long prompt's tokens, at the rate per million that a vendor's page gives and a reader can hold it to.
+    [en, 'en', { when: [], effect: { kind: 'addPerItem', value: 0.000005, list: 'prompt_tokens_over_1000' } }, 'always: + $5.00 per 1M tokens of the prompt past its first 1,000'],
+    [en, 'en', { when: [], effect: { kind: 'addPerItem', value: 0.000001764, list: 'prompt_tokens_over_1000' } }, 'always: + $1.764 per 1M tokens of the prompt past its first 1,000'],
+    [en, 'en', { when: [], effect: { kind: 'addPerItem', value: 0.0000003125, list: 'prompt_tokens_over_1000' } }, 'always: + $0.3125 per 1M tokens of the prompt past its first 1,000'],
+    [en, 'en', { when: [], effect: { kind: 'perItem', value: 0.0000023, list: 'prompt_tokens_over_1000' } }, 'always: $2.30 per 1M tokens of the prompt past its first 1,000'],
+    [es, 'es', { when: [], effect: { kind: 'addPerItem', value: 0.0000015, list: 'prompt_tokens_over_1000' } }, 'siempre: + 1,50\u00a0US$ por cada millón de tokens del prompt a partir de los primeros 1000'],
     [en, 'en', { when: [], effect: { kind: 'multiplyPerMegapixelAbove', value: 1.048576 } }, 'always: × megapixels ÷ 1.048576, above 1.048576 MP'],
     // vidu/viduq2-turbo's shipped rule lowers the price: never "+ -$0.01".
     [en, 'en', { when: [], effect: { kind: 'addUsd', value: -0.01 } }, 'always: − $0.01'],
@@ -105,11 +112,26 @@ test('a price rule reads as the engine applies it', () => {
 });
 
 test('a head names the price and what one charge buys', () => {
-  const pricing = { baseCostUsd: 0.003, unit: 'image', rules: [] };
-  assert.equal(fmt.priceText(pricing, translator('en'), 'en'), '$0.003 / image');
-  assert.equal(fmt.priceText(pricing, translator('es'), 'es'), '0,003 US$ / imagen');
-  assert.equal(fmt.priceText({ baseCostUsd: 0.06, unit: 'model3d', rules: [] }, translator('en'), 'en'), '$0.06 / 3D model');
-  assert.equal(fmt.priceText({ baseCostUsd: 0.005, unit: 'request', rules: [] }, translator('en'), 'en'), '$0.005 / request');
+  const head = (pricing, locale = 'en') => fmt.priceText({ pricing: { rules: [], ...pricing }, params: [], refRoles: [] }, translator(locale), locale);
+  assert.equal(head({ baseCostUsd: 0.003, unit: 'image' }), '$0.003 / image');
+  assert.equal(head({ baseCostUsd: 0.003, unit: 'image' }, 'es'), '0,003 US$ / imagen');
+  assert.equal(head({ baseCostUsd: 0.06, unit: 'model3d' }), '$0.06 / 3D model');
+  assert.equal(head({ baseCostUsd: 0.005, unit: 'request' }), '$0.005 / request');
+});
+
+test('a price that follows the length of the clip says which length it is for', () => {
+  // One model at $0.246 a second is $7.38 where 30 s is the default, and $1.23 where 5 s is.
+  const clip = (rules, params = [{ name: 'duration_seconds', kind: 'number', default: 30 }]) => ({ pricing: { baseCostUsd: 7.38, unit: 'video', rules }, params, refRoles: [] });
+  const bySecond = { when: [], effect: { kind: 'perSecond', value: 0.246 } };
+  assert.equal(fmt.priceText(clip([bySecond]), translator('en'), 'en'), '$7.38 / 30 s video');
+  assert.equal(fmt.priceText(clip([bySecond]), translator('es'), 'es'), '7,38 US$ / vídeo de 30 s');
+  assert.equal(fmt.priceText(clip([{ when: [{ fact: 'duration_seconds', is: 'eq', value: 10 }], effect: { kind: 'usd', value: 1 } }]), translator('en'), 'en'), '$7.38 / 30 s video');
+  assert.match(fmt.priceDefaultText(clip([bySecond]), translator('en'), 'en'), /^\$7\.38 \/ 30 s video for the default request/);
+  // Whatever its length, or with none to name.
+  assert.equal(fmt.priceText(clip([{ when: [{ fact: 'resolution', is: 'eq', value: '4k' }], effect: { kind: 'multiply', value: 2 } }]), translator('en'), 'en'), '$7.38 / video');
+  assert.equal(fmt.priceText(clip([bySecond], [{ name: 'duration_seconds', kind: 'number' }]), translator('en'), 'en'), '$7.38 / video');
+  // An edit is as long as its source, and is priced for one of 5 s.
+  assert.equal(fmt.priceText(clip([bySecond], [{ name: 'source_video', kind: 'video_input' }]), translator('en'), 'en'), '$7.38 / 5 s video');
 });
 
 test('the default request is worded the way the conformance test builds it', () => {
@@ -166,6 +188,21 @@ test('every number a rule shows prints back to itself', () => {
       .filter(([, n]) => readNumber[locale](fmt.formatNumber(n, locale)) !== n)
       .map(([what, n]) => `${what}: ${n} prints ${fmt.formatNumber(n, locale)}`);
     assert.deepEqual(wrong, [], `${locale}: ${wrong.length} numbers do not print back`);
+  }
+});
+
+test('a shipped rate for a long prompt is worded per million tokens, never as millionths of a dollar', () => {
+  const t = translator('en');
+  const rates = readCatalog().flatMap((row) =>
+    (deriveModel(row).pricing?.rules ?? [])
+      .filter((rule) => rule.effect.list === 'prompt_tokens_over_1000')
+      .map((rule) => [row.id, fmt.ruleText(rule, t, 'en'), rule.effect.value * 1e6]),
+  );
+  assert.ok(rates.length >= 28, `expected every row billed by the token, got ${rates.length}`);
+  for (const [id, text, perMillion] of rates) {
+    const shown = readBack.en(text.match(/\$[\d.,]+/)[0]);
+    assert.ok(Math.abs(shown - perMillion) < 1e-9 && shown >= 0.25, `${id}: ${text}`);
+    assert.doesNotMatch(text, /prompt_tokens/, `${id}: ${text}`);
   }
 });
 

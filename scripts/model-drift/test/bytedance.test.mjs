@@ -119,6 +119,20 @@ test("prices are read from each medium's own Pricing section", () => {
   assert.doesNotMatch(snap, /seed-2-0-260128|seededit/);
 });
 
+// Since 2026-12-27 a tier's range stands in the cell with a bare `<`, between
+// real tags: "1536² × 1.05² < P ≤ 2048² …". Read as a tag, it took the price
+// after it along, up to the next `>`, and nothing watched the 2K and 4K prices.
+test('a bare < in a price cell is no tag', () => {
+  const cell =
+    '<br>921,600 ≤ P ≤ 1536² × 1.05² (2,601,123.84): $0.0200<br><br><div style="text-align: right"><br>1536² × 1.05² (2,601,123.84) < P ≤ 2048² × 1.05² (4,624,220.16): $0.0350</div><br><br>' +
+    '<div style="text-align: right"><br>2048² × 1.05² (4,624,220.16) < P ≤ 2880² (8,294,400): $0.0790</div><br>';
+  const md = PRICING.replace('|\`seedream-4-0-250828\` |Free |$0.03 |', `|\`dola-seedream-5-5-261028\` |<br>$0.008<br> |${cell} |`);
+  assert.notEqual(md, PRICING);
+  const snap = source('pricing').snapshot(page(md), '', { ours });
+  assert.match(snap, /dola-seedream-5-5-261028 \| \$0\.008 \| 921,600 ≤ P ≤ [^|]*\$0\.0200 [^|]*< P ≤ 2048² [^|]*\$0\.0350 [^|]*< P ≤ 2880² [^|]*\$0\.0790 \|/);
+  assert.doesNotMatch(snap, /<div|<br|text-align/, 'the real tags are gone');
+});
+
 test('a "new" badge glued to a bold name is not part of the name', () => {
   const md = '### Body parameters\n\n**layer_decompositionnew** `boolean` `Optional`\n\n**model** `string` `Required`\n';
   assert.deepEqual(source('video-api').extract(page(md)), ['layer_decomposition', 'model']);

@@ -32,12 +32,12 @@ class VideoGenerationResponse:
         provider (str): The provider.
         status (GenerationStatus):
         error (Union[None, Unset, str]): Error message if failed.
-        media (Union['VideoMedia', None, Unset]):
+        media (Union['VideoMedia', None, Unset]): What came back, read from the finished video.
         metadata (Union['VideoGenerationResponseMetadataType0', None, Unset]): The request's `metadata`, as sent.
         segments (Union[List['VideoSegment'], None, Unset]): An operation's clip, stretch by stretch: from the source or
-            generated
-            (3D doc §5). Absent on a plain generation.
-        usage (Union['UsageInfo', None, Unset]):
+            generated.
+            Absent on a plain generation.
+        usage (Union['UsageInfo', None, Unset]): Cost information.
         video_url (Union[None, Unset, str]): Video URL when completed.
         video_url_expires_at (Union[None, Unset, datetime.datetime]): When `video_url` stops working, if it is a signed
             link

@@ -30,6 +30,10 @@ def _parse_response(
         response_200 = EntityLimits.from_dict(response.json())
 
         return response_200
+    if response.status_code == 401:
+        response_401 = ErrorResponse.from_dict(response.json())
+
+        return response_401
     if response.status_code == 404:
         response_404 = ErrorResponse.from_dict(response.json())
 
@@ -56,7 +60,8 @@ def sync_detailed(
     *,
     client: Union[AuthenticatedClient, Client],
 ) -> Response[Union[EntityLimits, ErrorResponse]]:
-    """GET /v1/apps/{app_id}/limits
+    """GET /v1/apps/{app_id}/limits — The limits set for an app, and what it has
+    spent of its budget.
 
     Args:
         app_id (str):
@@ -85,7 +90,8 @@ def sync(
     *,
     client: Union[AuthenticatedClient, Client],
 ) -> Optional[Union[EntityLimits, ErrorResponse]]:
-    """GET /v1/apps/{app_id}/limits
+    """GET /v1/apps/{app_id}/limits — The limits set for an app, and what it has
+    spent of its budget.
 
     Args:
         app_id (str):
@@ -109,7 +115,8 @@ async def asyncio_detailed(
     *,
     client: Union[AuthenticatedClient, Client],
 ) -> Response[Union[EntityLimits, ErrorResponse]]:
-    """GET /v1/apps/{app_id}/limits
+    """GET /v1/apps/{app_id}/limits — The limits set for an app, and what it has
+    spent of its budget.
 
     Args:
         app_id (str):
@@ -136,7 +143,8 @@ async def asyncio(
     *,
     client: Union[AuthenticatedClient, Client],
 ) -> Optional[Union[EntityLimits, ErrorResponse]]:
-    """GET /v1/apps/{app_id}/limits
+    """GET /v1/apps/{app_id}/limits — The limits set for an app, and what it has
+    spent of its budget.
 
     Args:
         app_id (str):

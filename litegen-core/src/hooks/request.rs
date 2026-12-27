@@ -6,9 +6,11 @@ use axum::extract::Request;
 use axum::http::{header, request::Parts, HeaderMap, HeaderName, HeaderValue, Method, Uri};
 use axum::response::{IntoResponse, Response};
 use serde_json::{json, Map, Value};
+use std::sync::Arc;
 
 use super::RouteGroup;
-use crate::api::middleware::body::BodyBudget;
+use crate::api::middleware::body::{read_json, BodyBudget, Multipart, UnreadableBody};
+use crate::api::middleware::openai_edit;
 
 /// The validator's own limit on a generation body, which `GET /v1/models`
 /// serves as `capabilities.max_request_bytes`: a hook reads every body the
@@ -18,12 +20,24 @@ pub(crate) const MAX_BODY_BYTES: usize = crate::api::middleware::body::MAX_GENER
 /// Headers that describe one hop, never forwarded from a hook's answer.
 const HOP_BY_HOP: [&str; 7] = ["connection", "keep-alive", "proxy-connection", "transfer-encoding", "upgrade", "te", "trailer"];
 
+/// A request whose body has arrived, before anything looks inside it.
+pub(crate) struct ArrivedRequest {
+    parts: Parts,
+    body: ArrivedBody,
+}
+
+enum ArrivedBody {
+    Stream(Body),
+    Whole(Bytes),
+}
+
 /// A request held while hooks look at it.
 pub(crate) struct HookedRequest {
     parts: Parts,
     content: Content,
-    /// What the hooks were first shown.
-    view: Value,
+    /// What the hooks are first shown. It holds the whole body, so it is
+    /// lent and shared, never copied.
+    view: Arc<Value>,
 }
 
 enum Content {
@@ -35,16 +49,9 @@ enum Content {
 
 enum Parsed {
     Json,
-    /// Not JSON, or a multipart litegen can't read: the validator answers it.
+    /// Not JSON: the validator, which reads the same bytes, answers it.
     Opaque,
-    Multipart { boundary: String, parts: Vec<Part> },
-}
-
-struct Part {
-    name: String,
-    filename: Option<String>,
-    content_type: Option<String>,
-    data: Bytes,
+    Multipart(Multipart),
 }
 
 /// Whether a hook reads the body of a request to a route in `group` (the
@@ -56,50 +63,70 @@ pub(crate) fn readable(method: &Method, group: RouteGroup) -> bool {
 }
 
 /// Buffer the request (within the validator's limit, through `budget` and
-/// its deadline) and build the view hooks see. A body read here carries its
-/// charge on, so the routes behind do not charge it again. `group` is the
-/// route's group: it decides whether the body is read ([`readable`]).
-pub(crate) async fn hook_view(req: Request, group: RouteGroup, budget: &BodyBudget) -> Result<(HookedRequest, Value), Response> {
+/// its deadline). A body read here carries its charge on, so the routes
+/// behind do not charge it again. `group` is the route's group: it decides
+/// whether the body is read ([`readable`]).
+pub(crate) async fn arrive(req: Request, group: RouteGroup, budget: &BodyBudget) -> Result<ArrivedRequest, Response> {
     let (mut parts, body) = req.into_parts();
-    let (content, body_view, files) = if readable(&parts.method, group) {
-        let read = budget.read(body, MAX_BODY_BYTES).await.map_err(IntoResponse::into_response)?;
-        parts.extensions.insert(read.charged());
-        let bytes = read.bytes;
-        let content_type = parts.headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("application/json");
-        if content_type.starts_with("multipart/form-data") {
-            match read_multipart(content_type, bytes.clone()).await {
-                Some((boundary, mp_parts, request)) => {
-                    let files: Vec<Value> = mp_parts
-                        .iter()
-                        .filter(|p| p.name != "request")
-                        .map(|p| json!({ "name": p.name, "filename": p.filename, "content_type": p.content_type, "size": p.data.len() }))
-                        .collect();
-                    (Content::Read { bytes, parsed: Parsed::Multipart { boundary, parts: mp_parts } }, request, files)
-                }
-                None => (Content::Read { bytes, parsed: Parsed::Opaque }, Value::Null, Vec::new()),
-            }
-        } else {
-            match serde_json::from_slice::<Value>(&bytes) {
-                Ok(v) => (Content::Read { bytes, parsed: Parsed::Json }, v, Vec::new()),
-                Err(_) => (Content::Read { bytes, parsed: Parsed::Opaque }, Value::Null, Vec::new()),
-            }
-        }
-    } else {
-        (Content::Stream(body), Value::Null, Vec::new())
-    };
-    let view = json!({
-        "method": parts.method.as_str(),
-        "path": parts.uri.path(),
-        "query": parts.uri.query().unwrap_or(""),
-        "headers": headers_view(&parts.headers),
-        "body": body_view,
-        "files": files,
-    });
-    Ok((HookedRequest { parts, content, view: view.clone() }, view))
+    if !readable(&parts.method, group) {
+        return Ok(ArrivedRequest { parts, body: ArrivedBody::Stream(body) });
+    }
+    let read = budget.read(body, MAX_BODY_BYTES).await.map_err(IntoResponse::into_response)?;
+    parts.extensions.insert(read.charged());
+    Ok(ArrivedRequest { parts, body: ArrivedBody::Whole(read.bytes) })
 }
 
-/// Header names, lowercase, to their values joined with ", ". A value that
-/// isn't UTF-8 is left out of the view (and kept on the request).
+impl ArrivedRequest {
+    /// Look inside, for the view the hooks see. A body the validator would
+    /// refuse unread is refused here with its answer, except one that isn't
+    /// JSON at all, which the hooks are shown as `null`: the validator reads
+    /// it as this does, so it runs nothing a hook wasn't shown.
+    pub(crate) async fn look(self) -> Result<HookedRequest, Response> {
+        let ArrivedRequest { parts, body } = self;
+        let content_type = parts.headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("application/json");
+        let (content, body_view, files) = match body {
+            ArrivedBody::Stream(body) => (Content::Stream(body), Value::Null, Vec::new()),
+            ArrivedBody::Whole(bytes) if Multipart::is(content_type) => {
+                let multipart = Multipart::read(content_type, bytes.clone()).await;
+                let as_ours = |form| if parts.uri.path() == openai_edit::ROUTE { openai_edit::of_form(form) } else { Ok(form) };
+                let multipart = multipart.and_then(as_ours).map_err(IntoResponse::into_response)?;
+                let request = multipart.request().map_err(IntoResponse::into_response)?;
+                let files: Vec<Value> = multipart
+                    .parts
+                    .iter()
+                    .filter(|p| p.name != "request")
+                    .map(|p| json!({ "name": p.name, "filename": p.filename, "content_type": p.content_type, "size": p.data.len() }))
+                    .collect();
+                (Content::Read { bytes, parsed: Parsed::Multipart(multipart) }, request, files)
+            }
+            ArrivedBody::Whole(bytes) => match read_json(&bytes) {
+                Ok(v) => (Content::Read { bytes, parsed: Parsed::Json }, v, Vec::new()),
+                Err(UnreadableBody::NotJson(_)) => (Content::Read { bytes, parsed: Parsed::Opaque }, Value::Null, Vec::new()),
+                Err(refused) => return Err(refused.into_response()),
+            },
+        };
+        let view = json!({
+            "method": parts.method.as_str(),
+            "path": parts.uri.path(),
+            "query": parts.uri.query().unwrap_or(""),
+            "headers": headers_view(&parts.headers),
+            "body": body_view,
+            "files": files,
+        });
+        Ok(HookedRequest { parts, content, view: Arc::new(view) })
+    }
+}
+
+impl HookedRequest {
+    /// What the hooks are first shown.
+    pub(crate) fn view(&self) -> Arc<Value> {
+        self.view.clone()
+    }
+}
+
+/// Header names, lowercase, to their values joined with ", ". A value with
+/// anything but visible ASCII in it is left out of the view (and kept on the
+/// request).
 pub(crate) fn headers_view(headers: &HeaderMap) -> Value {
     let mut out = Map::new();
     for name in headers.keys() {
@@ -109,25 +136,6 @@ pub(crate) fn headers_view(headers: &HeaderMap) -> Value {
         }
     }
     Value::Object(out)
-}
-
-async fn read_multipart(content_type: &str, bytes: Bytes) -> Option<(String, Vec<Part>, Value)> {
-    let boundary = multer::parse_boundary(content_type).ok()?;
-    let stream = futures::stream::once(async move { Ok::<Bytes, std::io::Error>(bytes) });
-    let mut multipart = multer::Multipart::new(stream, boundary.clone());
-    let mut parts = Vec::new();
-    let mut request = None;
-    while let Ok(Some(field)) = multipart.next_field().await {
-        let name = field.name().unwrap_or("").to_string();
-        let filename = field.file_name().map(str::to_string);
-        let content_type = field.content_type().map(|m| m.to_string());
-        let data = field.bytes().await.ok()?;
-        if name == "request" {
-            request = Some(serde_json::from_slice::<Value>(&data).ok()?);
-        }
-        parts.push(Part { name, filename, content_type, data });
-    }
-    Some((boundary, parts, request?))
 }
 
 /// Check one hook's answer against the request it changes: the method and
@@ -159,13 +167,13 @@ pub(crate) fn check_answer(hooked: &HookedRequest, answer: &Value) -> Result<(),
                 return Err(format!("header {name} must be a string, not {value}"));
             };
             HeaderName::from_bytes(name.to_ascii_lowercase().as_bytes()).map_err(|_| format!("{name:?} isn't a valid header name"))?;
-            HeaderValue::from_str(value).map_err(|_| format!("header {name}'s value isn't valid"))?;
+            crate::util::header_value(value).map_err(|_| format!("header {name}'s value isn't valid"))?;
         }
     }
     if let Some(body) = obj.get("body") {
         if body != &original["body"] {
             match &hooked.content {
-                Content::Read { parsed: Parsed::Json | Parsed::Multipart { .. }, .. } => {}
+                Content::Read { parsed: Parsed::Json | Parsed::Multipart(_), .. } => {}
                 Content::Read { parsed: Parsed::Opaque, .. } => {
                     return Err("this request's body isn't JSON, so a hook can't change it".into())
                 }
@@ -178,7 +186,7 @@ pub(crate) fn check_answer(hooked: &HookedRequest, answer: &Value) -> Result<(),
 
 /// The request litegen handles next. `None` gives back the identical
 /// request; an answer changes its headers, query and body.
-pub(crate) fn apply_answer(hooked: HookedRequest, answer: Option<Value>) -> Result<Request, String> {
+pub(crate) fn apply_answer(hooked: HookedRequest, answer: Option<&Value>) -> Result<Request, String> {
     let Some(answer) = answer else {
         let HookedRequest { parts, content, .. } = hooked;
         let body = match content {
@@ -187,7 +195,7 @@ pub(crate) fn apply_answer(hooked: HookedRequest, answer: Option<Value>) -> Resu
         };
         return Ok(Request::from_parts(parts, body));
     };
-    check_answer(&hooked, &answer)?;
+    check_answer(&hooked, answer)?;
     let HookedRequest { mut parts, content, view } = hooked;
     let framing = parts.headers.get(header::CONTENT_LENGTH).cloned();
 
@@ -213,7 +221,7 @@ pub(crate) fn apply_answer(hooked: HookedRequest, answer: Option<Value>) -> Resu
             } else {
                 match parsed {
                     Parsed::Json => Bytes::from(serde_json::to_vec(&answer["body"]).map_err(|e| e.to_string())?),
-                    Parsed::Multipart { boundary, parts: mp_parts } => rebuild_multipart(&boundary, &mp_parts, &answer["body"])?,
+                    Parsed::Multipart(multipart) => rebuild_multipart(&multipart, &answer["body"])?,
                     Parsed::Opaque => bytes, // refused by check_answer
                 }
             };
@@ -267,7 +275,7 @@ pub(crate) fn merge_headers(original: &HeaderMap, shown: &Value, answer: &Value)
             continue;
         }
         let name = HeaderName::from_bytes(key.as_bytes()).map_err(|_| format!("{key:?} isn't a valid header name"))?;
-        let value = HeaderValue::from_str(value.as_str().unwrap_or_default()).map_err(|_| format!("header {key}'s value isn't valid"))?;
+        let value = crate::util::header_value(value.as_str().unwrap_or_default()).map_err(|_| format!("header {key}'s value isn't valid"))?;
         out.insert(name, value);
     }
     for hop in HOP_BY_HOP {
@@ -285,7 +293,7 @@ fn with_query(uri: &Uri, query: &str) -> Result<Uri, String> {
 
 /// The multipart again, with the new `request` part and every other part as
 /// it came.
-fn rebuild_multipart(boundary: &str, parts: &[Part], request: &Value) -> Result<Bytes, String> {
+fn rebuild_multipart(Multipart { boundary, parts }: &Multipart, request: &Value) -> Result<Bytes, String> {
     let quoted = |s: &str| s.replace('"', "%22");
     let mut out = Vec::new();
     for part in parts {
@@ -313,6 +321,13 @@ fn rebuild_multipart(boundary: &str, parts: &[Part], request: &Value) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A request held for hooks, and a copy of the view to change.
+    async fn hook_view(req: Request, group: RouteGroup, budget: &BodyBudget) -> Result<(HookedRequest, Value), Response> {
+        let hooked = arrive(req, group, budget).await?.look().await?;
+        let view = (*hooked.view()).clone();
+        Ok((hooked, view))
+    }
 
     fn awkward_request() -> Request {
         Request::post("/v1/images/generations?a=1")
@@ -383,7 +398,7 @@ mod tests {
         let (hooked, mut view) = hook_view(awkward_request(), RouteGroup::Generations, &ample()).await.unwrap();
         view["body"]["prompt"] = json!("a fox (hooked)");
         view["headers"]["authorization"] = json!("Bearer k");
-        let rebuilt = apply_answer(hooked, Some(view)).unwrap();
+        let rebuilt = apply_answer(hooked, Some(&view)).unwrap();
         let h = rebuilt.headers();
         assert_eq!(h.get_all("x-dup").iter().map(|v| v.as_bytes()).collect::<Vec<_>>(), [b"1".as_slice(), b"2"]);
         assert_eq!(h.get("x-raw").unwrap().as_bytes(), &[0xff, 0xfe, b'a']);
@@ -397,9 +412,11 @@ mod tests {
         let (hooked, mut view) = hook_view(awkward_request(), RouteGroup::Generations, &ample()).await.unwrap();
         view["headers"].as_object_mut().unwrap().remove("cookie");
         view["headers"]["connection"] = json!("close");
-        let rebuilt = apply_answer(hooked, Some(view)).unwrap();
+        view["headers"]["x-title"] = json!("Zoë");
+        let rebuilt = apply_answer(hooked, Some(&view)).unwrap();
         assert!(rebuilt.headers().get("cookie").is_none());
         assert!(rebuilt.headers().get("connection").is_none());
+        assert_eq!(rebuilt.headers()["x-title"].as_bytes(), "Zoë".as_bytes(), "any letter");
     }
 
     #[tokio::test]
@@ -414,13 +431,13 @@ mod tests {
         let (hooked, mut view) = hook_view(converter(), RouteGroup::Convert, &ample()).await.unwrap();
         view["headers"]["content-length"] = json!("99");
         view["headers"]["x-note"] = json!("seen");
-        let rebuilt = apply_answer(hooked, Some(view)).unwrap();
+        let rebuilt = apply_answer(hooked, Some(&view)).unwrap();
         assert_eq!(rebuilt.headers().get("content-length").unwrap(), "10", "the stream's framing is its own");
         assert_eq!(rebuilt.headers().get("x-note").unwrap(), "seen", "other changes still apply");
 
         let (hooked, mut view) = hook_view(converter(), RouteGroup::Convert, &ample()).await.unwrap();
         view["headers"].as_object_mut().unwrap().remove("content-length");
-        let rebuilt = apply_answer(hooked, Some(view)).unwrap();
+        let rebuilt = apply_answer(hooked, Some(&view)).unwrap();
         assert_eq!(rebuilt.headers().get("content-length").unwrap(), "10");
     }
 }

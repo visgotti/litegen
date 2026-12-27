@@ -7,6 +7,84 @@ dashboard change while litegen runs is in
 [gateway-settings.md](gateway-settings.md) and
 [management-api.md](management-api.md).
 
+## Every variable
+
+They stand in `.env` beside `docker-compose.yml`, or in the environment. Most are settings of
+the [config file](#the-config-file) too, under the name in the second column: a `LITEGEN__`
+variable spells the setting's path, each `__` a level down. `litegen.example.yaml` has every
+setting there is, and any of them can be a variable that way. Where the second column has a
+dash, the variable is the only way.
+
+### To begin with
+
+| Variable | In the file | What it does |
+|---|---|---|
+| `LITEGEN__MASTER_KEY` | `master_key` | The administrator's key: every right on every route. Make a long one (`openssl rand -hex 32`). Without it a single-tenant server starts only where nobody else can reach it ([why](deploying.md#before-others-can-reach-it)). |
+| `LITEGEN__SECRETS_KEY` | `secrets_key` | Encrypts the vendor keys and bucket keys in the database: 32 random bytes in base64 (`openssl rand -base64 32`). Without it none can be saved. Keep a copy apart from the database and its backups: nothing else can read them. |
+| `LITEGEN__SERVER__PUBLIC_BASE_URL` | `server.public_base_url` | The address people and programs reach litegen at, `https://litegen.example.com`. Links to files and invitations and the MCP addresses begin with it. Unset, they say `http://127.0.0.1:4000`, which works on the server itself alone. |
+| `LITEGEN__OWNER_EMAIL` | `owner_email` | The only address that may make the first account, the Owner's ([accounts](accounts.md#the-first-account)). |
+| `LITEGEN__PROVIDERS__MOCK__API_KEY` | `providers.mock.api_key` | Set to nothing, it turns the mock models on, which need no vendor and cost nothing: `LITEGEN__PROVIDERS__MOCK__API_KEY=`. |
+| `LITEGEN__MODE` | `mode` | `single_tenant`, the default, or `hosted`, where anybody can sign up ([hosted.md](hosted.md)). |
+| `LITEGEN_CONFIG_FILE_PATH` (or `LITEGEN_CONFIG_FILE`) | — | The config file, if it isn't `litegen.yaml` in the folder litegen runs in. `--config <file>` beats it. |
+
+### Vendor keys
+
+Each vendor's own variable, `OPENAI_API_KEY`, `FAL_KEY` and so on, is in
+[providers.md](providers.md). A blank one counts as unset. `LITEGEN__PROVIDERS__<NAME>__API_KEY` does the
+same for each, by the name its models begin with. Beside the keys:
+
+| Variable | What it does |
+|---|---|
+| `OPENAI_API_KEYS`, `GOOGLE_API_KEYS`, `REPLICATE_API_TOKENS`, `FAL_KEYS`, `XAI_API_KEYS`, `DASHSCOPE_API_KEYS`, `TOKENHUB_API_KEYS` | Several keys that share the calls ([how](provider-config.md#api_key-api_keys)). |
+| `OPENAI_API_BASE`, `XAI_API_BASE`, `TOKENHUB_API_BASE`, `DASHSCOPE_API_BASE`, `MINIMAX_API_BASE`, `BYTEDANCE_API_BASE`, `TRIPO_API_BASE` | Another address to call the vendor at: a proxy, MiniMax's host for China, Volcengine Ark, or `https://openapi.tripo3d.com/v3` for a Tripo key from mainland China. Other tools read `OPENAI_API_BASE` too: set for one of them in the same shell, it sends litegen's OpenAI calls, key included, to that address. |
+| `DASHSCOPE_REGION`, `DASHSCOPE_WORKSPACE` | The region and workspace of an Alibaba key ([which](provider-config.md#alibaba-the-keys-region-and-workspace)). |
+| `TENCENT_REGION` | Hunyuan's, `ap-guangzhou`. |
+| `LITEGEN__PROVIDER_KEY_FILES` | Files that vendor keys may be [imported from](provider-config.md#importing-keys-from-a-file). |
+| `LITEGEN__PROVIDERS__*` | Any other setting of a vendor: `LITEGEN__PROVIDERS__OPENAI__API_BASE` is `providers.openai.api_base` ([all of them](provider-config.md)). |
+
+### Address, dashboard and sign-in
+
+| Variable | In the file | What it does |
+|---|---|---|
+| `LITEGEN__SERVER__HOST` | `server.host` | Where it listens. `0.0.0.0` unless set: every address of the machine. `127.0.0.1` is this machine alone. |
+| `LITEGEN__SERVER__PORT` | `server.port` | `4000`. |
+| `LITEGEN__OAUTH__*` | — | Signing in with GitHub and Google: [five variables](accounts.md#signing-in-with-github-or-google). |
+| `LITEGEN__AUTH__ALLOW_PASSWORD` | `auth.allow_password` | `false` leaves GitHub and Google alone. |
+| `LITEGEN_CORS_ORIGINS` (or `LITEGEN__CORS__ALLOWED_ORIGINS`) | `cors.allowed_origins` | Web pages on other addresses that may call litegen from a browser, a comma list. None unless set. |
+| `LITEGEN_DASHBOARD_DIR` | — | The built dashboard that litegen serves beside the API, at the same address. `dashboard/dist` unless set, where `npm run build` in `dashboard/` puts it, if it is there. The Docker image has one and names it. Blank: none, for a deployment whose web server has it (`deploy/Caddyfile`). A folder without an `index.html` stops litegen. The files are read at the start, so a new build takes a restart. |
+| `LITEGEN__ALLOW_NO_AUTH` | — | `true` starts a single-tenant server without a master key where others can reach it ([when](deploying.md#before-others-can-reach-it)). |
+| `LITEGEN__COOKIE_INSECURE_DEV` | — | `true` drops `Secure` from the sign-in cookies everywhere, for tests. Nobody else needs it ([signing in over plain HTTP](#signing-in-over-plain-http)). |
+| `LITEGEN__DEV__*` | `dev` | [For local tests only](#the-dev-token-flags-local-tests-only). |
+
+### Database, Redis and files
+
+| Variable | In the file | What it does |
+|---|---|---|
+| `LITEGEN_DATABASE_URL` (or `LITEGEN__DATABASE_URL`) | `database_url` | The database: `postgres://user:pass@host/db` or `sqlite://path/to/file.db`. Without it, SQLite in `data/litegen.db` ([more](#which-source-wins)). |
+| `LITEGEN_DATABASE_*`, `LITEGEN_DB_*` | — | The same in parts: host, user, password, name… ([scaling.md](scaling.md#database-postgres)) |
+| `LITEGEN_REDIS_*` | — | A Redis for several servers ([scaling.md](scaling.md#redis)). |
+| `LITEGEN_FAIL_CLOSED_RATE_LIMIT_ENFORCEMENT` | — | `true` refuses limited requests while Redis can't be reached ([scaling.md](scaling.md#when-redis-cant-be-reached)). |
+| `LITEGEN_ASSET_DIR` (or `LITEGEN__IMAGE_STORAGE__LOCAL_DIR`) | `image_storage.local_dir` | The folder for results on litegen's own disk: `data/assets` unless set. |
+| `LITEGEN_ASSET_RETENTION_DAYS` | `image_storage.retention_days` | How many days litegen's own disk keeps a file that nobody set a retention for: 7, and never fewer ([how long files are kept](storage-access.md#retention-and-deleting)). |
+| `LITEGEN__IMAGE_STORAGE__BACKEND` | `image_storage.backend` | `s3` keeps them in a bucket instead. |
+| `LITEGEN_S3_*` | `image_storage.s3` | The bucket: `LITEGEN_S3_BUCKET`, `LITEGEN_S3_REGION`, `LITEGEN_S3_ENDPOINT_URL` for anything but AWS, `LITEGEN_S3_ACCESS_KEY_ID` and `LITEGEN_S3_SECRET_ACCESS_KEY`. Without the two keys the AWS credential chain signs ([below](#which-source-wins)). |
+| `LITEGEN__STORAGE_ACCESS__*` | `storage_access` | Who may open results, and how long they are kept ([storage-access.md](storage-access.md#setting-it)). |
+
+### Limits, logs and the rest
+
+| Variable | In the file | What it does |
+|---|---|---|
+| `LITEGEN__DEFAULT_ORG_*`, `LITEGEN__DEFAULT_END_USER_*` | the same names | A budget for whoever has none: [organizations](hosted.md#before-anybody-can-sign-up-what-may-they-spend), [end users](management-api.md#end-users). |
+| `LITEGEN__BACKPRESSURE__*`, `LITEGEN__SERVER__*`, `LITEGEN__MESH__*` | `backpressure`, `server`, `mesh` | How much runs at once, time limits, stopping, 3D files ([server limits](gateway-settings.md#server-limits-set-at-startup)). |
+| `LITEGEN__CACHE__*`, `LITEGEN__RETRIES__*`, `LITEGEN__CIRCUIT_BREAKER__*`, `LITEGEN__COST_MARKUP_PERCENT` | the same names | Answers from the cache, trying again, leaving a failing model alone, and what you add to a vendor's price ([gateway-settings.md](gateway-settings.md#the-settings)). The dashboard changes them while it runs. |
+| `LITEGEN__AUTH__RATE_LIMIT_PER_MINUTE` | `auth.rate_limit_per_minute` | How often one address may try to sign in, sign up or use an invitation or reset link in a minute: 30, all of them together. `0` turns the limit off. |
+| `LITEGEN__LOGS__*` | `logs` | How long the request log is kept: for good unless set ([how to bound it](RUNBOOK.md#database-growing-what-grows-and-how-to-bound-it)). |
+| `LITEGEN__WEBHOOKS__*` | `webhooks` | Where webhooks may point, and how long their log is kept ([webhooks](management-api.md#key-webhooks)). |
+| `LITEGEN__OBSERVABILITY__*`, `RUST_LOG` | `observability` | The log and the metrics ([monitoring.md](monitoring.md)). `RUST_LOG` beats `observability.log_level`, and a blank one counts as unset. |
+| `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES` | — | Where traces go, and what they say they are from ([monitoring.md](monitoring.md#traces)). litegen refuses to start with an address it can't use. |
+| `LITEGEN__MCP__*` | `mcp` | The MCP server ([self-hosting](mcp/self-hosting.md#configuration)). |
+| `LITEGEN_MODELS_DIR` | — | The folder with the catalog of models. Unset: `models` where litegen was started, and without one the catalog it was built with, which a release has inside. The start says in the log which, and how many models it holds. |
+
 ## The config file
 
 ### Found in the working directory
@@ -43,10 +121,11 @@ which is the binary's own name in the Docker image (`/app/litegen`, beside
 - The extension gives the format. A name with none, or with any other, is read
   as YAML, LiteLLM's format: a Kubernetes ConfigMap key such as `config` works.
 
-`--config` is litegen's only argument. `litegen --help` prints the usage. Any
-other argument, such as LiteLLM's `--port`, stops litegen with exit code 2,
-rather than being ignored. Every other setting comes from the file or a
-variable.
+`--config` is the only setting litegen takes as an argument. `litegen --version`
+prints which one it is, with the commit it was built from
+(`litegen 0.1.0 (b18f578)`), and `litegen --help` the usage. Any other argument,
+such as LiteLLM's `--port`, stops litegen with exit code 2, rather than being
+ignored. Every other setting comes from the file or a variable.
 
 ### A file that can't be read stops litegen
 
@@ -67,21 +146,15 @@ info level: `config file: …`).
 
 ### Running it
 
-- **From source:** the repository's quick start copies the example to the
-  repository root, beside `models/`, so run the binary there
-  (`./litegen-core/target/release/litegen`). From another directory, name both:
-  `--config <file>`, and `LITEGEN_MODELS_DIR` for the models directory.
-- **Docker:** mount the file over `/app/litegen.yaml`, or mount a folder and
-  name the file:
-
-  ```bash
-  docker run -v "$PWD/litegen.yaml:/app/litegen.yaml:ro" -p 4000:4000 litegen
-  docker run -v "$PWD/conf:/etc/litegen:ro" -p 4000:4000 litegen --config /etc/litegen/litegen.yaml
-  ```
-
-  A variable beats the file (below), so a compose file's `environment:` entry
-  for a setting wins over a mounted file's value for it. The image itself sets
-  no litegen setting. More on the image: [the README](../README.md#run-the-docker-image).
+- **From source:** copy `litegen.example.yaml` to `litegen.yaml` in the
+  repository's root, beside `models/`, and start litegen there. From another
+  directory, name both: `--config <file>`, and `LITEGEN_MODELS_DIR` for the
+  models directory.
+- **Docker:** mount the file as `/app/litegen.yaml`, or anywhere and name it:
+  [the commands](deploying.md#one-container). With compose, the line for it is
+  in `docker-compose.yml`. A variable beats the file (below), so what `.env` or
+  `environment:` says of a setting wins over a mounted file's value. The image
+  itself sets no litegen setting but where its models and its dashboard are.
 
 ### Hook paths
 
@@ -124,14 +197,15 @@ Lowest first. A higher source wins for each setting it sets:
 1. The built-in defaults.
 2. The config file, with its `os.environ/` references read.
 3. The vendors' own variables: `OPENAI_API_KEY`, `FAL_KEY`, `REPLICATE_API_TOKEN`
-   and the rest of the README's
-   [environment variable reference](../README.md#environment-variable-reference).
+   and the rest ([vendor keys](#vendor-keys)).
    A blank one counts as unset, so compose's `${OPENAI_API_KEY:-}` never blanks
    a key set elsewhere. Of two names for one setting, the later wins:
    `ARK_API_KEY` over `BYTEDANCE_API_KEY`.
 4. `LITEGEN__` variables: `LITEGEN__PROVIDERS__OPENAI__API_KEY` sets
    `providers.openai.api_key`, each `__` a level down. An empty one counts as
-   set: `LITEGEN__PROVIDERS__MOCK__API_KEY=` turns the mock vendor on.
+   set: `LITEGEN__PROVIDERS__MOCK__API_KEY=` turns the mock vendor on. Only a
+   blank `LITEGEN__MASTER_KEY` counts as unset, so compose's
+   `${LITEGEN_MASTER_KEY:-}` never blanks the file's key.
 5. litegen's own single-underscore names for storage: `LITEGEN_S3_BUCKET`,
    `LITEGEN_S3_REGION`, `LITEGEN_S3_ENDPOINT_URL`, `LITEGEN_S3_ACCESS_KEY_ID`,
    `LITEGEN_S3_SECRET_ACCESS_KEY`, `LITEGEN_ASSET_DIR` and
@@ -154,7 +228,9 @@ startup warning, until `data/litegen.db` exists. Any SQLite URL with
 SQLite database litegen can't open, or can't write when its migrations run,
 stops it at startup with an error that names the file. A database URL with
 another scheme, such as `mysql://`, refuses to start, naming only the scheme
-([scaling.md](scaling.md#connection-settings)).
+([scaling.md](scaling.md#connection-settings)). So does a Postgres database that
+already holds another application's tables: litegen needs one of its own
+([scaling.md](scaling.md#database-postgres)).
 
 When a source hides a different value from a lower one, a startup warning
 names both, never the values. For example:
@@ -183,7 +259,23 @@ text:
 - switches take `true` or `false`, `1` or `0`, `yes` or `no`, `on` or `off`;
 - a whole-number setting refuses a fraction (`LITEGEN__SERVER__PORT=4000.0`);
 - a value of the wrong kind, or out of a setting's range, stops litegen with a
-  message that names the setting.
+  message that names the setting: `backpressure.max_in_flight: 0`, a
+  `cost_markup_percent` outside 0 to 1000, a `default_org_max_budget_usd` below 0
+  or blank, or an `observability.log_level` that
+  is neither a level (`error`, `warn`, `info`, `debug`, `trace`, `off`) nor a
+  filter such as `info,litegen=debug`.
+
+The `model_routes` of the file are checked at startup as the admin API checks
+its own: an unknown provider or strategy, a route with no deployments, or a
+number out of range (`weight` 1 to 10,000, `max_retries` 0 to 100,
+`timeout_seconds` 1 to 86,400) refuses to start, naming the route. A route that
+names no model, or sends a provider a model it doesn't have, is named in a
+warning ([Model routes](gateway-settings.md#model-routes)).
+
+A blank `master_key` counts as none, in the file as in `LITEGEN__MASTER_KEY`.
+With no key in either, requests in single-tenant mode need none, so litegen
+refuses to start where the public could reach it (`LITEGEN__ALLOW_NO_AUTH`
+below), and warns at every start anywhere else.
 
 Some settings are lists, and a variable gives them as a comma list, trimmed,
 with empty items dropped:
@@ -199,29 +291,46 @@ with empty items dropped:
 `LITEGEN_CORS_ORIGINS`, the same comma list, replaces the CORS list when set.
 The other lists, `model_routes` and `hooks`, are set in the file only.
 
+## A setting litegen doesn't have
+
+A name in the file, or a `LITEGEN__` variable, that is no setting of litegen's
+changes nothing, and a startup warning says so, naming it and where it is
+written, never its value:
+
+- `LITEGEN__STORAGE_ACCESS_MODE changes nothing: litegen has no setting storage_access_mode`
+  (it is `LITEGEN__STORAGE_ACCESS__MODE`: two underscores for each level);
+- `cashe.enabled in litegen.yaml changes nothing: litegen has no such setting`.
+
+Read these after a change to the settings: one underscore short, the first of
+them would leave every stored file as open as before. A few sections, such as
+`storage_access`, `retries` and a hook's entry, refuse to start instead.
+
 ## Variables that only the environment sets
 
-These are read from litegen's environment (or `.env`) and nowhere else.
-Written in the config file they do nothing, and `os.environ/` can't feed them:
+The ones with a dash in [the tables above](#every-variable) are read from litegen's
+environment (or `.env`) and nowhere else. Written in the config file they do nothing, and
+`os.environ/` can't feed them.
 
-| variable | what it does |
-|---|---|
-| `LITEGEN__ALLOW_NO_AUTH` | `true` starts single-tenant litegen with no master key on a public address (README, security note). |
-| `LITEGEN__OAUTH__GITHUB__CLIENT_ID`, `LITEGEN__OAUTH__GITHUB__CLIENT_SECRET`, `LITEGEN__OAUTH__GOOGLE__CLIENT_ID`, `LITEGEN__OAUTH__GOOGLE__CLIENT_SECRET`, `LITEGEN__OAUTH__CALLBACK_BASE` | The dashboard's GitHub and Google sign-in. |
-| `LITEGEN__COOKIE_INSECURE_DEV` | `true` drops `Secure` from the sign-in cookies, for local HTTP only. |
-| `LITEGEN_CORS_ORIGINS` | The CORS origins, a comma list (above). |
-| `LITEGEN_MODELS_DIR` | The model registry directory (default `models`). |
-| `OTEL_EXPORTER_OTLP_ENDPOINT`, `RUST_LOG` | Trace export, and the log filter. |
+`owner_email` (`LITEGEN__OWNER_EMAIL`) and `dev.expose_reset_tokens`
+(`LITEGEN__DEV__EXPOSE_RESET_TOKENS`) are ordinary settings since 2026-11-15: the
+file or the variable sets them, read once at startup like the rest.
 
-`owner_email` (`LITEGEN__OWNER_EMAIL`, the only address that may sign up as a
-single-tenant deployment's Owner) and `dev.expose_reset_tokens`
-(`LITEGEN__DEV__EXPOSE_RESET_TOKENS`) are ordinary settings since 2026-11-15:
-the file or the variable sets them, read once at startup like the rest.
+## Signing in over plain HTTP
 
-Set `owner_email` before you expose a fresh single-tenant deployment: until an
-account exists, whoever signs up first becomes the Owner. litegen warns at
-startup when a deployment with no account and no `owner_email` binds an address
-other than loopback, or has a `server.public_base_url` that isn't loopback.
+The cookies of a sign-in to the dashboard are marked `Secure`: a browser sends
+them over HTTPS only, and throws them away when they arrive over plain HTTP.
+Then the sign-in is gone a moment later, and the sign-in page says so. Two
+places do without the mark:
+
+- **your own computer:** a page opened at `http://localhost:4000` or
+  `http://127.0.0.1:4000`, which no network lies in front of;
+- **an address you named yourself:** set `server.public_base_url`
+  (`LITEGEN__SERVER__PUBLIC_BASE_URL`) to the plain address people open, such as
+  `http://10.1.2.3:4000`. That is for a network you trust, and each start warns
+  that whoever is on it can read passwords and take over sign-ins.
+
+For everything else put HTTPS in front: with compose that is
+[two lines in `.env`](deploying.md#https).
 
 ## The dev token flags: local tests only
 
@@ -245,13 +354,30 @@ naming the flag.
 Without `dev.expose_reset_tokens`, the self-service request stores nothing and
 answers `{"ok": true}` either way. A reset link comes from an admin who outranks
 the account, or from the master key: `POST /v1/users/{id}/password-reset`
-(README, "Password resets").
+([passwords](accounts.md#passwords)).
 
 ## `.env`
 
 litegen loads a `.env` file from the directory it runs in (or the nearest
 folder above it that has one) before it reads anything else. A variable already
 set in the environment beats the same one in `.env`.
+
+Each line is `NAME=value`, with `export` before it or not:
+
+- A value that holds a blank, a `#`, a `$`, a `"` or a backslash goes in single
+  quotes, where nothing stands for anything else:
+  `LITEGEN__MASTER_KEY='two words'`.
+- One that holds a `'` goes in double quotes. In those, and in a value without
+  quotes, `\\`, `\"`, `\'` and `\$` stand for the character itself, `\n` for a
+  line's end, and `$NAME` or `${NAME}` for the value of another variable, set in
+  the environment or further up in the file.
+- A comment starts with a `#`, behind a blank or at the line's start.
+- Of two lines for one variable the first counts, and the log says so.
+
+A line that can't be read as it stands refuses to start, naming the file, the
+line and the variable, never what it holds. That goes for a `$` that names no
+variable, a quote nobody closes and a backslash at a value's end: read some
+other way, a secret would lose its end, or the lines behind it, without a word.
 
 ## What needs a restart
 

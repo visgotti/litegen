@@ -31,9 +31,9 @@ layout(std140) uniform U {
   vec4 res;            // (canvas.x, canvas.y, dpr, nodeCount)
   vec4 ctl;            // (time seconds, reducedMotion 0|1, pad, pad)
   vec4 mouse;          // (pointer.x uv, pointer.y uv, inside 0|1, pad)
-  vec4 geom[24];       // per node (centerX uv, centerY uv, radius uv-x, focus 0..1)
-  vec4 nodeMeta[24];   // per node (role, kind, halfW/stageW, halfH/stageH)
-  vec4 nodeFlags[24];  // per node (.x input bitmask, .y output bitmask)
+  vec4 geom[32];       // per node (centerX uv, centerY uv, radius uv-x, focus 0..1)
+  vec4 nodeMeta[32];   // per node (role, kind, halfW/stageW, halfH/stageH)
+  vec4 nodeFlags[32];  // per node (.x input bitmask, .y output bitmask)
 };
 
 in vec2 vUv;
@@ -100,10 +100,11 @@ int pickVocab(int mask, float r) {
 }
 
 int pickOutput(int mask, float r) {
-  int opts[2] = int[2](0, 0);
+  int opts[3] = int[3](0, 0, 0);
   int n = 0;
   if ((mask & 1) != 0) { opts[n] = 0; n = n + 1; }
   if ((mask & 2) != 0) { opts[n] = 1; n = n + 1; }
+  if ((mask & 4) != 0) { opts[n] = 2; n = n + 1; }
   if (n == 0) { return 0; }
   int idx = clamp(int(floor(r * float(n))), 0, n - 1);
   return opts[idx];
@@ -185,6 +186,7 @@ vec3 packets(vec2 p, vec2 app, vec2 gate, vec2 model,
   vec2 c = (gate + model) * 0.5 + perp * (len * 0.12);
   vec3 imgTint = vec3(1.0, 0.30, 0.85);
   vec3 vidTint = vec3(0.18, 0.80, 1.0);
+  vec3 modTint = vec3(1.0, 0.66, 0.16);
 
   // OUTBOUND request: client -> gateway -> model.
   // Speed is CONSTANT (not boost-scaled). Phase is mt*spd and mt grows unbounded,
@@ -212,7 +214,7 @@ vec3 packets(vec2 p, vec2 app, vec2 gate, vec2 model,
   float tFrac = rm > 0.5 ? 0.30 : fract(tRaw);
   if (tFrac < 0.5) {
     float tCyc = rm > 0.5 ? 0.0 : floor(tRaw);
-    bool isVid = pickOutput(int(outMask), hash1(spokeId * 9.7 + tCyc * 2.3)) == 1;
+    int mediaKind = pickOutput(int(outMask), hash1(spokeId * 9.7 + tCyc * 2.3));
     float ph = tFrac / 0.5;
     vec2 center = routePos(app, gate, model, c, 1.0 - ph);
     vec2 q = p - center;
@@ -225,7 +227,7 @@ vec3 packets(vec2 p, vec2 app, vec2 gate, vec2 model,
       float lx = q.x / hsz;
       float ly = q.y / hsz;
       float content = 0.0;
-      if (isVid) {
+      if (mediaKind == 1) {
         float vt = mt * 1.6;
         float edgeBand = step(0.60, abs(ly));
         float holes = smoothstep(0.16, 0.0, abs(fract(lx * 2.5 + vt) - 0.5)) * edgeBand;
@@ -234,6 +236,11 @@ vec3 packets(vec2 p, vec2 app, vec2 gate, vec2 model,
         float playX = -0.85 + 1.7 * fract(vt * 0.55);
         float playhead = smoothstep(0.10, 0.0, abs(lx - playX)) * step(abs(ly), 0.56);
         content = inBox * (bands * 0.65 + holes * 0.9 + playhead * 1.1);
+      } else if (mediaKind == 2) {
+        float hex = max(abs(lx), abs(lx) * 0.5 + abs(ly) * 0.8660254);
+        float face = floor(fract((atan(ly, lx) + 0.5235988) / 6.2831853) * 3.0);
+        float lit = 0.45 + 0.55 * (0.5 + 0.5 * cos(mt * 2.2 + face * 2.0943951));
+        content = smoothstep(0.08, 0.0, hex - 0.66) * lit * 1.05;
       } else {
         float shimmer = 0.72 + 0.28 * sin((q.x - q.y) * 150.0 + mt * 7.0);
         content = inBox * 0.62 * shimmer;
@@ -241,7 +248,7 @@ vec3 packets(vec2 p, vec2 app, vec2 gate, vec2 model,
       float life = smoothstep(0.0, 0.10, ph) * smoothstep(0.0, 0.16, 1.0 - ph);
       float hue = ph * 1.15 + (q.x + q.y) * 1.4;
       vec3 irid = 0.5 + 0.5 * cos(6.2831853 * (vec3(1.0, 0.85, 0.7) * hue + vec3(0.0, 0.25, 0.5)));
-      vec3 baseTint = isVid ? vidTint : imgTint;
+      vec3 baseTint = mediaKind == 1 ? vidTint : mediaKind == 2 ? modTint : imgTint;
       vec3 media0 = mix(baseTint, irid, 0.42);
       float lum = dot(media0, vec3(0.3, 0.59, 0.11));
       vec3 media = clamp(vec3(lum) + (media0 - vec3(lum)) * 1.8, vec3(0.0), vec3(1.3));
@@ -307,6 +314,7 @@ void main() {
 
   vec3 imgTint = vec3(1.0, 0.30, 0.85);
   vec3 vidTint = vec3(0.18, 0.80, 1.0);
+  vec3 modTint = vec3(1.0, 0.66, 0.16);
 
   float anyProv = 0.0;
   for (int i = 2; i < count; i++) {
@@ -347,7 +355,7 @@ void main() {
     vec2 pc = geom[i].xy * ax;
     float kind = nodeMeta[i].y;
     vec2 ext = vec2(nodeMeta[i].z * aspect, nodeMeta[i].w);
-    vec3 tint = mix(imgTint, vidTint, kind);
+    vec3 tint = kind > 1.5 ? modTint : mix(imgTint, vidTint, min(kind, 1.0));
     vec2 sdir = (pc - gate) / max(length(pc - gate), 1.0e-4);
     float spokeBeam = smoothstep(0.985, 1.0, dot(beamDir, sdir));
     col = col + halo(p0, pc, ext, max(geom[i].w, spokeBeam * 0.35), tint);

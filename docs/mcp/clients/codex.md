@@ -116,7 +116,7 @@ the answer on `127.0.0.1`; it checks that the answer comes from LiteGen
 --no-browser` prints the sign-in URL: open it anywhere, approve, and paste
 the URL your browser ends up on back into Codex. `codex mcp logout litegen`
 forgets the tokens. To cut Codex off on LiteGen's side, revoke it under
-**Connected apps** on the dashboard's Connect AI tools page.
+**Connected apps** on the dashboard's Connect page.
 
 ## Troubleshooting
 

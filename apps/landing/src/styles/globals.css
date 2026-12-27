@@ -8,12 +8,15 @@
   --border-strong: #333a4a;
   --text: #e1e4e8;
   --muted: #9aa4b2;
-  --muted-2: #6b7384;
+  --muted-2: #8791a3;
   /* Cyan-led: cyan is the primary accent, purple the secondary highlight. */
   --accent: #25b6ed;
   --accent-2: #744bf1;
   --accent-contrast: #04141c;
-  --gradient-brand: linear-gradient(135deg, var(--accent), var(--accent-2));
+  /* The purple as a text's colour: its own is too dark to be read here. */
+  --accent-2-text: #ac93f7;
+  /* The brand's gradient, dark enough for white words (scripts/colours.test.mjs). */
+  --gradient-button: linear-gradient(135deg, #0e7aa8, #6d3ff0);
   --success: #34d399;
 
   --radius: 12px;
@@ -30,7 +33,14 @@
 }
 
 html {
+  /* Scroll bars, menus and fields of the browser's own are dark too. */
+  color-scheme: dark;
   scroll-behavior: smooth;
+}
+
+::placeholder {
+  color: var(--muted-2);
+  opacity: 1;
 }
 
 body {
@@ -92,7 +102,7 @@ p {
 }
 
 .btn-primary {
-  background: var(--gradient-brand);
+  background: var(--gradient-button);
   color: #fff;
   border: none;
   box-shadow: 0 8px 24px -12px color-mix(in srgb, var(--accent) 75%, transparent);

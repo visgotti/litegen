@@ -17,24 +17,27 @@
 use std::sync::Arc;
 
 use axum::extract::rejection::QueryRejection;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Query, State};
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 
 use super::clients::{is_loopback_host, redirect_allowed, resolve_client, ClientError};
 use super::crypto::{random_token, sha256_hex};
 use super::discovery::{issuer, resource_target, scopes as surface_scopes, surfaces, ResourceTarget};
 use super::store::{AuthRequest, Decision, McpOAuthStore};
 use super::OAuthShared;
-use crate::api::handlers::orgs::log_org_audit;
-use crate::api::middleware::{AppState, KeyContext};
+use crate::api::audit::audit;
+use crate::api::errors::{error, internal};
+use crate::api::handlers::account::sign_in_ended;
+use crate::api::middleware::{person_required, AppState, KeyContext};
+use crate::api::pagination::{MOST_ROWS, ORGS_NAMED};
 use crate::auth::permissions::{permissions_for, Permission};
 use crate::mcp::Surface;
 use crate::types::Role;
+use crate::api::extract::{ApiJson, ApiPath};
 
 /// How long a person has to decide a request.
 const REQUEST_TTL: Duration = Duration::minutes(10);
@@ -139,7 +142,7 @@ pub async fn authorize(State(shared): State<Arc<OAuthShared>>, query: Result<Que
     let requested = known_scopes(p.scope.as_deref());
     let surface = match surface_for(state, p.resource.as_deref(), &requested) {
         Ok(surface) => surface,
-        Err((error, description)) => return back.error(error, description),
+        Err((code, description)) => return back.error(code, description),
     };
     let mut scopes: Vec<String> = requested.into_iter().filter(|s| surface_scopes(surface).contains(&s.as_str())).collect();
     if scopes.is_empty() {
@@ -260,15 +263,15 @@ impl<'a> Back<'a> {
     /// the person may follow: anyone may register a client with any `https`
     /// URI, so redirecting there at once would make LiteGen's own address a
     /// hop to that site (RFC 9700 §4.11.2).
-    fn error(&self, error: &str, description: &str) -> Response {
-        let url = self.url(&[("error", error), ("error_description", description)]);
+    fn error(&self, code: &str, description: &str) -> Response {
+        let url = self.url(&[("error", code), ("error_description", description)]);
         if self.trusted {
             return found(&url);
         }
         let host = reqwest::Url::parse(self.redirect_uri).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default();
         page(
             StatusCode::BAD_REQUEST,
-            &format!("This app's sign-in request has a problem: {} ({}).", html_escape(description), html_escape(error)),
+            &format!("This app's sign-in request has a problem: {} ({}).", html_escape(description), html_escape(code)),
             &format!(
                 "Go back to the app and connect again. To give the app this error, <a href=\"{}\">return to {}</a>.",
                 html_escape(&url),
@@ -414,11 +417,14 @@ pub struct OAuthAppChoice {
 /// The person's approval.
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct ApproveOAuthRequest {
+    #[schema(max_length = 256)]
     pub org_id: String,
     /// The app the app acts in; the org's first app when omitted.
     #[serde(default)]
+    #[schema(max_length = 256)]
     pub app_id: Option<String>,
     /// A subset of the requested scopes that the person's role can grant.
+    #[schema(max_length = 256)]
     pub scopes: Vec<String>,
 }
 
@@ -454,7 +460,8 @@ pub fn grantable_scopes(role: Role) -> Vec<&'static str> {
     params(("id" = String, Path, description = "The request id from the consent page's `request` parameter")),
     responses(
         (status = 200, description = "The request, the app and the orgs the person can approve it in", body = OAuthRequestView),
-        (status = 401, description = "No dashboard session", body = crate::types::ErrorResponse),
+        (status = 401, description = "Not signed in", body = crate::types::ErrorResponse),
+        (status = 403, description = "`session_required`: an API key or an app's token asked, and only a person signed in to the dashboard decides", body = crate::types::ErrorResponse),
         (status = 404, description = "Unknown or expired", body = crate::types::ErrorResponse),
         (status = 409, description = "Already approved or denied", body = crate::types::ErrorResponse),
     ),
@@ -463,21 +470,25 @@ pub fn grantable_scopes(role: Role) -> Vec<&'static str> {
 pub async fn get_request(
     State(state): State<Arc<AppState>>,
     Extension(ctx): Extension<KeyContext>,
-    Path(id): Path<String>,
+    ApiPath(id): ApiPath<String>,
 ) -> Result<Json<OAuthRequestView>, ConsentError> {
-    let user_id = browser_user(&ctx)?;
+    let user_id = browser_user(&state, &ctx)?;
     let (store, request) = pending(&state, &id).await?;
     let client = store.get_client(&request.client_id).await?.ok_or(ConsentError::Gone)?;
-    let memberships = state.db.list_orgs_for_user(user_id).await?;
+    let (memberships, _) = state.db.list_orgs_for_user(user_id, None, 1, ORGS_NAMED).await?;
     let mut orgs = Vec::with_capacity(memberships.len());
+    // Its first app is what an org's sign-in acts in where none is chosen, so
+    // one whose apps aren't named here can be approved all the same.
+    let mut left = MOST_ROWS;
     for (org, role) in memberships {
-        let apps = state.db.list_apps_for_org(&org.id).await?;
+        let apps = if left > 0 { state.db.list_apps_for_org(&org.id, 1, left).await?.0 } else { Vec::new() };
+        left -= apps.len() as u32;
         let grantable = grantable_scopes(role).into_iter().filter(|s| request.scopes.iter().any(|r| r == s)).map(String::from).collect();
         orgs.push(OAuthOrgChoice {
-            id: org.id,
-            name: org.name,
+            id: org.row.id,
+            name: org.row.name,
             role: role.as_str().to_string(),
-            apps: apps.into_iter().map(|a| OAuthAppChoice { id: a.id, name: a.name }).collect(),
+            apps: apps.into_iter().map(|a| OAuthAppChoice { id: a.row.id, name: a.row.name }).collect(),
             grantable_scopes: grantable,
         });
     }
@@ -508,8 +519,8 @@ pub async fn get_request(
     responses(
         (status = 200, description = "Send the browser to `redirect_to`: the app's redirect URI with an authorization code", body = OAuthRedirect),
         (status = 400, description = "No scopes, or an app outside the org", body = crate::types::ErrorResponse),
-        (status = 401, description = "No dashboard session", body = crate::types::ErrorResponse),
-        (status = 403, description = "`not_a_member` of the org, or `scope_not_grantable` by the person's role there", body = crate::types::ErrorResponse),
+        (status = 401, description = "Not signed in, or `sign_in_ended`: your sign-in ended while this ran, and nothing was approved", body = crate::types::ErrorResponse),
+        (status = 403, description = "`session_required`: an API key or an app's token asked, and only a person signed in to the dashboard decides. `not_a_member` of the org, or `scope_not_grantable` by the person's role there", body = crate::types::ErrorResponse),
         (status = 404, description = "Unknown or expired", body = crate::types::ErrorResponse),
         (status = 409, description = "Already approved or denied", body = crate::types::ErrorResponse),
     ),
@@ -518,17 +529,17 @@ pub async fn get_request(
 pub async fn approve_request(
     State(state): State<Arc<AppState>>,
     Extension(ctx): Extension<KeyContext>,
-    Path(id): Path<String>,
-    Json(body): Json<ApproveOAuthRequest>,
+    ApiPath(id): ApiPath<String>,
+    ApiJson(body): ApiJson<ApproveOAuthRequest>,
 ) -> Result<Json<OAuthRedirect>, ConsentError> {
-    let user_id = browser_user(&ctx)?;
+    let user_id = browser_user(&state, &ctx)?;
     // The approving session's sign-in epoch, recorded with the code: a reset,
     // deactivation or password change that commits while this approval
     // decides leaves the code refused at its redemption (review round 4,
     // finding 2).
     let sign_in_epoch = match ctx.session_id.as_deref() {
-        Some(sid) => state.db.session_epoch(sid).await?.ok_or(ConsentError::SessionRequired)?,
-        None => return Err(ConsentError::SessionRequired),
+        Some(sid) => state.db.session_epoch(sid).await?.ok_or(ConsentError::SignInEnded)?,
+        None => return Err(ConsentError::SignInEnded),
     };
     let (store, request) = pending(&state, &id).await?;
     let role = state.db.get_membership(&body.org_id, user_id).await?.ok_or(ConsentError::NotAMember)?;
@@ -562,7 +573,7 @@ pub async fn approve_request(
     if !store.decide_request(&id, decision).await? {
         return Err(ConsentError::Decided);
     }
-    log_org_audit(&state, &ctx, &body.org_id, "oauth.approve", "oauth_client", &request.client_id);
+    audit(&state, &ctx, Some(&body.org_id), "oauth.approve", "oauth_client", &request.client_id, None);
     let back = Back::to(&state, &request.redirect_uri, request.state.as_deref());
     Ok(Json(OAuthRedirect { redirect_to: back.url(&[("code", &code)]) }))
 }
@@ -574,7 +585,8 @@ pub async fn approve_request(
     params(("id" = String, Path, description = "The request id")),
     responses(
         (status = 200, description = "Send the browser to `redirect_to`: the app's redirect URI with `error=access_denied`", body = OAuthRedirect),
-        (status = 401, description = "No dashboard session", body = crate::types::ErrorResponse),
+        (status = 401, description = "Not signed in", body = crate::types::ErrorResponse),
+        (status = 403, description = "`session_required`: an API key or an app's token asked, and only a person signed in to the dashboard decides", body = crate::types::ErrorResponse),
         (status = 404, description = "Unknown or expired", body = crate::types::ErrorResponse),
         (status = 409, description = "Already approved or denied", body = crate::types::ErrorResponse),
     ),
@@ -583,9 +595,9 @@ pub async fn approve_request(
 pub async fn deny_request(
     State(state): State<Arc<AppState>>,
     Extension(ctx): Extension<KeyContext>,
-    Path(id): Path<String>,
+    ApiPath(id): ApiPath<String>,
 ) -> Result<Json<OAuthRedirect>, ConsentError> {
-    browser_user(&ctx)?;
+    browser_user(&state, &ctx)?;
     let (store, request) = pending(&state, &id).await?;
     if !store.decide_request(&id, Decision::Deny { at: Utc::now() }).await? {
         return Err(ConsentError::Decided);
@@ -597,10 +609,10 @@ pub async fn deny_request(
 
 /// The person deciding: a dashboard session's user. API keys and OAuth
 /// tokens cannot approve sign-ins.
-fn browser_user(ctx: &KeyContext) -> Result<&str, ConsentError> {
+fn browser_user<'a>(state: &AppState, ctx: &'a KeyContext) -> Result<&'a str, ConsentError> {
     match (&ctx.user, &ctx.session_id) {
         (Some(user), Some(_)) => Ok(&user.user_id),
-        _ => Err(ConsentError::SessionRequired),
+        _ => Err(ConsentError::NoPerson(person_required(state, ctx))),
     }
 }
 
@@ -617,7 +629,10 @@ async fn pending<'a>(state: &'a AppState, id: &str) -> Result<(&'a dyn McpOAuthS
 /// Why the consent API refused, as the API's JSON error.
 #[derive(Debug)]
 pub enum ConsentError {
-    SessionRequired,
+    /// An API key or an app's token asked: [`person_required`]'s answer.
+    NoPerson(Response),
+    /// The session ended while it approved.
+    SignInEnded,
     /// Unknown or expired.
     Gone,
     Decided,
@@ -636,23 +651,19 @@ impl From<sqlx::Error> for ConsentError {
 
 impl IntoResponse for ConsentError {
     fn into_response(self) -> Response {
-        let (status, code, message) = match &self {
-            ConsentError::SessionRequired => (StatusCode::UNAUTHORIZED, "session_required", "Sign in to the LiteGen dashboard to approve apps.".to_string()),
-            ConsentError::Gone => (StatusCode::NOT_FOUND, "request_not_found", "This sign-in request has expired. Go back to the app and connect again.".to_string()),
-            ConsentError::Decided => (StatusCode::CONFLICT, "request_decided", "This sign-in request was already approved or denied.".to_string()),
-            ConsentError::NotAMember => (StatusCode::FORBIDDEN, "not_a_member", "You are not a member of that organization.".to_string()),
-            ConsentError::AppNotInOrg => (StatusCode::BAD_REQUEST, "app_not_in_org", "That app is not in the organization you picked.".to_string()),
-            ConsentError::NoScopes => (StatusCode::BAD_REQUEST, "invalid_request", "Pick at least one scope, or deny the request.".to_string()),
-            ConsentError::NotGrantable(scope) => (
-                StatusCode::FORBIDDEN,
-                "scope_not_grantable",
-                format!("Your role in this organization can't grant {scope}, or the app did not ask for it."),
-            ),
-            ConsentError::Store(e) => {
-                tracing::error!(error = %e, "OAuth consent API failed");
-                (StatusCode::INTERNAL_SERVER_ERROR, "internal_error", "internal server error".to_string())
+        match self {
+            Self::NoPerson(response) => response,
+            Self::SignInEnded => sign_in_ended(),
+            Self::Gone => error(StatusCode::NOT_FOUND, "request_not_found", "This sign-in request has expired. Go back to the app and connect again."),
+            Self::Decided => error(StatusCode::CONFLICT, "request_decided", "This sign-in request was already approved or denied."),
+            Self::NotAMember => error(StatusCode::FORBIDDEN, "not_a_member", "You are not a member of that organization."),
+            Self::AppNotInOrg => error(StatusCode::BAD_REQUEST, "app_not_in_org", "That app is not in the organization you picked."),
+            Self::NoScopes => error(StatusCode::BAD_REQUEST, "invalid_request", "Pick at least one scope, or deny the request."),
+            Self::NotGrantable(scope) => {
+                let message = format!("Your role in this organization can't grant {scope}, or the app did not ask for it.");
+                error(StatusCode::FORBIDDEN, "scope_not_grantable", &message)
             }
-        };
-        (status, Json(json!({ "error": { "code": code, "message": message, "type": "request_error" } }))).into_response()
+            Self::Store(e) => internal(e),
+        }
     }
 }

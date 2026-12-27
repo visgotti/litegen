@@ -1,15 +1,17 @@
 use async_trait::async_trait;
-use reqwest::multipart::{Form, Part};
-use reqwest::Client;
+use reqwest::multipart::Form;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::time::Duration;
 
 use crate::capabilities::ModelSchema;
 use crate::proxy::materializer::{MaterializedRefForm, MaterializedRequest};
-use crate::providers::auth::{AuthSpec, ProviderCredentials};
+use crate::providers::auth::AuthSpec;
+use crate::providers::vendor_api::VendorApi;
+use crate::providers::vendor_call::{job_id, send, with_json, Call};
 use crate::providers::{
-    ApiKeyPool, BaseGenerationRequest, KeyCheck, ProviderError, ProviderInstanceConfig, VideoExtras,
-    VideoGenerationHandle, VideoGenerationPollResult, VideoProvider, build_cost_estimate,
+    BaseGenerationRequest, Failure, KeyCheck, ProviderError, ProviderInstanceConfig, VideoExtras, VideoGenerationHandle,
+    VideoGenerationPollResult, VideoProvider,
 };
 use crate::types::*;
 
@@ -33,10 +35,7 @@ use crate::types::*;
 ///   Verbatim: "Each model has one endpoint, `POST /v2/video/generate/{model}`."
 /// @see <https://developer.ideogram.ai/openapi/ideogram-api-v2.json> (2026-12-23)
 pub struct IdeogramVideoProvider {
-    config: Option<ProviderInstanceConfig>,
-    key_pool: Option<ApiKeyPool>,
-    auth: AuthSpec,
-    client: Client,
+    api: VendorApi,
 }
 
 /// A video model Ideogram resells: its endpoint's slug and what it takes.
@@ -70,26 +69,8 @@ const OWNED_FIELDS: &[&str] = &[
 ];
 
 impl IdeogramVideoProvider {
-    /// The client for the vendor's API, carrying the operator's `extra_headers`.
-    fn api_client(extra_headers: &std::collections::HashMap<String, String>) -> Client {
-        crate::providers::api_client(std::time::Duration::from_secs(180), extra_headers)
-    }
-
     pub fn new() -> Self {
-        Self { config: None, key_pool: None, auth: AuthSpec::raw_header("Api-Key"), client: Self::api_client(&Default::default()) }
-    }
-
-    /// `api_base`, else Ideogram's API host (as image/ideogram.rs).
-    fn api_base(&self) -> &str {
-        self.config.as_ref().and_then(|c| c.api_base.as_deref()).unwrap_or("https://api.ideogram.ai").trim_end_matches('/')
-    }
-
-    fn creds(&self) -> Result<ProviderCredentials, ProviderError> {
-        let base = self.config.as_ref().map(|c| c.credentials.clone()).ok_or_else(|| ProviderError::NotConfigured("ideogram".into()))?;
-        if let Some(pool) = &self.key_pool {
-            return Ok(base.with_api_key(pool.next().to_string()));
-        }
-        Ok(base)
+        Self { api: VendorApi::new("ideogram", "https://api.ideogram.ai", AuthSpec::raw_header("Api-Key"), Duration::from_secs(180)) }
     }
 
     /// The model's endpoint for a litegen id; `None` for an id with no arm,
@@ -147,22 +128,6 @@ impl IdeogramVideoProvider {
         }
         out
     }
-
-    /// A refs's bytes as a multipart file part named after its field.
-    fn file_part(field: &str, bytes: &[u8], content_type: &str) -> Result<Part, ProviderError> {
-        let ct = crate::util::content::image_content_type(bytes).unwrap_or(content_type);
-        let ext = match ct {
-            "image/png" => "png",
-            "image/jpeg" => "jpg",
-            "image/webp" => "webp",
-            "image/gif" => "gif",
-            _ => "bin",
-        };
-        Part::bytes(bytes.to_vec())
-            .file_name(format!("{field}.{ext}"))
-            .mime_str(ct)
-            .map_err(|e| ProviderError::InvalidRequest(format!("ideogram image part: {e}")))
-    }
 }
 
 impl Default for IdeogramVideoProvider {
@@ -178,15 +143,11 @@ impl VideoProvider for IdeogramVideoProvider {
     }
 
     fn configure(&mut self, config: ProviderInstanceConfig) {
-        if !config.api_keys.is_empty() {
-            self.key_pool = Some(ApiKeyPool::shared(config.api_keys.clone()));
-        }
-        self.client = Self::api_client(&config.extra_headers);
-        self.config = Some(config);
+        self.api.configure(config);
     }
 
     fn is_configured(&self) -> bool {
-        self.config.as_ref().is_some_and(|c| self.auth.is_satisfied_by(&c.credentials) || self.key_pool.is_some())
+        self.api.is_configured()
     }
 
     /// What Ideogram would refuse of the images: [`IdeogramVideoProvider::check`],
@@ -208,14 +169,13 @@ impl VideoProvider for IdeogramVideoProvider {
         let m = Self::resolve_model(&model.id)
             .ok_or_else(|| ProviderError::ModelNotSupported { model: model.id.clone(), provider: "ideogram".into() })?;
         // Refused as the quote refused it.
-        let roles: Vec<&str> = materialized.refs.iter().map(|r| r.role.as_str()).collect();
+        let roles = materialized.roles();
         Self::check(model, m, &roles)?;
         let fields = Self::fields(model, m, roles.contains(&"first_frame"), base, extras);
-        let url = format!("{}/v2/video/generate/{}", self.api_base(), m.slug);
-        let creds = self.creds()?;
-        let builder = if materialized.refs.is_empty() {
+        let request = self.api.post(&format!("v2/video/generate/{}", m.slug))?;
+        let request = if materialized.refs.is_empty() {
             let body: serde_json::Map<String, Value> = fields.into_iter().collect();
-            self.client.post(&url).json(&Value::Object(body))
+            with_json(request, Value::Object(body))
         } else {
             let mut form = Form::new();
             for (k, v) in fields {
@@ -232,48 +192,21 @@ impl VideoProvider for IdeogramVideoProvider {
                 _ => 2,
             });
             for r in refs {
-                if let MaterializedRefForm::MultipartField { field_name, bytes, content_type } = &r.form {
-                    form = form.part(field_name.clone(), Self::file_part(field_name, bytes, content_type)?);
+                if let MaterializedRefForm::MultipartField { field_name, .. } = &r.form {
+                    form = form.part(field_name.clone(), r.form.to_part(field_name)?);
                 }
             }
-            self.client.post(&url).multipart(form)
+            request.multipart(form)
         };
-        let builder = crate::providers::auth::apply(&self.auth, &creds, builder)?;
-        let resp = crate::providers::inject_trace_headers(builder).send().await.map_err(|e| {
-            let retryable = crate::providers::may_resend_after(&e, true);
-            ProviderError::RequestFailed {
-                message: format!("Ideogram video request failed: {}", e.without_url()),
-                status_code: None,
-                provider_error: None,
-                retryable,
-            }
-        })?;
-        // The status first (a 429's Retry-After reaches the retry policy).
-        let data = crate::providers::read_vendor_json(resp, "Ideogram").await?;
-        let id = data["generation_id"].as_str().ok_or_else(|| ProviderError::RequestFailed {
-            message: "Ideogram answered without a generation_id".to_string(),
-            status_code: None,
-            provider_error: Some(data.clone()),
-            retryable: false,
-        })?;
-        Ok(VideoGenerationHandle { provider_job_id: id.to_string(), provider: "ideogram".to_string(), model: model.id.clone() })
+        let data = send(request, "Ideogram", Call::Billed).await?.json()?;
+        Ok(VideoGenerationHandle { provider_job_id: job_id(&data, "/generation_id", "Ideogram")?, provider: "ideogram".to_string(), model: model.id.clone() })
     }
 
     /// `GET /v2/generations/{generation_id}`.
     async fn poll_status(&self, handle: &VideoGenerationHandle) -> Result<VideoGenerationPollResult, ProviderError> {
-        let creds = self.creds()?;
-        let url = format!("{}/v2/generations/{}", self.api_base(), handle.provider_job_id);
-        let builder = crate::providers::auth::apply(&self.auth, &creds, self.client.get(&url))?;
-        let resp = crate::providers::inject_trace_headers(builder).send().await.map_err(|e| ProviderError::RequestFailed {
-            message: e.to_string(),
-            status_code: None,
-            provider_error: None,
-            retryable: true,
-        })?;
-        // A 4xx is the answer (a 404 is a generation that can't be found); a
-        // 5xx or 429 ("a 429 response carries a `Retry-After`") is asked again.
-        let data = super::read_poll_json(resp, "ideogram").await?;
-        let result = |status, progress, video_url: Option<String>, error: Option<String>| VideoGenerationPollResult {
+        let builder = self.api.get(&format!("v2/generations/{}", handle.provider_job_id))?;
+        let data = send(builder, "Ideogram", Call::Free).await?.json()?;
+        let result = |status, progress, video_url: Option<String>, error: Option<Failure>| VideoGenerationPollResult {
             status,
             progress,
             video_url,
@@ -289,7 +222,12 @@ impl VideoProvider for IdeogramVideoProvider {
                 GenerationStatus::Failed,
                 100,
                 None,
-                Some(data["failure_reason"].as_str().unwrap_or("Ideogram failed the generation without a reason").to_string()),
+                // "A generation that fails is not billed, with one exception for
+                // multi-step workflows", which no clip runs as: those say so in
+                // `generation_kind`, and no video endpoint's answer has one.
+                // @see <https://developer.ideogram.ai/v2/ideogram-api/errors.md> (2026-12-26)
+                // @see <https://developer.ideogram.ai/openapi/ideogram-api-v2.json> (2026-12-26)
+                Some(Failure::by_vendor(data["failure_reason"].as_str().unwrap_or("Ideogram failed the generation without a reason"))),
             ),
             Some("completed") => {
                 let video = data["data"]
@@ -300,35 +238,31 @@ impl VideoProvider for IdeogramVideoProvider {
                     .and_then(|d| d["url"].as_str());
                 match video {
                     Some(url) => result(GenerationStatus::Completed, 100, Some(url.to_string()), None),
-                    // A null url is an output that didn't pass Ideogram's safety checks.
-                    None => result(GenerationStatus::Failed, 100, None, Some(format!("Ideogram finished without a video link: {}", data["data"]))),
+                    // A null url is an output that didn't pass Ideogram's safety
+                    // checks. A request "is billed when it completes, including
+                    // when an image is withheld by the safety check".
+                    // @see <https://developer.ideogram.ai/v2/ideogram-api/errors.md> (2026-12-26)
+                    None => result(GenerationStatus::Failed, 100, None, Some(format!("Ideogram finished without a video link: {}", data["data"]).into())),
                 }
             }
             other => super::unknown_state("ideogram", other),
         })
     }
 
-    async fn estimate_cost(&self, model: &ModelSchema, _request: &VideoGenerationRequest) -> Result<CostEstimate, ProviderError> {
-        Ok(build_cost_estimate(model.pricing.base_cost_usd, 0.0, CostSource::Estimated, Some(json!({ "model": model.id }))))
-    }
-
     async fn check_key(&self) -> KeyCheck {
-        crate::providers::image::ideogram::KEY_QUESTION.ask(&self.client, self.api_base(), &self.auth, self.creds()).await
+        self.api.check_key(&crate::providers::image::ideogram::KEY_QUESTION).await
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::proxy::materializer::{Cleanup, MaterializedRef, MaterializedRefForm};
+    use crate::proxy::materializer::{MaterializedRef, MaterializedRefForm};
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     fn ref_schema(id: &str) -> crate::capabilities::ModelSchema {
-        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        p.pop();
-        p.push("models");
-        crate::capabilities::CapabilityRegistry::from_dir(&p).expect("load").get(id).expect("model").clone()
+        crate::capabilities::CapabilityRegistry::shipped().get(id).expect("model").clone()
     }
 
     /// A pooled key, as the dashboard stores it.
@@ -387,7 +321,6 @@ mod tests {
                     time_s: None,
                 })
                 .collect(),
-            cleanup: Cleanup::empty(),
         }
     }
 
@@ -418,10 +351,7 @@ mod tests {
     /// L13: every catalog row has its own arm, and an id with none is refused.
     #[test]
     fn every_catalog_row_resolves_and_an_unknown_id_does_not() {
-        let mut dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        dir.pop();
-        dir.push("models");
-        let catalog = crate::capabilities::CapabilityRegistry::from_dir(&dir).unwrap();
+        let catalog = crate::capabilities::CapabilityRegistry::shipped();
         let rows: Vec<_> = catalog.for_provider("ideogram").filter(|m| m.media_type == crate::capabilities::MediaType::Video).collect();
         assert_eq!(rows.len(), 5);
         for m in rows {
@@ -595,7 +525,7 @@ mod tests {
         for (reply, retryable) in [
             (ResponseTemplate::new(422).set_body_json(json!({ "error": "duration out of range" })), Some(false)),
             (ResponseTemplate::new(503).set_body_string("busy"), Some(true)),
-            (ResponseTemplate::new(200).set_body_json(json!({ "created": "x" })), Some(false)),
+            (ResponseTemplate::new(200).set_body_json(json!({ "created": "x" })), None),
         ] {
             let server = MockServer::start().await;
             Mock::given(method("POST")).respond_with(reply).mount(&server).await;
@@ -606,6 +536,8 @@ mod tests {
             match err {
                 ProviderError::RequestFailed { retryable: r, .. } => assert_eq!(Some(r), retryable),
                 ProviderError::RateLimited { .. } => assert_eq!(retryable, Some(true)),
+                // It took the job and didn't say which: never sent again.
+                ProviderError::Lost { .. } => assert_eq!(retryable, None),
                 other => panic!("{other:?}"),
             }
         }

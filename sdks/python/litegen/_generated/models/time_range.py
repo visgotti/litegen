@@ -8,11 +8,11 @@ T = TypeVar("T", bound="TimeRange")
 
 @_attrs_define
 class TimeRange:
-    """A window of a clip, in seconds from its start (3D doc §5).
+    """A window of a clip, in seconds from its start.
 
     Attributes:
-        end_s (float):
-        start_s (float):
+        end_s (float): Where it ends, after `start_s`.
+        start_s (float): Where it begins.
     """
 
     end_s: float

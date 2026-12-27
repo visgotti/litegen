@@ -1,178 +1,124 @@
-import { useEffect, useState } from 'react';
-import { client } from '../sdk-client';
+import { useMemo } from 'react';
 import type { ModelInfo } from '@litegen/sdk';
+import ErrorBanner from '../components/ErrorBanner';
+import Field from '../components/Field';
 import ModelDetail from '../components/ModelDetail';
-import { formatPrice } from '../components/model-detail';
+import { KeyLink } from '../components/ModelUse';
+import Table, { type Column } from '../components/Table';
+import Tabs from '../components/Tabs';
+import { capabilityLabel } from '../components/model-detail';
+import { fits, offered, priceOf, rateOf } from '../components/model-list';
+import { useInAddress, useNarrowed } from '../hooks/useInAddress';
+import { useModels } from '../hooks/useModels';
 
+const MEDIA = [['', 'All'], ['image', 'image'], ['video', 'video'], ['model3d', '3D']] as const;
+
+/** Whether the model has the capability. Every model serves every flag, so one served as false is one it lacks. */
+const has = (m: ModelInfo, flag: string) => (m.capabilities as Record<string, unknown>)[flag] === true;
+
+const COLUMNS: Array<Column<ModelInfo>> = [
+  { head: 'Model', sortBy: m => m.id, cell: m => <><code>{m.id}</code><span className="model-name">{m.name}</span></> },
+  { head: 'Type', cell: m => <span className={`badge ${m.media_type}`}>{m.media_type}</span> },
+  { head: 'Price', sortBy: rateOf, least: true, className: 'nowrap', cell: m => <PriceOf model={m} /> },
+  { head: 'Status', className: 'nowrap', cell: m => <StatusOf model={m} /> },
+  { head: 'Tags', cell: m => (m.tags ?? []).join(', ') },
+];
+
+function PriceOf({ model }: { model: ModelInfo }) {
+  const price = priceOf(model);
+  if (!price) return '—';
+  return <>{price.rate}{price.note && <span className="model-name">{price.note}</span>}</>;
+}
+
+/** Whether it can be used here, and when it no longer can anywhere. */
+function StatusOf({ model: m }: { model: ModelInfo }) {
+  return (
+    <>
+      {m.is_available ? <span className="badge healthy">available</span>
+        // Nobody has set it up: that is no failure.
+        : <span className="badge unset">{m.needs_setting ? 'needs setup' : 'no key'}</span>}
+      {m.status === 'deprecated' && m.retires_at && <span className="badge pending" title={m.replaced_by ? `Its provider names ${m.replaced_by} in its place.` : undefined}>ends {m.retires_at}</span>}
+    </>
+  );
+}
+
+/** The models the caller may use, those that work here first, and each in full. */
 export default function Models() {
-  const [models, setModels] = useState<ModelInfo[]>([]);
-  const [error, setError] = useState('');
-  const [selected, setSelected] = useState<ModelInfo | null>(null);
+  const { data, error, loading, reload } = useModels();
+  const { get, go } = useInAddress();
+  const [held, narrow] = useNarrowed(['q', 'provider', 'type', 'able', 'all']);
+  const { provider } = held;
+  const abilities = held.able.split(',').filter(Boolean);
 
-  // Filter state
-  const [filterProvider, setFilterProvider] = useState('');
-  const [filterMediaType, setFilterMediaType] = useState('');
-  const [filterCapabilities, setFilterCapabilities] = useState<Set<string>>(new Set());
+  const models = useMemo(() => offered(data ?? []), [data]);
+  const usable = useMemo(() => models.filter(m => m.is_available), [models]);
+  // Where all of them work, or none, there is nothing to choose between.
+  const some = usable.length > 0 && usable.length < models.length;
+  const all = !some || held.all !== '';
+  const listed = all ? models : usable;
+  // Worth filtering by: the flags at least one of them has.
+  const flags = useMemo(() => [...new Set(listed.flatMap(m => Object.keys(m.capabilities).filter(flag => has(m, flag))))]
+    .sort((a, b) => capabilityLabel(a).localeCompare(capabilityLabel(b))), [listed]);
+  const shown = listed.filter(m => (!provider || m.provider === provider) && (!held.type || m.media_type === held.type) && abilities.every(flag => has(m, flag)) && fits(m, held.q));
+  const opened = data?.find(m => m.id === get('model'));
 
-  useEffect(() => {
-    client.models.list()
-      .then(models => setModels(models))
-      .catch(e => setError(e.message));
-  }, []);
-
-  // Derived values for filters
-  const providers = Array.from(new Set(models.map(m => m.provider))).filter(Boolean);
-  // The capabilities worth filtering by: the flags at least one model has.
-  const allCapabilities = Array.from(
-    new Set(models.flatMap(m => Object.entries(m.capabilities ?? {}).filter(([, v]) => v === true).map(([k]) => k)))
-  ).sort();
-
-  const toggleCapability = (cap: string) => {
-    setFilterCapabilities(prev => {
-      const next = new Set(prev);
-      if (next.has(cap)) next.delete(cap); else next.add(cap);
-      return next;
-    });
-  };
-
-  // Apply filters
-  const filteredModels = models.filter(m => {
-    if (filterProvider && m.provider !== filterProvider) return false;
-    if (filterMediaType && m.media_type !== filterMediaType) return false;
-    // A flag the model serves as false is one it lacks: every model serves
-    // every flag, so the key alone says nothing.
-    for (const cap of filterCapabilities) {
-      if ((m.capabilities as Record<string, unknown> | undefined)?.[cap] !== true) return false;
-    }
-    return true;
-  });
-
-  if (error) return <div className="alert alert-error">{error}</div>;
-  if (!models.length) return <div className="loading">Loading models...</div>;
+  const toggle = (flag: string) => narrow({ able: (abilities.includes(flag) ? abilities.filter(f => f !== flag) : [...abilities, flag]).join(',') });
+  const providers = [...new Set([...listed.map(m => m.provider), provider])].filter(Boolean).sort();
 
   return (
-    <div style={{ position: 'relative' }}>
-      <h2 className="page-title">Available Models</h2>
-
-      {/* Filter row */}
-      <div style={{
-        background: '#161b22',
-        border: '1px solid #30363d',
-        borderRadius: 8,
-        padding: 12,
-        marginBottom: 16,
-        display: 'flex',
-        flexWrap: 'wrap',
-        gap: 16,
-        alignItems: 'flex-start',
-      }}>
-        {/* Provider dropdown */}
-        <div>
-          <label style={{ display: 'block', marginBottom: 4, color: '#8b949e', fontSize: 12 }}>Provider</label>
-          <select
-            className="input"
-            data-testid="models-filter-provider"
-            value={filterProvider}
-            onChange={e => setFilterProvider(e.target.value)}
-          >
-            <option value="">All</option>
-            {providers.map(p => (
-              <option key={p} value={p}>{p}</option>
-            ))}
-          </select>
-        </div>
-
-        {/* Media type radio */}
-        <div>
-          <label style={{ display: 'block', marginBottom: 4, color: '#8b949e', fontSize: 12 }}>Media Type</label>
-          <div
-            data-testid="models-filter-media-type"
-            style={{ display: 'flex', gap: 12, alignItems: 'center', paddingTop: 6 }}
-          >
-            {['', 'image', 'video', 'model3d'].map(val => (
-              <label key={val} style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer', color: '#e1e4e8', fontSize: 14 }}>
-                <input
-                  type="radio"
-                  name="media_type"
-                  value={val}
-                  checked={filterMediaType === val}
-                  onChange={() => setFilterMediaType(val)}
-                />
-                {val === '' ? 'All' : val === 'model3d' ? '3D' : val}
-              </label>
-            ))}
+    <div>
+      <h2 className="page-title">Models</h2>
+      <ErrorBanner error={error} testid="models-error" onRetry={reload} />
+      {loading && <div className="loading">Loading models…</div>}
+      {data?.length === 0 && (
+        <p className="mg-hint" data-testid="models-empty">No model may be used here: what the organization, its application or your budget allows leaves none.</p>
+      )}
+      {models.length > 0 && (
+        <>
+          {usable.length === 0 && (
+            <p className="note-warn" data-testid="models-none">No model can be used here yet: each runs on its provider&apos;s own key, and there is none. <KeyLink>Add a provider key</KeyLink></p>
+          )}
+          {some && (
+            <Tabs pills label="Which models" testid="models-show" value={all ? 'all' : 'usable'} onChange={which => narrow({ all: which === 'all' ? '1' : '' })}
+              tabs={[{ value: 'usable', label: `Can be used here ${usable.length}` }, { value: 'all', label: `All ${models.length}` }]} />
+          )}
+          {/* It narrows as one types, so it doesn't fold away on a phone as a bar with an Apply does. */}
+          <div className="filter-bar open">
+            <Field small label="Name">
+              <input className="input" type="search" placeholder="A name, or what it is for" data-testid="models-filter-text" value={held.q} onChange={e => narrow({ q: e.target.value })} />
+            </Field>
+            <Field small label="Provider">
+              <select className="input" data-testid="models-filter-provider" value={provider} onChange={e => narrow({ provider: e.target.value })}>
+                <option value="">All</option>
+                {providers.map(p => <option key={p} value={p}>{p}</option>)}
+              </select>
+            </Field>
+            <fieldset className="field field-small" data-testid="models-filter-media-type">
+              <legend className="field-label">Media type</legend>
+              <div className="row-actions">
+                {MEDIA.map(([value, label]) => (
+                  <label key={value} className="toggle-row"><input type="radio" name="media_type" value={value} checked={held.type === value} onChange={() => narrow({ type: value })} />{label}</label>
+                ))}
+              </div>
+            </fieldset>
+            <details className="wide models-abilities" data-testid="models-abilities">
+              <summary>Abilities{abilities.length > 0 && <>: <strong>{abilities.map(capabilityLabel).join(', ')}</strong></>}</summary>
+              <div className="row-actions">
+                {flags.map(flag => (
+                  <label key={flag} className="toggle-row">
+                    <input type="checkbox" data-testid={`models-filter-capability-${flag}`} checked={abilities.includes(flag)} onChange={() => toggle(flag)} />
+                    {capabilityLabel(flag)}
+                  </label>
+                ))}
+              </div>
+            </details>
           </div>
-        </div>
-
-        {/* Capability checkboxes */}
-        {allCapabilities.length > 0 && (
-          <div>
-            <label style={{ display: 'block', marginBottom: 4, color: '#8b949e', fontSize: 12 }}>Capabilities</label>
-            <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', paddingTop: 4 }}>
-              {allCapabilities.map(cap => (
-                <label
-                  key={cap}
-                  style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer', color: '#e1e4e8', fontSize: 13 }}
-                >
-                  <input
-                    type="checkbox"
-                    data-testid={`models-filter-capability-${cap}`}
-                    checked={filterCapabilities.has(cap)}
-                    onChange={() => toggleCapability(cap)}
-                  />
-                  {cap}
-                </label>
-              ))}
-            </div>
-          </div>
-        )}
-      </div>
-
-      <div className="table-container">
-        <table>
-          <thead>
-            <tr>
-              <th>Model ID</th>
-              <th>Name</th>
-              <th>Provider</th>
-              <th>Type</th>
-              <th>Cost</th>
-              <th>Status</th>
-              <th>Tags</th>
-            </tr>
-          </thead>
-          <tbody>
-            {filteredModels.map(m => (
-              <tr
-                key={m.id}
-                data-testid={`model-row-${m.id}`}
-                onClick={() => setSelected(m)}
-                style={{ cursor: 'pointer' }}
-                title="Click to view schema"
-              >
-                <td><code>{m.id}</code></td>
-                <td>{m.name}</td>
-                <td>{m.provider}</td>
-                <td><span className={`badge ${m.media_type}`}>{m.media_type}</span></td>
-                <td style={{ whiteSpace: 'nowrap' }}>{m.pricing ? formatPrice(m.pricing.base_cost_usd) : '—'}</td>
-                <td>
-                  <span className={`badge ${m.is_available ? 'healthy' : 'unhealthy'}`}>
-                    {m.is_available ? 'available' : 'unavailable'}
-                  </span>
-                </td>
-                <td>{(m.tags ?? []).join(', ')}</td>
-              </tr>
-            ))}
-            {filteredModels.length === 0 && (
-              <tr>
-                <td colSpan={7} style={{ textAlign: 'center', color: '#8b949e' }}>No models match current filters</td>
-              </tr>
-            )}
-          </tbody>
-        </table>
-      </div>
-
-      {selected && <ModelDetail model={selected} onClose={() => setSelected(null)} />}
+          <Table columns={COLUMNS} rows={shown} idOf={m => m.id} rowTestid={m => `model-row-${m.id}`}
+            opens={{ onPress: m => go({ ...held, model: m.id }), label: m => `Details of ${m.id}`, testid: m => `model-open-${m.id}` }}
+            empty={<>No model matches.{!all && <> <button type="button" className="link-button" data-testid="models-look-in-all" onClick={() => narrow({ all: '1' })}>Look among all {models.length}</button></>}</>} />
+        </>
+      )}
+      {opened && <ModelDetail model={opened} onClose={() => go({ model: '' })} />}
     </div>
   );
 }

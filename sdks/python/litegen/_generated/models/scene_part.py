@@ -29,7 +29,7 @@ class ScenePart:
         name (str):
         node (int): The part's node: its index in the delivered glTF's `nodes`.
         triangle_count (int):
-        bounds (Union['SceneBounds', None, Unset]):
+        bounds (Union['SceneBounds', None, Unset]): World-space bounds at rest, in metres.
     """
 
     name: str

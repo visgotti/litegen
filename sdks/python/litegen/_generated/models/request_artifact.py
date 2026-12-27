@@ -18,27 +18,29 @@ class RequestArtifact:
         created_at (datetime.datetime):
         media_type (str):
         output_kind (str): What `output_value` holds:
-            - `b64`: the image, base64 (at most 2 MiB; `output_truncated` says
-              when it was cut);
-            - `url`: a link to the output, when the request had one (a job's
+            - `url`: a link to the output, the file that litegen kept of it (a job's
               output is on its generation);
+            - `b64`: the image, base64, where no file of it could be kept, and of a
+              request that an older version logged (at most 2 MiB;
+              `output_truncated` says when it was cut);
             - `generation`: a cache hit's: the id of the generation whose answer
               it was served, which holds the image (no copy here);
             - `not_kept`: nothing: the request kept nothing (`keep_outputs: false`);
-            - `deleted`: nothing: the output's files were deleted (retention); the
-              prompt and params stay;
+            - `deleted`: nothing: the output's files were deleted; the prompt and
+              params stay;
             - `error`: nothing: the request failed (`error_message`).
-        output_truncated (bool):
+        output_truncated (bool): Whether `output_value` was cut.
         request_id (str):
         app_id (Union[None, Unset, str]):
-        error_message (Union[None, Unset, str]):
+        error_message (Union[None, Unset, str]): Why the request failed.
         negative_prompt (Union[None, Unset, str]):
         org_id (Union[None, Unset, str]):
-        output_mime (Union[None, Unset, str]):
-        output_value (Union[None, Unset, str]):
+        output_mime (Union[None, Unset, str]): The output's type, such as `image/png`.
+        output_value (Union[None, Unset, str]): What `output_kind` says. Null where that holds nothing.
         params_json (Union[Unset, Any]):
         prompt (Union[None, Unset, str]):
-        refs_meta_json (Union[Unset, Any]):
+        refs_meta_json (Union[Unset, Any]): Its reference images: the `role`, the `kind` and a word on the source of
+            each, not the image.
     """
 
     created_at: datetime.datetime

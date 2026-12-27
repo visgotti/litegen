@@ -11,6 +11,8 @@
 use serde_json::{json, Map, Value};
 
 use super::catalog::ToolDef;
+use super::registry::WAIT_DEFAULT_SECS;
+use crate::mesh::MeshFormat;
 
 /// How a tool's arguments become an HTTP request.
 #[derive(Debug, Clone, Default)]
@@ -23,10 +25,28 @@ pub struct ArgPlan {
     pub headers: Vec<(String, &'static str)>,
     /// MCP's own arguments, never sent to the API (`preview`).
     pub local: Vec<String>,
-    /// The operation takes raw bytes: arguments `source_url` / `data_base64`.
+    /// The operation takes raw bytes: arguments of [`FILE_SOURCES`].
     pub binary_in: bool,
     /// The operation answers with bytes rather than JSON.
     pub binary_out: bool,
+    /// The path parameter that names an organization, and is the caller's own
+    /// when a call leaves it out.
+    pub own_org: Option<String>,
+}
+
+impl ArgPlan {
+    /// Whether the tool has an argument of this name, listed or not.
+    pub fn takes(&self, name: &str) -> bool {
+        let in_the_body = match &self.body {
+            BodyPlan::None => false,
+            BodyPlan::Flattened(fields) => fields.iter().any(|field| field == name),
+            BodyPlan::Nested => name == "body",
+        };
+        in_the_body
+            || [&self.path, &self.query, &self.local].into_iter().flatten().any(|arg| arg == name)
+            || self.headers.iter().any(|(arg, _)| arg == name)
+            || (self.binary_in && FILE_SOURCES.contains(&name))
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -41,10 +61,51 @@ pub enum BodyPlan {
 
 /// The billed tools: they also take the end-user and spend-tag headers.
 const BILLED: [&str; 4] = ["generate_image", "segment_image", "generate_video", "generate_3d_model"];
+/// The tool that waits for what it makes, for as long as it is told.
+pub const GENERATE_IMAGE: &str = "generate_image";
+/// The longest it is told to: a script may have ten minutes.
+pub const IMAGE_WAIT_MAX_SECS: u64 = 600;
+/// What a tool that generates takes beside what is asked for. None of it changes
+/// a price: a quote, which takes what its generation does, takes it and sends
+/// nothing of it.
+pub const BESIDE_THE_REQUEST: [&str; 6] = ["idempotency_key", "keep_outputs", "end_user", "tags", "timeout_seconds", "preview"];
 /// The tool whose image an agent may name instead of sending.
 pub const SEGMENT: &str = "segment_image";
 /// The tools that can return image previews.
-const PREVIEWS: [&str; 2] = ["generate_image", "get_generation_asset"];
+const PREVIEWS: [&str; 4] = ["generate_image", "get_generation", "get_3d_model_status", "get_generation_asset"];
+/// The tool that gives a generation the one status a caller can give it.
+pub const CANCEL: &str = "cancel_generation";
+/// What the argument that leaves previews out says.
+pub const PREVIEW_TEXT: &str = "`false` leaves out the small pictures that come with the result (JPEG, 512 px at most, two at most).";
+/// The ways to name the file that a tool sends: exactly one of them.
+pub const FILE_SOURCES: [&str; 4] = ["source_generation_id", "source_upload_id", "source_url", "data_base64"];
+/// The tools that end an organization, or hand it over: which one is said.
+const NAMES_ITS_ORG: [&str; 2] = ["delete_org", "transfer_org_ownership"];
+
+/// Whether an argument has nothing for an agent to choose by, so that it isn't
+/// listed (one that is sent is taken still): a request makes one thing, whatever
+/// its `n`; an answer through MCP has a form of its own, with small pictures in
+/// it; the formats of a mesh go by a newer name; a job can be given one status
+/// only, which the call is filled in with; a model's status follows from its
+/// dates; and where the gateway's routes come from is for LiteGen to say.
+fn is_idle(def: &ToolDef, name: &str) -> bool {
+    match name {
+        "n" | "response_format" => ["images", "videos", "models3d"].contains(&def.toolset),
+        "thumbnail" => true,
+        "output_format" => def.toolset == "models3d",
+        "status" => [CANCEL, "create_gateway_model"].contains(&def.name),
+        "source" => def.name == "set_gateway_routes",
+        _ => false,
+    }
+}
+
+/// The path parameter that names the organization a tool is about, where that is
+/// the caller's own unless they say another. The operator's tools
+/// (`/v1/admin/orgs/…`) are about somebody else's.
+fn own_org(def: &ToolDef) -> Option<&'static str> {
+    let (name, _) = def.path.strip_prefix("/v1/orgs/{")?.split_once('}')?;
+    (!NAMES_ITS_ORG.contains(&def.name)).then_some(name)
+}
 
 pub fn build(doc: &Value, def: &ToolDef) -> Result<(Map<String, Value>, ArgPlan), String> {
     let method = def.method.as_str().to_ascii_lowercase();
@@ -67,13 +128,16 @@ pub fn build(doc: &Value, def: &ToolDef) -> Result<(Map<String, Value>, ArgPlan)
         let arg = match location {
             "path" => {
                 if def.catch_all == Some(name) {
-                    let before = schema.get("description").and_then(Value::as_str).unwrap_or("").trim().to_string();
-                    let note = "May contain '/' (send it unescaped).";
-                    let text = if before.is_empty() { note.replace("May", "may") } else { format!("{before} {}", note.replace("May", "may")) };
-                    schema.insert("description".into(), json!(text));
+                    schema.insert("description".into(), json!("The model's id, such as `openai/gpt-image-2.6-flare`: it may contain '/', sent as it is."));
                 }
                 plan.path.push(name.to_string());
-                required.push(name.to_string());
+                if own_org(def) == Some(name) {
+                    let what = schema.get("description").and_then(Value::as_str).unwrap_or("Organization id").trim_end_matches('.').to_string();
+                    schema.insert("description".into(), json!(format!("{what}. Default: your organization.")));
+                    plan.own_org = Some(name.to_string());
+                } else {
+                    required.push(name.to_string());
+                }
                 name.to_string()
             }
             "query" => {
@@ -91,14 +155,20 @@ pub fn build(doc: &Value, def: &ToolDef) -> Result<(Map<String, Value>, ArgPlan)
                     "x-litegen-keep-outputs" => {
                         ("keep_outputs", "x-litegen-keep-outputs", "`false` keeps no copy of this request's output anywhere.")
                     }
-                    // `Prefer: respond-async` answers 202 before the output
-                    // exists. A tool answers when the job is done, and
-                    // wait_for_generation follows a job that outlasts a call.
+                    // How long to wait for an image, which a call says in
+                    // seconds (`timeout_seconds`, below).
                     "prefer" => continue,
+                    // Every billed tool takes these two, under names of their
+                    // own (below).
+                    "x-litegen-end-user" | "x-litegen-tags" => continue,
                     _ => return Err(format!("{}: unsupported header parameter {name}", def.name)),
                 };
                 if !schema.contains_key("description") {
                     schema.insert("description".into(), json!(fallback));
+                }
+                // A header is a text; an argument that is on or off is not.
+                if arg == "keep_outputs" {
+                    schema.insert("type".into(), json!("boolean"));
                 }
                 plan.headers.push((arg.to_string(), header));
                 arg.to_string()
@@ -132,14 +202,24 @@ pub fn build(doc: &Value, def: &ToolDef) -> Result<(Map<String, Value>, ArgPlan)
             }
         } else if content.contains_key("application/octet-stream") {
             plan.binary_in = true;
+            for (name, what) in [
+                ("source_generation_id", "The mesh a LiteGen generation made, by its id."),
+                ("source_upload_id", "The mesh, by the id of an upload its file was sent to (create_upload)."),
+                ("source_url", "The mesh, by its URL: a public one, or that of a file on LiteGen."),
+                ("data_base64", "The mesh itself, in base64. No agent should carry one."),
+            ] {
+                props.insert(name.into(), json!({ "type": "string", "description": format!("{what} Give exactly one of {}.", FILE_SOURCES.join(", ")) }));
+            }
             props.insert(
-                "source_url".into(),
-                json!({ "type": "string", "format": "uri", "description": "URL LiteGen downloads the file from. Give exactly one of source_url and data_base64." }),
+                "source_asset_index".into(),
+                json!({ "type": "integer", "minimum": 0, "description": "Which of the generation's files, by its index in list_generation_assets. Default: its first mesh." }),
             );
-            props.insert(
-                "data_base64".into(),
-                json!({ "type": "string", "description": "The file itself, base64-encoded. Give exactly one of source_url and data_base64." }),
-            );
+            plan.local.push("source_asset_index".into());
+            // What a file is, whoever holds it often knows.
+            required.retain(|name| name != "from");
+            if let Some(Value::Object(from)) = props.get_mut("from") {
+                from.insert("description".into(), json!("The format the mesh is in. Needed only where neither what made it nor the file says so: an obj, stl, gltf or dae that comes by upload or as base64."));
+            }
         }
     }
 
@@ -153,19 +233,29 @@ pub fn build(doc: &Value, def: &ToolDef) -> Result<(Map<String, Value>, ArgPlan)
     if BILLED.contains(&def.name) {
         props.insert(
             "end_user".into(),
-            json!({ "type": "string", "description": "Your own customer's id, so spend and budgets can be tracked per customer (sent as x-litegen-end-user)." }),
+            json!({ "type": "string", "description": "Your own customer's id: what this costs counts as theirs, toward their budget and in reports." }),
         );
         props.insert(
             "tags".into(),
-            json!({ "type": "array", "items": { "type": "string" }, "description": "Spend tags for reporting (sent as x-litegen-tags). Calls through MCP are also tagged mcp." }),
+            json!({ "type": "array", "items": { "type": "string" }, "description": "Labels to group spend reports by. Every call through MCP has the tag mcp too." }),
         );
         plan.headers.push(("end_user".into(), "x-litegen-end-user"));
         plan.headers.push(("tags".into(), "x-litegen-tags"));
     }
+    if def.name == GENERATE_IMAGE {
+        props.insert(
+            "timeout_seconds".into(),
+            json!({ "type": "integer", "minimum": 1, "maximum": IMAGE_WAIT_MAX_SECS, "default": WAIT_DEFAULT_SECS, "description": "How long to wait for the image. If its vendor is still working then, the answer is a job's id for wait_for_generation. A vendor that answers with the image itself is waited for." }),
+        );
+        plan.local.push("timeout_seconds".into());
+    }
+    if def.name.starts_with("estimate_") {
+        plan.local.extend(BESIDE_THE_REQUEST.map(String::from));
+    }
     if PREVIEWS.contains(&def.name) {
         props.insert(
             "preview".into(),
-            json!({ "type": "boolean", "default": true, "description": "Also return small JPEG previews of the images (longest side 512 px, at most 2). Set false to skip them." }),
+            json!({ "type": "boolean", "default": true, "description": PREVIEW_TEXT }),
         );
         plan.local.push("preview".into());
     }
@@ -183,6 +273,14 @@ pub fn build(doc: &Value, def: &ToolDef) -> Result<(Map<String, Value>, ArgPlan)
         }
         required.retain(|r| r != "image");
     }
+    // The document has one list for what a mesh and a clip can be in.
+    for (source, meshes) in [("source_model", true), ("source_video", false)] {
+        if let Some(Value::Array(formats)) = props.get_mut(source).and_then(|source| source.pointer_mut("/properties/format/enum")) {
+            formats.retain(|format| format.as_str().is_some_and(|format| MeshFormat::parse(format).is_some() == meshes));
+        }
+    }
+    props.retain(|name, _| !is_idle(def, name));
+    required.retain(|name| !is_idle(def, name));
 
     let mut schema = Map::new();
     schema.insert("type".into(), json!("object"));
@@ -232,9 +330,9 @@ fn normalize(schema: &Value, components: &Value, seen: &mut Vec<String>) -> Map<
                 .filter(|m| !is_null_schema(m))
                 .map(|m| normalize(m, components, seen))
                 .collect();
-            match kept.len() {
-                0 => {}
-                1 => merge(&mut out, kept.into_iter().next().unwrap()),
+            match kept.as_slice() {
+                [] => {}
+                [only] => merge(&mut out, only.clone()),
                 _ => {
                     out.insert(keyword.into(), Value::Array(kept.into_iter().map(Value::Object).collect()));
                 }
@@ -245,23 +343,30 @@ fn normalize(schema: &Value, components: &Value, seen: &mut Vec<String>) -> Map<
     for (key, value) in obj {
         match key.as_str() {
             "$ref" | "allOf" | "oneOf" | "anyOf" => {}
-            k if DROPPED.contains(&k) => {}
-            "format" if value == "binary" => {}
+            k if DROPPED.contains(&k) || k.starts_with("x-") => {}
+            // Bytes, and how many bits a number has: the type and the bounds say
+            // what an agent needs.
+            "format" if ["binary", "int32", "int64", "float", "double"].iter().any(|format| value == format) => {}
+            // A map's keys are texts.
+            "propertyNames" if *value == json!({ "type": "string" }) => {}
             "type" => {
                 if let Some(t) = collapse_type(value) {
                     out.insert("type".into(), t);
                 }
             }
             "properties" => {
-                let props: Map<String, Value> = value
-                    .as_object()
-                    .into_iter()
-                    .flatten()
-                    .map(|(k, v)| (k.clone(), Value::Object(normalize(v, components, seen))))
-                    .collect();
+                // What the server alone computes, a request doesn't send.
+                let sent = value.as_object().into_iter().flatten().filter(|(_, v)| v["readOnly"] != true);
+                let props: Map<String, Value> = sent.map(|(k, v)| (k.clone(), Value::Object(normalize(v, components, seen)))).collect();
                 merge(&mut out, Map::from_iter([("properties".to_string(), Value::Object(props))]));
             }
             "required" => merge(&mut out, Map::from_iter([("required".to_string(), value.clone())])),
+            // A `blob` reference is a part of a multipart request, and a tool
+            // call is always JSON.
+            "enum" if value.as_array().is_some_and(|names| names.contains(&json!("blob")) && names.contains(&json!("upload"))) => {
+                let names: Vec<Value> = value.as_array().into_iter().flatten().filter(|n| **n != "blob").cloned().collect();
+                out.insert(key.clone(), Value::Array(names));
+            }
             "items" | "additionalProperties" | "not" if value.is_object() => {
                 out.insert(key.clone(), Value::Object(normalize(value, components, seen)));
             }

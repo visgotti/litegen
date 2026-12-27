@@ -358,6 +358,55 @@ pub(super) fn grid_primitive(n: usize, size: f32, material: Option<usize>, color
     p
 }
 
+/// The start of a lossless WebP, `side` pixels wide and high: its head, and so
+/// many `sets` of prefix codes, one for each 4 x 4 pixels in turn. Each set is 28
+/// bytes here, and four tables of 256 places to a decoder. The pixels are left
+/// out.
+pub fn lossless_webp(side: u32, sets: u32) -> Vec<u8> {
+    /// Bits, from the lowest of each byte up.
+    struct Bits(Vec<u8>, u32);
+    impl Bits {
+        fn put(&mut self, value: u32, count: u32) -> &mut Self {
+            for bit in 0..count {
+                if self.1 % 8 == 0 {
+                    self.0.push(0);
+                }
+                *self.0.last_mut().expect("pushed") |= (((value >> bit) & 1) as u8) << (self.1 % 8);
+                self.1 += 1;
+            }
+            self
+        }
+        /// A code of one symbol, which then takes no bits.
+        fn one(&mut self, symbol: u32) -> &mut Self {
+            self.put(0b101, 3).put(symbol, 8)
+        }
+        /// A code of 256 symbols of eight bits: each symbol is its own, from
+        /// its highest bit down. Their lengths are said in a code of one.
+        fn all(&mut self) -> &mut Self {
+            self.put(0, 1).put(8, 4).put(0, 3 * 5).put(0, 3 * 6).put(1, 3).put(1, 1).put(3, 3).put(254, 8)
+        }
+    }
+    let mut bits = Bits(vec![0x2f], 8);
+    // Its size, no transparency, version 0; no transforms, and no recent colours.
+    bits.put(side - 1, 14).put(side - 1, 14).put(0, 1).put(0, 3).put(0, 1).put(0, 1);
+    // The sets by blocks of 4 x 4: a picture whose red and green are a number.
+    bits.put(1, 1).put(0, 3).put(0, 1).all().all().one(0).one(255).one(0);
+    for block in 0..side.div_ceil(4).pow(2) {
+        let set = (block % sets) as u16;
+        bits.put(u32::from((set as u8).reverse_bits()), 8).put(u32::from(((set >> 8) as u8).reverse_bits()), 8);
+    }
+    for _ in 0..sets {
+        bits.all().all().all().all().one(0);
+    }
+    let mut file = b"RIFF\0\0\0\0WEBPVP8L".to_vec();
+    file.extend((bits.0.len() as u32).to_le_bytes());
+    file.extend(&bits.0);
+    file.resize(file.len().next_multiple_of(2), 0);
+    let len = file.len() as u32 - 8;
+    file[4..8].copy_from_slice(&len.to_le_bytes());
+    file
+}
+
 // ─── fixtures ───────────────────────────────────────────────────────────────
 
 /// Static: textures, materials, vertex colours, hierarchy, non-uniform scale,
@@ -1185,6 +1234,158 @@ pub fn wire() -> Scene {
         ],
     });
     s
+}
+
+/// Scenes with some `n` of one thing each and little else, by its name: what
+/// one more of it takes in memory is measured on them (`examples/mesh_peak.rs`),
+/// and `tests/payload_memory.rs` holds the readers and the writers to it.
+pub fn crowds(n: usize) -> Vec<(&'static str, Scene)> {
+    let named = |what: &str, i: usize| Some(format!("{what}_{i:06}"));
+    let facet = |i: usize, material: Option<usize>| {
+        let y = i as f32;
+        Primitive {
+            positions: vec![[0.0, y, 0.0], [1.0, y, 0.0], [0.0, y + 1.0, 0.5]],
+            normals: Some(vec![[0.0, 0.0, 1.0]; 3]),
+            uvs: vec![vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]],
+            indices: vec![0, 1, 2],
+            material,
+            ..Default::default()
+        }
+    };
+    let bound = |i: usize| {
+        let skin = SkinWeights { influences: 4, joints: vec![0; 12], weights: [1.0, 0.0, 0.0, 0.0].repeat(3) };
+        Primitive { skin: Some(skin), ..facet(i, None) }
+    };
+    let shaped = |i: usize| {
+        let targets = (0..100).map(|t| MorphTarget { positions: vec![[0.0, t as f32 * 0.01, 0.0]; 3], normals: None }).collect();
+        let primitives = vec![Primitive { targets, ..facet(i, None) }];
+        SceneMesh { name: named("mesh", i), primitives, weights: vec![0.0; 100], target_names: (0..100).map(|t| format!("shape_{t:03}")).collect() }
+    };
+    let one_mesh = |primitives: Vec<Primitive>| SceneMesh { name: Some("m".into()), primitives, ..Default::default() };
+    let drawn = |mesh: SceneMesh| {
+        let node = Node { name: named("node", 0), mesh: Some(0), ..Default::default() };
+        Scene { meshes: vec![mesh], nodes: vec![node], roots: vec![0], ..Default::default() }
+    };
+    // `count` nodes more on the root, each what `like` says, from its number on.
+    let with_nodes = |mut scene: Scene, count: usize, like: &dyn Fn(usize) -> Node| {
+        for i in scene.nodes.len()..scene.nodes.len() + count {
+            scene.add_root(Node { name: named("node", i), ..like(i) });
+        }
+        scene
+    };
+    // Clips of `keys` keys on each of the nodes from 1 on, 100 channels to one.
+    let turning = |first: usize, clips: usize, of: usize, keys: usize| -> Vec<Animation> {
+        let turn = |c: usize, k: usize| (c as f32 * 0.1 + k as f32).sin_cos();
+        let channel = |c: usize, i: usize| Channel {
+            node: first + i,
+            path: AnimPath::Rotation,
+            interpolation: Interpolation::Linear,
+            times: (0..keys).map(|k| k as f32 / 30.0).collect(),
+            values: (0..keys).flat_map(|k| [0.0, turn(c, k).0, 0.0, turn(c, k).1]).collect(),
+        };
+        (0..clips).map(|c| Animation { name: named("clip", c), channels: (0..of).map(|i| channel(c, i)).collect() }).collect()
+    };
+    let skeleton = |scene: Scene| {
+        let first = scene.nodes.len();
+        let mut scene = with_nodes(scene, 1, &|_| Node::default());
+        for i in 1..100 {
+            scene.nodes.push(Node { name: named("node", first + i), ..Default::default() });
+            scene.nodes[first + i - 1].children.push(first + i);
+        }
+        (scene, first)
+    };
+    let skin = |i: usize, first: usize| Skin { name: named("skin", i), joints: (first..first + 100).collect(), inverse_bind_matrices: vec![math::IDENTITY; 100], skeleton: None };
+    let base = || drawn(one_mesh(vec![facet(0, None)]));
+
+    let mut meshes = with_nodes(base(), n - 1, &|i| Node { mesh: Some(i), ..Default::default() });
+    meshes.meshes.extend((1..n).map(|i| SceneMesh { name: named("mesh", i), ..one_mesh(vec![facet(i, None)]) }));
+    let mut parts = drawn(one_mesh((0..n).map(|i| facet(i, Some(i % 2))).collect()));
+    parts.materials = vec![Material::default(); 2];
+    let mut materials = drawn(one_mesh((0..n).map(|i| facet(i, Some(i))).collect()));
+    materials.materials = (0..n).map(|i| Material { name: named("material", i), base_color: [0.5, 0.25, (i % 251) as f32 / 251.0, 1.0], ..Default::default() }).collect();
+    let mut textures = materials.clone();
+    for (i, material) in textures.materials.iter_mut().enumerate() {
+        let pixels = [[i as u8, (i >> 8) as u8, 9, 255]; 4].concat();
+        textures.images.push(Image { name: named("image", i), format: ImageFormat::Png, data: encode_png(2, 2, &pixels) });
+        textures.textures.push(Texture { name: None, image: i, sampler: Sampler::default() });
+        material.base_color_texture = Some(TextureRef { texture: i, uv_set: 0, transform: None });
+    }
+    let mut channels = with_nodes(base(), 100, &|_| Node { mesh: Some(0), ..Default::default() });
+    channels.animations = turning(1, n / 100, 100, 1);
+    let mut keys = with_nodes(base(), 10, &|_| Node { mesh: Some(0), ..Default::default() });
+    keys.animations = turning(1, 1, 10, n / 10);
+    // A clip that moves, turns and grows a hundred parts plainly, and one that
+    // turns a single part, far each time: an FBX gives it the keys that the
+    // other leaves.
+    let mut swings = with_nodes(base(), 100, &|_| Node { mesh: Some(0), ..Default::default() });
+    swings.animations = turning(1, 1, 100, n);
+    for turn in swings.animations[0].channels.clone() {
+        let still = |path: AnimPath| Channel { path, values: vec![1.0; 3 * turn.times.len()], ..turn.clone() };
+        swings.animations[0].channels.extend([still(AnimPath::Translation), still(AnimPath::Scale)]);
+    }
+    let far = |k: usize| math::euler_to_quat([2.9 * k as f64, 1.4 * (2.3 * k as f64).sin(), 1.9 * k as f64], math::EulerOrder::Xyz).map(|v| v as f32);
+    let (times, values) = (0..20 * n).map(|k| (k as f32 / 30.0, far(k))).unzip::<f32, [f32; 4], Vec<_>, Vec<_>>();
+    let swing = Channel { node: 1, path: AnimPath::Rotation, interpolation: Interpolation::Linear, times, values: values.concat() };
+    swings.animations.push(Animation { name: named("clip", 1), channels: vec![swing] });
+    let (mut skins, first) = skeleton(base());
+    for i in 0..n / 100 {
+        skins.skins.push(skin(i, first));
+        skins.meshes.push(SceneMesh { name: named("mesh", i), ..one_mesh(vec![bound(i)]) });
+        skins = with_nodes(skins, 1, &|_| Node { mesh: Some(i + 1), skin: Some(i), ..Default::default() });
+    }
+    let (mut clips, first) = skeleton(drawn(one_mesh(vec![bound(0)])));
+    clips.skins.push(skin(0, first));
+    clips.nodes[0].skin = Some(0);
+    clips.animations = turning(first, n / 100, 100, 3);
+    let mut targets = with_nodes(drawn(shaped(0)), n / 100, &|i| Node { mesh: Some(i), ..Default::default() });
+    targets.meshes.extend((1..=n / 100).map(shaped));
+    let mut weights = drawn(shaped(0));
+    let times: Vec<f32> = (0..n / 100).map(|k| k as f32 / 30.0).collect();
+    let values = (0..times.len() * 100).map(|k| (k % 7) as f32 / 7.0).collect();
+    weights.animations = vec![Animation { name: None, channels: vec![Channel { node: 0, path: AnimPath::Weights, interpolation: Interpolation::Linear, times, values }] }];
+    let mut long_names = textures.clone();
+    long_names.materials.truncate(n / 10);
+    long_names.images.truncate(n / 10);
+    long_names.textures.truncate(n / 10);
+    long_names.meshes[0].primitives.truncate(n / 10);
+    for i in 0..n / 10 {
+        let long = |what: &str| Some(format!("{what}_{i}_{}", "x".repeat(5_000)));
+        (long_names.images[i].name, long_names.textures[i].name) = (long("image"), long("texture"));
+    }
+    // Two keys each, far apart: a container without splines has thirty a second
+    // between them.
+    let mut splines = with_nodes(base(), n / 10, &|_| Node { mesh: Some(0), ..Default::default() });
+    let spline = |node: usize, path: AnimPath| {
+        let (still, moved): (&[f32], &[f32]) = match path {
+            AnimPath::Rotation => (&[0.0, 0.0, 0.0, 1.0], &[0.0, 0.6, 0.0, 0.8]),
+            AnimPath::Scale => (&[1.0; 3], &[2.0, 1.0, 1.0]),
+            _ => (&[0.0; 3], &[1.0, 2.0, 3.0]),
+        };
+        // Each key has a tangent before it and one behind.
+        let flat = vec![0.0; still.len()];
+        Channel { node, path, interpolation: Interpolation::CubicSpline, times: vec![0.0, 20.0], values: [&flat, still, &flat, &flat, moved, &flat].concat() }
+    };
+    let paths = [AnimPath::Translation, AnimPath::Rotation, AnimPath::Scale];
+    splines.animations = vec![Animation { name: None, channels: (1..=n / 10).flat_map(|node| paths.map(|path| spline(node, path))).collect() }];
+    let side = (n as f64).sqrt().ceil() as usize;
+    vec![
+        ("points", drawn(one_mesh(vec![grid_primitive(side, 1.0, None, true)]))),
+        ("nodes", with_nodes(base(), n - 1, &|_| Node::default())),
+        ("instances", with_nodes(base(), n - 1, &|_| Node { mesh: Some(0), ..Default::default() })),
+        ("meshes", meshes),
+        ("primitives", parts),
+        ("materials", materials),
+        ("textures", textures),
+        ("channels", channels),
+        ("keys", keys),
+        ("swings", swings),
+        ("joints", skins),
+        ("clips of joints", clips),
+        ("targets", targets),
+        ("weights", weights),
+        ("splines", splines),
+        ("long names", long_names),
+    ]
 }
 
 /// Times at which to compare an animated fixture: deliberately NOT key times,

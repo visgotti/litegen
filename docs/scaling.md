@@ -36,6 +36,17 @@ vendors with the gateway's own keys, all at once; it is the deployment's to
 read (the master key, or in single-tenant mode a `read` credential of the
 deployment's org).
 
+A replica told to stop refuses new connections at once, before the load
+balancer can have noticed. So that no request is lost to that, set
+`server.drain_delay_secs` (`LITEGEN__SERVER__DRAIN_DELAY_SECS`, 0 by default)
+to a little more than your balancer needs to notice: the interval of its
+health check times the failures it waits for, or about 10 s for Kubernetes to
+take a pod out of its Service. From the stop signal on, `GET /health/ready`
+answers 503 (`"status": "stopping"`) while the replica goes on serving for that
+long. Then it stops as described in
+[RUNBOOK.md](RUNBOOK.md#graceful-shutdown-not-happening), so give the
+orchestrator that much longer before it kills the process.
+
 This page covers what the replicas share, how litegen finds its database and
 its Redis, what happens when Redis is down, how to run Redis, and the startup
 messages.
@@ -47,7 +58,9 @@ each of the five is that replica's own. The rest go through the database,
 so they work without Redis too, and config sync is only slower without it.
 
 - **Rate limits.** Each limit is one token bucket in Redis: a key's
-  `rpm_limit`, and the rpm of an org, app, member or end user. Taking a token
+  `rpm_limit` (with a second bucket for asking how its jobs are doing), and the
+  rpm of an org (its Owner's and the operator's), app,
+  member or end user. Taking a token
   is one atomic step that uses Redis's clock, so all replicas draw from one
   bucket, and their own clocks don't matter. The `X-RateLimit-*` headers and
   the 429 are the same as with one replica. A bucket expires 120 s after its
@@ -64,16 +77,25 @@ so they work without Redis too, and config sync is only slower without it.
   The 429 is the same as with one replica.
 - **The MCP sign-in limit.** One bucket per address for `/oauth/register` and
   `/oauth/authorize` ([MCP self-hosting](mcp/self-hosting.md)).
-- **The provider circuit breaker.** Each provider's failures in a row, and when
-  its breaker opened, live in Redis, so all replicas stop calling a failing
-  provider together. A failure while the breaker is half-open opens it again,
+- **A model route's `rpm_limit`s.** One bucket per deployment, so the replicas
+  together stay under what a vendor allows. Whose turn it is in a weighted
+  route, and how fast each deployment has answered, are each replica's own.
+- **The circuit breaker.** The failures in a row of each model at its provider,
+  and when its breaker opened, live in Redis, so all replicas stop calling a
+  failing model together. So do those of the gateway's own key at each
+  provider. A failure while the breaker is half-open opens it again,
   with or without Redis. Changing the threshold or the open time in the gateway
-  settings still applies live. A provider's state expires 24 hours after its
+  settings still applies live. A model's state expires 24 hours after its
   last failure, and a success after its window clears it. A success during a
   window (from a request sent before the breaker opened, on any replica)
   changes nothing, so the window runs its full length on every replica. This
   is not the breaker that guards Redis itself, which is described under
   [When Redis is down](#when-redis-is-down).
+- **Vendor keys that are left alone.** What one replica was told of a key (it is
+  refused, its account can't pay, it was sent too much), the others needn't find
+  out: a provider's pool goes on without that key on all of them, for the same
+  while ([provider-config.md](provider-config.md#api_key-api_keys)). Redis holds a
+  mark made of the key, never the key.
 - **The image cache** has two tiers: each replica's memory, and a shared tier
   in Redis behind it. A local miss reads the shared tier, and a store writes
   both. A shared entry keeps the answer's time to live. Each replica's
@@ -90,39 +112,53 @@ so they work without Redis too, and config sync is only slower without it.
   replica that saved it publishes a "reload" message on Redis pub/sub. The
   others read the database again within about a second. Every replica also
   reloads every 15 s, which covers a lost message, so without Redis a change
-  reaches the others within 15 s. See [gateway settings](gateway-settings.md#several-replicas).
+  reaches the others within 15 s. One that an operator asks for its settings,
+  routes or models reads the database first, so a page behind a load balancer
+  shows what was saved a moment ago on another. See
+  [gateway settings](gateway-settings.md#several-replicas).
 - **Poller claims.** Every 5 s, each replica's poller takes up to 100 of the
   active jobs polled longest ago (a new job counts from its creation). The
   replicas claim those rows in the database, so a vendor is asked about a job
-  once a tick, not once per replica. A claim holds for 30 seconds. A replica
-  that keeps polling renews its claims every tick. With more than 100 active
-  jobs a replica polls them in turn, each at least once every
-  `ceil(jobs / 100)` ticks, and a job it can't re-take within 30 seconds may
-  pass to another replica. One that stops gracefully hands its claims back as it exits, so the others
-  take those jobs at their next tick, and one that dies loses them within 30
-  seconds. With 100 or fewer active jobs, one replica may poll them all, so
-  more replicas add polling capacity only beyond that. A tick can run longer
-  than 30 seconds (a slow vendor, a large download): while it runs, the
-  replica renews the claims on the jobs it is polling every 10 seconds, so no
-  other replica asks the vendor about them meanwhile. A job still waiting for
-  one of the tick's 8 slots after 10 seconds is re-claimed before it is polled,
-  and skipped if its claim lapsed and another replica took it. A vendor has
+  once a round, not once per replica. A claim holds for 30 seconds. With more
+  than 100 active jobs a replica polls them in turn, each at least once every
+  `ceil(jobs / 100)` rounds. One that stops gracefully hands its claims back
+  as it exits, so the others take those jobs at their next round, and one that
+  dies loses them within 30 seconds. With 100 or fewer active jobs, one
+  replica may poll them all, so more replicas add polling capacity only beyond
+  that.
+
+  A round waits for none of its jobs, so a slow vendor or a slow delivery
+  holds up its own job and no other. While a job is being polled or delivered
+  the replica renews its claim every round, so no other replica asks about it
+  meanwhile. A replica asks at most 32 vendors' answers at once, 8 of one
+  vendor; a job that waited more than 10 seconds for its turn is re-claimed
+  before it is polled, and skipped if another replica took it. A vendor has
   30 seconds to answer a status check. One that takes longer is asked again
-  at the next tick (the job isn't failed for it), so a vendor that hangs holds
-  a slot for 30 seconds, not for as long as its client waits (up to 600 s).
-  Downloading a finished job's files isn't counted: that has limits of its own.
-  This holds for a late image too ([async-images.md](async-images.md)): its
-  vendor hands the image over in the same call, and the 30 seconds stop when
-  the image's download starts. A tick's jobs take turns by vendor: the first
-  job of each vendor, then the second of each, and so on, each vendor's jobs
-  in the order they were claimed. So the jobs of a vendor that hangs can't
-  take all 8 slots while another vendor's jobs wait behind them. A finished
-  3D job or video waits at most 30 seconds for one of the replica's delivery
-  slots. After that the poller leaves the job in flight for the next tick. A
-  3D job that keeps nothing only has its links checked, which takes no
-  delivery slot. A job skipped for want of its org's key warns at its first
-  skip and once at each 10-minute mark of its age, whichever replica polls
-  it: the job's row records the last mark warned at (migration 035).
+  at a later round (the job isn't failed for it), so a vendor that hangs holds
+  its own 8 turns, 30 seconds each. Downloading a finished job's files isn't
+  counted, a late image's ([async-images.md](async-images.md)) included.
+
+  A finished job is delivered in one of the replica's delivery slots: 8 for
+  videos and late images, and 3 or 4 (by its cores) for 3D jobs, which are
+  converted in memory, as many at once as fit into half of it
+  ([Memory](gateway-settings.md#memory)). One org's jobs hold at most three quarters of either,
+  so however slow its bucket is, the others' jobs have slots. A job that finds
+  none within 30 seconds goes back, for whichever replica has one free; it is
+  never failed for waiting, however old it is. A 3D job that keeps nothing
+  only has its links checked, which takes no slot. A delivery may take 20
+  minutes in all, downloads, conversion and uploads together; what takes
+  longer is stopped and tried again. A conversion can't be stopped: one whose
+  time ran out keeps its slot until it ends, and no other poll starts on that
+  job meanwhile. A client's own poll delivers a job it finds finished, and goes
+  on if the client hangs up: its next poll finds the job completed.
+
+  A replica that can't ask about a job leaves it to the others: during a
+  rolling upgrade, one that doesn't know the job's model yet or any more, or
+  has no key for its provider. The job is failed only when it is past its
+  maximum age (2 hours) and nobody could. A job left for want of its org's key
+  warns the first time and once at each 10-minute mark of its age, whichever
+  replica polls it: the job's row records the last mark warned at (migration
+  035).
 - **Webhook deliveries.** A job's terminal webhook is saved in the database
   with its outcome: the guarded terminal write that ends the job (the
   poller's, a reap's, a client poll's or a cancel's) records a pending
@@ -263,14 +299,17 @@ recorded once).
 
 The times replicas compare are the database's: poll claims, a webhook
 delivery's lease, when its next attempt is due (its first-attempt grace
-included) and a redeliver's cooldown, the retention sweep's cutoffs, the lease on a
+included) and a redeliver's cooldown, the retention sweep's cutoffs, when a
+file link was issued, expires and was revoked (each replica measures at startup
+and every 15 seconds how far its own clock is from the database's, and signs its
+links by the database's), the lease on a
 finished 3D job's delivery or a finished video's keeping (taken before any of
-its files are downloaded, so one replica downloads them), a 3D stage's claim, the lease of an
+its files are downloaded, so one replica downloads them), the lease of an
 `Idempotency-Key` still in progress and of a reservation, and a job's age,
 after which the poller fails it (2 hours). They are
 stamped and judged on the database's clock, never a replica's own, so a
-replica whose clock drifts doesn't take over another's delivery, fail a stage
-another replica is starting, or run an idempotent request a second time.
+replica whose clock drifts doesn't take over another's delivery, or run an
+idempotent request a second time.
 
 A few things stay per replica on purpose: the cap on requests in flight in one
 process (backpressure) and its budget for request bodies, the caps on webhook
@@ -281,8 +320,8 @@ behind lowest-latency routing, the AWS STS and JWKS caches, the cursors that
 rotate through a provider's keys, and the Prometheus metrics: each replica
 serves its own counters at its metrics path, so scrape every replica. That
 endpoint needs no credential unless `observability.metrics_require_auth` is
-set; behind the shipped `deploy/Caddyfile` it is public at `/api/metrics`
-([MCP self-hosting](mcp/self-hosting.md#observability)).
+set, as `deploy.js` does; behind a proxy that sends every `/api/*` path to
+litegen it is public without it ([MCP self-hosting](mcp/self-hosting.md#observability)).
 
 ## Connection settings
 
@@ -307,6 +346,7 @@ surrounding spaces and line breaks dropped.
 | `LITEGEN_REDIS_SSL` | `true` builds a `rediss://` URL. Managed Redis such as DigitalOcean's requires TLS. |
 | `LITEGEN_REDIS_SSL_CA_CERTS` | Optional path to a PEM file of CA certificates to trust, for managed Redis signed by a private CA. |
 | `LITEGEN_REDIS_SSL_CERT_REQS` | `none` turns certificate checks off. The default, `required`, checks the server's certificate and host name. |
+| `LITEGEN_REDIS_KEY_PREFIX` | What each of this deployment's keys and channels starts with, `litegen:` by default. `staging` gives `staging:`. Deployments that use one Redis need one each ([Running Redis](#running-redis)). Up to 100 letters, digits and `.`, `_`, `-` and `:`. |
 
 - With neither a URL nor a host, there is no Redis. If other Redis variables
   are set anyway (a password, a port, the TLS settings), a startup warning
@@ -353,6 +393,14 @@ litegen needs PostgreSQL 13 or later: the webhook outbox (migration 029) makes
 its delivery ids with `gen_random_uuid()`, which is built in from 13 on. The
 compose files ship 16.
 
+Give litegen a database of its own. Its migrations change every `timestamp`
+column in the schema `public` to `timestamptz`, and everything it creates goes
+there too. So the first time it starts on a database that already holds another
+application's tables, it refuses, names them, and changes nothing. Create an
+empty database (`CREATE DATABASE litegen`), or allow it with
+`LITEGEN_DATABASE_ALLOW_OTHER_TABLES=true`. An extension's own tables, such as
+PostGIS's, don't count.
+
 Every name below is accepted spelled both ways, `LITEGEN_DATABASE_*` and
 `LITEGEN_DB_*`. The parts always build a Postgres URL.
 
@@ -366,6 +414,8 @@ Every name below is accepted spelled both ways, `LITEGEN_DATABASE_*` and
 | `_NAME` | The database name. Required in parts mode. |
 | `_SSLMODE` | Optional. Added as `?sslmode=`. It takes any mode sqlx accepts: `disable`, `prefer`, `require`, `verify-ca` or `verify-full`. As in libpq, `require` encrypts without checking the certificate, and `verify-full` checks it. DigitalOcean's managed Postgres needs at least `require`. |
 | `_SSLROOTCERT` | Optional path to the CA certificate for `verify-ca` and `verify-full`, added as `sslrootcert=`. |
+| `_MAX_CONNECTIONS` | How many connections each replica opens at most, 1 to 1000. Default 10. With a URL or with parts; `database_max_connections` in the config file is the same. A replica that is busy all the time does nearly twice as much with 30. The server has a limit too (`SHOW max_connections`; a small managed Postgres takes a few dozen), and this times your replicas must stay below it, with room for the replicas an update starts beside the old ones. SQLite needs no such number. |
+| `_ALLOW_OTHER_TABLES` | `true` lets litegen start on a database that holds another application's tables, and change their `timestamp` columns. With a URL or with parts. Default `false`. |
 
 The URL is `postgres://user:password@host:port/name?sslmode=…&sslrootcert=…`,
 with each part percent-encoded.
@@ -437,9 +487,9 @@ Edge cases:
   warning; `enableServiceLinks: false` on the pod, or another name for the
   Service, stops it.
 
-The older `LITEGEN__DATABASE_URL` stays in use in `docker-compose.yml`,
-`deploy/docker-compose.prod.yml` and the test setups. Prefer the new names in
-new deployments.
+The older `LITEGEN__DATABASE_URL` stays in use in `docker-compose.yml` and
+the test setups. Prefer the new names in new deployments, as
+`deploy/docker-compose.prod.yml` does.
 
 #### Statement and lock timeouts
 
@@ -462,6 +512,25 @@ role, the database or the server (`ALTER ROLE litegen SET lock_timeout =
 is the one exception to the statement limit: its transaction runs without
 one (`SET LOCAL statement_timeout = 0`), so an org or an app with millions of
 logs or jobs is deleted all the same. Its lock limit stays.
+
+The server enforces both limits, so neither helps when it is the server that
+has gone: some failovers and firewalls drop a connection without a word, and
+the statement on it waits for an answer that never comes. litegen's background
+loops give up such a round and go on with the next one, on another connection
+(the log says that one `did not end in time and is given up`). So they do with
+the poll of a single job after 40 minutes, and with a webhook's attempt after
+5; either is then taken up again. The connection that was dropped takes one of
+the pool's 10 until the operating system gives up on it, about 15 minutes
+later.
+
+`litegen_loop_last_round_timestamp_seconds{loop="…"}` on the metrics says when
+each loop of a replica last finished a round. A healthy `poller`, `webhooks`,
+`reservations`, `settings` and `files` finish one at least every
+minute or so; `retention` and `mcp_sign_ins` run hourly. An alert:
+
+```
+time() - litegen_loop_last_round_timestamp_seconds{loop!~"retention|mcp_sign_ins"} > 600
+```
 
 ## When Redis is down
 
@@ -538,8 +607,11 @@ The settings for this are under
   minute after the last fallback, when every local rate-limit bucket has
   refilled anyway, they are cleared. (Dropping sooner would let a Redis that
   flaps hand out full limits at each blip.)
+- **A model route's `rpm_limit`s** follow the same rule as the other rate
+  limits: per replica, or with fail-closed on, no request to that deployment,
+  and the next one serves.
 - **The provider circuit breaker** falls back to this replica's own record of
-  the failures it saw.
+  the failures it saw, and so do the vendor keys that are left alone.
 - **The cache** never refuses a request, and Redis can hold one up for at most
   the same 500 ms per call, until the breaker opens. A lookup that can't reach
   Redis is a miss, and a store that can't stays on this replica.
@@ -562,25 +634,32 @@ The settings for this are under
 - **Version.** Redis 5 or later, or Valkey. litegen's scripts read Redis's
   clock (`TIME`) and then write, which Redis 5 and later allow because they
   replicate a script's effects, not its text.
-- **A Redis of its own, or a database index of its own.** Every litegen key
-  starts with `litegen:`, but the memory limit and its eviction policy (below)
-  apply to the whole Redis, and `FLUSHDB` empties a whole database. A database
-  index goes in the URL: `redis://host:6379/2`. (The parts have no place for
-  one.) Pub/sub channels ignore the database index, though, so two
-  deployments that share one Redis on different indexes see each other's
-  reload and cache-clear messages. That is harmless. A reload message makes a
-  replica refresh from its database once more than it needed to. A cache-clear
-  message costs one read of the replica's own cache epoch, which lives in its
-  own database index, so it finds nothing changed and clears nothing. A Redis
-  for each deployment avoids both. Redis Cluster and Sentinel aren't
-  supported: litegen talks to one address.
+- **One Redis for each deployment, or a key prefix for each.** Two deployments
+  (production and staging, say) that keep their keys under one prefix share
+  what only one deployment's replicas should:
+  - circuit breakers, which are kept by provider: a wrong key in staging makes
+    production skip that provider;
+  - rate limits and parallel slots, in single-tenant mode, where every
+    deployment has the same built-in org and app;
+  - cached answers, which each drops when its own database doesn't know them.
+
+  A startup warning says so when litegen finds another deployment under its
+  prefix. Set `LITEGEN_REDIS_KEY_PREFIX` to a different name in each. The
+  memory limit and its eviction policy (below) still apply to the whole Redis,
+  and `FLUSHDB` empties a whole database, so production is better off with a
+  Redis of its own. A database index (`redis://host:6379/2`; the parts have no
+  place for one) keeps the keys apart, but not the messages: Redis's channels
+  ignore it, so deployments with one prefix reload when any of them saves
+  something. That is harmless.
+- **One address.** Redis Cluster and Sentinel aren't supported: litegen talks
+  to one address.
 - **Keep it private.** Redis holds cached answers, which may carry signed URLs.
   When litegen and Redis run on different hosts, Redis needs a password or an
   ACL user, TLS (a `rediss://` URL or `LITEGEN_REDIS_SSL=true`), and a private
   network.
 - **`maxmemory-policy volatile-lru`, and a `maxmemory`.** Every litegen key
   except the cache epoch has a TTL: rate buckets, slot sets, provider-breaker
-  state and cached answers. With `volatile-lru` (or another `volatile-*`
+  state, vendor keys that are left alone, cached answers and the deployment's mark. With `volatile-lru` (or another `volatile-*`
   policy), a full Redis drops expiring keys and keeps the epoch. With the
   default `noeviction` it refuses writes instead. The shared cache has no cap
   on how many answers it holds, only a TTL and 256 KiB for each, so set a
@@ -628,6 +707,11 @@ setting is named by its variable, never its value.
     `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`, a profile, web identity,
     or a container or instance role); without a bucket, or with a key but no
     secret, litegen refuses to start.
+- **Another deployment uses this Redis under the same key prefix.** A warning:
+  the two share what they shouldn't, so give each its own
+  `LITEGEN_REDIS_KEY_PREFIX` ([Running Redis](#running-redis)). litegen knows
+  the other by a mark each deployment leaves as it starts, so a deployment
+  that is gone, or a database you replaced or moved, is named once more too.
 - **Whether Redis answered.** `Redis at <host:port>: reachable`, or a warning,
   `Redis at <host:port>: unreachable (<reason>); litegen keeps running and
   retries`. The host and port come from the URL, with its credentials cut off.

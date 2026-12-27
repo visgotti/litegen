@@ -1,7 +1,7 @@
 //! Materialise the mesh conversion matrix on disk for render verification.
 //!
 //! ```text
-//! cargo run --example mesh_matrix -- <out_dir> [--fixtures a,b] [--formats glb,obj] [--import <dir>] [--transcode-textures] [--dae-keep] [--usd-variants]
+//! cargo run --example mesh_matrix -- <out_dir> [--fixtures a,b] [--formats glb,obj] [--import <dir>] [--transcode-textures] [--fbx-ascii] [--dae-keep] [--usd-variants]
 //! ```
 //!
 //! For every fixture (see `litegen::mesh::fixtures`) and every supported
@@ -27,6 +27,10 @@
 //! texture becomes PNG, so the matrix holds litegen's production output and not
 //! the library's own writers' (which keep a KTX2 as bytes in glTF). Without the
 //! flag nothing changes.
+//!
+//! `--fbx-ascii` writes every FBX of the run as text (`FbxEncoding::Ascii`), in
+//! the places the binary ones have. Every judge reads either, so `verify.mjs`
+//! treats them the same.
 //!
 //! `--dae-keep` (mesh-gaps item 8, Ruling DM15) adds, when `dae` is among the
 //! formats, every direction into Collada once more, written with
@@ -59,7 +63,7 @@
 //! `_utf8_names.zip`, a control package whose entry names are not ASCII.
 
 use litegen::mesh::{
-    self, fixtures, package::Sidecars, Capabilities, DaeMorphs, MaterialSupport, MeshFormat, Package, PackageFile,
+    self, fixtures, package::Sidecars, Capabilities, DaeMorphs, FbxEncoding, MaterialSupport, MeshFormat, Package, PackageFile,
     Scene, UsdClips, UsdzRoot, WriteOptions,
 };
 use serde_json::{json, Value};
@@ -235,7 +239,7 @@ struct KeepSpec {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(out) = args.first().map(PathBuf::from) else {
-        eprintln!("usage: mesh_matrix <out_dir> [--fixtures a,b] [--formats glb,obj] [--import <dir>] [--transcode-textures] [--dae-keep] [--usd-variants]");
+        eprintln!("usage: mesh_matrix <out_dir> [--fixtures a,b] [--formats glb,obj] [--import <dir>] [--transcode-textures] [--fbx-ascii] [--dae-keep] [--usd-variants]");
         std::process::exit(2);
     };
     let opt = |name: &str| -> Option<String> {
@@ -246,7 +250,8 @@ fn main() {
         Some(s) => s.split(',').filter_map(MeshFormat::parse).collect(),
         None => MeshFormat::ALL.to_vec(),
     };
-    let package_mode = WriteOptions { self_contained: false, ..Default::default() };
+    let fbx_encoding = if args.iter().any(|a| a == "--fbx-ascii") { FbxEncoding::Ascii } else { FbxEncoding::Binary };
+    let package_mode = WriteOptions { self_contained: false, fbx_encoding, ..Default::default() };
     // `--dae-keep`: the Collada directions once more, with the morphs kept.
     let dae_keep = args.iter().any(|a| a == "--dae-keep") && formats.contains(&MeshFormat::Dae);
     if args.iter().any(|a| a == "--dae-keep") && !dae_keep {
@@ -396,7 +401,7 @@ fn main() {
         // their package (OBJ bakes colours into its vertices, glTF embeds
         // data URIs, Collada and USDA leave textures out). Each is rendered
         // against its own expected scene like any other case.
-        let single = WriteOptions { self_contained: true, ..Default::default() };
+        let single = WriteOptions { self_contained: true, ..package_mode };
         for &to in formats.iter().filter(|f| matches!(f, MeshFormat::Obj | MeshFormat::Gltf | MeshFormat::Dae | MeshFormat::Usda | MeshFormat::Usdc)) {
             let dir = fdir.join("src_single").join(to.as_str());
             let expected = want_expected(to.prepare(scene, single));

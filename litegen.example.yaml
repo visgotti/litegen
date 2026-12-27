@@ -10,6 +10,7 @@ server:
   # header_read_timeout_secs: 130    # headers, and a keep-alive connection's idle time; keep a proxy's upstream idle timeout below it
   # request_body_timeout_secs: 300   # a request body's time to arrive, else 408 body_timeout
   # shutdown_grace_secs: 150         # what a stop gives open requests (default: the vendor timeout + 30)
+  # drain_delay_secs: 0             # 0 to 3600: behind a load balancer, how long a stop goes on serving while /health/ready answers 503 (docs/scaling.md)
   # Externally reachable origin for client-facing URLs (e.g. 3D asset URLs,
   # which MUST be absolute — a client fetching one from a worker cannot resolve
   # a relative path). Env: LITEGEN__SERVER__PUBLIC_BASE_URL.
@@ -27,6 +28,7 @@ server:
 # (/app/data/litegen.db in the Docker image). Postgres for production.
 # database_url: "sqlite://data/litegen.db?mode=rwc"   # the default
 # database_url: "postgres://user:pass@host:5432/litegen"
+# database_max_connections: 10   # Postgres: the most connections each replica opens (docs/scaling.md)
 
 # The model registry (loaded at startup) is the models/ directory: each
 # <provider>.yaml declares the models that provider serves and their input
@@ -34,12 +36,13 @@ server:
 # allowlist, etc.). It is not set in this file: set the environment variable
 # LITEGEN_MODELS_DIR to use another directory.
 
-# Master API key. Optional for LOCAL dev (loopback bind), but REQUIRED when
-# bound to a non-loopback address (e.g. host: "0.0.0.0" above) in single-tenant
-# mode: otherwise the no-credential dev bypass would expose the full admin API,
-# so the proxy refuses to start. A blank/whitespace value does NOT count as a
-# real key. Set a strong random secret, bind loopback, or set
-# LITEGEN__ALLOW_NO_AUTH=true to intentionally run with no auth.
+# Master API key. Optional for LOCAL dev (loopback bind and no public
+# server.public_base_url), but REQUIRED when bound to a non-loopback address
+# (e.g. host: "0.0.0.0" above) in single-tenant mode: otherwise the
+# no-credential dev bypass would expose the full admin API, so the proxy
+# refuses to start. A blank/whitespace value does NOT count as a real key. Set
+# a strong random secret, or set LITEGEN__ALLOW_NO_AUTH=true to intentionally
+# run with no auth.
 # master_key: "your-secret-master-key"
 
 # Encrypts the provider keys and storage credentials litegen keeps in its
@@ -54,14 +57,30 @@ server:
 # be imported unless it is listed (docs/provider-config.md).
 # provider_key_files: ["~/keys/litegen.env"]
 
+# Signing in with an email and a password.
+# auth:
+#   allow_password: true         # false: people sign in with GitHub or Google only
+#   rate_limit_per_minute: 30    # sign-in, signup, invitation and reset requests per address a minute, together; 0 = off
+
 # NOTE: Per-key webhook URLs are stored in the database, not in this config file.
 # When you create an API key via POST /v1/keys you can supply a webhook_url.
 # LiteGen will POST to that URL (with an HMAC-SHA256 signature header) whenever
-# a video generation for that key reaches a terminal status (completed/failed/cancelled).
+# a job of that key ends (completed, failed or cancelled): a video, a 3D model, or an image
+# delivered later (docs/management-api.md, "Key webhooks").
 # Example:  POST /v1/keys  {"name":"my-key","webhook_url":"https://myapp.example.com/hooks/litegen"}
 
 # Cost markup percentage (0 = no markup)
 cost_markup_percent: 0.0
+
+# Where people sign up (mode: hosted), the most in USD that each organization may
+# spend on the vendor keys below while you set no limits for it, and how often
+# that starts again. 0: only what runs on vendor keys of its own. Left out,
+# nothing bounds it (docs/management-api.md#what-the-operator-lets-an-organization-use)
+# default_org_max_budget_usd: 0
+# default_org_budget_duration: "1mo"
+# The same for an end user (X-Litegen-End-User) with no limits of its own
+# default_end_user_max_budget_usd: 5
+# default_end_user_budget_duration: "1mo"
 
 # Provider configurations. A vendor's own variable (OPENAI_API_KEY, …) beats a
 # key here, and LITEGEN__PROVIDERS__<P>__API_KEY beats both; a blank variable
@@ -74,7 +93,7 @@ providers:
     # extra_headers:                         # on every call to the vendor's API
     #   OpenAI-Organization: "org-..."
     # model_mapping:                         # the name the vendor sees
-    #   openai/gpt-image-2: "my-deployment"
+    #   openai/gpt-image-2.6-flare: "my-deployment"
     # Every provider takes these fields: docs/provider-config.md
   replicate:
     api_key: ""  # or set REPLICATE_API_TOKEN env var
@@ -108,7 +127,7 @@ providers:
     api_key: ""  # or BYTEDANCE_API_KEY / ARK_API_KEY (Seedream/Seedance); api_base selects BytePlus vs Volcengine
   leonardo:
     api_key: ""  # or LEONARDO_API_KEY
-    # model_mapping: { "leonardo/phoenix": "<leonardo-model-uuid>" }  # add image models by UUID
+    # model_mapping: { "leonardo/diffusion-xl": "<leonardo-model-uuid>" }  # make that row with another platform model
   vidu:
     api_key: ""  # or VIDU_API_KEY (Authorization: Token)
   pixverse:
@@ -129,8 +148,8 @@ providers:
   bedrock:
     key_id: ""      # AWS access key id     (or BEDROCK_ACCESS_KEY_ID) — SigV4
     key_secret: ""  # AWS secret access key (or BEDROCK_SECRET_ACCESS_KEY)
-    region: "us-east-1"  # or BEDROCK_REGION
-    # options: { s3_output_uri: "s3://bucket/prefix/" }  # REQUIRED for Nova Reel video
+    # Every model runs in us-west-2, so there is no region to set.
+    # options: { s3_output_uri: "s3://bucket/prefix/" }  # REQUIRED for video (Luma Ray 2)
   hunyuan:
     key_id: ""      # Tencent SecretId  (or TENCENT_SECRET_ID) — TC3-HMAC-SHA256
     key_secret: ""  # Tencent SecretKey (or TENCENT_SECRET_KEY)
@@ -139,21 +158,23 @@ providers:
 # Model routing rules (optional — auto-discovery works without these). With
 # routes, replace `[]` by the list: an empty `model_routes:` stops startup.
 model_routes: []
-  # Example: route gpt-image-2 through OpenAI with Black Forest Labs as fallback
-  # - model: "gpt-image-2"
+  # Example: gpt-image-2.6-flare through OpenAI, with fal as fallback. fal has it under
+  # the same name; where the names differ, `model` says which one to run.
+  # - model: "openai/gpt-image-2.6-flare"
   #   strategy: "fallback"
   #   deployments:
   #     - provider: openai
-  #       weight: 1
   #       max_retries: 2
   #       timeout_seconds: 120
-  #     - provider: bfl
-  #       weight: 1
+  #     - provider: fal
+  #       model: "fal/gpt-image-2.6-flare"
   #       max_retries: 1
   #       timeout_seconds: 120
+  #       rpm_limit: 60       # requests a minute; 0 (the default) is no limit
+  #   cache: { enabled: true, ttl_seconds: 600 }   # for its models; what it leaves out is as `cache` says below
 
-  # Example: weighted round-robin for flux models
-  # - model: "fal/*"
+  # Example: weighted round-robin for flux-dev
+  # - model: "fal/flux-dev"
   #   strategy: "weighted_round_robin"
   #   deployments:
   #     - provider: fal
@@ -174,6 +195,17 @@ cache:
   max_bytes: 268435456           # about this much memory per replica: 1048576 to 68719476736
   charge_hits: true              # a hit is charged the cached answer's price; false makes hits free (its log row says cache_hit either way)
 
+# How many requests run at once, and how much memory they may hold together:
+# their bodies, the files they name, the copies vendors are sent, MCP's messages
+# and files, and the bodies hooks are shown. Past either litegen answers 503
+# server_at_capacity, and the caller has to try again. Unset, memory_mb is a quarter
+# of what litegen may use (its container's limit, or what the machine has), and
+# never more than max_in_flight requests can bring (docs/gateway-settings.md,
+# "Memory").
+# backpressure:
+#   max_in_flight: 64            # 1 to 1000000
+#   memory_mb: 500               # 100 to 1000000, in MB of 1,000,000 bytes
+
 # How a vendor call turned away with a retryable error (429, 408, 5xx) is tried
 # again: a random wait up to backoff_ms, doubling each retry, never above
 # max_backoff_ms, and never less than the vendor's Retry-After (one longer
@@ -186,14 +218,16 @@ cache:
 
 # Image storage configuration
 # Controls where generated images are persisted.
-# backend: "local" = return base64 inline (default)
+# backend: "local" = kept on litegen's disk (default): answers hold the file's URL, and its bytes as base64
 # backend: "s3"   = upload to S3-compatible storage and return URLs
 image_storage:
   backend: "local"  # "local" or "s3"
-  # path_prefix: "litegen/images"  # custom path prefix inside the bucket
+  # path_prefix: "litegen/images"  # the folder of the bucket that images go to
   # The local backend keeps stored results on disk, so they survive a restart
   # and chained operations can read a source by generation id.
   # local_dir: "data/assets"       # or LITEGEN_ASSET_DIR
+  # Days that disk keeps a file which nobody set a retention for
+  # (storage_access.retention_days, the gateway's settings, an app's own).
   # retention_days: 7              # never below 7; or LITEGEN_ASSET_RETENTION_DAYS
 
   # S3 configuration (required when backend = "s3")
@@ -227,11 +261,12 @@ image_storage:
 #   signed_url_ttl_seconds: 3600   # 60 to 604800 (a week)
 
 # Observability
-observability:
+observability:                    # docs/monitoring.md
   log_level: "info"
-  json_logs: false
+  json_logs: false                # true: one JSON object a line
   metrics_enabled: true           # false: no metrics route, nothing recorded
   metrics_path: "/metrics"        # a static path litegen doesn't serve itself (not under /v1, /health, /mcp, …)
+  # metrics_token: ""             # a secret that opens the metrics and nothing else, for Prometheus; set, they need it
   # metrics_require_auth: false   # true: the master key, or a key with read in the deployment's org
 
 # Where keys' webhooks may point (docs/management-api.md). In single-tenant
@@ -271,7 +306,8 @@ observability:
 #     enabled: true
 #     max_points: 4000000         # 1 to 4000000
 #     max_faces: 4000000          # 1 to 4000000
-#     max_decoded_mb: 24          # 1 to 192; the worst decode measured at 24 took 1.5 GB
+#     max_decoded_mb: 24          # 1 to 192; the worst decode measured at 24 took 1.5 GB. Unset, about 3
+#                                 # for each GB of memory litegen may use, and 24 from 8 GB up
 #     max_faces_per_point: 5      # 1 to 64; real meshes have about 2, double-sided ones that share
 #                                 # their vertices about 4; each face a point more may cost a decode
 #                                 # ~0.5 GB more (~3 GB at 5, extrapolated). Hosted deployments that

@@ -5,6 +5,7 @@ class SpendGroupBy(str, Enum):
     APP = "app"
     DAY = "day"
     END_USER = "end_user"
+    HOUR = "hour"
     KEY = "key"
     MEDIA_TYPE = "media_type"
     MODEL = "model"

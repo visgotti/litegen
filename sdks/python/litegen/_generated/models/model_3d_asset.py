@@ -44,7 +44,10 @@ class Model3DAsset:
                 schedule. Absent when litegen kept it.
             polycount (Union[None, Unset, int]): Triangle count, on meshes whose vendor reports one. A container litegen
                 derived carries its source's count — conversion keeps every triangle.
-            scene (Union['SceneManifest', None, Unset]):
+            scene (Union['SceneManifest', None, Unset]): On meshes and packages: what litegen's own reader found in this
+                very
+                file (a package's container read with its sidecars). Never the
+                vendor's claims.
             sha256 (Union[None, Unset, str]): Lowercase hex SHA-256 of the stored file.
             size_bytes (Union[None, Unset, int]): Size of the file in bytes: the stored file's, or for a file litegen
                 didn't keep (`kept: false`) the size the vendor's host reported when

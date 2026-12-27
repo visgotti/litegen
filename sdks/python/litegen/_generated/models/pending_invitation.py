@@ -3,6 +3,8 @@ from typing import Any, Dict, List, Type, TypeVar, Union, cast
 from attrs import define as _attrs_define
 from attrs import field as _attrs_field
 
+from ..types import UNSET, Unset
+
 T = TypeVar("T", bound="PendingInvitation")
 
 
@@ -20,6 +22,8 @@ class PendingInvitation:
             invited_by (Union[None, str]): The account that sent it; null when the master key did.
             org_id (str):
             role (str):
+            left_out (Union[Unset, List[str]]): `email`, when it has more than 256 characters and is cut here. Absent
+                otherwise.
     """
 
     created_at: str
@@ -29,6 +33,7 @@ class PendingInvitation:
     invited_by: Union[None, str]
     org_id: str
     role: str
+    left_out: Union[Unset, List[str]] = UNSET
     additional_properties: Dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
@@ -47,6 +52,10 @@ class PendingInvitation:
 
         role = self.role
 
+        left_out: Union[Unset, List[str]] = UNSET
+        if not isinstance(self.left_out, Unset):
+            left_out = self.left_out
+
         field_dict: Dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -60,6 +69,8 @@ class PendingInvitation:
                 "role": role,
             }
         )
+        if left_out is not UNSET:
+            field_dict["left_out"] = left_out
 
         return field_dict
 
@@ -85,6 +96,8 @@ class PendingInvitation:
 
         role = d.pop("role")
 
+        left_out = cast(List[str], d.pop("left_out", UNSET))
+
         pending_invitation = cls(
             created_at=created_at,
             email=email,
@@ -93,6 +106,7 @@ class PendingInvitation:
             invited_by=invited_by,
             org_id=org_id,
             role=role,
+            left_out=left_out,
         )
 
         pending_invitation.additional_properties = d

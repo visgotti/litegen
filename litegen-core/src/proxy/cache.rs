@@ -88,26 +88,25 @@ pub trait HitCheck: Send + Sync {
 /// that row does ([`HitCheck`]), so an answer cached before its row would be
 /// dropped by an identical request arriving in between, which would pay the
 /// vendor again (review 2026-11-15 round 3, finding 4).
-/// `ProxyRouter::cache_answer` stores it.
+/// `ProxyRouter::cache_answer` stores it, as it then is.
 #[must_use = "an answer is cached only once it is handed to `ProxyRouter::cache_answer`"]
 pub struct AnswerToCache {
     key: String,
     model: String,
-    response: ImageGenerationResponse,
 }
 
 impl AnswerToCache {
-    /// `response`, the answer to this request (`tenant`, `model` and the rest
-    /// key it, as a lookup does).
+    /// The answer to this request: `tenant`, `model` and the rest key it, as a
+    /// lookup does.
     pub fn new(
         tenant: Option<&str>,
         model: &str,
         base: &BaseGenerationRequest,
         extras: &ImageExtras,
         materialized: &MaterializedRequest,
-        response: &ImageGenerationResponse,
+        parts: &BlobParts,
     ) -> Self {
-        Self { key: image_cache_key(tenant, model, base, extras, materialized), model: model.to_string(), response: response.clone() }
+        Self { key: image_cache_key(tenant, model, base, extras, materialized, parts), model: model.to_string() }
     }
 
     /// The model the answer is for, whose route says whether the cache is on.
@@ -433,9 +432,9 @@ impl GenerationCache {
         }
     }
 
-    /// Get a cached image generation response. The full request shape is
-    /// fingerprinted so requests differing in size/seed/etc don't collide.
-    pub async fn get_image(
+    /// Test only: a cached image answer, of a request with no file in it.
+    #[cfg(test)]
+    pub(crate) async fn get_image(
         &self,
         tenant: Option<&str>,
         model: &str,
@@ -443,7 +442,7 @@ impl GenerationCache {
         extras: &ImageExtras,
         materialized: &MaterializedRequest,
     ) -> Option<ImageGenerationResponse> {
-        self.get_servable_image(tenant, model, base, extras, materialized, None).await
+        self.get_servable_image(tenant, model, base, extras, materialized, &Default::default(), None).await
     }
 
     /// [`Self::get_image`], serving an answer only when `check` lets it. One
@@ -452,6 +451,7 @@ impl GenerationCache {
     /// lookup is a miss. An answer from either tier is checked, so a replica
     /// holding no copy of its own drops the shared one. Another replica's own
     /// copy is dropped at its next lookup of it, or expires.
+    #[allow(clippy::too_many_arguments)]
     pub async fn get_servable_image(
         &self,
         tenant: Option<&str>,
@@ -459,9 +459,10 @@ impl GenerationCache {
         base: &BaseGenerationRequest,
         extras: &ImageExtras,
         materialized: &MaterializedRequest,
+        parts: &BlobParts,
         check: Option<&dyn HitCheck>,
     ) -> Option<ImageGenerationResponse> {
-        let key = image_cache_key(tenant, model, base, extras, materialized);
+        let key = image_cache_key(tenant, model, base, extras, materialized, parts);
         let local = self.current();
         let mut result = local.get(&key).await.map(|c| c.response);
         if result.is_none() {
@@ -517,8 +518,9 @@ impl GenerationCache {
     }
 
     /// Store an image generation response for `ttl`.
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
-    pub async fn put_image(
+    pub(crate) async fn put_image(
         &self,
         tenant: Option<&str>,
         model: &str,
@@ -528,12 +530,13 @@ impl GenerationCache {
         response: &ImageGenerationResponse,
         ttl: Duration,
     ) {
-        self.put_answer(AnswerToCache::new(tenant, model, base, extras, materialized, response), ttl).await;
+        self.put_answer(AnswerToCache::new(tenant, model, base, extras, materialized, &Default::default()), response.clone(), ttl).await;
     }
 
-    /// Keep `answer` for `ttl`: in this replica's tier, and in the shared one.
-    pub async fn put_answer(&self, answer: AnswerToCache, ttl: Duration) {
-        let AnswerToCache { key, model, response } = answer;
+    /// Keep `response` for `ttl` as `answer`: in this replica's tier, and in
+    /// the shared one.
+    pub async fn put_answer(&self, answer: AnswerToCache, response: ImageGenerationResponse, ttl: Duration) {
+        let AnswerToCache { key, model } = answer;
         self.current().insert(key.clone(), Cached { response: response.clone(), ttl }).await;
         #[cfg(test)]
         self.pause_after_put().await;
@@ -564,7 +567,7 @@ impl GenerationCache {
         extras: &ImageExtras,
         materialized: &MaterializedRequest,
     ) {
-        self.drop_key(&image_cache_key(tenant, model, base, extras, materialized)).await;
+        self.drop_key(&image_cache_key(tenant, model, base, extras, materialized, &Default::default())).await;
     }
 
     /// Drop the answer under `key` from this replica's tier and the shared one.
@@ -620,12 +623,16 @@ impl GenerationCache {
     }
 }
 
+/// A multipart request's parts, by their names (`MaterializeContext::blob_parts`).
+pub type BlobParts = std::collections::HashMap<String, (bytes::Bytes, String)>;
+
 fn image_cache_key(
     tenant: Option<&str>,
     model: &str,
     base: &BaseGenerationRequest,
     extras: &ImageExtras,
     materialized: &MaterializedRequest,
+    parts: &BlobParts,
 ) -> String {
     let mut hasher = Sha256::new();
     let mut feed = |b: &[u8]| {
@@ -645,10 +652,13 @@ fn image_cache_key(
     // layout, palette, views, format, `extra`… — so a field added later is
     // keyed without anyone remembering to add it here.
     feed(serde_json::to_string(extras).unwrap_or_default().as_bytes());
-    // Reference images affect output but are materialized at call time;
-    // we fingerprint the unmaterialized array here (good enough — same input
-    // → same materialization).
+    // The reference images as they were sent: the same input is materialized
+    // alike. A multipart one is its part's bytes; what it says is only the
+    // part's name, which is the same for everybody's photo.
     feed(serde_json::to_string(&base.reference_images).unwrap_or_default().as_bytes());
+    for r in base.reference_images.iter().filter(|r| r.kind == crate::types::RefImageKind::Blob) {
+        feed(parts.get(&r.value).map_or(&[][..], |(bytes, _)| bytes));
+    }
     // Except a mask litegen made itself — drawn from `region`, grown by
     // `mask_grow_px` — which exists only in the materialized request.
     for r in materialized.refs.iter().filter(|r| r.role == "mask") {
@@ -692,7 +702,6 @@ mod tests {
     fn masked(png: &str) -> MaterializedRequest {
         MaterializedRequest {
             refs: vec![MaterializedRef { role: "mask".into(), form: MaterializedRefForm::Base64(png.into()), time_s: None }],
-            ..Default::default()
         }
     }
 
@@ -704,7 +713,7 @@ mod tests {
     fn every_field_that_changes_the_image_changes_its_cache_key() {
         let base: BaseGenerationRequest = serde_json::from_value(json!({ "prompt": "a cat", "model": "m" })).unwrap();
         let none = MaterializedRequest::default();
-        let key = |e: &ImageExtras, m: &MaterializedRequest| image_cache_key(None, "m", &base, e, m);
+        let key = |e: &ImageExtras, m: &MaterializedRequest| image_cache_key(None, "m", &base, e, m, &Default::default());
         let plain = key(&extras(), &none);
         let window = crate::types::Region { x: 0, y: 0, w: 256, h: 256 };
         let variants = vec![
@@ -727,6 +736,19 @@ mod tests {
         assert_eq!(key(&extras(), &none), plain, "the same request keys the same");
         assert_ne!(key(&extras(), &masked("AAAA")), plain, "a drawn mask changes the key");
         assert_ne!(key(&extras(), &masked("AAAA")), key(&extras(), &masked("BBBB")), "a mask from another region or growth");
+    }
+
+    /// A multipart reference changes the key by its bytes.
+    #[test]
+    fn another_photo_under_the_same_part_name_is_another_key() {
+        let base: BaseGenerationRequest =
+            serde_json::from_value(json!({ "prompt": "a cat", "model": "m", "reference_images": [{ "type": "blob", "value": "photo", "role": "init" }] })).unwrap();
+        let key = |photo: &'static [u8]| {
+            let parts = BlobParts::from([("photo".to_string(), (bytes::Bytes::from_static(photo), "image/png".to_string()))]);
+            image_cache_key(None, "m", &base, &extras(), &MaterializedRequest::default(), &parts)
+        };
+        assert_ne!(key(b"hers"), key(b"his"));
+        assert_eq!(key(b"hers"), key(b"hers"));
     }
 
     /// An answer whose one image is `b64_bytes` of base64.

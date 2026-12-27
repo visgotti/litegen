@@ -1,18 +1,17 @@
 use async_trait::async_trait;
-use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use reqwest::Client;
 use serde_json::{json, Value};
-use std::collections::HashMap;
 
 use crate::capabilities::ModelSchema;
-use crate::proxy::materializer::{MaterializedRef, MaterializedRefForm, MaterializedRequest};
+use crate::proxy::materializer::MaterializedRequest;
 use crate::providers::key_check::Question;
-use crate::providers::auth::{AuthSpec, ProviderCredentials};
+use crate::providers::auth::AuthSpec;
+use crate::providers::vendor_api::VendorApi;
+use crate::providers::vendor_call::{send, with_json, Call};
 use crate::providers::{
-    ApiKeyPool, BaseGenerationRequest, GenerationOutput, ImageExtras,
-    ImageProvider, KeyCheck, ProviderError, ProviderInstanceConfig, build_cost_estimate,
+    BaseGenerationRequest, GenerationOutput, ImageExtras,
+    ImageProvider, KeyCheck, ProviderError, ProviderInstanceConfig,
 };
-use crate::types::*;
 
 /// Recraft's free question about a key: who it belongs to.
 /// @see <https://www.recraft.ai/docs/api-reference/endpoints.md> (2026-12-23) — `GET /users/me`: "Returns information of
@@ -23,14 +22,8 @@ pub(crate) const KEY_QUESTION: Question = Question::get("Recraft", "/users/me", 
     a.body["credits"].as_f64().is_some_and(|credits| credits <= 0.0).then(|| a.no_credit())
 });
 
-/// A tool request without its init image (the preflight's words).
-fn no_init(what: &str) -> ProviderError {
-    ProviderError::InvalidRequest(format!("{what} needs an init image"))
-}
-
-/// A Recraft tool whose request is JSON: `POST /images/{path}` with the image
-/// it works on in `image_url`. Remove and replace background, carried first,
-/// upload theirs as multipart instead.
+/// One of Recraft's image tools: `POST /images/{path}` with the image it works
+/// on in `image_url`.
 /// @see <https://www.recraft.ai/docs/api-reference/image-inputs-and-results.md> (2026-12-23)
 ///   Verbatim: "a **[data URL]** (a `data:image/...;base64,...` string)", one of the
 ///   "two interchangeable formats" of "Every endpoint that takes an image (or mask) as input"
@@ -53,6 +46,8 @@ const V3: Option<&str> = Some("recraftv3");
 
 /// @see <https://www.recraft.ai/docs/api-reference/pricing.md> (2026-12-23), one page a tool under `/docs/api-reference/tools/`
 const TOOLS: &[Tool] = &[
+    Tool { id: "remove-background", path: "removeBackground", what: "background removal", model: None, mask: false, fixed: None },
+    Tool { id: "replace-background", path: "replaceBackground", what: "a background swap", model: V3, mask: false, fixed: None },
     Tool { id: "inpaint", path: "inpaint", what: "inpainting", model: V3, mask: true, fixed: None },
     Tool { id: "generate-background", path: "generateBackground", what: "generating a background", model: V3, mask: true, fixed: None },
     Tool { id: "outpaint", path: "outpaint", what: "outpainting", model: V3, mask: false, fixed: None },
@@ -64,19 +59,6 @@ const TOOLS: &[Tool] = &[
     Tool { id: "enhance-details", path: "enhance", what: "enhancing details", model: None, mask: false, fixed: None },
     Tool { id: "remix", path: "variateImage", what: "a remix", model: None, mask: false, fixed: None },
 ];
-
-/// An image where Recraft takes a URL "or a data URL".
-fn image_url(r: &MaterializedRef) -> String {
-    match &r.form {
-        MaterializedRefForm::Url(url) => url.clone(),
-        MaterializedRefForm::Base64(b64) => {
-            // The first bytes name the format; four characters carry three.
-            let head = b64.get(..b64.len().min(64) / 4 * 4).and_then(|h| B64.decode(h).ok()).unwrap_or_default();
-            format!("data:{};base64,{b64}", crate::util::content::image_content_type(&head).unwrap_or("image/png"))
-        }
-        MaterializedRefForm::MultipartField { bytes, content_type, .. } => format!("data:{content_type};base64,{}", B64.encode(bytes)),
-    }
-}
 
 /// Recraft image generation provider (raster + vector).
 ///
@@ -92,12 +74,8 @@ fn image_url(r: &MaterializedRef) -> String {
 /// @see <https://www.recraft.ai/docs/api-reference/endpoints.md>
 ///   Verbatim: "POST https://external.api.recraft.ai/v1/images/generations"
 pub struct RecraftProvider {
-    config: Option<ProviderInstanceConfig>,
-    key_pool: Option<ApiKeyPool>,
-    auth: AuthSpec,
-    client: Client,
-    /// Result downloads: no redirects, so a URL that passed the public-address
-    /// check cannot bounce into a private one.
+    api: VendorApi,
+    /// Result downloads ([`super::fetch_result`]).
     asset_client: Client,
     /// Whether a result URL must resolve to a public address. Only the tests,
     /// whose mock vendor runs on loopback, turn it off.
@@ -105,114 +83,21 @@ pub struct RecraftProvider {
 }
 
 impl RecraftProvider {
-    /// The client for the vendor's API, carrying the operator's `extra_headers`
-    /// (result downloads use their own client and never carry them).
-    fn api_client(extra_headers: &std::collections::HashMap<String, String>) -> Client {
-        crate::providers::api_client(std::time::Duration::from_secs(180), extra_headers)
-    }
-
     pub fn new() -> Self {
         Self {
-            config: None,
-            key_pool: None,
-            auth: AuthSpec::bearer(),
-            client: Self::api_client(&Default::default()),
-            asset_client: crate::util::ssrf::public_only_download_client(
-                std::time::Duration::from_secs(120),
-                std::time::Duration::from_secs(30),
-            ),
+            api: VendorApi::new("recraft", "https://external.api.recraft.ai/v1", AuthSpec::bearer(), super::LONGEST_CALL),
+            asset_client: super::download_client(),
             public_assets_only: true,
         }
-    }
-
-    fn api_base(&self) -> &str {
-        self.config
-            .as_ref()
-            .and_then(|c| c.api_base.as_deref())
-            .unwrap_or("https://external.api.recraft.ai/v1")
-    }
-
-    fn creds(&self) -> Result<ProviderCredentials, ProviderError> {
-        let base = self
-            .config
-            .as_ref()
-            .map(|c| c.credentials.clone())
-            .ok_or_else(|| ProviderError::NotConfigured("recraft".into()))?;
-        if let Some(pool) = &self.key_pool {
-            return Ok(base.with_api_key(pool.next().to_string()));
-        }
-        Ok(base)
     }
 
     fn resolve_model(model_id: &str) -> &str {
         model_id.strip_prefix("recraft/").unwrap_or(model_id)
     }
 
-    /// The JSON tool a catalog id names, if it names one.
+    /// The tool a catalog id names, if it names one.
     fn tool(native: &str) -> Option<&'static Tool> {
         TOOLS.iter().find(|t| t.id == native)
-    }
-
-    /// Recraft answers in the same call, so only a connection that never
-    /// opened may be sent again: one that timed out may have run and billed.
-    fn send_failed(e: reqwest::Error) -> ProviderError {
-        ProviderError::RequestFailed {
-            message: format!("Recraft request failed: {e}"),
-            status_code: e.status().map(|s| s.as_u16()),
-            provider_error: None,
-            retryable: e.is_connect(),
-        }
-    }
-
-    /// Recraft's answer: its JSON on success, else an error in Recraft's own
-    /// words ("some errors return plain text, others JSON. Read the body as
-    /// text first"), which may be sent again only when Recraft turned the
-    /// call away (429, 5xx).
-    /// @see <https://www.recraft.ai/docs/api-reference/error-handling.md> (2026-10-30)
-    async fn read_reply(resp: reqwest::Response) -> Result<Value, ProviderError> {
-        let status = resp.status();
-        let retry_after = crate::providers::retry_after_ms(resp.headers());
-        let text = resp.text().await.unwrap_or_default();
-        if !status.is_success() {
-            let data: Option<Value> = serde_json::from_str(&text).ok();
-            let said = data.as_ref().map(Value::to_string).unwrap_or_else(|| text.chars().take(200).collect());
-            if let Some(e) = crate::providers::rate_limited("recraft", status, retry_after, &format!("Recraft API error: {said}"), data.as_ref()) {
-                return Err(e);
-            }
-            return Err(ProviderError::RequestFailed {
-                message: format!("Recraft API error: {said}"),
-                status_code: Some(status.as_u16()),
-                provider_error: Some(data.unwrap_or(Value::String(text))),
-                retryable: status.as_u16() == 429 || status.is_server_error(),
-            });
-        }
-        serde_json::from_str(&text).map_err(|e| ProviderError::RequestFailed {
-            message: format!("Failed to parse Recraft response: {e}"),
-            status_code: Some(status.as_u16()),
-            provider_error: None,
-            retryable: false,
-        })
-    }
-
-    /// A result named by URL: fetched without the key, from a public address
-    /// only, at most 64 MiB, and never an error page taken for an image.
-    async fn fetch_url(&self, url: &str) -> Result<Vec<u8>, ProviderError> {
-        super::fetch_result(&self.asset_client, url, self.public_assets_only, "recraft image").await
-    }
-
-    /// The image in a reply: `data[0]`, or the one `image` most tools answer
-    /// ("The result is a single `image`, not a `data` array"), as the base64
-    /// litegen asks for, or by URL if the account forces url responses.
-    async fn image_bytes(&self, data: &Value) -> Result<Vec<u8>, ProviderError> {
-        let failed = |message: String| ProviderError::RequestFailed { message, status_code: None, provider_error: Some(data.clone()), retryable: false };
-        let image = if data["image"].is_object() { &data["image"] } else { &data["data"][0] };
-        if let Some(b64) = image["b64_json"].as_str() {
-            B64.decode(b64).map_err(|e| failed(format!("Failed to decode Recraft b64_json: {e}")))
-        } else if let Some(url) = image["url"].as_str() {
-            self.fetch_url(url).await
-        } else {
-            Err(failed("Recraft response has no image".into()))
-        }
     }
 }
 
@@ -222,81 +107,6 @@ const OWNED_FIELDS: &[&str] = &[
     "prompt", "model", "n", "response_format", "image_format", "size", "style", "negative_prompt", "random_seed", "text_layout",
     "image_url", "mask_url", "strength", "style_reference_urls", "expand_left", "expand_top", "expand_right", "expand_bottom", "version",
 ];
-
-impl RecraftProvider {
-    /// Replace background (3D doc §4, task background_swap): the image
-    /// uploaded as `image` with the prompt, raster (`recraftv3`), PNG unless
-    /// webp is asked, as base64; it answers a `data` array.
-    ///
-    /// @see <https://www.recraft.ai/docs/api-reference/tools/background.md> — `image`, `prompt` (required),
-    ///   `model`, `negative_prompt`, `response_format`, `image_format`, and the `{created, credits, data}` response
-    async fn replace_background(&self, model: &ModelSchema, base: &BaseGenerationRequest, extras: &ImageExtras, materialized: &MaterializedRequest) -> Result<GenerationOutput, ProviderError> {
-        let creds = self.creds()?;
-        let (bytes, content_type) = materialized
-            .refs
-            .iter()
-            .find(|r| r.role == "init")
-            .and_then(|r| match &r.form {
-                MaterializedRefForm::MultipartField { bytes, content_type, .. } => Some((bytes.to_vec(), content_type.clone())),
-                _ => None,
-            })
-            .ok_or_else(|| no_init("a background swap"))?;
-        let part = reqwest::multipart::Part::bytes(bytes)
-            .file_name("image")
-            .mime_str(&content_type)
-            .map_err(|e| ProviderError::InvalidRequest(format!("init image type {content_type}: {e}")))?;
-        let mut form = reqwest::multipart::Form::new()
-            .part("image", part)
-            .text("prompt", base.prompt.clone())
-            .text("model", crate::providers::wire_model(self.config.as_ref(), &model.id, "recraftv3").to_string())
-            .text("response_format", "b64_json")
-            .text("image_format", extras.output_format.clone().unwrap_or_else(|| "png".into()));
-        if let Some(np) = base.negative_prompt.as_deref() {
-            form = form.text("negative_prompt", np.to_string());
-        }
-        let owned = |k: &str| ["image", "prompt", "model", "negative_prompt", "response_format", "image_format"].contains(&k);
-        for (k, v) in crate::providers::extra_fields(extras.extra.as_ref(), owned) {
-            form = form.text(k.clone(), v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string()));
-        }
-        let url = format!("{}/images/replaceBackground", self.api_base());
-        let builder = crate::providers::auth::apply(&self.auth, &creds, self.client.post(&url).multipart(form))?;
-        let resp = crate::providers::inject_trace_headers(builder).send().await.map_err(Self::send_failed)?;
-        let bytes = self.image_bytes(&Self::read_reply(resp).await?).await?;
-        Ok(GenerationOutput { data: bytes, content_type: "image/png".into(), metadata: HashMap::new(), more: Vec::new() })
-    }
-
-    /// Remove background (PixelGenie L8): the image uploaded as `file`, the
-    /// result asked as base64 in `image_format` png (Recraft's default is
-    /// lossless WebP) unless webp is asked. It answers one `image`, not a
-    /// `data` array.
-    ///
-    /// @see <https://www.recraft.ai/docs/api-reference/tools/remove-background.md> — `file` (multipart),
-    ///   `response_format`, `image_format` webp | png, and the `{created, credits, image}` response
-    async fn remove_background(&self, extras: &ImageExtras, materialized: &MaterializedRequest) -> Result<GenerationOutput, ProviderError> {
-        let creds = self.creds()?;
-        let file = materialized.refs.iter().find(|r| r.role == "init").and_then(|r| match &r.form {
-            MaterializedRefForm::MultipartField { bytes, content_type, .. } => Some((bytes.to_vec(), content_type.clone())),
-            _ => None,
-        });
-        let (bytes, content_type) = file.ok_or_else(|| no_init("background removal"))?;
-        let part = reqwest::multipart::Part::bytes(bytes)
-            .file_name("image")
-            .mime_str(&content_type)
-            .map_err(|e| ProviderError::InvalidRequest(format!("init image type {content_type}: {e}")))?;
-        let mut form = reqwest::multipart::Form::new()
-            .part("file", part)
-            .text("response_format", "b64_json")
-            .text("image_format", extras.output_format.clone().unwrap_or_else(|| "png".into()));
-        for (k, v) in crate::providers::extra_fields(extras.extra.as_ref(), |k| k == "file" || OWNED_FIELDS.contains(&k)) {
-            form = form.text(k.clone(), v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string()));
-        }
-        let url = format!("{}/images/removeBackground", self.api_base());
-        let builder = crate::providers::auth::apply(&self.auth, &creds, self.client.post(&url).multipart(form))?;
-        let resp = crate::providers::inject_trace_headers(builder).send().await.map_err(Self::send_failed)?;
-        let bytes = self.image_bytes(&Self::read_reply(resp).await?).await?;
-        Ok(GenerationOutput { data: bytes, content_type: "image/png".into(), metadata: HashMap::new(), more: Vec::new() })
-    }
-}
 
 impl Default for RecraftProvider {
     fn default() -> Self {
@@ -311,17 +121,11 @@ impl ImageProvider for RecraftProvider {
     }
 
     fn configure(&mut self, config: ProviderInstanceConfig) {
-        if !config.api_keys.is_empty() {
-            self.key_pool = Some(ApiKeyPool::shared(config.api_keys.clone()));
-        }
-        self.client = Self::api_client(&config.extra_headers);
-        self.config = Some(config);
+        self.api.configure(config);
     }
 
     fn is_configured(&self) -> bool {
-        self.config
-            .as_ref()
-            .is_some_and(|c| self.auth.is_satisfied_by(&c.credentials) || self.key_pool.is_some())
+        self.api.is_configured()
     }
 
     /// What Recraft can't take, refused before anything is quoted, reserved or
@@ -341,7 +145,7 @@ impl ImageProvider for RecraftProvider {
         let native = Self::resolve_model(&model.id);
         if let Some(tool) = Self::tool(native) {
             if !has("init") {
-                return Err(no_init(tool.what));
+                return refuse(&format!("{} needs an init image", tool.what));
             }
             if tool.mask && !has("mask") {
                 return refuse("send a mask, or a region to edit");
@@ -350,14 +154,6 @@ impl ImageProvider for RecraftProvider {
                 return refuse("say how many pixels to add to at least one side (`expand`)");
             }
             return Ok(());
-        }
-        if !has("init") {
-            if model.capabilities.background_removal {
-                return Err(no_init("background removal"));
-            }
-            if model.task == crate::capabilities::ModelTask::BackgroundSwap {
-                return Err(no_init("a background swap"));
-            }
         }
         if native.starts_with("recraftv4_styles") {
             let extra = |k: &str| extras.extra.as_ref().map_or(&Value::Null, |e| &e[k]);
@@ -385,18 +181,11 @@ impl ImageProvider for RecraftProvider {
         materialized: &MaterializedRequest,
     ) -> Result<GenerationOutput, ProviderError> {
         // The quote asked the same before anything was reserved.
-        let roles: Vec<&str> = materialized.refs.iter().map(|r| r.role.as_str()).collect();
+        let roles = materialized.roles();
         self.preflight(model, base, extras, &roles)?;
-        if model.capabilities.background_removal {
-            return self.remove_background(extras, materialized).await;
-        }
-        if model.task == crate::capabilities::ModelTask::BackgroundSwap {
-            return self.replace_background(model, base, extras, materialized).await;
-        }
-        let creds = self.creds()?;
         let native = Self::resolve_model(&model.id);
         let tool = Self::tool(native);
-        let image = |role: &str| materialized.refs.iter().find(|r| r.role == role).map(image_url);
+        let image = |role: &str| materialized.refs.iter().find(|r| r.role == role).map(|r| r.form.to_url());
         let init = image("init");
         // The endpoint, and the `model` it is sent.
         let (path, names) = match tool {
@@ -404,19 +193,19 @@ impl ImageProvider for RecraftProvider {
             None if init.is_some() => ("imageToImage", Some(native)),
             None => ("generations", Some(native)),
         };
-        let url = format!("{}/images/{path}", self.api_base());
         let is_vector = native.contains("vector");
 
         let mut body = json!({ "response_format": "b64_json" });
         if model.prompt.max_length != Some(0) {
             body["prompt"] = Value::String(base.prompt.clone());
         }
-        let wire = names.map(|native| crate::providers::wire_model(self.config.as_ref(), &model.id, native).to_string());
+        let wire = names.map(|native| self.api.wire_model(&model.id, native).to_string());
         if let Some(wire) = wire.as_ref() {
             body["model"] = Value::String(wire.clone());
         }
         if tool.is_none() {
-            body["n"] = json!(base.n.max(1));
+            // litegen returns and bills one image.
+            body["n"] = json!(1);
         }
         // A raster image comes back as webp unless asked ("`image_format` |
         // … default is `webp`"); vector models answer SVG and take no format.
@@ -443,7 +232,7 @@ impl ImageProvider for RecraftProvider {
             body["image_url"] = Value::String(init);
         }
         // V4 Styles: "1 to 10 URLs or data URLs of reference images".
-        let styles: Vec<String> = materialized.refs.iter().filter(|r| r.role == "style").map(image_url).collect();
+        let styles: Vec<String> = materialized.refs.iter().filter(|r| r.role == "style").map(|r| r.form.to_url()).collect();
         if !styles.is_empty() {
             body["style_reference_urls"] = json!(styles);
         }
@@ -515,55 +304,33 @@ impl ImageProvider for RecraftProvider {
             body["text_layout"] = Value::Array(words);
         }
 
-        let builder = crate::providers::auth::apply(
-            &self.auth,
-            &creds,
-            self.client.post(&url).header("Content-Type", "application/json").json(&body),
-        )?;
-        let resp = crate::providers::inject_trace_headers(builder).send().await.map_err(Self::send_failed)?;
-        let bytes = self.image_bytes(&Self::read_reply(resp).await?).await?;
-
-        let mut metadata = HashMap::new();
-        if let Some(wire) = wire {
-            metadata.insert("model".to_string(), Value::String(wire));
-        }
+        let answer = send(with_json(self.api.post(&format!("images/{path}"))?, body), "Recraft", Call::Billed).await?.json()?;
+        // `data[0]`, or the one `image` most tools answer ("The result is a
+        // single `image`, not a `data` array"), as the base64 litegen asks
+        // for, or by URL if the account forces url responses.
+        let at = if answer["image"].is_object() { "/image" } else { "/data/0" };
+        let bytes = super::image_at(&answer, at, &self.asset_client, self.public_assets_only, "Recraft").await?;
+        let metadata = wire.map(|wire| ("model".to_string(), json!(wire))).into_iter().collect();
         // A remix's model "decides whether the output is raster or vector", and
         // litegen names none: an SVG says so itself.
-        let svg = is_vector || bytes.starts_with(b"<svg") || bytes.starts_with(b"<?xml");
-        let content_type = if svg { "image/svg+xml" } else { "image/png" };
-        Ok(GenerationOutput { data: bytes, content_type: content_type.to_string(), metadata, more: Vec::new() })
-    }
-
-    async fn estimate_cost(
-        &self,
-        model: &ModelSchema,
-        _request: &ImageGenerationRequest,
-    ) -> Result<CostEstimate, ProviderError> {
-        Ok(build_cost_estimate(
-            model.pricing.base_cost_usd,
-            0.0,
-            CostSource::Estimated,
-            Some(json!({ "model": model.id })),
-        ))
+        Ok(super::output(bytes, if is_vector { "image/svg+xml" } else { "image/png" }, metadata))
     }
 
     async fn check_key(&self) -> KeyCheck {
-        KEY_QUESTION.ask(&self.client, self.api_base(), &self.auth, self.creds()).await
+        self.api.check_key(&KEY_QUESTION).await
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::proxy::materializer::Cleanup;
+    use crate::types::*;
+    use base64::{engine::general_purpose::STANDARD as B64, Engine};
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     fn ref_schema(id: &str) -> crate::capabilities::ModelSchema {
-        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        p.pop();
-        p.push("models");
-        let r = crate::capabilities::CapabilityRegistry::from_dir(&p).expect("load");
+        let r = crate::capabilities::CapabilityRegistry::shipped();
         r.get(id).expect("model").clone()
     }
 
@@ -634,7 +401,7 @@ mod tests {
                 ..make_extras()
             };
             let _ = make_provider(&server.uri())
-                .generate(&ref_schema("recraft/recraftv4_1"), &make_base("a lighthouse", "recraft/recraftv4_1"), &extras, &MaterializedRequest { refs: vec![], cleanup: crate::proxy::materializer::Cleanup::empty() })
+                .generate(&ref_schema("recraft/recraftv4_1"), &make_base("a lighthouse", "recraft/recraftv4_1"), &extras, &MaterializedRequest { refs: vec![] })
                 .await;
             let req = &server.received_requests().await.unwrap()[0];
             let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
@@ -661,7 +428,7 @@ mod tests {
         let schema = ref_schema("recraft/recraftv3");
         let base = make_base("a friendly robot mascot", "recraft/recraftv3");
         let extras = make_extras();
-        let materialized = MaterializedRequest { refs: vec![], cleanup: Cleanup::empty() };
+        let materialized = MaterializedRequest { refs: vec![] };
 
         let result = provider.generate(&schema, &base, &extras, &materialized).await;
         assert!(result.is_ok(), "generate failed: {:?}", result.err());
@@ -700,7 +467,7 @@ mod tests {
                 &schema,
                 &base,
                 &make_extras(),
-                &MaterializedRequest { refs: vec![], cleanup: Cleanup::empty() },
+                &MaterializedRequest { refs: vec![] },
             )
             .await
             .expect("generate");
@@ -709,58 +476,6 @@ mod tests {
         let body: Value = serde_json::from_slice(&received[0].body).unwrap();
         assert_eq!(body["random_seed"], 4242);
         assert!(body.get("seed").is_none(), "Recraft has no `seed` field");
-    }
-
-    fn multipart_field(body: &[u8], name: &str) -> Option<String> {
-        let s = String::from_utf8_lossy(body).into_owned();
-        let marker = format!("name=\"{name}\"");
-        let at = s.find(&marker)? + marker.len();
-        let rest = &s[at..];
-        let value = &rest[rest.find("\r\n\r\n")? + 4..];
-        Some(value[..value.find("\r\n")?].to_string())
-    }
-
-    /// Remove background uploads the image as `file` and answers one `image`,
-    /// not a `data` array; litegen asks for PNG (Recraft's default is WebP)
-    /// as base64.
-    /// @see <https://www.recraft.ai/docs/api-reference/tools/remove-background.md>
-    #[tokio::test]
-    async fn remove_background_uploads_the_file_and_reads_the_one_image() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/images/removeBackground"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "created": 1, "credits": 10, "image": { "image_id": "i", "b64_json": B64.encode(b"CUTOUT") }
-            })))
-            .mount(&server)
-            .await;
-        let materialized = MaterializedRequest {
-            refs: vec![crate::proxy::materializer::MaterializedRef {
-                role: "init".to_string(),
-                form: crate::proxy::materializer::MaterializedRefForm::MultipartField {
-                    field_name: "file".to_string(),
-                    bytes: bytes::Bytes::from_static(b"src"),
-                    content_type: "image/png".to_string(),
-                },
-                time_s: None,
-            }],
-            cleanup: Cleanup::empty(),
-        };
-        let extras = ImageExtras { size: None, style: None, ..make_extras() };
-        let out = make_provider(&server.uri())
-            .generate(&ref_schema("recraft/remove-background"), &make_base("", "recraft/remove-background"), &extras, &materialized)
-            .await
-            .expect("generate");
-        assert_eq!(out.data, b"CUTOUT");
-        let received = server.received_requests().await.unwrap();
-        assert_eq!(received[0].headers.get("authorization").unwrap(), "Bearer rc-token");
-        let body = &received[0].body;
-        assert!(String::from_utf8_lossy(body).contains("name=\"file\""), "the file part");
-        assert_eq!(multipart_field(body, "response_format").as_deref(), Some("b64_json"));
-        assert_eq!(multipart_field(body, "image_format").as_deref(), Some("png"));
-        for absent in ["prompt", "model", "n", "size", "style"] {
-            assert!(multipart_field(body, absent).is_none(), "{absent} is not a removeBackground field");
-        }
     }
 
     /// Text layout: one word per element, its bbox four relative points
@@ -781,7 +496,7 @@ mod tests {
         .unwrap();
         let extras = ImageExtras { layout: Some(layout), extra: Some(json!({ "text_layout": [] })), ..make_extras() };
         make_provider(&server.uri())
-            .generate(&ref_schema("recraft/recraftv3"), &make_base("a sign", "recraft/recraftv3"), &extras, &MaterializedRequest { refs: vec![], cleanup: Cleanup::empty() })
+            .generate(&ref_schema("recraft/recraftv3"), &make_base("a sign", "recraft/recraftv3"), &extras, &MaterializedRequest { refs: vec![] })
             .await
             .expect("generate");
         let body: Value = serde_json::from_slice(&server.received_requests().await.unwrap()[0].body).unwrap();
@@ -791,42 +506,6 @@ mod tests {
         let close = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).abs() < 1e-9 && (a.1 - b.1).abs() < 1e-9;
         for (got, want) in pts.iter().zip([(0.3, 0.45), (0.6, 0.45), (0.6, 0.55), (0.3, 0.55)]) {
             assert!(close(*got, want), "{pts:?}");
-        }
-    }
-
-    /// Replace background (task background_swap) uploads the image as `image`
-    /// with the prompt, asks recraftv3 for PNG as base64, and reads `data[0]`.
-    /// @see <https://www.recraft.ai/docs/api-reference/tools/background.md>
-    #[tokio::test]
-    async fn replace_background_uploads_the_image_and_the_new_backgrounds_prompt() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/images/replaceBackground"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "created": 1, "credits": 40, "data": [{ "b64_json": B64.encode(b"SWAPPED") }] })))
-            .mount(&server)
-            .await;
-        let materialized = MaterializedRequest {
-            refs: vec![crate::proxy::materializer::MaterializedRef {
-                role: "init".to_string(),
-                form: crate::proxy::materializer::MaterializedRefForm::MultipartField {
-                    field_name: "image".to_string(),
-                    bytes: bytes::Bytes::from_static(b"src"),
-                    content_type: "image/png".to_string(),
-                },
-                time_s: None,
-            }],
-            cleanup: Cleanup::empty(),
-        };
-        let extras = ImageExtras { size: None, style: None, ..make_extras() };
-        let out = make_provider(&server.uri())
-            .generate(&ref_schema("recraft/replace-background"), &make_base("a beach at dusk", "recraft/replace-background"), &extras, &materialized)
-            .await
-            .expect("generate");
-        assert_eq!(out.data, b"SWAPPED");
-        let body = &server.received_requests().await.unwrap()[0].body;
-        assert!(String::from_utf8_lossy(body).contains("name=\"image\""), "the image part");
-        for (field, want) in [("prompt", "a beach at dusk"), ("model", "recraftv3"), ("response_format", "b64_json"), ("image_format", "png")] {
-            assert_eq!(multipart_field(body, field).as_deref(), Some(want), "{field}");
         }
     }
 
@@ -848,7 +527,7 @@ mod tests {
             ..make_extras()
         };
         make_provider(&server.uri())
-            .generate(&ref_schema("recraft/recraftv3"), &make_base("a fox", "recraft/recraftv3"), &extras, &MaterializedRequest { refs: vec![], cleanup: Cleanup::empty() })
+            .generate(&ref_schema("recraft/recraftv3"), &make_base("a fox", "recraft/recraftv3"), &extras, &MaterializedRequest { refs: vec![] })
             .await
             .expect("generate");
         let body: Value = serde_json::from_slice(&server.received_requests().await.unwrap()[0].body).unwrap();
@@ -858,7 +537,7 @@ mod tests {
     // ─── Recraft audit, 2026-10-30 ──────────────────────────────────────────
 
     fn no_refs() -> MaterializedRequest {
-        MaterializedRequest { refs: vec![], cleanup: crate::proxy::materializer::Cleanup::empty() }
+        MaterializedRequest { refs: vec![] }
     }
 
     async fn refusing_server() -> MockServer {
@@ -933,9 +612,9 @@ mod tests {
             .mount(&slow)
             .await;
         let mut p = make_provider(&slow.uri());
-        p.client = reqwest::Client::builder().timeout(std::time::Duration::from_millis(100)).build().unwrap();
+        p.api.client = reqwest::Client::builder().timeout(std::time::Duration::from_millis(100)).build().unwrap();
         let err = p.generate(&ref_schema("recraft/recraftv3"), &make_base("x", "recraft/recraftv3"), &make_extras(), &no_refs()).await.unwrap_err();
-        assert!(matches!(err, ProviderError::RequestFailed { retryable: false, .. }), "{err:?}");
+        assert!(matches!(err, ProviderError::Lost { .. }), "{err:?}");
     }
 
     /// F5: a result named by URL is fetched without the key, only from a
@@ -955,7 +634,7 @@ mod tests {
             .generate(&ref_schema("recraft/recraftv3"), &make_base("x", "recraft/recraftv3"), &make_extras(), &no_refs())
             .await
             .unwrap_err();
-        assert!(matches!(err, ProviderError::RequestFailed { retryable: false, .. }), "{err:?}");
+        assert!(matches!(err, ProviderError::Lost { .. }), "{err:?}");
         assert!(cdn.received_requests().await.unwrap().is_empty(), "a private address was fetched");
     }
 
@@ -969,7 +648,6 @@ mod tests {
     fn images(roles: &[&str]) -> MaterializedRequest {
         MaterializedRequest {
             refs: roles.iter().map(|role| MaterializedRef { role: role.to_string(), form: MaterializedRefForm::Base64(B64.encode(PNG)), time_s: None }).collect(),
-            cleanup: Cleanup::empty(),
         }
     }
 
@@ -1059,6 +737,8 @@ mod tests {
     /// @see <https://www.recraft.ai/docs/api-reference/tools/outpainting.md> (2026-12-23)
     /// @see <https://www.recraft.ai/docs/api-reference/tools/vectorize.md> (2026-12-23)
     /// @see <https://www.recraft.ai/docs/api-reference/tools/remix.md> (2026-12-23)
+    /// @see <https://www.recraft.ai/docs/api-reference/tools/remove-background.md> (2026-12-23)
+    /// @see <https://www.recraft.ai/docs/api-reference/tools/background.md> (2026-12-23)
     #[tokio::test]
     async fn each_tool_sends_its_own_fields_to_its_own_endpoint() {
         let server = refusing_server().await;
@@ -1091,6 +771,10 @@ mod tests {
             ("enhance-details", "enhance", extra(json!({ "refinement": "subtle" })), &["init"], and(&raster, json!({ "refinement": "subtle" }))),
             ("remix", "variateImage", plain(), &["init"], and(&raster, json!({ "size": "1:1" }))),
             ("remix", "variateImage", ImageExtras { aspect_ratio: Some("16:9".into()), ..plain() }, &["init"], and(&raster, json!({ "size": "16:9" }))),
+            // These two uploaded their image as multipart, one of
+            // them as `file`, which Recraft's OpenAPI names `image`.
+            ("remove-background", "removeBackground", extra(json!({ "zdr": true })), &["init"], and(&raster, json!({ "zdr": true }))),
+            ("replace-background", "replaceBackground", extra(json!({ "style": "Illustration", "zdr": true })), &["init"], and(&v3, json!({ "style": "Illustration", "zdr": true }))),
         ];
         for (tool, _, extras, roles, _) in &cases {
             let id = format!("recraft/{tool}");
@@ -1111,6 +795,8 @@ mod tests {
         let none = ImageExtras { expand: Some(crate::types::Expand::default()), ..plain() };
         for (id, extras, refs) in [
             ("recraft/upscale-crisp", plain(), no_refs()),
+            ("recraft/remove-background", plain(), no_refs()),
+            ("recraft/replace-background", plain(), no_refs()),
             ("recraft/inpaint", plain(), images(&["init"])),
             ("recraft/erase-region", plain(), images(&["init"])),
             ("recraft/outpaint", plain(), images(&["init"])),
@@ -1131,35 +817,14 @@ mod tests {
             ("recraft/upscale-crisp", json!({ "created": 1, "credits": 4, "image": { "image_id": "i", "b64_json": B64.encode(b"BIGGER") } }), "image/png"),
             ("recraft/vectorize", json!({ "image": { "b64_json": B64.encode(b"<svg/>") } }), "image/svg+xml"),
             ("recraft/remix", json!({ "data": [{ "b64_json": B64.encode(b"<svg/>") }] }), "image/svg+xml"),
+            ("recraft/remove-background", json!({ "created": 1, "credits": 10, "image": { "image_id": "i", "b64_json": B64.encode(b"CUTOUT") } }), "image/png"),
+            ("recraft/replace-background", json!({ "created": 1, "credits": 40, "data": [{ "b64_json": B64.encode(b"SWAPPED") }] }), "image/png"),
         ] {
             let server = MockServer::start().await;
             Mock::given(method("POST")).respond_with(ResponseTemplate::new(200).set_body_json(answer)).mount(&server).await;
             let out = make_provider(&server.uri()).generate(&ref_schema(id), &make_base("", id), &plain(), &images(&["init"])).await.expect(id);
             assert_eq!(out.content_type, want, "{id}");
             assert!(!out.data.is_empty(), "{id}");
-        }
-    }
-
-    /// `zdr` ("`true` turns on zero data retention for the request") goes to
-    /// the multipart tools as text.
-    /// @see <https://www.recraft.ai/docs/api-reference/tools/remove-background.md> (2026-12-23)
-    #[tokio::test]
-    async fn zero_data_retention_reaches_the_multipart_tools() {
-        let server = refusing_server().await;
-        let extras = ImageExtras { extra: Some(json!({ "zdr": true })), ..plain() };
-        for (id, field) in [("recraft/remove-background", "file"), ("recraft/replace-background", "image")] {
-            let refs = MaterializedRequest {
-                refs: vec![MaterializedRef {
-                    role: "init".into(),
-                    form: MaterializedRefForm::MultipartField { field_name: field.into(), bytes: bytes::Bytes::from_static(PNG), content_type: "image/png".into() },
-                    time_s: None,
-                }],
-                cleanup: Cleanup::empty(),
-            };
-            let _ = make_provider(&server.uri()).generate(&ref_schema(id), &make_base("a beach", id), &extras, &refs).await;
-        }
-        for r in server.received_requests().await.unwrap() {
-            assert_eq!(multipart_field(&r.body, "zdr").as_deref(), Some("true"), "{}", r.url.path());
         }
     }
 

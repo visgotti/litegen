@@ -7,6 +7,7 @@ import { lazy, Suspense, type CSSProperties } from 'react';
 import type { ViewerBackground, ViewerLoadInfo } from '@litegen/3d-viewer';
 import { fetchStoredFile, useFileSrc } from '../file-src';
 import ViewerBoundary from './ViewerBoundary';
+import ViewerLink from './ViewerLink';
 
 const RemoteMeshViewer = lazy(() => import('@litegen/3d-viewer').then((m) => ({ default: m.RemoteMeshViewer })));
 
@@ -33,7 +34,7 @@ export default function ModelViewer({ src, poster, format, testId, ...rest }: Mo
   return (
     // A viewer that can't load (its chunk gone after a deploy) leaves the
     // mesh downloadable and the dashboard up.
-    <ViewerBoundary key={src} meshUrl={src} testId={testId}>
+    <ViewerBoundary key={src} mesh={{ url: src, format }} testId={testId}>
       <Suspense fallback={loading}>
         <RemoteMeshViewer
           {...rest}
@@ -44,6 +45,7 @@ export default function ModelViewer({ src, poster, format, testId, ...rest }: Mo
           format={format?.toLowerCase() || 'glb'}
           poster={posterSrc ?? null}
           fetch={fetchStoredFile}
+          link={ViewerLink}
           testId={testId}
           // Compare tiles can fill a page: each draws only while on screen.
           mountWhenVisible

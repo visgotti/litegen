@@ -1,26 +1,9 @@
-//! `litegen-mesh` is litegen-core's `src/mesh/` compiled on its own. These
-//! tests keep it the library litegen runs: the same dependency specs and the
-//! same resolved versions, so the packages write the bytes litegen writes.
+//! litegen-core and the packages here take one 3D library, `litegen-mesh`, each
+//! through a lock file of its own. These tests keep it the same library in both,
+//! so the packages write the bytes litegen writes.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-
-/// The crates `mesh/` may use (`.claude/rules/mesh-standalone.md`).
-/// The crates mesh/ may use, as mesh's own isolation test lists them
-/// (`ALLOWED` in litegen-core/src/mesh/isolation_tests.rs), spelled as
-/// Cargo.toml keys: that test, not a copy here, is the authority.
-fn crates_mesh_uses() -> Vec<String> {
-    let source = std::fs::read_to_string(repo().join("litegen-core/src/mesh/isolation_tests.rs")).unwrap();
-    let block = &source[source.find("const ALLOWED").expect("isolation_tests.rs has ALLOWED")..];
-    let block = &block[..block.find("];").unwrap()];
-    let used: Vec<String> = block.lines().filter_map(|l| l.trim().strip_prefix("(\"")?.split('"').next()).map(|c| c.trim_end_matches("::").to_string()).collect();
-    let core = read_toml("litegen-core/Cargo.toml");
-    let mut deps: Vec<String> =
-        core["dependencies"].as_table().unwrap().keys().filter(|k| used.contains(&k.replace('-', "_"))).cloned().collect();
-    deps.sort();
-    assert_eq!(deps.len(), used.len(), "every crate in ALLOWED is a litegen-core dependency: {used:?} vs {deps:?}");
-    deps
-}
 
 fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..").canonicalize().unwrap()
@@ -32,21 +15,17 @@ fn read_toml(rel: &str) -> toml::Table {
     toml::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 
+/// `ALLOWED` in mesh's own isolation test is what the owner agreed to: nothing
+/// comes in through the manifest alone.
 #[test]
-fn mesh_deps_match_litegen_core() {
-    let core = read_toml("litegen-core/Cargo.toml");
+fn mesh_depends_on_the_crates_its_own_rule_allows() {
+    let source = std::fs::read_to_string(repo().join("litegen-core/src/mesh/isolation_tests.rs")).unwrap();
+    let block = &source[source.find("const ALLOWED").expect("isolation_tests.rs has ALLOWED")..];
+    let allowed: BTreeSet<String> =
+        block[..block.find("];").unwrap()].lines().filter_map(|l| l.trim().strip_prefix("(\"")?.split('"').next()).map(|c| c.trim_end_matches("::").to_string()).collect();
     let mesh = read_toml("packages/3d-converter/mesh/Cargo.toml");
-    let core_deps = core["dependencies"].as_table().unwrap();
-    let mesh_deps = mesh["dependencies"].as_table().unwrap();
-    let names: Vec<String> = mesh_deps.keys().cloned().collect();
-    let want = crates_mesh_uses();
-    assert_eq!(names, want, "litegen-mesh depends on exactly the crates mesh/ uses");
-    for name in want.iter().map(String::as_str) {
-        assert_eq!(
-            mesh_deps[name], core_deps[name],
-            "`{name}` in packages/3d-converter/mesh/Cargo.toml differs from litegen-core/Cargo.toml"
-        );
-    }
+    let used: BTreeSet<String> = mesh["dependencies"].as_table().unwrap().keys().map(|k| k.replace('-', "_")).collect();
+    assert_eq!(used, allowed);
 }
 
 /// `(name, version)` of every package `root` depends on, transitively, in a
@@ -118,31 +97,4 @@ fn the_mesh_crate_round_trips_a_model() {
     let obj = litegen_mesh::convert(&glb, MeshFormat::Glb, MeshFormat::Obj).unwrap();
     let back = read_scene(&obj, MeshFormat::Obj, &NoSidecars).unwrap().scene;
     assert_eq!(inspect::inspect(&back).unwrap().triangle_count, scene.triangle_count());
-}
-
-/// The clippy lints litegen-core allows on `mod mesh` (litegen-core/src/lib.rs),
-/// which litegen-mesh, as mesh's own crate, must allow too.
-fn litegen_core_mesh_allows() -> Vec<String> {
-    let lib = std::fs::read_to_string(repo().join("litegen-core/src/lib.rs")).unwrap();
-    let at = lib.find("pub mod mesh;").expect("litegen-core declares mod mesh");
-    let open = lib[..at].rfind("#[allow(").expect("an allow list on mod mesh");
-    lib[open..at]
-        .split(|c: char| c == ',' || c == '(' || c == ')' || c.is_whitespace())
-        .filter_map(|t| t.strip_prefix("clippy::"))
-        .map(str::to_string)
-        .collect()
-}
-
-#[test]
-fn mesh_lints_match_litegen_core() {
-    let mesh = read_toml("packages/3d-converter/mesh/Cargo.toml");
-    let ours: BTreeSet<String> = mesh
-        .get("lints")
-        .and_then(|l| l.get("clippy"))
-        .and_then(|c| c.as_table())
-        .map(|t| t.iter().filter(|(_, v)| v.as_str() == Some("allow")).map(|(k, _)| k.clone()).collect())
-        .unwrap_or_default();
-    let theirs: BTreeSet<String> = litegen_core_mesh_allows().into_iter().collect();
-    assert!(theirs.contains("neg_cmp_op_on_partial_ord"), "parsed litegen-core's list: {theirs:?}");
-    assert_eq!(ours, theirs, "mesh/Cargo.toml [lints.clippy] must allow exactly what litegen-core allows on mod mesh");
 }

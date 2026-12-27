@@ -1,17 +1,19 @@
 use async_trait::async_trait;
-use reqwest::multipart::{Form, Part};
-use reqwest::Client;
+use reqwest::multipart::Form;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::time::Duration;
 use uuid::Uuid;
 
 use crate::capabilities::ModelSchema;
-use crate::proxy::materializer::{MaterializedRef, MaterializedRefForm, MaterializedRequest};
+use crate::proxy::materializer::{MaterializedRef, MaterializedRequest};
 use crate::providers::key_check::Question;
-use crate::providers::auth::{AuthSpec, ProviderCredentials};
+use crate::providers::auth::AuthSpec;
+use crate::providers::vendor_api::VendorApi;
+use crate::providers::vendor_call::{job_id, send, Answer, Call, Refusal, Refused};
 use crate::providers::{
-    ApiKeyPool, BaseGenerationRequest, KeyCheck, ProviderError, ProviderInstanceConfig,
-    VideoExtras, VideoGenerationHandle, VideoGenerationPollResult, VideoProvider, build_cost_estimate,
+    BaseGenerationRequest, Failure, KeyCheck, Made, ProviderError, ProviderInstanceConfig, VideoExtras, VideoGenerationHandle,
+    VideoGenerationPollResult, VideoProvider,
 };
 use crate::types::*;
 
@@ -46,45 +48,14 @@ pub(crate) const KEY_QUESTION: Question = Question::get("PixVerse", "/openapi/v2
 /// @see <https://docs.platform.pixverse.ai/first-and-last-frame-video-43051213e0.md> (2026-10-30)
 ///   Verbatim: "required: - model - prompt - duration - quality - first_frame_img - last_frame_img"
 pub struct PixverseProvider {
-    config: Option<ProviderInstanceConfig>,
-    key_pool: Option<ApiKeyPool>,
-    auth: AuthSpec,
-    client: Client,
+    api: VendorApi,
 }
 
 impl PixverseProvider {
-    /// The client for the vendor's API, carrying the operator's `extra_headers`
-    /// (result downloads use their own client and never carry them).
-    fn api_client(extra_headers: &std::collections::HashMap<String, String>) -> Client {
-        crate::providers::api_client(std::time::Duration::from_secs(120), extra_headers)
-    }
-
     pub fn new() -> Self {
         Self {
-            config: None,
-            key_pool: None,
-            auth: AuthSpec::raw_header("API-KEY"),
-            client: Self::api_client(&Default::default()),
+            api: VendorApi::new("pixverse", "https://app-api.pixverse.ai", AuthSpec::raw_header("API-KEY"), Duration::from_secs(120)),
         }
-    }
-
-    fn api_base(&self) -> &str {
-        self.config
-            .as_ref()
-            .and_then(|c| c.api_base.as_deref())
-            .unwrap_or("https://app-api.pixverse.ai")
-    }
-
-    fn creds(&self) -> Result<ProviderCredentials, ProviderError> {
-        let base = self
-            .config
-            .as_ref()
-            .map(|c| c.credentials.clone())
-            .ok_or_else(|| ProviderError::NotConfigured("pixverse".into()))?;
-        if let Some(pool) = &self.key_pool {
-            return Ok(base.with_api_key(pool.next().to_string()));
-        }
-        Ok(base)
     }
 
     fn resolve_model(model_id: &str) -> &str {
@@ -104,7 +75,6 @@ impl PixverseProvider {
     async fn multi_transition(
         &self,
         model: &ModelSchema,
-        creds: &ProviderCredentials,
         base: &BaseGenerationRequest,
         extras: &VideoExtras,
         materialized: &MaterializedRequest,
@@ -120,7 +90,7 @@ impl PixverseProvider {
         let durations = transitions(&times).map_err(|why| refusal(model, &why))?;
         let mut items = Vec::with_capacity(keyframes.len());
         for (i, (_, r)) in keyframes.iter().enumerate() {
-            let img_id = self.upload(creds, r).await?;
+            let img_id = self.upload(r).await?;
             let (duration, prompt) = durations.get(i).map_or((0, ""), |d| (*d, base.prompt.as_str()));
             items.push(json!({ "img_id": img_id, "duration": duration, "prompt": prompt }));
         }
@@ -131,7 +101,6 @@ impl PixverseProvider {
     async fn single_shot(
         &self,
         model: &ModelSchema,
-        creds: &ProviderCredentials,
         base: &BaseGenerationRequest,
         extras: &VideoExtras,
         materialized: &MaterializedRequest,
@@ -141,7 +110,7 @@ impl PixverseProvider {
         // Upload any images first (-> img_id), telling them apart by role.
         let (mut first_img, mut last_img, mut references) = (None, None, Vec::new());
         for r in &materialized.refs {
-            let img_id = self.upload(creds, r).await?;
+            let img_id = self.upload(r).await?;
             match r.role.as_str() {
                 "last_frame" => last_img = Some(img_id),
                 "reference" => references.push(json!({ "img_id": img_id })),
@@ -202,129 +171,57 @@ impl PixverseProvider {
     async fn submit(
         &self,
         model: &ModelSchema,
-        creds: &ProviderCredentials,
         path: &str,
         body: &Value,
     ) -> Result<VideoGenerationHandle, ProviderError> {
-        let url = format!("{}{path}", self.api_base());
-        let builder = self.auth_builder(creds, self.client.post(&url).header("Content-Type", "application/json").json(body))?;
-        let resp = crate::providers::inject_trace_headers(builder)
-            .send()
-            .await
-            .map_err(|e| ProviderError::RequestFailed {
-                message: format!("Pixverse request failed: {e}"),
-                status_code: e.status().map(|s| s.as_u16()),
-                provider_error: None,
-                // A call that timed out may still run, and bill.
-                retryable: e.is_connect(),
-            })?;
-
-        let status = resp.status();
-        let retry_after = crate::providers::retry_after_ms(resp.headers());
-        let text = resp.text().await.unwrap_or_default();
-        if !status.is_success() {
-            // The status first: a gateway's 5xx page or a 429 never reached
-            // PixVerse's own `ErrCode` answer, so it may be sent again.
-            let body: Option<Value> = serde_json::from_str(&text).ok();
-            let message = format!("Pixverse answered HTTP {}: {}", status.as_u16(), text.chars().take(200).collect::<String>());
-            if let Some(e) = crate::providers::rate_limited("pixverse", status, retry_after, &message, body.as_ref()) {
-                return Err(e);
-            }
-            return Err(ProviderError::RequestFailed {
-                message,
-                status_code: Some(status.as_u16()),
-                provider_error: body,
-                retryable: status.is_server_error() || matches!(status.as_u16(), 408 | 429),
-            });
-        }
-        let data: Value = serde_json::from_str(&text).map_err(|e| ProviderError::RequestFailed {
-            message: format!("Failed to parse Pixverse response: {e}"),
-            status_code: Some(status.as_u16()),
-            provider_error: None,
-            retryable: false,
-        })?;
-        let code = data["ErrCode"].as_i64().unwrap_or(-1);
-        if code != 0 {
-            return Err(ProviderError::RequestFailed {
-                message: format!("Pixverse API error {code}: {}", error_message(&data)),
-                status_code: Some(status.as_u16()),
-                provider_error: Some(data),
-                // Turned away at a limit, so never accepted: "500044 | Reached
-                // the limit for concurrent generations", "500069 | The system is
-                // experiencing high load", "712008 | Request too fast. Please
-                // try again later."
-                // @see <https://docs.platform.pixverse.ai/error-codes-2394992m0.md> (2026-12-23)
-                retryable: matches!(code, 500010 | 500044 | 500069 | 712008),
-            });
-        }
-
-        let video_id = data["Resp"]["video_id"].as_i64().ok_or_else(|| ProviderError::RequestFailed {
-            message: "Pixverse response missing Resp.video_id".to_string(),
-            status_code: None,
-            provider_error: Some(data.clone()),
-            retryable: false,
-        })?;
-
+        let data = send(self.request(reqwest::Method::POST, path)?.json(body), "PixVerse", Call::Billed).await?.json_unless(pixverse_refusal)?;
         Ok(VideoGenerationHandle {
-            provider_job_id: video_id.to_string(),
+            provider_job_id: job_id(&data, "/Resp/video_id", "PixVerse")?,
             provider: "pixverse".to_string(),
             model: model.id.clone(),
         })
     }
 
-    /// Apply API-KEY auth + a fresh per-request Ai-trace-id.
-    fn auth_builder(
-        &self,
-        creds: &ProviderCredentials,
-        builder: reqwest::RequestBuilder,
-    ) -> Result<reqwest::RequestBuilder, ProviderError> {
-        let traced = builder.header("Ai-trace-id", Uuid::new_v4().to_string());
-        crate::providers::auth::apply(&self.auth, creds, traced)
+    /// A call with its key and an Ai-trace-id of its own.
+    fn request(&self, method: reqwest::Method, path: &str) -> Result<reqwest::RequestBuilder, ProviderError> {
+        Ok(self.api.request(method, path)?.header("Ai-trace-id", Uuid::new_v4().to_string()))
     }
 
     /// Upload one of the request's images, returning the id a generate call
     /// names it by.
-    async fn upload(&self, creds: &ProviderCredentials, r: &MaterializedRef) -> Result<i64, ProviderError> {
-        let MaterializedRefForm::MultipartField { bytes, content_type, .. } = &r.form else {
-            return Err(ProviderError::InvalidRequest("PixVerse images are uploaded: the catalog must declare multipart".into()));
-        };
-        self.upload_image(creds, bytes, content_type).await
-    }
-
-    /// Upload reference bytes, returning the integer img_id.
-    async fn upload_image(&self, creds: &ProviderCredentials, bytes: &[u8], content_type: &str) -> Result<i64, ProviderError> {
-        let url = format!("{}/openapi/v2/image/upload", self.api_base());
-        let part = Part::bytes(bytes.to_vec())
-            .file_name("ref.png")
-            .mime_str(content_type)
-            .map_err(|e| ProviderError::InvalidRequest(format!("pixverse ref mime: {e}")))?;
-        let form = Form::new().part("image", part);
-        let builder = self.auth_builder(creds, self.client.post(&url).multipart(form))?;
-        let resp = crate::providers::inject_trace_headers(builder)
-            .send()
-            .await
-            .map_err(|e| ProviderError::RequestFailed {
-                message: format!("Pixverse upload failed: {e}"),
-                status_code: e.status().map(|s| s.as_u16()),
-                provider_error: None,
-                retryable: true,
-            })?;
-        let data: Value = resp.json().await.unwrap_or_default();
-        if data["ErrCode"].as_i64().unwrap_or(-1) != 0 {
-            return Err(ProviderError::RequestFailed {
-                message: format!("Pixverse upload error: {}", error_message(&data)),
-                status_code: None,
-                provider_error: Some(data),
-                retryable: false,
-            });
-        }
+    async fn upload(&self, r: &MaterializedRef) -> Result<i64, ProviderError> {
+        let form = Form::new().part("image", r.form.to_part("image")?);
+        let request = self.request(reqwest::Method::POST, "openapi/v2/image/upload")?.multipart(form);
+        let data = send(request, "PixVerse", Call::Free).await?.json_unless(pixverse_refusal)?;
         data["Resp"]["img_id"].as_i64().ok_or_else(|| ProviderError::RequestFailed {
-            message: "Pixverse upload missing Resp.img_id".to_string(),
+            message: "PixVerse's upload answer names no Resp.img_id".to_string(),
             status_code: None,
             provider_error: Some(data),
             retryable: false,
         })
     }
+}
+
+/// PixVerse's own refusal, by the `ErrCode` in its answer's body ("Do not rely
+/// on the HTTP status alone"); 0 is a call it took. TokenHub, which resells
+/// PixVerse, answers in the same words.
+///
+/// "500044 | Reached the limit for concurrent generations", "500069 | The
+/// system is experiencing high load", "712008 | Request too fast. Please try
+/// again later." turned the call away, so it may be sent again. A fault of the
+/// system's own ("500 | Request processing failed", "500100 | Internal error",
+/// "500313 | A network connection could not be established.", "701007 | A network
+/// error occurred.", "99999 | Unknown error") doesn't say whether a submit was
+/// taken.
+/// @see <https://docs.platform.pixverse.ai/error-codes-2394992m0.md> (2026-12-26)
+pub(crate) fn pixverse_refusal(answer: &Answer) -> Option<Refusal> {
+    let code = answer.json.as_ref()?["ErrCode"].as_i64().filter(|code| *code != 0)?;
+    let refused = match code {
+        500010 | 500044 | 500069 | 712008 => Refused::ForNow,
+        500 | 99999 | 500100 | 500313 | 701007 => Refused::Unsaid,
+        _ => Refused::by(answer.status),
+    };
+    Some(Refusal { why: format!("{} (ErrCode {code})", answer.words()), refused })
 }
 
 impl Default for PixverseProvider {
@@ -390,16 +287,33 @@ fn transitions(times: &[f64]) -> Result<Vec<i64>, String> {
         .collect()
 }
 
-/// PixVerse's reason for an error: `Error.Message` when it sends one, else
-/// `ErrMsg`.
-/// @see <https://docs.platform.pixverse.ai/error-codes-2394992m0.md> (2026-12-23)
-///   "`ErrMsg` gives a brief error description; `Error.Message` gives the specific cause and suggested change."
-fn error_message(data: &Value) -> &str {
-    data["Error"]["Message"]
-        .as_str()
-        .filter(|m| !m.trim().is_empty())
-        .or_else(|| data["ErrMsg"].as_str())
-        .unwrap_or("unknown")
+/// A job's state in PixVerse's poll answer, or in that of `vendor` which resells
+/// it. `Resp.status`: 1 made, 5 at work, 6 deleted, 7 moderated, 8 failed;
+/// `Resp` has no failure reason, so the status says which. `failed` is what the
+/// last two made, by the documents of whoever bills them.
+/// @see <https://docs.platform.pixverse.ai/query-task-status-43051212e0.md>
+/// @see <https://cloud.tencent.com/document/product/1823/135325> — "1 成功 / 5 生成中 / 6 已删除 / 7 审核失败 / 8 生成失败"
+pub(crate) fn pixverse_result(data: &Value, vendor: &str, failed: Made) -> VideoGenerationPollResult {
+    let url = data["Resp"]["url"].as_str().filter(|url| !url.is_empty());
+    let (status, error) = match data["Resp"]["status"].as_i64() {
+        Some(1) if url.is_some() => (GenerationStatus::Completed, None),
+        Some(1) => (GenerationStatus::Failed, Some("PixVerse reported success without a video URL".into())),
+        Some(5) => (GenerationStatus::Processing, None),
+        // It had made one.
+        Some(6) => (GenerationStatus::Failed, Some("PixVerse deleted the result (status 6)".into())),
+        Some(7) => (GenerationStatus::Failed, Some(Failure::new("PixVerse content moderation failed (status 7)", failed))),
+        Some(8) => (GenerationStatus::Failed, Some(Failure::new("PixVerse generation failed (status 8)", failed))),
+        other => return super::unknown_state(vendor, other.map(|n| n.to_string()).as_deref()),
+    };
+    VideoGenerationPollResult {
+        status,
+        progress: if status.is_terminal() { 100 } else { 50 },
+        video_url: url.filter(|_| status == GenerationStatus::Completed).map(String::from),
+        video_data: None,
+        content_type: Some("video/mp4".into()),
+        error,
+        metadata: HashMap::new(),
+    }
 }
 
 #[async_trait]
@@ -409,17 +323,11 @@ impl VideoProvider for PixverseProvider {
     }
 
     fn configure(&mut self, config: ProviderInstanceConfig) {
-        if !config.api_keys.is_empty() {
-            self.key_pool = Some(ApiKeyPool::shared(config.api_keys.clone()));
-        }
-        self.client = Self::api_client(&config.extra_headers);
-        self.config = Some(config);
+        self.api.configure(config);
     }
 
     fn is_configured(&self) -> bool {
-        self.config
-            .as_ref()
-            .is_some_and(|c| self.auth.is_satisfied_by(&c.credentials) || self.key_pool.is_some())
+        self.api.is_configured()
     }
 
     /// What PixVerse cannot make, refused before anything is quoted, reserved,
@@ -497,108 +405,50 @@ impl VideoProvider for PixverseProvider {
         extras: &VideoExtras,
         materialized: &MaterializedRequest,
     ) -> Result<VideoGenerationHandle, ProviderError> {
-        let creds = self.creds()?;
         let native = Self::resolve_model(&model.id);
         // The quote asked the same before anything was reserved.
-        let roles: Vec<&str> = materialized.refs.iter().map(|r| r.role.as_str()).collect();
+        let roles = materialized.roles();
         self.preflight(model, base, extras, &roles)?;
 
         let (path, mut body) = if roles.contains(&"keyframe") {
-            (MULTI_TRANSITION_PATH, self.multi_transition(model, &creds, base, extras, materialized).await?)
+            (MULTI_TRANSITION_PATH, self.multi_transition(model, base, extras, materialized).await?)
         } else {
-            self.single_shot(model, &creds, base, extras, materialized).await?
+            self.single_shot(model, base, extras, materialized).await?
         };
         // The operator's mapping names the model on the wire; the row's own id
         // still decides what it may send.
-        body["model"] = Value::String(crate::providers::wire_model(self.config.as_ref(), &model.id, native).to_string());
-        self.submit(model, &creds, path, &body).await
+        body["model"] = Value::String(self.api.wire_model(&model.id, native).to_string());
+        self.submit(model, path, &body).await
     }
 
     async fn poll_status(
         &self,
         handle: &VideoGenerationHandle,
     ) -> Result<VideoGenerationPollResult, ProviderError> {
-        let creds = self.creds()?;
-        let url = format!("{}/openapi/v2/video/result/{}", self.api_base(), handle.provider_job_id);
-        let builder = self.auth_builder(&creds, self.client.get(&url))?;
-        let resp = crate::providers::inject_trace_headers(builder)
-            .send()
-            .await
-            .map_err(|e| ProviderError::RequestFailed {
-                message: e.to_string(),
-                status_code: None,
-                provider_error: None,
-                retryable: true,
-            })?;
-        let data = super::read_poll_json(resp, "pixverse").await?;
-        // "ErrCode is the numeric business error code in the response body …
-        // Do not rely on the HTTP status alone": an error is an error, never
-        // a job still processing until the reaper.
-        // @see <https://docs.platform.pixverse.ai/error-codes-2394992m0.md>
-        let code = data["ErrCode"].as_i64().unwrap_or(-1);
-        if code != 0 {
-            return Err(ProviderError::RequestFailed {
-                message: format!("Pixverse poll error {code}: {}", error_message(&data)),
-                status_code: None,
-                provider_error: Some(data.clone()),
-                retryable: matches!(code, 500 | 500069 | 712008 | 99999),
-            });
-        }
-
-        // Resp.status: 1=success, 5=processing, 7=moderation fail, 8=failed;
-        // `Resp` has no failure reason, so the status says which.
-        // @see <https://docs.platform.pixverse.ai/query-task-status-43051212e0.md>
-        let url = data["Resp"]["url"].as_str().map(String::from);
-        let (status, video_url, error) = match data["Resp"]["status"].as_i64() {
-            Some(1) if url.is_some() => (GenerationStatus::Completed, url, None),
-            Some(1) => (GenerationStatus::Failed, None, Some("PixVerse reported success without a video URL".to_string())),
-            Some(7) => (GenerationStatus::Failed, None, Some("content moderation failed (status 7)".to_string())),
-            Some(8) => (GenerationStatus::Failed, None, Some("generation failed (status 8)".to_string())),
-            Some(5) => (GenerationStatus::Processing, None, None),
-            other => return Ok(super::unknown_state("pixverse", other.map(|n| n.to_string()).as_deref())),
-        };
-
-        Ok(VideoGenerationPollResult {
-            status,
-            progress: if status.is_terminal() { 100 } else { 50 },
-            video_url,
-            video_data: None,
-            content_type: Some("video/mp4".into()),
-            error,
-            metadata: HashMap::new(),
-        })
-    }
-
-    async fn estimate_cost(
-        &self,
-        model: &ModelSchema,
-        _request: &VideoGenerationRequest,
-    ) -> Result<CostEstimate, ProviderError> {
-        Ok(build_cost_estimate(
-            model.pricing.base_cost_usd,
-            0.0,
-            CostSource::Estimated,
-            Some(json!({ "model": model.id })),
-        ))
+        let request = self.request(reqwest::Method::GET, &format!("openapi/v2/video/result/{}", handle.provider_job_id))?;
+        let data = send(request, "PixVerse", Call::Free).await?.json_unless(pixverse_refusal)?;
+        // "Qualifying failed, moderated, or timed-out tasks may be refunded", and
+        // "Use the billing records to check deductions or refunds rather than
+        // inferring them from a task state."
+        // @see <https://docs.platform.pixverse.ai/faq-2394993m0.md> (2026-12-26)
+        // @see <https://docs.platform.pixverse.ai/query-task-status-43051212e0.md> (2026-12-26)
+        Ok(pixverse_result(&data, "pixverse", Made::Maybe))
     }
 
     async fn check_key(&self) -> KeyCheck {
-        KEY_QUESTION.ask(&self.client, self.api_base(), &self.auth, self.creds()).await
+        self.api.check_key(&KEY_QUESTION).await
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::proxy::materializer::{Cleanup, MaterializedRef};
+    use crate::proxy::materializer::{MaterializedRef, MaterializedRefForm};
     use wiremock::matchers::{method, path, path_regex};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     fn ref_schema(id: &str) -> crate::capabilities::ModelSchema {
-        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        p.pop();
-        p.push("models");
-        let r = crate::capabilities::CapabilityRegistry::from_dir(&p).expect("load");
+        let r = crate::capabilities::CapabilityRegistry::shipped();
         r.get(id).expect("model").clone()
     }
 
@@ -644,7 +494,7 @@ mod tests {
         let base = make_base("a paper airplane gliding", "pixverse/v4.5");
         let mut extras = make_extras();
         extras.audio = Some(true);
-        let materialized = MaterializedRequest { refs: vec![], cleanup: Cleanup::empty() };
+        let materialized = MaterializedRequest { refs: vec![] };
 
         let handle = provider.generate(&schema, &base, &extras, &materialized).await.unwrap();
         assert_eq!(handle.provider_job_id, "12345");
@@ -691,7 +541,6 @@ mod tests {
                     time_s: Some(*t),
                 })
                 .collect(),
-            cleanup: Cleanup::empty(),
         }
     }
 
@@ -758,7 +607,7 @@ mod tests {
         let provider = make_provider(&server.uri());
         let schema = ref_schema("pixverse/v5");
         let base = make_base("a paper airplane gliding", "pixverse/v5");
-        let materialized = MaterializedRequest { refs: vec![], cleanup: Cleanup::empty() };
+        let materialized = MaterializedRequest { refs: vec![] };
         provider
             .generate(&schema, &base, &extras_without_quality_or_ratio(), &materialized)
             .await
@@ -792,7 +641,6 @@ mod tests {
                 },
                 time_s: None,
             }],
-            cleanup: Cleanup::empty(),
         };
         provider
             .generate(&schema, &base, &extras_without_quality_or_ratio(), &materialized)
@@ -822,7 +670,6 @@ mod tests {
                     time_s: None,
                 })
                 .collect(),
-            cleanup: Cleanup::empty(),
         }
     }
 
@@ -919,7 +766,13 @@ mod tests {
     #[tokio::test]
     async fn a_poll_error_is_an_error_and_a_failure_says_which() {
         let handle = VideoGenerationHandle { provider_job_id: "9".into(), provider: "pixverse".into(), model: "pixverse/v6".into() };
-        for (body, retryable) in [(json!({ "ErrCode": 500008, "ErrMsg": "Requested data not found" }), false), (json!({ "ErrCode": 500069, "ErrMsg": "high load" }), true)] {
+        for (body, retryable) in [
+            (json!({ "ErrCode": 500008, "ErrMsg": "Requested data not found" }), false),
+            (json!({ "ErrCode": 500069, "ErrMsg": "high load" }), true),
+            (json!({ "ErrCode": 500100, "ErrMsg": "Internal error" }), true),
+            (json!({ "ErrCode": 500313, "ErrMsg": "A network connection could not be established." }), true),
+            (json!({ "ErrCode": 701007, "ErrMsg": "A network error occurred." }), true),
+        ] {
             let server = MockServer::start().await;
             Mock::given(method("GET")).respond_with(ResponseTemplate::new(200).set_body_json(body.clone())).mount(&server).await;
             match make_provider(&server.uri()).poll_status(&handle).await {
@@ -954,9 +807,35 @@ mod tests {
             let err = make_provider(&server.uri()).generate(&ref_schema("pixverse/v6"), &make_base("x", "pixverse/v6"), &make_extras(), &uploaded(&[])).await.unwrap_err();
             assert!(matches!(err, ProviderError::RequestFailed { retryable: r, .. } if r == retryable), "{code}: {err:?}");
         }
+        // "500100 | Internal error" doesn't say whether it was.
+        let server = MockServer::start().await;
+        Mock::given(method("POST")).respond_with(ResponseTemplate::new(200).set_body_json(json!({ "ErrCode": 500100, "ErrMsg": "Internal error" }))).mount(&server).await;
+        let err = make_provider(&server.uri()).generate(&ref_schema("pixverse/v6"), &make_base("x", "pixverse/v6"), &make_extras(), &uploaded(&[])).await.unwrap_err();
+        assert!(matches!(err, ProviderError::Lost { .. }), "{err:?}");
     }
 
     // ─── V7, V5.6, V5.5 and reference images (model-drift, 2026-12-23) ───────
+
+    /// An upload bills nothing, so one a gateway or a rate limit
+    /// turned away may be sent again, after the wait PixVerse names. One
+    /// PixVerse refused is final, in its words.
+    #[tokio::test]
+    async fn an_upload_that_fails_in_passing_may_be_sent_again() {
+        let sent = |answer: ResponseTemplate| async move {
+            let server = MockServer::start().await;
+            Mock::given(method("POST")).and(path("/openapi/v2/image/upload")).respond_with(answer).mount(&server).await;
+            make_provider(&server.uri())
+                .generate(&ref_schema("pixverse/v5"), &make_base("a paper airplane", "pixverse/v5"), &make_extras(), &uploaded(&["first_frame"]))
+                .await
+                .expect_err("no upload, no video")
+        };
+        let page = sent(ResponseTemplate::new(503).set_body_string("<html>busy</html>")).await;
+        assert!(page.is_retryable() && page.to_string().contains("503"), "{page:?}");
+        let limited = sent(ResponseTemplate::new(429).insert_header("retry-after", "3").set_body_json(json!({ "ErrCode": 500044, "ErrMsg": "too many" }))).await;
+        assert!(matches!(limited, ProviderError::RateLimited { retry_after_ms: 3000, .. }), "{limited:?}");
+        let refused = sent(ResponseTemplate::new(200).set_body_json(json!({ "ErrCode": 400013, "ErrMsg": "invalid image" }))).await;
+        assert!(!refused.is_retryable() && refused.to_string().contains("invalid image"), "{refused:?}");
+    }
 
     async fn mount_uploads(server: &MockServer, ids: &[i64]) {
         for (i, id) in ids.iter().enumerate() {
@@ -1030,7 +909,6 @@ mod tests {
                         time_s: None,
                     })
                     .collect(),
-                cleanup: Cleanup::empty(),
             };
             let handle = make_provider(&server.uri()).generate(&ref_schema(id), &make_base("a dog plays in a room", id), &extras, &refs).await.unwrap_or_else(|e| panic!("{id}: {e:?}"));
             assert_eq!(handle.provider_job_id, "3");

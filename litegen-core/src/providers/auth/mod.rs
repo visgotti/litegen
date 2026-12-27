@@ -5,7 +5,7 @@
 //! needs across all integrated vendors and applies them to outbound requests:
 //!
 //! - `Header` / `QueryParam` — API key in a header (Bearer, "Token ", x-key,
-//!   x-goog-api-key, Api-Key, API-KEY) or a query parameter (Google `?key=`).
+//!   x-goog-api-key, Api-Key, API-KEY) or a query parameter.
 //! - `AwsSigV4` — AWS Signature V4 request signing (Amazon Bedrock).
 //! - `TencentTc3` — Tencent Cloud TC3-HMAC-SHA256 request signing (Hunyuan).
 //!
@@ -119,7 +119,8 @@ pub struct ProviderCredentials {
     pub key_secret: Option<String>,
     /// Region (SigV4 / TC3). Non-secret; part of the host and credential scope.
     pub region: Option<String>,
-    /// Reserved for future auxiliary fields (e.g. group_id).
+    /// What the vendor needs to know beside the key, by name: Alibaba's
+    /// `workspace_id`, Bedrock's `s3_output_uri`.
     pub extra: HashMap<String, String>,
 }
 
@@ -272,8 +273,16 @@ pub fn apply(
 ) -> Result<reqwest::RequestBuilder, ProviderError> {
     match spec {
         AuthSpec::Header { name, value_prefix } => {
-            let key = require_api_key(creds)?;
-            Ok(builder.header(name.as_str(), format!("{value_prefix}{key}")))
+            let value = format!("{value_prefix}{}", require_api_key(creds)?);
+            // Marked as the secret it is, by which the call finds it again (`vendor_call::send`).
+            Ok(match crate::util::header_value(&value) {
+                Ok(mut marked) => {
+                    marked.set_sensitive(true);
+                    builder.header(name.as_str(), marked)
+                }
+                // One that no header can hold: reqwest says so when it is sent.
+                Err(_) => builder.header(name.as_str(), value),
+            })
         }
         AuthSpec::QueryParam { name } => {
             let key = require_api_key(creds)?;
@@ -285,19 +294,6 @@ pub fn apply(
                 spec.scheme_name()
             )))
         }
-    }
-}
-
-/// [`apply`] as a step in a request chain, for an adapter that has picked
-/// its key (from its pool) itself:
-/// `client.post(url).authorized(&self.auth, &key)?.json(&body)`.
-pub trait Authorize: Sized {
-    fn authorized(self, spec: &AuthSpec, api_key: &str) -> Result<Self, ProviderError>;
-}
-
-impl Authorize for reqwest::RequestBuilder {
-    fn authorized(self, spec: &AuthSpec, api_key: &str) -> Result<Self, ProviderError> {
-        apply(spec, &ProviderCredentials { api_key: Some(api_key.to_string()), ..Default::default() }, self)
     }
 }
 
@@ -352,6 +348,12 @@ mod tests {
         assert!(!sigv4.is_satisfied_by(&c), "missing region");
         c.region = Some("us-east-1".into());
         assert!(sigv4.is_satisfied_by(&c));
+    }
+
+    #[test]
+    fn a_key_with_a_stray_letter_is_the_vendors_to_refuse() {
+        let sent = apply(&AuthSpec::bearer(), &creds_key("sk-ab\u{e9}c"), reqwest::Client::new().get("http://x")).unwrap().build().unwrap();
+        assert_eq!(sent.headers()["authorization"].as_bytes(), "Bearer sk-ab\u{e9}c".as_bytes());
     }
 
     #[test]

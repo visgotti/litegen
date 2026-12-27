@@ -10,7 +10,7 @@ T = TypeVar("T", bound="VideoMedia")
 
 @_attrs_define
 class VideoMedia:
-    """What a finished video is, read from its bytes (PixelGenie L10).
+    """What a finished video is, read from its bytes.
 
     Attributes:
         duration_s (Union[None, Unset, float]):

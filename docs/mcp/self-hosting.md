@@ -11,7 +11,7 @@ sees one.
 
 1. **Put your provider keys in a file only you can read**, one
    `NAME=value` a line, by the names in the
-   [variable reference](../../README.md#environment-variable-reference)
+   [list of vendors](../providers.md)
    (`OPENAI_API_KEY`, `FAL_KEY`, …). A `.env` you already have works too.
 
    ```bash
@@ -19,8 +19,9 @@ sees one.
    touch ~/keys/litegen.env && chmod 600 ~/keys/litegen.env    # then edit it
    ```
 
-2. **Give LiteGen its own settings.** In the folder it runs from (the
-   repository's root, for a build from source), which git ignores `.env` in:
+2. **Give LiteGen its own settings, and start it.**
+   [Build it first](../development.md#run-it-from-source), then in the
+   repository's root, which git ignores `.env` in:
 
    ```bash
    (umask 077; cat > .env <<EOF
@@ -132,7 +133,7 @@ location /api/ {
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_buffering off;
     proxy_read_timeout 300s;
-    client_max_body_size 16m;
+    client_max_body_size 128m;    # the largest file the 3D converter takes; MCP's own limit is 16 MiB
 }
 
 location /api/v1/uploads/ {
@@ -276,7 +277,7 @@ browser), until Redis is back. See [scaling](../scaling.md).
   for a year with no sign-in left (the app registers again when it next
   connects), and its copies of metadata documents once nothing uses them.
 - People revoke their own sign-ins under **Connected apps** on the
-  dashboard's Connect AI tools page. The master key can list anyone's with
+  dashboard's Connect page. The master key can list anyone's with
   `GET /v1/oauth/grants?user_id=…` and revoke any with
   `DELETE /v1/oauth/grants/{id}`.
 - `mcp.oauth.enabled: false` turns sign-in off and stops every OAuth token
@@ -290,16 +291,11 @@ browser), until Redis is back. See [scaling](../scaling.md).
 
 ## Observability
 
-- The metrics endpoint, `GET /metrics` unless `observability.metrics_path`
-  moves it (`observability.metrics_enabled: false` turns it off), needs no
-  credential by default. Anyone who can reach it reads the process-wide
-  counters (no tenant ids, only totals). Behind the shipped `deploy/Caddyfile`
-  every `/api/*` path reaches litegen, so `https://<your host>/api/metrics` is
-  public: set `observability.metrics_require_auth: true`
-  (`LITEGEN__OBSERVABILITY__METRICS_REQUIRE_AUTH=true`) to require the master
-  key (or, in single-tenant mode, a key with `read` in the deployment's org),
-  or refuse the path at the proxy. Prometheus then sends the key as a bearer
-  token (`authorization` in its scrape config).
+- The metrics, `GET /metrics`, need no credential by default. Behind a proxy
+  such as `deploy/Caddyfile` every `/api/*` path reaches litegen, and
+  `https://<your host>/api/metrics` with it. So give them a token of their own
+  (`observability.metrics_token`), or refuse the path at the proxy:
+  [monitoring.md](../monitoring.md#who-may-read-them).
 - It exports `litegen_mcp_requests_total{surface, method}` (every
   MCP request, by JSON-RPC method) and
   `litegen_mcp_tool_calls_total{tool, surface, outcome}` (every tool call,

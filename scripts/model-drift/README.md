@@ -9,6 +9,8 @@ node scripts/model-drift/pipeline.mjs         # the whole weekly run, on a copy 
 node scripts/model-drift/check.mjs --json --snapshots "$D"   # the check alone, into a folder of your own
 node scripts/model-drift/review.mjs --fresh "$D"            # what changed in "$D" against snapshots/, by section
 node scripts/model-drift/quotes.mjs           # quoted vendor strings in models/*.yaml vs the pages they cite
+node scripts/model-drift/retired.mjs          # rows whose vendor has stopped serving them (also each morning, .github/workflows/audit.yml)
+node scripts/model-drift/runway-sizes.mjs     # the Runway adapters' size tables vs Runway's spec; --table <model> writes a new one
 node --test 'scripts/model-drift/test/*.test.mjs'
 ```
 
@@ -29,7 +31,7 @@ git ignores and a restart keeps.
 | 4. quotes (`quotes.mjs`) | `quotes.txt`, `quotes.json` | quotes no longer on their page (a price or rule changed: fix the row and the quote) and cited pages that died (fix the `@see`) |
 | 5. adopt | the `cp` / `rm` lines | copy each snapshot into `snapshots/` only after reviewing it, file by file |
 
-Pipeline exit codes: 0 clean · 1 drift or changed quotes · 2 a source,
+Pipeline exit codes: 0 clean · 1 drift, changed quotes or a row past its shutdown · 2 a source,
 definition or cited page is broken, or the command line is (a `--provider`
 list that names no provider or one the catalog doesn't know, or a
 `--max-lines` that is not a whole number: a usage message, nothing runs) · 3
@@ -46,6 +48,17 @@ sitemap or changelog), which definition to edit, and the verify line (two
 passes into one fresh folder, then the node tests). Fix the definition, rerun
 the pipeline, and only then read the drift for that provider. A cited page
 that died in `quotes.txt` is repaired the same way, in the row's `@see`.
+
+### Prices nothing watches
+
+A new price is noticed in one of two ways: the row quotes the vendor's figure
+beside an `@see` ("$0.14 per second"), or the provider's definition reads the
+price page (`prices`, below). What a credit costs ("1 credit = $0.01") is no
+row's price: the credits it charges must be quoted or read too. `quotes.txt` and
+`summary.txt` name every priced row with neither, and `test/definitions.test.mjs`
+keeps that list empty.
+`quotes.txt` also counts the quotes in comment blocks that cite no page, which
+nothing checks (`uncited` in `quotes.json` lists them).
 
 ### Quotes a script cannot verify
 
@@ -100,7 +113,8 @@ fetched or written. It never falls back to checking every provider into
   and add the same id and date to `SCHEDULED_SHUTDOWNS` in
   `litegen-core/tests/catalog_conformance.rs` (a test requires the two to
   match). The model stays advertised while the vendor still serves it. From
-  the day after the date, the test fails until the model is removed. For fal,
+  the day after the date the server serves it no more, and `retired.mjs` asks
+  for the row's removal, each morning and as a step of this run. For fal,
   a shutdown date or replacement it announces shows up as a `changed`
   carried-endpoint snapshot (`retires_at …`, `replacement …` in the
   endpoint's heading).
@@ -108,6 +122,9 @@ fetched or written. It never falls back to checking every provider into
   `git diff scripts/model-drift/snapshots/` to see what changed upstream, such
   as new enum values, new bounds or new endpoints. Compare that against the
   typings in `models/<provider>.yaml`, then commit the snapshot to accept it.
+  A size that Runway adds or drops also changes a table in its adapters:
+  `runway-sizes.mjs <out>/snapshots/runway/openapi.txt` says which, and its
+  test holds them to the committed snapshot.
 - **`no baseline`**: the snapshots folder the run used had no earlier snapshot
   of this source (a new source, a new provider, or a fresh `--snapshots`
   folder), so nothing was compared. The run wrote the first one, unless
@@ -156,6 +173,8 @@ export default {
   untyped: {},
   // only when the id search would take a model's typings from the wrong schema, or none: litegen id → source keys
   typingsFrom: {},
+  // only for a row whose vendor publishes no price: litegen id → reason
+  unpublishedPrices: {},
 };
 ```
 
@@ -194,6 +213,11 @@ export default {
   keeps only the branches for models we carry. `yamlPrune(markdownExcerpt(…))`
   does the same for Mintlify `.md` pages that embed OpenAPI. Sources without a
   `snapshot` fall back to their sorted id list.
+- **`prices`** (on a source): its snapshot holds the prices of the rows this
+  definition maps (`true`), or of the litegen ids it lists. A price page is
+  usually an `index: true` source whose snapshot is its tables.
+- **`unpublishedPrices`** (litegen id → reason): the rows whose vendor
+  publishes no price a page can show, so the row holds an estimate.
 - **`index: true` sources** list docs pages or endpoints (for example
   `llms.txt`). A new page shows up as a changed snapshot, never as a model id.
 - **`deprecated: (parsed, body) => ids`** (optional, beside `extract`): the

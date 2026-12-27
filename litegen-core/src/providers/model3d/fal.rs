@@ -46,20 +46,22 @@
 //! How each canonical param lands on each endpoint is tabled in the
 //! `providers::model3d` module docs.
 
-use crate::providers::auth::Authorize;
 use crate::providers::key_check::{Answer, Question};
+use crate::providers::vendor_api::VendorApi;
+use crate::providers::vendor_call::{self, job_id, passing, send, with_json, Call, Refusal, Refused};
 use async_trait::async_trait;
-use reqwest::{Client, StatusCode};
+use reqwest::Method;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::time::Duration;
 
+use super::download::{turn, Part, ResultFile, ResultFiles};
 use crate::capabilities::ModelSchema;
 use crate::providers::{
-    build_cost_estimate, ApiKeyPool, BaseGenerationRequest, CancelOutcome, KeyCheck,
-    Model3dExtras, Model3dFile, Model3dGenerationHandle, Model3dGenerationPollResult,
-    Model3dProvider, ProviderError, ProviderInstanceConfig,
+    BaseGenerationRequest, CancelOutcome, Failure, KeyCheck, Made, Model3dExtras, Model3dGenerationHandle,
+    Model3dGenerationPollResult, Model3dProvider, ProviderError, ProviderInstanceConfig,
 };
-use crate::proxy::materializer::{MaterializedRefForm, MaterializedRequest};
+use crate::proxy::materializer::MaterializedRequest;
 use crate::proxy::model3d_convert;
 use crate::types::*;
 
@@ -77,12 +79,6 @@ pub(crate) const DEFAULT_PLATFORM_BASE: &str = "https://api.fal.ai/v1";
 pub(crate) fn fal_auth() -> crate::providers::auth::AuthSpec {
     crate::providers::auth::AuthSpec::Header { name: "Authorization".to_string(), value_prefix: "Key ".to_string() }
 }
-
-/// Largest mesh or texture pulled down from a vendor URL. The bytes are held in
-/// memory through rehost, and `mesh::MAX_INPUT_BYTES` refuses to parse anything
-/// larger anyway, so accepting more would only mean buffering a file we are
-/// about to reject.
-const MAX_ASSET_BYTES: u64 = 128 * 1024 * 1024;
 
 /// fal reports queue position, never percent complete, and inventing a curve
 /// from it would be a lie with a number attached. Two honest steps instead.
@@ -178,8 +174,6 @@ struct EndpointSpec {
     remesh_field: Option<&'static str>,
     /// Where canonical `topology` goes: `(field, triangle, quad)`.
     topology: Option<(&'static str, &'static str, &'static str)>,
-    /// Where canonical `symmetry` goes, in its own words.
-    symmetry_field: Option<&'static str>,
     /// Where canonical `texture_resolution` goes, and how it is spelled.
     texture_resolution: Option<(&'static str, Sizes)>,
     /// The mesh in the result, on an endpoint that returns more than one.
@@ -214,7 +208,6 @@ const BASE: EndpointSpec = EndpointSpec {
     polycount: None,
     remesh_field: None,
     topology: None,
-    symmetry_field: None,
     texture_resolution: None,
     mesh_field: None,
     row_defaults: true,
@@ -361,7 +354,7 @@ impl EndpointSpec {
         out.extend(self.polycount.map(|(field, ..)| field));
         out.extend(self.topology.map(|(field, ..)| field));
         out.extend(self.texture_resolution.map(|(field, _)| field));
-        out.extend([self.format_field, self.outputs_field, self.pbr_field, self.remesh_field, self.symmetry_field].into_iter().flatten());
+        out.extend([self.format_field, self.outputs_field, self.pbr_field, self.remesh_field].into_iter().flatten());
         match self.views {
             Views::None => {}
             Views::Ordered { field, .. } | Views::Unordered { field, .. } => out.push(field),
@@ -372,16 +365,14 @@ impl EndpointSpec {
         out
     }
 
-    /// The endpoint a job was submitted to, recovered from the model alone —
-    /// for a row whose `stage_context` never landed. Unambiguous when the model
-    /// has one endpoint for both arms, or only one arm.
-    fn sole_endpoint(&self) -> Option<&'static str> {
-        let mut arms: Vec<&'static str> = [self.text_to_3d, self.image_to_3d, self.multiview_to_3d].into_iter().flatten().collect();
-        arms.dedup();
-        match arms.as_slice() {
-            [only] => Some(only),
-            _ => None,
-        }
+    /// One of the model's endpoints, for a job whose row doesn't say which one
+    /// took it (its `stage_context` never landed). Any will do: a queue URL
+    /// names only the owner and the app ([`queue_app`]), and a model's
+    /// endpoints share both. `None` for a model whose endpoints don't.
+    fn any_endpoint(&self) -> Option<&'static str> {
+        let mut arms = [self.text_to_3d, self.image_to_3d, self.multiview_to_3d].into_iter().flatten();
+        let first = arms.next()?;
+        arms.all(|other| queue_app(other) == queue_app(first)).then_some(first)
     }
 }
 
@@ -628,7 +619,6 @@ fn resolve_spec(model: &str) -> Option<EndpointSpec> {
             views: Views::Unordered { field: "image_urls", views: &["front", "front-left", "left", "back-left", "back", "back-right", "right", "front-right"] },
             polycount: Some(("target_polycount", 100, 300_000)),
             topology: Some(("topology", "triangle", "quad")),
-            symmetry_field: Some("symmetry_mode"),
             ..MESHY
         }),
         // Meshy T3 Preview: `should_texture` on both arms.
@@ -836,6 +826,9 @@ pub const OPERATIONS: &[&str] = &[
     "fal/meshy-v6-lite-retexture",
     "fal/seed3d-v3-texture",
     "fal/trellis-2-retexture",
+    "fal/hyper3d-lowpoly-remesh",
+    "fal/hi3d-split",
+    "fal/hi3d-character-split",
 ];
 
 /// What one fal 3D operation endpoint takes and returns: a mesh in, by URL.
@@ -851,6 +844,15 @@ struct OperationSpec {
     source_max_faces: Option<u64>,
     /// Whether the vendor refuses an untextured mesh.
     requires_texture: bool,
+    /// The endpoint's fields that say which of its operations this is, and
+    /// their values.
+    fixed: &'static [(&'static str, &'static str)],
+    /// Where canonical `target_polycount` goes.
+    faces_field: Option<&'static str>,
+    /// Where canonical `topology` goes: `(field, triangle, quad)`.
+    topology: Option<(&'static str, &'static str, &'static str)>,
+    /// Where canonical `texture` goes: whether the source's textures are kept.
+    texture_field: Option<&'static str>,
     /// Where canonical `height_m` goes.
     height_field: Option<&'static str>,
     /// Where canonical `skeleton` goes, and the endpoint's name for each. Left
@@ -893,6 +895,10 @@ const OPERATION: OperationSpec = OperationSpec {
     source_max_bytes: 100_000_000,
     source_max_faces: None,
     requires_texture: false,
+    fixed: &[],
+    faces_field: None,
+    topology: None,
+    texture_field: None,
     height_field: None,
     skeletons: None,
     prompt_field: None,
@@ -913,6 +919,19 @@ const MESHY_RETEXTURE: OperationSpec = OperationSpec {
     style_field: Some("image_style_url"),
     keep_uvs_field: Some("enable_original_uv"),
     outputs: &MESHY_OUTPUTS,
+    ..OPERATION
+};
+
+/// Hi3D's splitter, whose one endpoint has two kinds of split, each with
+/// fields of its own. "Character split currently supports only 'glb'", and a
+/// glb holds the parts of either.
+/// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=hitem3d/hi3d/split> (2026-12-27)
+/// @see <https://docs.hi3d.ai/en/api/api-reference/list/split-create-task.md> (2026-12-27)
+const HI3D_SPLIT: OperationSpec = OperationSpec {
+    endpoint: "hitem3d/hi3d/split",
+    source_field: "mesh_url",
+    format_field: Some("export_format"),
+    format_values: &["glb"],
     ..OPERATION
 };
 
@@ -963,7 +982,7 @@ fn resolve_operation(model: &str) -> Option<OperationSpec> {
         }),
         // Meshy retexture. "If both are provided, image_style_url takes
         // precedence", so `submit_operation` refuses a prompt beside an image.
-        // 60 MB in, so the mesh and its 8K maps stay within MAX_ASSET_BYTES.
+        // 60 MB in, so the mesh and its 8K maps stay within what litegen reads.
         // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=meshy/v7/retexture>
         "fal/meshy-v7-retexture" => Some(OperationSpec {
             endpoint: "meshy/v7/retexture",
@@ -1009,15 +1028,23 @@ fn resolve_operation(model: &str) -> Option<OperationSpec> {
             extras: &["resolution", "tex_slat_guidance_strength", "tex_slat_sampling_steps"],
             ..OPERATION
         }),
+        // Left out: rigging, a second model beside the first, and `mesh_mode`
+        // NGon, which litegen's topology does not name.
+        // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=hyper3d/lowpoly/mesh-to-3d> (2026-12-27)
+        "fal/hyper3d-lowpoly-remesh" => Some(OperationSpec {
+            endpoint: "hyper3d/lowpoly/mesh-to-3d",
+            faces_field: Some("face_count"),
+            topology: Some(("mesh_mode", "Raw", "Quad")),
+            texture_field: Some("transfer_texture"),
+            texture_resolution: Some(("resolution", Sizes::Named(&[(2048, "Basic"), (4096, "High")]))),
+            format_field: Some("geometry_file_format"),
+            format_values: &["glb", "usdz", "fbx", "obj", "stl"],
+            ..OPERATION
+        }),
+        "fal/hi3d-split" => Some(OperationSpec { fixed: &[("model", "general")], extras: &["level"], ..HI3D_SPLIT }),
+        "fal/hi3d-character-split" => Some(OperationSpec { fixed: &[("model", "character")], extras: &["part", "joint"], ..HI3D_SPLIT }),
         _ => None,
     }
-}
-
-/// A delivered container's content type: the canonical one for a mesh
-/// container, else what fal declared, else what the CDN served.
-fn model3d_content_type_or(format: &str, declared: &str, served: &str) -> String {
-    let fallback = if declared.is_empty() { served } else { declared };
-    crate::store::model3d_content_type(format, fallback).to_string()
 }
 
 /// The ONE container to ask the vendor for — `None` when the endpoint emits GLB
@@ -1074,23 +1101,10 @@ fn wanted(outputs: &[(&'static str, &'static str)], extras: &Model3dExtras) -> V
 }
 
 /// Each reference image by role, as fal takes a file: the caller's URL, or an
-/// inline `data:` URI built from an upload. The catalog declares
-/// `provider_format: url`; a catalog saying `base64` still works, as a data
-/// URI, and multipart has no form in a JSON body at all.
+/// inline `data:` URI.
 /// @see <https://fal.ai/docs/documentation/model-apis/fal-cdn>
-fn image_urls<'a>(model: &ModelSchema, materialized: &'a MaterializedRequest) -> Result<Vec<(&'a str, String)>, ProviderError> {
-    materialized
-        .refs
-        .iter()
-        .map(|r| match &r.form {
-            MaterializedRefForm::Url(u) => Ok((r.role.as_str(), u.clone())),
-            MaterializedRefForm::Base64(b64) => Ok((r.role.as_str(), crate::proxy::materializer::base64_data_uri(b64, None))),
-            MaterializedRefForm::MultipartField { .. } => Err(ProviderError::InvalidRequest(format!(
-                "'{}' takes reference images as URLs; its catalog entry must not declare multipart",
-                model.id
-            ))),
-        })
-        .collect()
+fn image_urls(materialized: &MaterializedRequest) -> Vec<(&str, String)> {
+    materialized.refs.iter().map(|r| (r.role.as_str(), r.form.to_url())).collect()
 }
 
 /// `seed` where the endpoint takes one up to `max`. Refused, not clamped: a
@@ -1118,14 +1132,6 @@ fn texture_size(model: &ModelSchema, spelled: Option<(&'static str, Sizes)>, sen
 /// A value in fal's result by its dotted place (`model_urls.fbx`).
 fn at<'a>(result: &'a Value, place: &str) -> Option<&'a Value> {
     place.split('.').try_fold(result, |v, key| v.get(key))
-}
-
-/// Whether asking again can help: a server-side failure, a timeout, or fal's
-/// concurrency limiter (429 — two runs at once on a new account).
-pub(crate) fn transient(status: StatusCode) -> bool {
-    status.is_server_error()
-        || status == StatusCode::REQUEST_TIMEOUT
-        || status == StatusCode::TOO_MANY_REQUESTS
 }
 
 /// A human-readable message out of any of fal's THREE error envelopes.
@@ -1172,42 +1178,45 @@ pub(crate) fn fal_error_message(body: &Value) -> String {
     body["message"].as_str().unwrap_or("Unknown error").to_string()
 }
 
-/// The container a vendor URL or content type describes.
-///
-/// The URL's extension is trusted ahead of the content type because fal serves
-/// meshes from object storage, which labels everything
-/// `application/octet-stream` — while the filename it generates does carry the
-/// real extension.
-fn format_of(url: &str, content_type: &str) -> String {
-    let ext = url
-        .split('?')
-        .next()
-        .unwrap_or(url)
-        .rsplit('/')
-        .next()
-        .and_then(|name| name.rsplit_once('.').map(|(_, e)| e))
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    if !ext.is_empty() && ext.len() <= 8 && ext.chars().all(|c| c.is_ascii_alphanumeric()) {
-        return ext;
-    }
-    match content_type {
-        "model/gltf-binary" => "glb".into(),
-        "model/gltf+json" => "gltf".into(),
-        "model/obj" => "obj".into(),
-        "model/stl" => "stl".into(),
-        "model/vnd.usdz+zip" => "usdz".into(),
-        "image/png" => "png".into(),
-        "image/jpeg" => "jpg".into(),
-        _ => DEFAULT_MODEL3D_FORMAT.into(),
-    }
+/// A file out of a fal `File` (or `Image`) object, which gives its type, and
+/// for an image its size.
+fn result_file(part: Part, format: Option<&str>, v: &Value) -> Option<ResultFile> {
+    let text = |k: &str| v[k].as_str().map(str::to_string);
+    let side = |k: &str| v[k].as_u64().and_then(|n| u32::try_from(n).ok());
+    let named = ResultFile::new(part, format, v["url"].as_str()?);
+    Some(ResultFile { name: text("file_name"), content_type: text("content_type"), width: side("width"), height: side("height"), ..named })
 }
 
-/// `{url, content_type}` out of a fal `File` (or `Image`) object.
-fn file_url(v: &Value) -> Option<(&str, &str)> {
-    let url = v.get("url")?.as_str()?;
-    let ct = v.get("content_type").and_then(|c| c.as_str()).unwrap_or("");
-    Some((url, ct))
+/// The files a finished job's `result` names, or why the job has failed. Of
+/// the containers some endpoints make together, those the job was made for
+/// (`want`, in its context).
+fn files_of(handle: &Model3dGenerationHandle, result: &Value) -> Result<Vec<ResultFile>, String> {
+    let spec = resolve_spec(&handle.model);
+    let outputs = resolve_operation(&handle.model).map(|op| op.outputs).or(spec.map(|s| s.outputs)).unwrap_or_default();
+    if !outputs.is_empty() {
+        let want = handle.stage_context.as_ref().and_then(|c| c["want"].as_array()).filter(|want| !want.is_empty());
+        let wanted = |format: &str| want.map_or(format == DEFAULT_MODEL3D_FORMAT, |want| want.iter().any(|w| w == format));
+        let mut files = Vec::new();
+        for (format, field) in outputs.iter().filter(|(format, _)| wanted(format)) {
+            let part = if *format == DEFAULT_MODEL3D_FORMAT { Part::Mesh } else { Part::Container };
+            match at(result, field).and_then(|file| result_file(part, Some(*format), file)) {
+                Some(file) => files.push(file),
+                None if part == Part::Mesh => return Err(format!("fal finished without {field} in its result")),
+                None => {}
+            }
+        }
+        return Ok(files);
+    }
+    // Some endpoints name it `model_mesh` and some `model_glb`, so both are
+    // read rather than assumed; one that returns two meshes says which.
+    let mesh = match spec.and_then(|s| s.mesh_field) {
+        Some(field) => result.get(field),
+        None => result.get("model_mesh").or_else(|| result.get("model_glb")),
+    };
+    let mesh = mesh.and_then(|file| result_file(Part::Mesh, None, file)).ok_or("fal finished without a mesh in its result")?;
+    // Rodin returns its PBR maps beside its mesh.
+    let textures = result["textures"].as_array().into_iter().flatten().filter_map(|map| result_file(Part::Texture, None, map));
+    Ok(std::iter::once(mesh).chain(textures).collect())
 }
 
 /// A response header as text, if present.
@@ -1216,82 +1225,153 @@ pub(crate) fn header<'a>(headers: &'a reqwest::header::HeaderMap, name: &str) ->
 }
 
 /// fal's `X-Fal-Needs-Retry`, when it sent one.
-pub(crate) fn needs_retry(headers: &reqwest::header::HeaderMap) -> Option<bool> {
+fn needs_retry(headers: &reqwest::header::HeaderMap) -> Option<bool> {
     header(headers, "x-fal-needs-retry").map(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
 }
 
-/// One reply from a fal queue URL, read whole: status, fal's error-type header,
-/// and the body — parsed when it is JSON, kept as text either way.
-pub(crate) struct QueueReply {
-    pub(crate) status: StatusCode,
-    /// The wait a 429 named (`Retry-After`), in milliseconds.
-    pub(crate) retry_after_ms: Option<u64>,
-    pub(crate) error_type: Option<String>,
-    pub(crate) json: Option<Value>,
-    pub(crate) text: String,
+/// What fal says went wrong, with the type it names in a header.
+pub(crate) fn fal_words(answer: &vendor_call::Answer) -> String {
+    let Some(body) = &answer.json else { return answer.words() };
+    let words = fal_error_message(body);
+    match header(&answer.headers, "x-fal-error-type") {
+        Some(kind) if !words.contains(kind) => format!("{words} ({kind})"),
+        _ => words,
+    }
 }
 
-impl QueueReply {
-    /// Read a reply whole: its status, fal's error-type header, and its body —
-    /// parsed when it is JSON, kept as text either way.
-    pub(crate) async fn read(resp: reqwest::Response) -> Result<Self, reqwest::Error> {
-        let status = resp.status();
-        let retry_after_ms = crate::providers::retry_after_ms(resp.headers());
-        let error_type = header(resp.headers(), "x-fal-error-type").map(str::to_string);
-        let text = resp.text().await?;
-        let json = serde_json::from_str(&text).ok();
-        Ok(Self { status, retry_after_ms, error_type, json, text })
-    }
+/// Whether an error `answer` is fal's own, and not a page of some gateway's on
+/// the way: it has fal's envelope (a request error's `error_type`, a model
+/// error's `detail` list) or names the type in a header.
+fn fals_own(answer: &vendor_call::Answer) -> bool {
+    header(&answer.headers, "x-fal-error-type").is_some()
+        || answer.json.as_ref().is_some_and(|body| body["error_type"].is_string() || body["detail"].is_array())
+}
 
-    /// What went wrong, in fal's words when it sent any.
-    pub(crate) fn describe(&self) -> String {
-        match &self.json {
-            Some(j) => {
-                let msg = fal_error_message(j);
-                match &self.error_type {
-                    Some(t) if !msg.contains(t.as_str()) => format!("{msg} ({t})"),
-                    _ => msg,
-                }
-            }
-            None => {
-                let snippet: String = self.text.chars().take(200).collect();
-                if snippet.trim().is_empty() { "no body".to_string() } else { snippet }
-            }
-        }
-    }
+/// fal's refusal of a submit, or of a question about a request (`json_unless`).
+/// Whether a submit may be sent again is fal's to say, in a header, else the
+/// status does; a question may, by its status alone. A gateway that gave up
+/// waiting for fal doesn't say whether a submit was taken.
+///
+/// @see <https://fal.ai/docs/api-reference/inference-api/sync/run.md> — Verbatim: "If a request fails because of a temporary
+///   error, the response has `X-Fal-Needs-Retry: 1`."
+pub(crate) fn fal_refusal(answer: &vendor_call::Answer) -> Option<Refusal> {
+    (!answer.status.is_success()).then(|| {
+        let refused = match needs_retry(&answer.headers).filter(|_| answer.call == Call::Billed) {
+            Some(again) => Refused::passing(again),
+            None if matches!(answer.status.as_u16(), 504 | 524) && !fals_own(answer) => Refused::Unsaid,
+            None => Refused::by(answer.status),
+        };
+        Refusal { why: fal_words(answer), refused }
+    })
+}
 
-    /// Whether this non-2xx reply is fal's VERDICT on the run, rather than the
-    /// queue being unreachable for a moment. Anything outside 5xx/408/429 is
-    /// definitive. A transient code counts only when it carries fal's own error
-    /// envelope — a stored request error (`error_type`) or a model error
-    /// (`detail` array) — and not, say, a gateway's HTML page.
-    pub(crate) fn is_verdict(&self) -> bool {
-        if !transient(self.status) {
-            return true;
-        }
-        self.error_type.is_some()
-            || self.json.as_ref().is_some_and(|j| {
-                j.get("error_type").is_some_and(Value::is_string) || j["detail"].is_array()
-            })
-    }
+/// [`fal_refusal`], of a call on fal.run, which runs the model while it is open.
+/// What fal's documents have it answer before a runner has the call (a header
+/// that isn't valid, the key, no such model, a body too large, too many calls at
+/// once) turns it away. "The model rejected the input" is an error of the run,
+/// which may be billed ([`made_by_the_run`]), and then nobody is sent it again. A
+/// model may answer any of those statuses too: then `X-Fal-Served-From` has "The
+/// ID of the runner that processed the request".
+///
+/// @see <https://fal.ai/docs/api-reference/inference-api/sync/run.md> (2026-12-26; its answers)
+/// @see <https://fal.ai/docs/api-reference/inference-api.md> (2026-12-26)
+pub(crate) fn fal_run_refusal(answer: &vendor_call::Answer) -> Option<Refusal> {
+    let refusal = fal_refusal(answer)?;
+    let ran = header(&answer.headers, "x-fal-served-from").is_some();
+    let the_models = ran || answer.json.as_ref().is_some_and(|body| body["detail"].is_array());
+    let at_the_door = matches!(answer.status.as_u16(), 400 | 401 | 403 | 404 | 408 | 413 | 429) && !the_models;
+    let billed = answer.status.is_client_error() && !at_the_door && made_by_the_run(answer) == Made::Maybe;
+    Some(Refusal { refused: if billed { Refused::Taken } else { refusal.refused }, ..refusal })
+}
 
-    /// A 429 that named its wait, as `RateLimited` (see
-    /// [`crate::providers::rate_limited`]).
-    pub(crate) fn rate_limited(&self, message: &str) -> Option<ProviderError> {
-        crate::providers::rate_limited("fal", self.status, self.retry_after_ms, message, self.json.as_ref())
-    }
+/// An error answer where a finished run's result would be. One that isn't
+/// passing ends the job, and so does the run's own server error, which stays
+/// what it is. Otherwise the queue was out of reach for a moment (a gateway's
+/// page, too many questions), and is asked again.
+pub(crate) fn fal_result_refusal(answer: &vendor_call::Answer) -> Option<Refusal> {
+    (!answer.status.is_success()).then(|| {
+        let the_runs = answer.status.is_server_error() && fals_own(answer);
+        Refusal { why: fal_words(answer), refused: Refused::passing(passing(answer.status) && !the_runs) }
+    })
+}
 
-    fn into_error(self, what: &str, retryable: bool) -> ProviderError {
-        let message = format!("fal 3d {what} returned HTTP {}: {}", self.status.as_u16(), self.describe());
-        if let Some(e) = self.rate_limited(&message) {
-            return e;
-        }
-        ProviderError::RequestFailed {
-            message,
-            status_code: Some(self.status.as_u16()),
-            provider_error: self.json,
-            retryable,
-        }
+/// The types of fal's own errors. Each comes with a 5xx status, and "Server
+/// errors (HTTP 500+) are never charged."
+/// @see <https://fal.ai/docs/documentation/model-apis/faq.md> (2026-12-26)
+/// @see <https://fal.ai/docs/documentation/model-apis/request-errors.md> (2026-12-26)
+/// @see <https://fal.ai/docs/documentation/model-apis/errors.md> (2026-12-26)
+const SERVER_ERRORS: &[&str] = &[
+    "request_timeout", "startup_timeout", "runner_scheduling_failure", "runner_connection_timeout", "runner_disconnected",
+    "runner_connection_refused", "runner_connection_error", "runner_incomplete_response", "runner_server_error", "internal_error",
+    "internal_server_error", "generation_timeout", "downstream_service_error", "downstream_service_unavailable",
+];
+
+/// The refusals of a field, which are made before anything runs: fal's own
+/// comparisons, and Pydantic's, which "are passed through with their original
+/// `type` string". Any other 422 comes from a runner at work, on what it had
+/// opened (`value_error`, an image's size) or had made
+/// (`content_policy_violation`, `no_media_generated`).
+/// @see <https://fal.ai/docs/documentation/model-apis/errors.md> (2026-12-26)
+/// @see <https://docs.pydantic.dev/latest/errors/validation_errors/> (2026-12-26)
+const FIELD_ERRORS: &[&str] = &[
+    "missing", "greater_than", "greater_than_equal", "less_than", "less_than_equal", "multiple_of", "sequence_too_short", "sequence_too_long", "one_of",
+    "bool_parsing", "bool_type", "dict_type", "enum", "extra_forbidden", "finite_number", "float_parsing", "float_type", "int_from_float", "int_parsing",
+    "int_parsing_size", "int_type", "json_invalid", "json_type", "list_type", "literal_error", "model_attributes_type", "model_type",
+    "string_pattern_mismatch", "string_too_long", "string_too_short", "string_type", "too_long", "too_short", "union_tag_invalid",
+    "union_tag_not_found", "url_parsing", "url_scheme", "url_syntax_violation", "url_too_long", "url_type",
+];
+
+/// What a run made that ended with `error`, by the types the error has: a request
+/// error's `error_type`, and each entry's `type` in a model error's `detail`.
+/// "Client-side errors like invalid inputs (HTTP 422) may still be charged if a
+/// runner spent GPU time processing the request before the error was detected."
+/// So it made nothing only where fal bills none of them, and where no type is
+/// named nobody says so.
+/// @see <https://fal.ai/docs/documentation/model-apis/faq.md> (2026-12-26)
+pub(crate) fn made_by_its_type(error: &Value) -> Made {
+    let entries = error["detail"].as_array().into_iter().flatten().map(|entry| &entry["type"]);
+    let types: Vec<&Value> = entries.chain(error.get("error_type").filter(|kind| !kind.is_null())).collect();
+    let free = |kind: &&Value| kind.as_str().is_some_and(|kind| SERVER_ERRORS.contains(&kind) || FIELD_ERRORS.contains(&kind));
+    if !types.is_empty() && types.iter().all(free) { Made::Nothing } else { Made::Maybe }
+}
+
+/// What a run made, by an error `answer` in place of its result. A server error
+/// of fal's own is free, "even if you report units for it". Of any other the units
+/// it names say it ("The billable units of the request, when the model reports
+/// them"; of a chain of models that ends in an error, "the units of the last
+/// attempt"), else its type. An error with none (a result that is gone, a key that
+/// is refused) is about the question, and says nothing of the run.
+/// @see <https://fal.ai/docs/documentation/serverless/publishing-to-marketplace.md> (2026-12-26)
+/// @see <https://fal.ai/docs/api-reference/inference-api.md> (2026-12-26)
+/// @see <https://fal.ai/docs/documentation/model-apis/inference/fallback-chains.md> (2026-12-26)
+pub(crate) fn made_by_the_run(answer: &vendor_call::Answer) -> Made {
+    if answer.status.is_success() {
+        return Made::Maybe;
+    }
+    if answer.status.is_server_error() {
+        return if fals_own(answer) { Made::Nothing } else { Made::Maybe };
+    }
+    if let Some(units) = header(&answer.headers, "x-fal-billable-units").and_then(|units| units.parse::<f64>().ok()) {
+        return if units == 0.0 { Made::Nothing } else { Made::Maybe };
+    }
+    answer.json.as_ref().map_or(Made::Maybe, made_by_its_type)
+}
+
+/// Ask fal's queue to cancel a request (`PUT {cancel_url}`, its key set). A
+/// queued request is removed and never runs, nor bills; a running one is
+/// signalled and may still finish. fal's answer says which it was.
+///
+/// @see <https://fal.ai/docs/documentation/model-apis/inference/queue> (2026-12-26; Cancel a Request:
+/// 200 `OK` "The request was queued and removed. It does not run.", 202 `CANCELLATION_REQUESTED`, 400
+/// `ALREADY_COMPLETED`, 404 `NOT_FOUND`)
+pub(crate) async fn queue_cancel(request: reqwest::RequestBuilder) -> Result<CancelOutcome, ProviderError> {
+    let answer = send(request, "fal", Call::Free).await?;
+    match (answer.status.as_u16(), answer.json.as_ref().and_then(|body| body["status"].as_str())) {
+        (200, Some("OK")) => Ok(CancelOutcome::NeverRan),
+        (200..=299, _) => Ok(CancelOutcome::Requested),
+        (400, Some("ALREADY_COMPLETED")) => Ok(CancelOutcome::AlreadyFinished),
+        (404, _) => Ok(CancelOutcome::NotFound),
+        _ => Err(answer.failed()),
     }
 }
 
@@ -1366,17 +1446,12 @@ fn locked_account(a: &Answer) -> Option<KeyCheck> {
 }
 
 /// Check a fal key, for all three of fal's adapters.
-pub(crate) async fn check_key(client: &Client, config: Option<&ProviderInstanceConfig>, key: Result<String, ProviderError>) -> KeyCheck {
-    match platform_base_for(config) {
-        Some(platform) => KEY_QUESTION.ask(client, &platform, &fal_auth(), key).await,
-        None => {
-            let proxy = config.and_then(|c| c.api_base.as_deref()).unwrap_or(DEFAULT_QUEUE_BASE).trim_end_matches('/');
-            QUEUE_KEY_QUESTION.ask(client, proxy, &fal_auth(), key).await
-        }
+pub(crate) async fn check_key(api: &VendorApi) -> KeyCheck {
+    match platform_base_for(api.config()) {
+        Some(platform) => api.check_key_at(&platform, &KEY_QUESTION).await,
+        None => api.check_key(&QUEUE_KEY_QUESTION).await,
     }
 }
-
-use super::download::AssetError;
 
 /// Where a job lives on fal — rebuilt from the handle on every poll, so the
 /// poller can use it after a restart.
@@ -1388,22 +1463,10 @@ struct FalJob {
 }
 
 pub struct FalModel3dProvider {
-    config: Option<ProviderInstanceConfig>,
-    key_pool: Option<ApiKeyPool>,
-    /// Queue and Platform API calls.
-    client: Client,
-    /// How every request to the vendor's API is authenticated.
-    auth: crate::providers::auth::AuthSpec,
-    /// Asset downloads. Follows no redirects, so a URL that passed the
-    /// public-address check cannot bounce into a private one — fal's CDN
-    /// answers directly (checked 2026-10-12).
-    asset_client: Client,
-    /// Whether an asset URL must resolve to a public address. A result naming
-    /// `http://169.254.169.254/…` would otherwise be fetched from inside the
-    /// deployment and served back to the caller as a mesh. Only the tests,
-    /// whose mock vendor runs on loopback, turn it off.
-    public_assets_only: bool,
-    max_asset_bytes: u64,
+    api: VendorApi,
+    /// fal's CDN answers a download directly, with no redirect (checked
+    /// 2026-10-12).
+    files: ResultFiles,
 }
 
 impl Default for FalModel3dProvider {
@@ -1413,55 +1476,19 @@ impl Default for FalModel3dProvider {
 }
 
 impl FalModel3dProvider {
-    /// The client for the vendor's API, carrying the operator's `extra_headers`
-    /// (result downloads use their own client and never carry them).
-    fn api_client(extra_headers: &std::collections::HashMap<String, String>) -> Client {
-        crate::providers::api_client(std::time::Duration::from_secs(600), extra_headers)
-    }
-
     pub fn new() -> Self {
         Self {
-            config: None,
-            key_pool: None,
-            client: Self::api_client(&Default::default()),
-            auth: fal_auth(),
-            // 600 s caps a large mesh's whole transfer; 60 s of silence fails a
-            // stalled one early. Downloads run inline in the poller's tick, so
-            // a CDN that stops sending used to hold up every row for 10 min.
-            asset_client: crate::util::ssrf::public_only_download_client(
-                std::time::Duration::from_secs(600),
-                std::time::Duration::from_secs(60),
-            ),
-            public_assets_only: true,
-            max_asset_bytes: MAX_ASSET_BYTES,
+            api: VendorApi::new("fal", DEFAULT_QUEUE_BASE, fal_auth(), Duration::from_secs(600)),
+            files: ResultFiles::of("fal"),
         }
     }
-
-    fn api_key(&self) -> Result<String, ProviderError> {
-        if let Some(pool) = &self.key_pool {
-            return Ok(pool.next().to_string());
-        }
-        self.config
-            .as_ref()
-            .map(|c| c.api_key.clone())
-            .ok_or_else(|| ProviderError::NotConfigured("fal".into()))
-    }
-
-    fn queue_base(&self) -> &str {
-        self.config
-            .as_ref()
-            .and_then(|c| c.api_base.as_deref())
-            .unwrap_or(DEFAULT_QUEUE_BASE)
-            .trim_end_matches('/')
-    }
-
 
     /// A queue URL fal handed back, kept only when it is on the origin this
     /// provider is configured for. The API key travels with every queue call,
     /// so a URL from anywhere else is rebuilt from the base instead — the key
     /// is never sent to a host the operator did not configure.
     fn trusted_queue_url(&self, candidate: Option<&str>) -> Option<String> {
-        same_origin_url(self.queue_base(), candidate)
+        same_origin_url(self.api.base(), candidate)
     }
 
     fn queue_app(endpoint: &str) -> String {
@@ -1474,15 +1501,17 @@ impl FalModel3dProvider {
         let endpoint = field("endpoint")
             .filter(|e| !e.is_empty())
             .map(str::to_string)
-            .or_else(|| resolve_spec(&handle.model).and_then(|s| s.sole_endpoint()).map(str::to_string))
-            .or_else(|| resolve_operation(&handle.model).map(|o| o.endpoint.to_string()))
+            .or_else(|| {
+                let own = resolve_spec(&handle.model).and_then(|s| s.any_endpoint()).or_else(|| resolve_operation(&handle.model).map(|o| o.endpoint))?;
+                Some(self.api.wire_model(&handle.model, own).to_string())
+            })
             .ok_or_else(|| {
                 ProviderError::InvalidRequest(format!(
-                    "fal 3d job '{}' records no endpoint, and '{}' has more than one",
+                    "fal 3d job '{}' records no endpoint, and those of '{}' are of several apps",
                     handle.provider_job_id, handle.model
                 ))
             })?;
-        let base = format!("{}/{}/requests/{}", self.queue_base(), Self::queue_app(&endpoint), handle.provider_job_id);
+        let base = format!("{}/{}/requests/{}", self.api.base(), Self::queue_app(&endpoint), handle.provider_job_id);
         Ok(FalJob {
             request_id: handle.provider_job_id.clone(),
             status_url: self.trusted_queue_url(field("status_url")).unwrap_or_else(|| format!("{base}/status")),
@@ -1491,93 +1520,17 @@ impl FalModel3dProvider {
         })
     }
 
-    /// GET a queue URL and read the reply whole. Only a failure to reach fal at
-    /// all is an `Err` here — and always a retryable one, since nothing about
-    /// the job is known yet.
-    async fn queue_get(&self, url: &str, api_key: &str, what: &str) -> Result<QueueReply, ProviderError> {
-        let resp = crate::providers::inject_trace_headers(
-            self.client.get(url).authorized(&self.auth, api_key)?,
-        )
-        .send()
-        .await
-        .map_err(|e| ProviderError::RequestFailed {
-            message: format!("fal 3d {what} request failed: {e}"),
-            status_code: None,
-            provider_error: None,
-            retryable: true,
-        })?;
-        let status = resp.status();
-        let retry_after_ms = crate::providers::retry_after_ms(resp.headers());
-        let error_type = header(resp.headers(), "x-fal-error-type").map(str::to_string);
-        let text = resp.text().await.map_err(|e| ProviderError::RequestFailed {
-            message: format!("fal 3d {what} body could not be read: {e}"),
-            status_code: Some(status.as_u16()),
-            provider_error: None,
-            retryable: true,
-        })?;
-        let json = serde_json::from_str(&text).ok();
-        Ok(QueueReply { status, retry_after_ms, error_type, json, text })
+    /// Ask a queue URL about a job, which is free.
+    async fn queue_get(&self, url: &str) -> Result<vendor_call::Answer, ProviderError> {
+        send(self.api.request_to(Method::GET, url)?, "fal", Call::Free).await
     }
 
     /// Submit `body` to a queue endpoint (`POST {queue}/{endpoint}`). Returns
     /// fal's request id and the queue URLs to poll it by, as a stage context.
-    async fn queue_submit(&self, endpoint: &str, body: Value, api_key: &str) -> Result<(String, Value), ProviderError> {
-        let url = format!("{}/{}", self.queue_base(), endpoint);
-        let resp = crate::providers::inject_trace_headers(
-            self.client
-                .post(&url)
-                .authorized(&self.auth, api_key)?
-                .json(&body),
-        )
-        .send()
-        .await
-        .map_err(|e| ProviderError::RequestFailed {
-            message: format!("fal 3d submit failed: {e}"),
-            status_code: e.status().map(|s| s.as_u16()),
-            provider_error: None,
-            retryable: crate::providers::may_resend_after(&e, true),
-        })?;
-        let retry_hint = needs_retry(resp.headers());
-        let error_type = header(resp.headers(), "x-fal-error-type").map(str::to_string);
-        let retry_after_ms = crate::providers::retry_after_ms(resp.headers());
-        let status = resp.status();
-        let text = resp.text().await.map_err(|e| ProviderError::RequestFailed {
-            message: format!("fal 3d submit response could not be read: {e}"),
-            status_code: Some(status.as_u16()),
-            provider_error: None,
-            // A 2xx means fal already queued (and will bill) the job; its
-            // request id was in the body we lost, so resubmitting would start a
-            // second job. Only an unreadable failure reply is worth retrying.
-            retryable: !status.is_success(),
-        })?;
-        let reply = QueueReply { status, retry_after_ms, error_type, json: serde_json::from_str(&text).ok(), text };
-
-        if !status.is_success() {
-            // fal says whether resubmitting can help; without that, 5xx, 408 and
-            // 429 are worth another try and anything else is the request's fault.
-            let retryable = retry_hint.unwrap_or_else(|| transient(status));
-            return Err(reply.into_error("submit", retryable));
-        }
-
-        let Some(json) = reply.json else {
-            return Err(ProviderError::RequestFailed {
-                message: "fal 3d submit answered 2xx with a body that is not JSON".into(),
-                status_code: Some(status.as_u16()),
-                provider_error: None,
-                retryable: false,
-            });
-        };
-        let request_id = json["request_id"]
-            .as_str()
-            .filter(|id| !id.is_empty())
-            .ok_or_else(|| ProviderError::RequestFailed {
-                message: "fal 3d submit response has no request_id".into(),
-                status_code: Some(status.as_u16()),
-                provider_error: Some(json.clone()),
-                retryable: false,
-            })?
-            .to_string();
-
+    async fn queue_submit(&self, endpoint: &str, body: Value) -> Result<(String, Value), ProviderError> {
+        let request = with_json(self.api.post(endpoint)?, body);
+        let json = send(request, "fal", Call::Billed).await?.json_unless(fal_refusal)?;
+        let request_id = job_id(&json, "/request_id", "fal")?;
         Ok((
             request_id,
             json!({
@@ -1589,8 +1542,8 @@ impl FalModel3dProvider {
         ))
     }
 
-    /// Submit an operation on an existing mesh: a rig, or a texture painted
-    /// from a prompt or `style` images. The source goes inline as a base64
+    /// Submit an operation on an existing mesh: a rig, a texture painted from a
+    /// prompt or `style` images, a remesh or a split. The source goes inline as a base64
     /// `data:` URI, which fal takes as a file input: a mesh litegen stores is
     /// not reachable from fal in every deployment.
     ///
@@ -1602,9 +1555,7 @@ impl FalModel3dProvider {
         base: &BaseGenerationRequest,
         extras: &Model3dExtras,
         materialized: &MaterializedRequest,
-        api_key: &str,
     ) -> Result<Model3dGenerationHandle, ProviderError> {
-        use base64::Engine;
         let source = extras.source.as_ref().ok_or_else(|| {
             ProviderError::InvalidRequest(format!("'{}' works on a mesh; send source_model", model.id))
         })?;
@@ -1613,8 +1564,8 @@ impl FalModel3dProvider {
         // refuse after queueing it.
         if !op.source_formats.iter().any(|f| f.eq_ignore_ascii_case(&source.format)) {
             return Err(ProviderError::InvalidRequest(format!(
-                "'{}' takes a source in {:?}, not {}",
-                model.id, op.source_formats, source.format
+                "'{}' takes a source in {}, not {}",
+                model.id, crate::util::words::listed(op.source_formats, "or"), source.format
             )));
         }
         if source.bytes.len() as u64 > op.source_max_bytes {
@@ -1623,19 +1574,27 @@ impl FalModel3dProvider {
                 model.id, op.source_max_bytes, source.bytes.len()
             )));
         }
-        if op.source_max_faces.is_some_and(|max| source.facts.triangles > max) {
-            return Err(ProviderError::InvalidRequest(format!(
-                "'{}' takes at most {:?} faces; the source has {}",
-                model.id, op.source_max_faces, source.facts.triangles
-            )));
+        if let Some(max) = op.source_max_faces.filter(|max| source.facts.triangles > *max) {
+            return Err(ProviderError::InvalidRequest(format!("'{}' takes at most {max} faces; the source has {}", model.id, source.facts.triangles)));
         }
         if op.requires_texture && !source.facts.textured {
             return Err(ProviderError::InvalidRequest(format!("'{}' rigs textured meshes only", model.id)));
         }
         let content_type = crate::store::model3d_content_type(&source.format, "application/octet-stream");
-        let uri = format!("data:{content_type};base64,{}", base64::engine::general_purpose::STANDARD.encode(&source.bytes));
         let mut body = serde_json::Map::new();
-        body.insert(op.source_field.into(), json!(uri));
+        body.insert(op.source_field.into(), Value::String(crate::util::content::data_uri(content_type, &source.bytes)));
+        for (field, value) in op.fixed {
+            body.insert((*field).into(), json!(value));
+        }
+        if let (Some(field), Some(faces)) = (op.faces_field, super::int_or_default(model, "target_polycount", extras.target_polycount)) {
+            body.insert(field.into(), json!(faces));
+        }
+        if let (Some((field, triangle, quad)), Some(topology)) = (op.topology, extras.topology.as_deref().or(model.string_default("topology"))) {
+            body.insert(field.into(), json!(if topology == "quad" { quad } else { triangle }));
+        }
+        if let (Some(field), Some(kept)) = (op.texture_field, super::bool_or_default(model, "texture", extras.texture)) {
+            body.insert(field.into(), json!(kept));
+        }
         if let (Some(field), Some(h)) = (op.height_field, extras.height_m) {
             body.insert(field.into(), json!(h));
         }
@@ -1646,7 +1605,7 @@ impl FalModel3dProvider {
             body.insert(field.into(), json!(name));
         }
         // What a texture is painted from: a prompt, or images of the look.
-        let refs = image_urls(model, materialized)?;
+        let refs = image_urls(materialized);
         let styles: Vec<&str> = refs.iter().filter(|(role, _)| *role == "style").map(|(_, url)| url.as_str()).collect();
         let prompt = Some(base.prompt.as_str()).filter(|p| !p.trim().is_empty());
         if let Some(field) = op.prompt_field {
@@ -1708,7 +1667,8 @@ impl FalModel3dProvider {
                 tracing::warn!(model = %model.id, field = %key, "fal 3d: ignoring an extra field this operation does not send");
             }
         }
-        let (request_id, mut queue) = self.queue_submit(op.endpoint, Value::Object(body), api_key).await?;
+        let endpoint = self.api.wire_model(&model.id, op.endpoint);
+        let (request_id, mut queue) = self.queue_submit(endpoint, Value::Object(body)).await?;
         source.record(crate::providers::SourceDelivery::DataUri);
         // The containers to download, of those one job returns together.
         if !op.outputs.is_empty() {
@@ -1721,102 +1681,6 @@ impl FalModel3dProvider {
             stage_context: Some(queue),
         })
     }
-
-    /// The containers one job returned together that it was made for,
-    /// downloaded. glb is the deliverable; a wanted fbx that will not download
-    /// is derived from it instead. For a job that keeps nothing (`links_only`)
-    /// each link is only checked, and nothing is derived: a dead one fails it.
-    async fn collect_outputs(
-        &self,
-        outputs: &[(&'static str, &'static str)],
-        handle: &Model3dGenerationHandle,
-        result: &Value,
-        mut meta: HashMap<String, Value>,
-        links_only: bool,
-    ) -> Result<Model3dGenerationPollResult, ProviderError> {
-        let want: Vec<String> = handle
-            .stage_context
-            .as_ref()
-            .and_then(|c| c["want"].as_array())
-            .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
-            .filter(|w: &Vec<String>| !w.is_empty())
-            .unwrap_or_else(|| vec![DEFAULT_MODEL3D_FORMAT.to_string()]);
-        let mut files = Vec::new();
-        for (format, field) in outputs {
-            if !want.iter().any(|w| w == format) {
-                continue;
-            }
-            let primary = *format == DEFAULT_MODEL3D_FORMAT;
-            let Some((url, declared_ct)) = at(result, field).and_then(file_url) else {
-                if primary {
-                    return Ok(finished(
-                        GenerationStatus::Failed,
-                        Some(format!("fal 3d completed without {field} in its result")),
-                        Vec::new(),
-                        meta,
-                    ));
-                }
-                continue;
-            };
-            match self.fetch_or_check(url, links_only).await {
-                Ok(got) => files.push(Model3dFile {
-                    kind: Model3dAssetKind::Mesh,
-                    format: format.to_string(),
-                    content_type: model3d_content_type_or(format, declared_ct, &got.content_type),
-                    bytes: got.bytes,
-                    polycount: None,
-                    width: None,
-                    height: None,
-                    manifest: None,
-                    source_url: Some(url.to_string()),
-                    size_bytes: got.size_bytes,
-                }),
-                Err(AssetError::Transient(e)) => return Err(e),
-                Err(AssetError::Gone(why)) if primary => {
-                    return Ok(finished(
-                        GenerationStatus::Failed,
-                        Some(format!("fal 3d {field} could not be downloaded: {why}")),
-                        Vec::new(),
-                        meta,
-                    ))
-                }
-                // Keeping nothing, litegen derives nothing: the container the
-                // caller asked for can only be the vendor's own.
-                Err(AssetError::Gone(why)) if links_only => {
-                    let error = format!(
-                        "fal 3d {field} could not be downloaded: {why}; this generation keeps nothing (keep_outputs: false), so litegen can't make it from the glb"
-                    );
-                    return Ok(finished(GenerationStatus::Failed, Some(error), Vec::new(), meta));
-                }
-                Err(AssetError::Gone(why)) => {
-                    tracing::warn!(field = %field, reason = %why, "fal 3d: a vendor container would not download; litegen derives it");
-                }
-            }
-        }
-        if let Some(id) = result.get("rig_task_id").filter(|v| v.is_string()) {
-            meta.insert("rig_task_id".into(), id.clone());
-        }
-        Ok(finished(GenerationStatus::Completed, None, files, meta))
-    }
-
-    /// Download one asset into memory, refusing anything over the size limit
-    /// before buffering it, and anything that does not resolve to a public
-    /// address before connecting; or, for a job that keeps nothing
-    /// (`links_only`), only check its link, under the same rules
-    /// ([`download::fetch_or_check`](super::download::fetch_or_check)).
-    ///
-    /// fal hands back URLs, not bytes, and litegen's contract is that a
-    /// provider returns BYTES: several vendors expire download URLs within
-    /// minutes of success, so deferring the fetch to rehost would be a race
-    /// lost intermittently, and only in production. No API key is sent — the
-    /// CDN URLs are public, and the key must never reach another host.
-    async fn fetch_or_check(&self, url: &str, links_only: bool) -> Result<super::download::Fetched, AssetError> {
-        super::download::fetch_or_check(&self.asset_client, url, self.max_asset_bytes, self.public_assets_only, "fal 3d", links_only).await
-    }
-}
-
-fn finished(status: GenerationStatus, error: Option<String>, files: Vec<Model3dFile>, meta: HashMap<String, Value>) -> Model3dGenerationPollResult {
-    Model3dGenerationPollResult { status, progress: 100, files, error, metadata: meta, stage_context: None, next_stage: None }
 }
 
 #[async_trait]
@@ -1825,15 +1689,12 @@ impl Model3dProvider for FalModel3dProvider {
         "fal"
     }
 
+    fn inlines_source(&self) -> bool {
+        true
+    }
+
     fn configure(&mut self, config: ProviderInstanceConfig) {
-        // Guarded: `ApiKeyPool::shared` panics on an empty list, and the
-        // registry builds every provider once with a default config just to
-        // prove the name resolves.
-        if !config.api_keys.is_empty() {
-            self.key_pool = Some(ApiKeyPool::shared(config.api_keys.clone()));
-        }
-        self.client = Self::api_client(&config.extra_headers);
-        self.config = Some(config);
+        self.api.configure(config);
     }
 
     /// Configured means a key is actually reachable, not merely that
@@ -1841,9 +1702,7 @@ impl Model3dProvider for FalModel3dProvider {
     /// empty config to check the build arm, and that instance must not claim to
     /// be usable.
     fn is_configured(&self) -> bool {
-        self.config
-            .as_ref()
-            .is_some_and(|c| !c.api_key.is_empty() || self.key_pool.is_some())
+        self.api.is_configured()
     }
 
     /// Submit to the model's queue endpoint (`POST {queue}/{endpoint}`).
@@ -1856,16 +1715,15 @@ impl Model3dProvider for FalModel3dProvider {
         extras: &Model3dExtras,
         materialized: &MaterializedRequest,
     ) -> Result<Model3dGenerationHandle, ProviderError> {
-        let api_key = self.api_key()?;
         if let Some(op) = resolve_operation(&model.id) {
-            return self.submit_operation(model, &op, base, extras, materialized, &api_key).await;
+            return self.submit_operation(model, &op, base, extras, materialized).await;
         }
         let spec = resolve_spec(&model.id).ok_or_else(|| ProviderError::ModelNotSupported {
             model: model.id.clone(),
             provider: "fal".into(),
         })?;
 
-        let refs = image_urls(model, materialized)?;
+        let refs = image_urls(materialized);
         let mut views: Vec<(&str, &str)> = refs.iter().filter_map(|(role, u)| Some((role.strip_prefix("view-")?, u.as_str()))).collect();
         let images: Vec<&str> = refs.iter().map(|(_, u)| u.as_str()).collect();
         // A lone front view is one image, and the quote charges it as one
@@ -1914,7 +1772,7 @@ impl Model3dProvider for FalModel3dProvider {
         };
         // fal names the model by its endpoint: a mapping replaces the path
         // (whichever mode the refs chose), and the job records it for polls.
-        let endpoint = crate::providers::wire_model(self.config.as_ref(), &model.id, endpoint);
+        let endpoint = self.api.wire_model(&model.id, endpoint);
 
         // What the request leaves out goes out as the row's default, where the
         // arm says so: the quote charges for it.
@@ -2048,9 +1906,6 @@ impl Model3dProvider for FalModel3dProvider {
         if let (Some((field, triangle, quad)), Some(topology)) = (spec.topology, extras.topology.as_deref().or(model.string_default("topology"))) {
             body.insert(field.into(), json!(if topology == "quad" { quad } else { triangle }));
         }
-        if let (Some(field), Some(symmetry)) = (spec.symmetry_field, extras.symmetry.as_deref().or(model.string_default("symmetry"))) {
-            body.insert(field.into(), json!(symmetry));
-        }
         if let Some(field) = spec.remesh_field {
             body.insert(field.into(), json!(true));
         }
@@ -2078,7 +1933,7 @@ impl Model3dProvider for FalModel3dProvider {
             body.insert(k.clone(), v.clone());
         }
 
-        let (request_id, mut queue) = self.queue_submit(endpoint, Value::Object(body), &api_key).await?;
+        let (request_id, mut queue) = self.queue_submit(endpoint, Value::Object(body)).await?;
         if !spec.outputs.is_empty() {
             queue["want"] = json!(want);
         }
@@ -2097,10 +1952,10 @@ impl Model3dProvider for FalModel3dProvider {
     /// download every file it names.
     ///
     /// A failure to learn anything is an `Err`, retryable unless asking again
-    /// can never help. fal's own verdict that the run failed — a `COMPLETED`
-    /// status carrying `error`, a stored result that is an error envelope, a
-    /// result with no mesh, a mesh URL that is gone — is `Ok(Failed)`, so it
-    /// takes the normal terminal path, webhook included.
+    /// can never help. A run that failed (a `COMPLETED` status carrying `error`,
+    /// a stored result that is an error envelope), or whose result can't be had
+    /// (one with no mesh, a mesh URL that is gone), is `Ok(Failed)`, so it takes
+    /// the normal terminal path, webhook included. The first is fal's own word.
     ///
     /// @see <https://fal.ai/docs/documentation/model-apis/inference/queue>
     async fn poll_status(
@@ -2110,75 +1965,27 @@ impl Model3dProvider for FalModel3dProvider {
         self.poll_status_gated(handle, &crate::providers::AlwaysFetch).await
     }
 
-    /// Once the run COMPLETED without an error, `gate` decides whether this
-    /// observer reads the result and downloads its files, or for a job that
-    /// keeps nothing only checks their links. The result is read after the
-    /// gate, so its links are fresh however long the gate took.
+    /// The result is read after the gate, so its links are fresh however long
+    /// the gate took.
     async fn poll_status_gated(
         &self,
         handle: &Model3dGenerationHandle,
         gate: &dyn crate::providers::FetchGate,
     ) -> Result<Model3dGenerationPollResult, ProviderError> {
-        let api_key = self.api_key()?;
         let job = self.job(handle)?;
-        let meta: HashMap<String, Value> = HashMap::from([
-            ("provider".to_string(), json!("fal")),
-            ("request_id".to_string(), json!(job.request_id)),
-        ]);
+        let mut meta = HashMap::from([("provider".to_string(), json!("fal")), ("request_id".to_string(), json!(job.request_id))]);
+        let failed = |why: String, made| Ok(Model3dGenerationPollResult::failed(Failure::new(format!("fal's generation failed: {why}"), made), meta.clone()));
 
-        let status = self.queue_get(&job.status_url, &api_key, "status").await?;
-        if !status.status.is_success() {
-            // 401/403 (the key) and 404 (no such request) never recover; the
-            // rest may. Either way nothing is known about the job yet.
-            let retryable = transient(status.status);
-            return Err(status.into_error("status", retryable));
-        }
-        let Some(status) = status.json else {
-            return Err(ProviderError::RequestFailed {
-                message: "fal 3d status answered 2xx with a body that is not JSON".into(),
-                status_code: None,
-                provider_error: None,
-                retryable: true,
-            });
-        };
-
+        // 401 and 403 (the key) and 404 (no such request) never recover; the
+        // rest may. Either way nothing is known about the job yet.
+        let status = self.queue_get(&job.status_url).await?.json_unless(fal_refusal)?;
         match status["status"].as_str() {
-            Some("IN_QUEUE") => {
-                return Ok(Model3dGenerationPollResult {
-                    stage_context: None,
-                    next_stage: None,
-                    status: GenerationStatus::Pending,
-                    progress: PROGRESS_QUEUED,
-                    files: Vec::new(),
-                    error: None,
-                    metadata: meta,
-                })
-            }
-            Some("IN_PROGRESS") => {
-                return Ok(Model3dGenerationPollResult {
-                    stage_context: None,
-                    next_stage: None,
-                    status: GenerationStatus::Processing,
-                    progress: PROGRESS_RUNNING,
-                    files: Vec::new(),
-                    error: None,
-                    metadata: meta,
-                })
-            }
+            Some("IN_QUEUE") => return Ok(Model3dGenerationPollResult::at(GenerationStatus::Pending, PROGRESS_QUEUED, meta)),
+            Some("IN_PROGRESS") => return Ok(Model3dGenerationPollResult::at(GenerationStatus::Processing, PROGRESS_RUNNING, meta)),
             Some("COMPLETED") => {}
             // fal's queue enum is closed: anything else fails the job now,
             // through the terminal path that fires its webhook.
-            other => {
-                return Ok(Model3dGenerationPollResult {
-                    stage_context: None,
-                    next_stage: None,
-                    status: GenerationStatus::Failed,
-                    progress: 0,
-                    files: Vec::new(),
-                    error: Some(crate::providers::video::unknown_state_message("fal", other)),
-                    metadata: meta,
-                })
-            }
+            other => return Ok(Model3dGenerationPollResult::failed(crate::providers::video::unknown_state_message("fal", other), meta)),
         }
 
         // There is no FAILED status: a failed run is COMPLETED with `error`, and
@@ -2186,184 +1993,41 @@ impl Model3dProvider for FalModel3dProvider {
         // generation with no mesh. `error_type` is the machine-readable half
         // (content_policy_violation, image_load_error, request_timeout, …).
         if let Some(err) = status["error"].as_str().filter(|e| !e.is_empty()) {
-            let detail = match status["error_type"].as_str().filter(|t| !t.is_empty()) {
+            let why = match status["error_type"].as_str().filter(|t| !t.is_empty()) {
                 Some(t) => format!("{err} ({t})"),
                 None => err.to_string(),
             };
-            return Ok(finished(
-                GenerationStatus::Failed,
-                Some(format!("fal 3d generation failed: {detail}")),
-                Vec::new(),
-                meta,
-            ));
+            return failed(why, made_by_its_type(&status));
         }
 
-        let answer = gate.ask().await;
-        if answer == crate::providers::Fetch::StandAside {
-            let mut aside = finished(GenerationStatus::Completed, None, Vec::new(), meta);
-            crate::proxy::model3d_deliver::stand_aside(&mut aside);
-            return Ok(aside);
-        }
-        // Keeping nothing, the links are handed out: each is checked, no file
-        // is downloaded.
-        let links_only = matches!(answer, crate::providers::Fetch::LinksOnly { .. });
-
-        let result = self.queue_get(&job.response_url, &api_key, "result").await?;
-        if !result.status.is_success() {
-            // The stored result of a COMPLETED request is final. A non-2xx
-            // carrying fal's envelope is its verdict on the run — usually a 422
-            // the runner raised, which also never reached the status `error`.
-            if result.is_verdict() {
-                return Ok(finished(
-                    GenerationStatus::Failed,
-                    Some(format!("fal 3d generation failed: {}", result.describe())),
-                    Vec::new(),
-                    meta,
-                ));
-            }
-            return Err(result.into_error("result", true));
-        }
-        let Some(result) = result.json else {
-            return Err(ProviderError::RequestFailed {
-                message: "fal 3d result answered 2xx with a body that is not JSON".into(),
-                status_code: None,
-                provider_error: None,
-                retryable: true,
-            });
+        let Some(turn) = turn(gate).await else {
+            return Ok(Model3dGenerationPollResult::standing_aside(meta));
         };
-
-        let spec = resolve_spec(&handle.model);
-        let outputs = resolve_operation(&handle.model).map(|op| op.outputs).or(spec.map(|s| s.outputs)).unwrap_or_default();
-        if !outputs.is_empty() {
-            return self.collect_outputs(outputs, handle, &result, meta, links_only).await;
+        // The stored result of a COMPLETED request is final: fal's error there
+        // is its verdict on the run, usually a 422 the runner raised, which
+        // never reached the status `error`.
+        let answer = self.queue_get(&job.response_url).await?;
+        if let Some(Refusal { why, refused: Refused::ForGood }) = fal_result_refusal(&answer) {
+            return failed(why, made_by_the_run(&answer));
         }
-
-        // Some endpoints name it `model_mesh` and some `model_glb`, so both are
-        // read rather than assumed; one that returns two meshes says which.
-        let mesh = match spec.and_then(|s| s.mesh_field) {
-            Some(field) => result.get(field),
-            None => result.get("model_mesh").or_else(|| result.get("model_glb")),
-        };
-        let Some((mesh_url, mesh_ct)) = mesh.and_then(file_url) else {
-            return Ok(finished(
-                GenerationStatus::Failed,
-                Some("fal 3d completed without a mesh in its result".into()),
-                Vec::new(),
-                meta,
-            ));
-        };
-
-        let mesh = match self.fetch_or_check(mesh_url, links_only).await {
-            Ok(v) => v,
-            Err(AssetError::Transient(e)) => return Err(e),
-            Err(AssetError::Gone(why)) => {
-                return Ok(finished(
-                    GenerationStatus::Failed,
-                    Some(format!("fal 3d mesh could not be downloaded: {why}")),
-                    Vec::new(),
-                    meta,
-                ))
-            }
-        };
-        let content_type = if mesh_ct.is_empty() { mesh.content_type } else { mesh_ct.to_string() };
-        let mut files = vec![Model3dFile {
-            kind: Model3dAssetKind::Mesh,
-            format: format_of(mesh_url, &content_type),
-            content_type,
-            bytes: mesh.bytes,
-            // No fal 3D endpoint reports a triangle count, and the request's
-            // target_polycount is the ask, not the result.
-            polycount: None,
-            width: None,
-            height: None,
-            manifest: None,
-            source_url: Some(mesh_url.to_string()),
-            size_bytes: mesh.size_bytes,
-        }];
-
-        // Rodin returns its PBR maps separately, as fal `Image`s — the only
-        // producer of `Model3dAssetKind::Texture` so far. One bad texture must
-        // not fail a generation whose mesh is fine: the mesh is the deliverable.
-        if let Some(textures) = result.get("textures").and_then(Value::as_array) {
-            for t in textures {
-                let Some((url, declared_ct)) = file_url(t) else { continue };
-                match self.fetch_or_check(url, links_only).await {
-                    Ok(texture) => {
-                        let content_type =
-                            if declared_ct.is_empty() { texture.content_type } else { declared_ct.to_string() };
-                        let dimension = |k: &str| t.get(k).and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok());
-                        files.push(Model3dFile {
-                            kind: Model3dAssetKind::Texture,
-                            format: format_of(url, &content_type),
-                            content_type,
-                            bytes: texture.bytes,
-                            polycount: None,
-                            width: dimension("width"),
-                            height: dimension("height"),
-                            manifest: None,
-                            source_url: Some(url.to_string()),
-                            size_bytes: texture.size_bytes,
-                        });
-                    }
-                    Err(AssetError::Transient(e)) => {
-                        tracing::warn!(url = %url, error = %e, "fal 3d: skipping a texture that would not download")
-                    }
-                    Err(AssetError::Gone(why)) => {
-                        tracing::warn!(url = %url, reason = %why, "fal 3d: skipping a texture that would not download")
-                    }
-                }
-            }
+        let result = answer.json_unless(fal_result_refusal)?;
+        if let Some(id) = result["rig_task_id"].as_str() {
+            meta.insert("rig_task_id".into(), json!(id));
         }
-
-        Ok(finished(GenerationStatus::Completed, None, files, meta))
-    }
-
-    async fn estimate_cost(
-        &self,
-        model: &ModelSchema,
-        _request: &Model3dGenerationRequest,
-    ) -> Result<CostEstimate, ProviderError> {
-        // fal's price for the default request; litegen's pricing applies the
-        // row's rules (Hunyuan's textured_mesh ×3, Rodin's HighPack ×3) to the
-        // quote, the reservation and the charge alike.
-        Ok(build_cost_estimate(model.pricing.base_cost_usd, 0.0, CostSource::Estimated, Some(json!({ "model": model.id }))))
+        match files_of(handle, &result) {
+            Ok(named) => self.files.finish(named, turn.links_only, meta).await,
+            Err(why) => Ok(Model3dGenerationPollResult::failed(why, meta)),
+        }
     }
 
     async fn check_key(&self) -> KeyCheck {
-        check_key(&self.client, self.config.as_ref(), self.api_key()).await
+        check_key(&self.api).await
     }
 
-    /// `PUT …/requests/{id}/cancel`. A queued request is removed and never runs
-    /// (or bills); a running one is signalled and may still finish.
-    ///
-    /// @see <https://fal.ai/docs/documentation/model-apis/inference/queue> (Cancel a Request)
+    /// `PUT …/requests/{id}/cancel` ([`queue_cancel`]).
     async fn cancel(&self, handle: &Model3dGenerationHandle) -> Result<CancelOutcome, ProviderError> {
-        let api_key = self.api_key()?;
         let job = self.job(handle)?;
-        let resp = crate::providers::inject_trace_headers(
-            self.client.put(&job.cancel_url).authorized(&self.auth, &api_key)?,
-        )
-        .send()
-        .await
-        .map_err(|e| ProviderError::RequestFailed {
-            message: format!("fal 3d cancel failed: {e}"),
-            status_code: None,
-            provider_error: None,
-            retryable: true,
-        })?;
-        let status = resp.status();
-        let body: Value = resp.json().await.unwrap_or(Value::Null);
-        match (status.as_u16(), body["status"].as_str()) {
-            (200..=299, _) => Ok(CancelOutcome::Requested),
-            (400, Some("ALREADY_COMPLETED")) => Ok(CancelOutcome::AlreadyFinished),
-            (404, _) => Ok(CancelOutcome::NotFound),
-            _ => Err(ProviderError::RequestFailed {
-                message: format!("fal 3d cancel returned HTTP {}", status.as_u16()),
-                status_code: Some(status.as_u16()),
-                provider_error: Some(body),
-                retryable: transient(status),
-            }),
-        }
+        queue_cancel(self.api.request_to(Method::PUT, &job.cancel_url)?).await
     }
 }
 
@@ -2371,17 +2035,14 @@ impl Model3dProvider for FalModel3dProvider {
 mod tests {
     use super::*;
     use crate::capabilities::{CapabilityRegistry, ParamSpec, RefProviderFormat};
-    use crate::proxy::materializer::{Cleanup, MaterializedRef};
+    use crate::proxy::materializer::{MaterializedRef, MaterializedRefForm};
     use wiremock::matchers::{header as header_is, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     // ─── Fixtures ───────────────────────────────────────────────────────────
 
     fn catalog() -> CapabilityRegistry {
-        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        p.pop();
-        p.push("models");
-        CapabilityRegistry::from_dir(&p).expect("the shipped catalog loads")
+        CapabilityRegistry::shipped()
     }
 
     fn schema(id: &str) -> ModelSchema {
@@ -2399,7 +2060,7 @@ mod tests {
             options: Some(json!({ "platform_api_base": server.uri() })),
             ..Default::default()
         });
-        p.public_assets_only = false;
+        p.files.public_only = false;
         p
     }
 
@@ -2429,7 +2090,7 @@ mod tests {
             extra: None,
             source: None,
             animations: Vec::new(), fps: None,
-            skeleton: None, joint_naming: None, height_m: None, preflight: None, fbx_color_space: None, fbx_light_units: None, usd_light_units: None, dae_morphs: None, usdz_root: None, usd_clips: None, format_source: None,output_packages: None, ktx2_textures: None,
+            skeleton: None, joint_naming: None, height_m: None, preflight: None, fbx_color_space: None, fbx_light_units: None, fbx_encoding: None, usd_light_units: None, dae_morphs: None, usdz_root: None, usd_clips: None, format_source: None,output_packages: None, ktx2_textures: None,
             texture_resolution: None, keep_uvs: None,
             ground: None, center: None,
         }
@@ -2441,12 +2102,11 @@ mod tests {
                 .iter()
                 .map(|u| MaterializedRef { role: "init".into(), form: MaterializedRefForm::Url(u.to_string()), time_s: None })
                 .collect(),
-            cleanup: Cleanup::empty(),
         }
     }
 
     fn no_images() -> MaterializedRequest {
-        MaterializedRequest { refs: vec![], cleanup: Cleanup::empty() }
+        MaterializedRequest { refs: vec![] }
     }
 
     /// Accept a submit to `endpoint`, answering with queue URLs on the mock.
@@ -2634,7 +2294,6 @@ mod tests {
                 .iter()
                 .map(|r| MaterializedRef { role: r.to_string(), form: MaterializedRefForm::Url(format!("https://example.com/{r}.png")), time_s: None })
                 .collect(),
-            cleanup: Cleanup::empty(),
         }
     }
 
@@ -2765,7 +2424,6 @@ mod tests {
         let b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, PNG);
         let refs = MaterializedRequest {
             refs: vec![MaterializedRef { role: "init".into(), form: MaterializedRefForm::Base64(b64.clone()), time_s: None }],
-            cleanup: Cleanup::empty(),
         };
         provider(&server)
             .generate(&schema("fal/trellis"), &base("", "fal/trellis"), &extras(&["glb"]), &refs)
@@ -2801,25 +2459,6 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, ProviderError::InvalidRequest(ref m) if m.contains("0..=65535")), "{err}");
-
-        // A multipart ref cannot be expressed in a JSON body.
-        let refs = MaterializedRequest {
-            refs: vec![MaterializedRef {
-                role: "init".into(),
-                form: MaterializedRefForm::MultipartField {
-                    field_name: "image".into(),
-                    bytes: bytes::Bytes::from_static(&PNG),
-                    content_type: "image/png".into(),
-                },
-                time_s: None,
-            }],
-            cleanup: Cleanup::empty(),
-        };
-        let err = p
-            .generate(&schema("fal/trellis"), &base("", "fal/trellis"), &extras(&["glb"]), &refs)
-            .await
-            .unwrap_err();
-        assert!(matches!(err, ProviderError::InvalidRequest(_)), "{err}");
 
         // Not a fal 3D model at all.
         let mut not_3d = schema("fal/trellis");
@@ -2885,6 +2524,24 @@ mod tests {
         assert!(err.to_string().contains("request_id"), "{err}");
     }
 
+    /// A gateway that gave up waiting for fal's queue (its own page, a 504 or
+    /// Cloudflare's 524) doesn't say whether the queue took the request, so it is
+    /// not sent again. One that fal answers itself was not taken.
+    #[tokio::test]
+    async fn a_submit_that_a_gateway_gave_up_on_may_have_been_taken() {
+        let page = |status: u16| ResponseTemplate::new(status).set_body_string("<html>Gateway Timeout</html>");
+        let fals_own = ResponseTemplate::new(504).insert_header("X-Fal-Error-Type", "request_timeout").set_body_json(json!({ "detail": "no runner in time" }));
+        for (answer, lost) in [(page(504), true), (page(524), true), (page(502), false), (fals_own, false)] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST")).and(path("/fal-ai/trellis")).respond_with(answer).mount(&server).await;
+            let err = provider(&server)
+                .generate(&schema("fal/trellis"), &base("", "fal/trellis"), &extras(&["glb"]), &images(&["https://example.com/a.png"]))
+                .await
+                .unwrap_err();
+            assert_eq!((matches!(err, ProviderError::Lost { .. }), err.is_retryable()), (lost, !lost), "{err:?}");
+        }
+    }
+
     // ─── Poll ───────────────────────────────────────────────────────────────
 
     const RODIN: &str = "fal-ai/hyper3d/rodin";
@@ -2915,6 +2572,54 @@ mod tests {
 
         let received = server.received_requests().await.unwrap();
         assert!(received.iter().all(|r| r.headers.get("authorization").unwrap() == "Key test-key"));
+    }
+
+    /// What a run that failed cost is fal's to say. "Server errors (HTTP 500+)
+    /// are never charged", and "Client-side errors like invalid inputs (HTTP 422)
+    /// may still be charged if a runner spent GPU time processing the request
+    /// before the error was detected". The refusals of a field are made before
+    /// anything runs, and an answer that names the units it billed says it itself.
+    /// @see <https://fal.ai/docs/documentation/model-apis/faq.md> (2026-12-26)
+    #[tokio::test]
+    async fn a_run_that_failed_may_have_been_billed_unless_fal_says_not() {
+        let refused = |kinds: &[&str]| {
+            let detail: Vec<Value> = kinds.iter().map(|kind| json!({ "loc": ["body", "prompt"], "msg": "no", "type": kind })).collect();
+            ResponseTemplate::new(422).set_body_json(json!({ "detail": detail }))
+        };
+        let broke = |status: u16, kind: &str| ResponseTemplate::new(status).insert_header("X-Fal-Error-Type", kind).set_body_json(json!({ "detail": "no" }));
+        let billing = |answer: ResponseTemplate, units: &str| answer.insert_header("X-Fal-Billable-Units", units);
+        let done = || json!({ "status": "COMPLETED" });
+        let ended = |kind: Value| json!({ "status": "COMPLETED", "error": "no", "error_type": kind });
+        let unread = || ResponseTemplate::new(500);
+        for (what, status, result, made) in [
+            ("what it made was withheld", done(), refused(&["content_policy_violation"]), Made::Maybe),
+            ("it made no picture", done(), refused(&["no_media_generated"]), Made::Maybe),
+            ("it had opened the file", done(), refused(&["value_error"]), Made::Maybe),
+            ("nobody knows its type", done(), refused(&["something_new"]), Made::Maybe),
+            ("it names no type", done(), ResponseTemplate::new(422).set_body_json(json!({ "detail": [{ "loc": ["body"], "msg": "no" }] })), Made::Maybe),
+            ("it isn't fal's list", done(), ResponseTemplate::new(422).set_body_json(json!({ "detail": "no" })), Made::Maybe),
+            ("a field was missing", done(), refused(&["missing"]), Made::Nothing),
+            ("fields were of the wrong kind", done(), refused(&["string_type", "enum", "less_than_equal"]), Made::Nothing),
+            ("a field, and what it made", done(), refused(&["missing", "content_policy_violation"]), Made::Maybe),
+            ("its runner broke", done(), broke(500, "runner_server_error"), Made::Nothing),
+            ("it ran out of time", done(), broke(504, "generation_timeout"), Made::Nothing),
+            // "… does not charge the caller for a request that ended with a 5xx status, even if you report units for it."
+            ("its runner broke, and named units", done(), billing(broke(500, "runner_server_error"), "1"), Made::Nothing),
+            ("withheld, and not billed", done(), billing(refused(&["content_policy_violation"]), "0"), Made::Nothing),
+            ("a field, and billed", done(), billing(refused(&["missing"]), "1.5"), Made::Maybe),
+            ("its queue: the runner broke", ended(json!("runner_disconnected")), unread(), Made::Nothing),
+            ("its queue: no runner came", ended(json!("startup_timeout")), unread(), Made::Nothing),
+            ("its queue: withheld", ended(json!("content_policy_violation")), unread(), Made::Maybe),
+            ("its queue: called off", ended(json!("client_cancelled")), unread(), Made::Maybe),
+            ("its queue: no type", ended(Value::Null), unread(), Made::Maybe),
+        ] {
+            let server = MockServer::start().await;
+            mount_get(&server, &status_path(RODIN, "x"), ResponseTemplate::new(200).set_body_json(status)).await;
+            mount_get(&server, &result_path(RODIN, "x"), result).await;
+            let poll = poll(&server, "fal/hyper3d-rodin", RODIN, "x").await.unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            let failure = poll.error.expect(what);
+            assert_eq!((poll.status, failure.made()), (GenerationStatus::Failed, made), "{what}: {failure}");
+        }
     }
 
     #[tokio::test]
@@ -3128,7 +2833,7 @@ mod tests {
         let server = MockServer::start().await;
         mount_completed_with_mesh(&server, "fal-ai/trellis", "big", ResponseTemplate::new(200).set_body_bytes(vec![0u8; 4096])).await;
         let mut p = provider(&server);
-        p.max_asset_bytes = 1024;
+        p.files.most = 1024;
         let failed = p.poll_status(&handle("fal/trellis", "fal-ai/trellis", "big", &server)).await.unwrap();
         assert_eq!(failed.status, GenerationStatus::Failed);
         assert!(failed.error.unwrap().contains("limit"));
@@ -3144,7 +2849,7 @@ mod tests {
             &result_path(RODIN, "tx"),
             ResponseTemplate::new(200).set_body_json(json!({
                 "model_mesh": { "url": format!("{files}/m.glb") },
-                "textures": [{ "url": format!("{files}/gone.png") }],
+                "textures": [{ "url": format!("{files}/gone.png"), "file_name": "roughness.png" }],
             })),
         )
         .await;
@@ -3153,6 +2858,32 @@ mod tests {
         let done = poll(&server, "fal/hyper3d-rodin", RODIN, "tx").await.unwrap();
         assert_eq!(done.status, GenerationStatus::Completed);
         assert_eq!(done.files.len(), 1, "the mesh is the deliverable; the map is a bonus");
+        assert_eq!(done.notes, ["fal's texture roughness.png could not be downloaded: its host answered HTTP 404"], "and the caller hears of it");
+    }
+
+    /// A texture whose download failed in passing is asked for
+    /// again with the rest, as every other file the caller paid for: it used
+    /// to be left out of a job called complete.
+    #[tokio::test]
+    async fn a_texture_that_fails_in_passing_is_asked_for_again() {
+        for status in [503, 429] {
+            let server = MockServer::start().await;
+            let files = server.uri() + "/files";
+            mount_get(&server, &status_path(RODIN, "tx"), ResponseTemplate::new(200).set_body_json(json!({ "status": "COMPLETED" }))).await;
+            mount_get(
+                &server,
+                &result_path(RODIN, "tx"),
+                ResponseTemplate::new(200).set_body_json(json!({
+                    "model_mesh": { "url": format!("{files}/m.glb") },
+                    "textures": [{ "url": format!("{files}/busy.png") }],
+                })),
+            )
+            .await;
+            mount_get(&server, "/files/m.glb", ResponseTemplate::new(200).set_body_bytes(b"glTF".to_vec())).await;
+            mount_get(&server, "/files/busy.png", ResponseTemplate::new(status)).await;
+            let polled = poll(&server, "fal/hyper3d-rodin", RODIN, "tx").await.map(|p| (p.status, p.files.len()));
+            assert!(matches!(&polled, Err(e) if e.is_retryable()), "HTTP {status}: {polled:?}");
+        }
     }
 
     /// A delivery gate for a job that keeps nothing: check the links.
@@ -3275,7 +3006,7 @@ mod tests {
         let server = MockServer::start().await;
         mount_completed_with_mesh(&server, "fal-ai/trellis", "ssrf", ResponseTemplate::new(200).set_body_bytes(b"secret".to_vec())).await;
         let mut p = provider(&server);
-        p.public_assets_only = true;
+        p.files.public_only = true;
         let failed = p.poll_status(&handle("fal/trellis", "fal-ai/trellis", "ssrf", &server)).await.unwrap();
         assert_eq!(failed.status, GenerationStatus::Failed);
         assert!(failed.error.unwrap().contains("refused"));
@@ -3288,13 +3019,13 @@ mod tests {
         // `.invalid` never resolves (RFC 2606). A lookup failure says nothing
         // about the URL, so it must not fail a job fal already finished.
         let server = MockServer::start().await;
+        mount_get(&server, &status_path("fal-ai/trellis", "dns"), ResponseTemplate::new(200).set_body_json(json!({ "status": "COMPLETED" }))).await;
+        let result = json!({ "model_mesh": { "url": "https://litegen-asset-host.invalid/m.glb" } });
+        mount_get(&server, &result_path("fal-ai/trellis", "dns"), ResponseTemplate::new(200).set_body_json(result)).await;
         let mut p = provider(&server);
-        p.public_assets_only = true;
-        match p.fetch_or_check("https://litegen-asset-host.invalid/m.glb", false).await {
-            Err(AssetError::Transient(e)) => assert!(e.is_retryable(), "{e}"),
-            Err(AssetError::Gone(why)) => panic!("a lookup failure was treated as permanent: {why}"),
-            Ok(_) => panic!("an unresolvable host cannot be fetched"),
-        }
+        p.files.public_only = true;
+        let polled = p.poll_status(&handle("fal/trellis", "fal-ai/trellis", "dns", &server)).await.map(|r| (r.status, r.error));
+        assert!(matches!(&polled, Err(e) if e.is_retryable()), "{polled:?}");
     }
 
     #[tokio::test]
@@ -3330,6 +3061,33 @@ mod tests {
         assert_eq!(polled.status, GenerationStatus::Processing);
     }
 
+    /// All of a model's endpoints run under one fal app, and a queue
+    /// URL names no more than that, so a row whose metadata is missing (a
+    /// write that failed, a tick that came before it) still finds its job,
+    /// whichever endpoint took it.
+    #[tokio::test]
+    async fn every_models_job_is_found_without_its_stage_context() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(wiremock::matchers::path_regex(r"^/[^/]+/[^/]+/requests/lost/status$"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "status": "IN_PROGRESS" })))
+            .mount(&server)
+            .await;
+        let catalog = crate::capabilities::CapabilityRegistry::shipped();
+        let mut lost = Vec::new();
+        let mut checked = 0;
+        for row in catalog.for_provider("fal").filter(|m| m.media_type == crate::capabilities::MediaType::Model3d) {
+            let h = Model3dGenerationHandle { provider_job_id: "lost".into(), provider: "fal".into(), model: row.id.clone(), stage_context: None };
+            checked += 1;
+            match provider(&server).poll_status(&h).await {
+                Ok(polled) if polled.status == GenerationStatus::Processing => {}
+                other => lost.push(format!("{}: {:?}", row.id, other.map(|p| p.status))),
+            }
+        }
+        assert!(lost.is_empty(), "{} of {checked} models lose a running job:\n{}", lost.len(), lost.join("\n"));
+        assert!(checked > 20, "only {checked} rows");
+    }
+
     #[tokio::test]
     async fn behind_a_proxy_base_the_queue_urls_name_the_app_not_the_endpoint() {
         // A configured api_base (a proxy) makes fal's own URLs untrusted, so
@@ -3354,8 +3112,9 @@ mod tests {
     // ─── Cancel and health ──────────────────────────────────────────────────
 
     #[tokio::test]
-    async fn cancel_maps_fals_three_answers() {
+    async fn cancel_maps_fals_four_answers() {
         let cases = [
+            (ResponseTemplate::new(200).set_body_json(json!({ "status": "OK" })), CancelOutcome::NeverRan),
             (ResponseTemplate::new(202).set_body_json(json!({ "status": "CANCELLATION_REQUESTED" })), CancelOutcome::Requested),
             (ResponseTemplate::new(400).set_body_json(json!({ "status": "ALREADY_COMPLETED" })), CancelOutcome::AlreadyFinished),
             (ResponseTemplate::new(404).set_body_json(json!({ "status": "NOT_FOUND" })), CancelOutcome::NotFound),
@@ -3405,34 +3164,6 @@ mod tests {
         .await;
     }
 
-    #[tokio::test]
-    async fn the_adapter_quotes_the_default_request_and_litegen_prices_the_rest() {
-        let p = FalModel3dProvider::new();
-        let hunyuan = schema("fal/hunyuan3d-v2");
-        let req = crate::types::Model3dGenerationRequest {
-            base: base("", "fal/hunyuan3d-v2"),
-            output_formats: None,
-            output_format: None,
-            fbx_color_space: None, fbx_light_units: None, usd_light_units: None, dae_morphs: None, usdz_root: None, usd_clips: None,
-            format_source: None,
-            output_packages: None, ktx2_textures: None,
-            texture: Some(true),
-            pbr: None,
-            target_polycount: None,
-            symmetry: None,
-            topology: None,
-            rig: None,
-            source_model: None,
-            animations: None, fps: None,
-            skeleton: None, joint_naming: None, height_m: None,
-            texture_resolution: None, keep_uvs: None,
-            ground: None, center: None,
-        };
-        let est = p.estimate_cost(&hunyuan, &req).await.unwrap();
-        assert_eq!(est.base_cost_usd, 0.16, "the row's base; the router applies texture ×3");
-        assert!(est.breakdown.unwrap().get("variable_pricing").is_none());
-    }
-
     // ─── The catalog and this adapter must agree ───────────────────────────
     //
     // catalog_conformance cannot see `resolve_spec`, so this is the only thing
@@ -3469,11 +3200,12 @@ mod tests {
         let mut x = extras(formats);
         x.height_m = height_m;
         x.source = Some(crate::providers::SourceInput {
-            bytes: glb.clone(),
+            bytes: glb.clone().into(),
             format: "glb".into(),
             sha256: "00".into(),
             facts: crate::proxy::model3d_source::SourceFacts { triangles: 12, skinned: false, textured: true },
             vendor_task_id: None,
+            vendor_key: Default::default(),
             front: None,
             joint_naming: None,
             delivered: Default::default(),
@@ -3598,7 +3330,7 @@ mod tests {
         let r = provider(&server).poll_status_gated(&h, &LinksOnly).await.unwrap();
         assert_eq!(r.status, GenerationStatus::Failed, "delivered {:?}", r.files.iter().map(|f| f.format.as_str()).collect::<Vec<_>>());
         let error = r.error.unwrap_or_default();
-        assert!(error.contains("rigged_character_fbx") && error.contains("keeps nothing"), "{error}");
+        assert!(error.contains("fal's fbx") && error.contains("keeps nothing"), "{error}");
     }
 
     #[test]
@@ -3613,6 +3345,9 @@ mod tests {
             assert_eq!(src.max_faces, op.source_max_faces, "{id}: face limit");
             assert_eq!(src.requires_texture, op.requires_texture, "{id}: texture");
             for (param, taken) in [
+                ("target_polycount", op.faces_field.is_some()),
+                ("topology", op.topology.is_some()),
+                ("texture", op.texture_field.is_some()),
                 ("height_m", op.height_field.is_some()),
                 ("pbr", op.pbr_field.is_some()),
                 ("keep_uvs", op.keep_uvs_field.is_some()),
@@ -3640,6 +3375,64 @@ mod tests {
             }
             assert!(m.docs_url.as_deref().is_some_and(|u| u.contains(op.endpoint)), "{id}: docs_url");
         }
+    }
+
+    /// fal's input schema for each endpoint its mesh rows reach: the drift
+    /// check's snapshots, which the weekly run reads again.
+    fn schemas() -> HashMap<String, Value> {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/model-drift/snapshots/fal");
+        let files = std::fs::read_dir(dir).unwrap().flatten().map(|e| e.path());
+        let mut schemas = HashMap::new();
+        for file in files.filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("carried-3d"))) {
+            for section in std::fs::read_to_string(&file).unwrap().split("## ").filter(|s| !s.trim().is_empty()) {
+                let (heading, requests) = section.split_once('\n').unwrap();
+                let requests: Value = serde_json::from_str(requests).unwrap_or_else(|e| panic!("{heading} in {}: {e}", file.display()));
+                schemas.insert(heading.split(" — ").next().unwrap().to_string(), requests.as_object().unwrap().values().next().unwrap().clone());
+            }
+        }
+        schemas
+    }
+
+    /// Every vendor field a row types has the values and the range each of its
+    /// endpoints' schemas gives it, so a tier fal adds is offered once the
+    /// weekly run has read it, and one it drops is refused here first.
+    #[test]
+    fn every_typed_extra_is_what_its_endpoints_schemas_say() {
+        /// Left out on purpose, and why.
+        const NARROWER: &[(&str, &str, &str)] = &[("fal/hi3d-v3", "resolution", "2048flash has no published price, and the multi-view endpoint has none")];
+        let schemas = schemas();
+        let mut wrong = Vec::new();
+        for id in MODELS.iter().chain(OPERATIONS) {
+            let m = schema(id);
+            let endpoints: Vec<&str> = match (resolve_spec(id), resolve_operation(id)) {
+                (Some(s), _) => [s.text_to_3d, s.image_to_3d, s.multiview_to_3d].into_iter().flatten().collect(),
+                (None, op) => vec![op.unwrap().endpoint],
+            };
+            for (key, spec) in &m.extra_params {
+                let fields: Vec<(&str, &Value)> = endpoints.iter().filter_map(|e| Some((*e, schemas.get(*e)?["properties"].get(key)?))).collect();
+                if fields.is_empty() {
+                    wrong.push(format!("{id}: no endpoint of it takes {key}"));
+                }
+                for (endpoint, field) in fields {
+                    // An optional field is `anyOf` its type and null.
+                    let field = field["anyOf"].as_array().and_then(|any| any.iter().find(|f| f["type"] != "null")).unwrap_or(field);
+                    // One value is a `const`, and "" in a list says what leaving the field out does.
+                    let only: Vec<Value> = field.get("const").map(|v| vec![v.clone()]).or(field["enum"].as_array().cloned()).unwrap_or_default();
+                    let (ours, fals) = match spec {
+                        ParamSpec::String(s) => (json!(s.enum_values), only.iter().filter(|v| *v != "").cloned().collect()),
+                        ParamSpec::Int(i) if !i.values.is_empty() => (json!(i.values), field["enum"].clone()),
+                        ParamSpec::Int(i) => (json!([i.min, i.max]), json!([field["minimum"].as_i64(), field["maximum"].as_i64()])),
+                        ParamSpec::Float(f) => (json!([f.min, f.max]), json!([field["minimum"].as_f64(), field["maximum"].as_f64()])),
+                        ParamSpec::Bool(_) => (json!("boolean"), field["type"].clone()),
+                        _ => continue,
+                    };
+                    if ours != fals && !NARROWER.iter().any(|(row, field, _)| row == id && field == key) {
+                        wrong.push(format!("{id} {key}: the row takes {ours}, {endpoint} {fals}"));
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     /// The texture sizes a row offers.
@@ -3691,11 +3484,10 @@ mod tests {
                 assert!(s.texture_resolution.unwrap().1.value(size).is_some(), "{id}: no name for {size}");
             }
             assert_eq!(m.params.contains_key("topology"), s.topology.is_some(), "{id}: topology");
-            assert_eq!(m.params.contains_key("symmetry"), s.symmetry_field.is_some(), "{id}: symmetry");
             // A row whose default goes out must have one wherever the price or
             // the readable size depends on it.
             if s.row_defaults {
-                for param in ["texture", "pbr", "texture_resolution", "topology", "symmetry"] {
+                for param in ["texture", "pbr", "texture_resolution", "topology"] {
                     let has_default = |p: &ParamSpec| crate::capabilities::pricing::param_default(p).is_some();
                     assert!(m.params.get(param).is_none_or(has_default), "{id}: {param} has no default to send");
                 }
@@ -3708,7 +3500,8 @@ mod tests {
                 (None, None) => {}
                 other => panic!("{id}: target_polycount declared {:?} but the endpoint's is {:?}", other.0.is_some(), other.1),
             }
-            for unmapped in ["rig", "negative_prompt"] {
+            // Meshy's `symmetry_mode` is "Accepted and ignored" (docs.meshy.ai/api/deprecations, 2026-12-27).
+            for unmapped in ["rig", "negative_prompt", "symmetry"] {
                 assert!(!m.params.contains_key(unmapped), "{id} declares {unmapped}, which litegen sends to no fal 3D endpoint");
             }
 
@@ -3760,19 +3553,15 @@ mod tests {
     }
 
     #[test]
-    fn format_comes_from_the_url_extension_before_the_content_type() {
-        assert_eq!(format_of("https://v3.fal.media/files/x/model.glb", "application/octet-stream"), "glb");
-        assert_eq!(format_of("https://v3.fal.media/files/x/mesh.obj?token=abc", "application/octet-stream"), "obj");
-        assert_eq!(format_of("https://x/model.glb?Expires=1&Signature=a.b.c", ""), "glb", "a query string is not an extension");
-        assert_eq!(format_of("https://v3.fal.media/files/x/abcdef", "model/stl"), "stl");
-        assert_eq!(format_of("https://x/y", "application/octet-stream"), "glb", "every fal 3D endpoint documents GLB");
-    }
-
-    #[test]
-    fn file_url_needs_a_url_and_tolerates_a_missing_content_type() {
-        assert_eq!(file_url(&json!({"url": "https://x/a.glb"})), Some(("https://x/a.glb", "")));
-        assert_eq!(file_url(&json!({"content_type": "model/gltf-binary"})), None);
-        assert_eq!(file_url(&json!("https://x/a.glb")), None);
+    fn a_result_file_needs_a_url_and_takes_what_else_fal_says_of_it() {
+        let file = |v: Value| result_file(Part::Texture, None, &v);
+        let bare = ResultFile::new(Part::Texture, None, "https://x/a.png");
+        assert_eq!(file(json!({ "url": "https://x/a.png" })), Some(bare.clone()));
+        let told = json!({ "url": "https://x/a.png", "content_type": "image/png", "file_name": "normal.png", "width": 1024, "height": 512 });
+        let whole = ResultFile { name: Some("normal.png".into()), content_type: Some("image/png".into()), width: Some(1024), height: Some(512), ..bare };
+        assert_eq!(file(told), Some(whole));
+        assert_eq!(file(json!({ "content_type": "model/gltf-binary" })), None);
+        assert_eq!(file(json!("https://x/a.png")), None);
     }
 
     #[test]
@@ -3792,7 +3581,7 @@ mod tests {
     fn the_provider_reports_unconfigured_rather_than_pretending() {
         let p = FalModel3dProvider::new();
         assert!(!p.is_configured());
-        assert!(matches!(p.api_key(), Err(ProviderError::NotConfigured(_))));
+        assert!(matches!(p.api.creds(), Err(ProviderError::NotConfigured(_))));
     }
 
     /// The key goes to fal's own Platform API only when fal itself is the
@@ -4000,16 +3789,14 @@ mod tests {
     #[tokio::test]
     async fn the_other_meshy_models_take_their_own_fields() {
         let id = "fal/meshy-v7.1";
-        let mut x = extras(&["glb"]);
-        x.symmetry = Some("on".into());
-        let body = sent_to(id, "meshy/v7.1/image-to-3d", base("", id), x, images(&[IMG])).await;
+        let body = sent_to(id, "meshy/v7.1/image-to-3d", base("", id), extras(&["glb"]), images(&[IMG])).await;
         assert_eq!(
             body,
-            json!({ "image_url": IMG, "should_texture": true, "enable_pbr": false, "topology": "triangle", "target_polycount": 30_000, "symmetry_mode": "on" }),
+            json!({ "image_url": IMG, "should_texture": true, "enable_pbr": false, "topology": "triangle", "target_polycount": 30_000 }),
             "7.1 remeshes by default, and returns every container without being asked"
         );
         let body = sent_to(id, "meshy/v7.1/text-to-3d", base("an owl", id), extras(&["glb"]), no_images()).await;
-        assert_eq!((&body["mode"], &body["symmetry_mode"]), (&json!("full"), &json!("auto")));
+        assert_eq!(body["mode"], "full");
 
         let id = "fal/meshy-t3-preview";
         let body = sent_to(id, "meshy/t3-preview/text-to-3d", base("an owl", id), extras(&["glb"]), no_images()).await;
@@ -4236,7 +4023,6 @@ mod tests {
                 .iter()
                 .map(|u| MaterializedRef { role: "style".into(), form: MaterializedRefForm::Url(u.to_string()), time_s: None })
                 .collect(),
-            cleanup: Cleanup::empty(),
         }
     }
 
@@ -4346,5 +4132,57 @@ mod tests {
         b.seed = Some(3);
         let body = sent_to(id, "fal-ai/trellis-2/retexture", b, x, styles(&[IMG])).await;
         assert_eq!(body, json!({ "mesh_url": glb_uri(&glb), "image_url": IMG, "texture_size": 2048, "seed": 3, "resolution": 512 }));
+    }
+
+    // ─── Operations: a low-poly remesh, and a split ─────────────────────────
+    // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=hyper3d/lowpoly/mesh-to-3d>
+    #[tokio::test]
+    async fn a_low_poly_remesh_names_its_faces_and_what_becomes_of_the_textures() {
+        let (id, endpoint) = ("fal/hyper3d-lowpoly-remesh", "hyper3d/lowpoly/mesh-to-3d");
+        let (x, glb) = rig_extras(&["glb"], None);
+        let body = sent_to(id, endpoint, base("", id), x, no_images()).await;
+        assert_eq!(
+            body,
+            json!({
+                "model_url": glb_uri(&glb), "mesh_mode": "Quad", "face_count": 4_000, "transfer_texture": true, "resolution": "Basic",
+                "geometry_file_format": "glb",
+            })
+        );
+        let (mut x, glb) = rig_extras(&["glb", "fbx"], None);
+        x.topology = Some("triangle".into());
+        x.target_polycount = Some(800);
+        x.texture = Some(false);
+        x.texture_resolution = Some(4096);
+        // A rig comes as a second model, which litegen would not hand out.
+        x.extra = Some(json!({ "rigging": true }));
+        let body = sent_to(id, endpoint, base("", id), x, no_images()).await;
+        assert_eq!(
+            body,
+            json!({
+                "model_url": glb_uri(&glb), "mesh_mode": "Raw", "face_count": 800, "transfer_texture": false, "resolution": "High",
+                "geometry_file_format": "fbx",
+            })
+        );
+    }
+
+    // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=hitem3d/hi3d/split>
+    #[tokio::test]
+    async fn a_split_is_a_general_one_or_a_characters() {
+        let endpoint = "hitem3d/hi3d/split";
+        for (id, extra, body) in [
+            ("fal/hi3d-split", None, json!({ "model": "general", "export_format": "glb" })),
+            ("fal/hi3d-split", Some(json!({ "level": "high" })), json!({ "model": "general", "level": "high", "export_format": "glb" })),
+            // The other kind's fields are not this one's, and neither says which kind it is.
+            ("fal/hi3d-split", Some(json!({ "part": "a", "model": "character" })), json!({ "model": "general", "export_format": "glb" })),
+            ("fal/hi3d-character-split", None, json!({ "model": "character", "export_format": "glb" })),
+            ("fal/hi3d-character-split", Some(json!({ "part": "f", "joint": "none" })), json!({ "model": "character", "part": "f", "joint": "none", "export_format": "glb" })),
+        ] {
+            // Whatever is asked for, a glb is what holds the parts apart.
+            let (mut x, glb) = rig_extras(&["glb", "fbx"], None);
+            x.extra = extra;
+            let mut want = body;
+            want["mesh_url"] = json!(glb_uri(&glb));
+            assert_eq!(sent_to(id, endpoint, base("", id), x, no_images()).await, want, "{id}");
+        }
     }
 }

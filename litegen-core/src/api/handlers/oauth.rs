@@ -1,146 +1,342 @@
-//! OAuth 2.0 handlers for GitHub and Google.
+//! Signing in with GitHub or Google, joining an organization with one through an invitation, and connecting one to the
+//! account a person is signed in to.
 //!
-//! All HTTP calls to provider APIs are done with `reqwest` — no oauth2/openidconnect crate
-//! is needed for the simple authorization-code flow.  The endpoint base URLs are taken from
-//! `AppState.oauth.{github,google}_{authorize,api,token,userinfo}_base` so tests can inject
-//! a wiremock server without touching real provider APIs.
+//! One round trip serves all three and both providers ([`Provider`] holds what differs between those). It starts by
+//! sending the browser to the provider, with what has to come back kept in cookies ([`ROUND_TRIP`]), and ends at
+//! `/auth/redirect`, where the provider sends the browser with a code. A person is looking at that browser, so every
+//! answer there is a page of the dashboard: the one they asked for, or the one they started from with a code for what
+//! went wrong ([`Refused`]), which that page puts into words.
+//!
+//! The providers' addresses come from `AppState.oauth`, so a test can put a server of its own in their place.
 
-use axum::{
-    extract::{Query, State},
-    http::{HeaderMap, StatusCode},
-    response::{IntoResponse, Response},
-    Json,
-};
-use serde::Deserialize;
-use serde_json::json;
 use std::sync::Arc;
+use std::time::Duration;
 
+use axum::extract::{Extension, State};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use crate::api::audit::{self, Actor};
+use crate::api::errors::{error, internal, missing_permission};
 use crate::api::handlers::auth_password::create_org_for_user;
-use crate::api::middleware::{cookie_value, AppState};
+use crate::api::middleware::address_limit::Visitor;
+use crate::api::middleware::{cookie_value, cookies_are_secure, create_session_cookies, person_required, AppState, KeyContext};
+use crate::auth::oauth::{OAuthConfig, ProviderConfig};
+use crate::auth::permissions::Permission;
 use crate::auth::tokens::{constant_time_eq, generate_session_token};
 use crate::config::Mode;
+use crate::db::{Accepted, Disconnected, SignInWays};
 use crate::types::{Role, User};
+use crate::api::extract::{ApiPath, ApiQuery};
 
-// ─── Shared helpers ───────────────────────────────────────────────────────────
+// ─── The providers ────────────────────────────────────────────────────────────
 
-fn error_resp(code: StatusCode, error_code: &str, message: &str) -> Response {
-    (
-        code,
-        Json(json!({
-            "error": {
-                "code": error_code,
-                "message": message,
-                "type": "oauth_error"
+/// Whom people sign in with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Provider {
+    GitHub,
+    Google,
+}
+
+/// Who a provider says signed in.
+struct Identity {
+    provider: Provider,
+    /// Theirs at the provider, which stays the same when their name or address changes.
+    id: String,
+    /// An address the provider has verified, in lower case, as accounts store theirs.
+    email: String,
+}
+
+#[derive(Deserialize)]
+struct TokenAnswer {
+    access_token: Option<String>,
+    error: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct GitHubUser {
+    /// A number, so far.
+    id: Value,
+}
+
+#[derive(Deserialize)]
+struct GitHubEmail {
+    email: String,
+    primary: bool,
+    verified: bool,
+}
+
+#[derive(Deserialize)]
+struct GoogleUser {
+    sub: String,
+    email: String,
+    /// `true`, or "true" from some versions of its API.
+    email_verified: Option<Value>,
+}
+
+/// How long one call to a provider may take. A person is waiting for the page.
+const PROVIDER_TIMEOUT: Duration = Duration::from_secs(15);
+
+impl Provider {
+    const ALL: [Self; 2] = [Self::GitHub, Self::Google];
+
+    fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|p| p.name() == name)
+    }
+
+    /// What an address, a cookie and the database call it.
+    fn name(self) -> &'static str {
+        match self {
+            Self::GitHub => "github",
+            Self::Google => "google",
+        }
+    }
+
+    /// Its client id and secret, where the deployment has them.
+    fn config(self, oauth: &OAuthConfig) -> Option<&ProviderConfig> {
+        match self {
+            Self::GitHub => oauth.github.as_ref(),
+            Self::Google => oauth.google.as_ref(),
+        }
+    }
+
+    /// Its page that asks the person, which sends them back with `nonce`.
+    fn authorize_url(self, oauth: &OAuthConfig, config: &ProviderConfig, nonce: &str) -> String {
+        let (page, asks) = match self {
+            Self::GitHub => {
+                (format!("{}/login/oauth/authorize", oauth.github_authorize_base.as_deref().unwrap_or("https://github.com")), "scope=user:email")
             }
-        })),
-    )
-        .into_response()
+            Self::Google => (
+                format!("{}/o/oauth2/v2/auth", oauth.google_authorize_base.as_deref().unwrap_or("https://accounts.google.com")),
+                "response_type=code&scope=openid%20email%20profile",
+            ),
+        };
+        format!(
+            "{page}?client_id={}&redirect_uri={}&{asks}&state={}",
+            urlencoding::encode(&config.client_id),
+            urlencoding::encode(&redirect_uri(oauth)),
+            urlencoding::encode(nonce)
+        )
+    }
+
+    /// Who `code` stands for.
+    async fn identity(self, oauth: &OAuthConfig, code: &str) -> Result<Identity, Refused> {
+        let config = self.config(oauth).ok_or(Refused::NotConfigured)?;
+        let http = crate::util::ssrf::no_redirect_client_with_timeout(PROVIDER_TIMEOUT);
+        match self {
+            Self::GitHub => {
+                let tokens = oauth.github_token_base.as_deref().unwrap_or("https://github.com");
+                let body = json!({ "client_id": config.client_id, "client_secret": config.client_secret, "code": code });
+                let token = access_token(http.post(format!("{tokens}/login/oauth/access_token")).json(&body)).await?;
+                let api = oauth.github_api_base.as_deref().unwrap_or("https://api.github.com");
+                let about = |path: &str| http.get(format!("{api}{path}")).bearer_auth(&token).header(header::USER_AGENT, "litegen");
+                let user: GitHubUser = ask(about("/user")).await?;
+                let emails: Vec<GitHubEmail> = ask(about("/user/emails")).await?;
+                let email = emails.into_iter().find(|e| e.primary && e.verified).ok_or(Refused::NoVerifiedEmail)?.email;
+                let id = match user.id {
+                    Value::Number(id) => id.to_string(),
+                    Value::String(id) => id,
+                    _ => return Err(Refused::Upstream),
+                };
+                Ok(Identity { provider: self, id, email: email.to_lowercase() })
+            }
+            Self::Google => {
+                let tokens = oauth.google_token_base.as_deref().unwrap_or("https://oauth2.googleapis.com");
+                let body = format!(
+                    "grant_type=authorization_code&code={}&client_id={}&client_secret={}&redirect_uri={}",
+                    urlencoding::encode(code),
+                    urlencoding::encode(&config.client_id),
+                    urlencoding::encode(&config.client_secret),
+                    urlencoding::encode(&redirect_uri(oauth))
+                );
+                let request = http.post(format!("{tokens}/token")).header(header::CONTENT_TYPE, "application/x-www-form-urlencoded").body(body);
+                let token = access_token(request).await?;
+                let userinfo = oauth.google_userinfo_base.as_deref().unwrap_or("https://openidconnect.googleapis.com");
+                let user: GoogleUser = ask(http.get(format!("{userinfo}/v1/userinfo")).bearer_auth(&token)).await?;
+                if !matches!(&user.email_verified, Some(Value::Bool(true))) && user.email_verified != Some(json!("true")) {
+                    return Err(Refused::NoVerifiedEmail);
+                }
+                Ok(Identity { provider: self, id: user.sub, email: user.email.to_lowercase() })
+            }
+        }
+    }
 }
 
-/// Error response that also clears the OAuth state cookie to prevent reuse.
-/// Use this for ALL error returns inside `github_callback` and `google_callback`.
-fn error_resp_clear_state(code: StatusCode, error_code: &str, message: &str) -> Response {
-    let mut resp = error_resp(code, error_code, message);
-    resp.headers_mut().append("set-cookie", clear_oauth_state_cookie());
-    resp
+/// Where both providers send the browser back to: the address to register with them.
+fn redirect_uri(oauth: &OAuthConfig) -> String {
+    format!("{}/auth/redirect", oauth.callback_base.as_deref().unwrap_or(""))
 }
 
-/// A 500 from a callback (SEC-DBERR): the class stays in `error_code`, the
-/// detail goes to the server log, never to the visitor, and the state cookie
-/// is cleared as on every callback error.
-fn internal_clear_state(error_code: &str, detail: &dyn std::fmt::Display) -> Response {
-    tracing::error!(error = %detail, code = error_code, "OAuth callback failed");
-    error_resp_clear_state(StatusCode::INTERNAL_SERVER_ERROR, error_code, "internal server error")
+/// One call to a provider: its JSON answer.
+async fn ask<T: DeserializeOwned>(request: reqwest::RequestBuilder) -> Result<T, Refused> {
+    let answer = async { request.header(header::ACCEPT, "application/json").send().await?.json().await }.await;
+    answer.map_err(|e: reqwest::Error| {
+        tracing::warn!(error = %e, "a provider people sign in with did not answer as expected");
+        Refused::Upstream
+    })
 }
 
-/// Build a `Set-Cookie` header value that clears the `litegen_oauth_state` cookie.
-fn clear_oauth_state_cookie() -> axum::http::HeaderValue {
-    axum::http::HeaderValue::from_static(
-        "litegen_oauth_state=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0",
-    )
+/// The access token a provider gives for a code.
+async fn access_token(request: reqwest::RequestBuilder) -> Result<String, Refused> {
+    match ask(request).await? {
+        TokenAnswer { access_token: Some(token), error: None } if !token.is_empty() => Ok(token),
+        TokenAnswer { error, .. } => {
+            tracing::warn!(error = error.as_deref().unwrap_or("none given"), "a provider people sign in with gave no access token for a code");
+            Err(Refused::Upstream)
+        }
+    }
 }
 
-/// Build a `Set-Cookie` header value that sets the `litegen_oauth_state` cookie.
-fn make_oauth_state_cookie(token: &str) -> axum::http::HeaderValue {
-    let secure = std::env::var("LITEGEN__COOKIE_INSECURE_DEV").as_deref() != Ok("true");
-    let secure_str = if secure { "; Secure" } else { "" };
-    let val = format!(
-        "litegen_oauth_state={}; Path=/; HttpOnly; SameSite=Lax; Max-Age=600{}",
-        token, secure_str
-    );
-    axum::http::HeaderValue::from_str(&val)
-        .unwrap_or_else(|_| axum::http::HeaderValue::from_static(""))
+// ─── What a round trip carries, and where it ends ─────────────────────────────
+
+/// The nonce the provider hands back, so only a round trip this browser started ends in it.
+const STATE: &str = "litegen_oauth_state";
+/// The provider it went to: both send the browser back to one address.
+const PROVIDER: &str = "litegen_oauth_provider";
+/// The page to open once signed in.
+const NEXT: &str = "litegen_oauth_next";
+/// The token of the invitation being accepted.
+const INVITE: &str = "litegen_oauth_invite";
+/// The session, by its stored id, whose account the provider is being connected to.
+const CONNECT: &str = "litegen_oauth_connect";
+
+/// Every cookie of a round trip. Each start and each end sets or clears all of them, so nothing of an abandoned one
+/// (they live ten minutes) is carried into the next.
+const ROUND_TRIP: [&str; 5] = [STATE, PROVIDER, NEXT, INVITE, CONNECT];
+
+/// Whether the cookies of a round trip and of the sign-in at its end go over HTTPS only: by the address the provider sends
+/// the browser back to, since that is where they are read.
+fn secure(state: &AppState) -> bool {
+    let back_home = state.oauth.callback_base.as_deref().is_some_and(crate::config::is_plain_and_local);
+    cookies_are_secure(&state.router.config, &Visitor { on_their_own_computer: back_home, ..Default::default() })
 }
 
-/// Build a `Set-Cookie` header value storing the post-login `next` target.
-fn make_oauth_next_cookie(next: &str) -> axum::http::HeaderValue {
-    let secure = std::env::var("LITEGEN__COOKIE_INSECURE_DEV").as_deref() != Ok("true");
-    let secure_str = if secure { "; Secure" } else { "" };
-    let val = format!(
-        "litegen_oauth_next={}; Path=/; HttpOnly; SameSite=Lax; Max-Age=600{}",
-        urlencoding::encode(next),
-        secure_str
-    );
-    axum::http::HeaderValue::from_str(&val)
-        .unwrap_or_else(|_| axum::http::HeaderValue::from_static(""))
+/// Set the cookies `given`, whose values hold nothing a cookie can't, and clear the round trip's others.
+fn set_round_trip(response: &mut Response, given: &[(&str, String)], secure: bool) {
+    let secure = if secure { "; Secure" } else { "" };
+    for name in ROUND_TRIP {
+        let cookie = match given.iter().find(|(n, _)| *n == name) {
+            Some((_, value)) => format!("{name}={value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=600{secure}"),
+            None => format!("{name}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"),
+        };
+        if let Ok(cookie) = HeaderValue::from_str(&cookie) {
+            response.headers_mut().append(header::SET_COOKIE, cookie);
+        }
+    }
 }
 
-/// Build a `Set-Cookie` header value that clears the `litegen_oauth_next` cookie.
-fn clear_oauth_next_cookie() -> axum::http::HeaderValue {
-    axum::http::HeaderValue::from_static(
-        "litegen_oauth_next=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0",
-    )
+/// Why a round trip ended without what it was for. [`code`](Self::code) goes to the page it started from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Refused {
+    /// The person said no at the provider.
+    AccessDenied,
+    /// Its cookies are gone, or another round trip's: it took over ten minutes, or began in another browser.
+    Expired,
+    /// The deployment has no client id and secret for this provider.
+    NotConfigured,
+    /// The provider couldn't be reached, or refused the code.
+    Upstream,
+    /// The provider knows no address of theirs that it has verified.
+    NoVerifiedEmail,
+    /// Single-tenant: no account has this address, and only an invitation makes one.
+    NotInvited,
+    /// An account with a password has this address. Its owner signs in with that and connects the provider.
+    PasswordAccount,
+    /// An account that signs in with the other provider has this address. The same goes for its owner.
+    AccountExists,
+    /// Their account is deactivated.
+    AccountInactive,
+    /// The provider's address isn't one an account can be made with.
+    InvalidEmail,
+    /// The provider's address isn't the one invited, or the one of the account to connect to.
+    EmailMismatch,
+    /// The invitation was used, revoked or ran out, or there is none by this token.
+    InvitationInvalid,
+    /// Whoever sent the invitation may no longer invite to its role.
+    InvitationRevoked,
+    /// Another account is connected to this GitHub or Google account.
+    ProviderInUse,
+    /// Something failed inside litegen; the log says what.
+    Server,
 }
 
-/// Build a `Set-Cookie` header value storing the pending invitation token.
-/// The callback reads this cookie raw (no URL-decode), so we write it raw too;
-/// invite tokens are URL-safe hex (`generate_session_token`), so no encoding is needed.
-fn make_oauth_invite_cookie(token: &str) -> axum::http::HeaderValue {
-    let secure = std::env::var("LITEGEN__COOKIE_INSECURE_DEV").as_deref() != Ok("true");
-    let secure_str = if secure { "; Secure" } else { "" };
-    let val = format!(
-        "litegen_oauth_invite={}; Path=/; HttpOnly; SameSite=Lax; Max-Age=600{}",
-        token, secure_str
-    );
-    axum::http::HeaderValue::from_str(&val)
-        .unwrap_or_else(|_| axum::http::HeaderValue::from_static(""))
+impl Refused {
+    fn code(self) -> &'static str {
+        match self {
+            Self::AccessDenied => "access_denied",
+            Self::Expired => "sign_in_expired",
+            Self::NotConfigured => "oauth_not_configured",
+            Self::Upstream => "oauth_upstream_error",
+            Self::NoVerifiedEmail => "no_verified_email",
+            Self::NotInvited => "account_not_invited",
+            Self::PasswordAccount => "email_password_account",
+            Self::AccountExists => "account_exists",
+            Self::AccountInactive => "account_inactive",
+            Self::InvalidEmail => "invalid_email",
+            Self::EmailMismatch => "email_mismatch",
+            Self::InvitationInvalid => "invitation_invalid",
+            Self::InvitationRevoked => "invitation_revoked",
+            Self::ProviderInUse => "provider_in_use",
+            Self::Server => "server_error",
+        }
+    }
 }
 
-/// Build a `Set-Cookie` header value that clears the `litegen_oauth_invite` cookie.
-fn clear_oauth_invite_cookie() -> axum::http::HeaderValue {
-    axum::http::HeaderValue::from_static(
-        "litegen_oauth_invite=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0",
-    )
+impl From<sqlx::Error> for Refused {
+    fn from(e: sqlx::Error) -> Self {
+        tracing::error!(error = %e, "signing in with GitHub or Google failed inside litegen");
+        Self::Server
+    }
 }
 
-/// Build a `Set-Cookie` header value recording which provider (`github`/`google`)
-/// initiated the flow, so the unified `/auth/redirect` callback can dispatch.
-fn make_oauth_provider_cookie(provider: &str) -> axum::http::HeaderValue {
-    let secure = std::env::var("LITEGEN__COOKIE_INSECURE_DEV").as_deref() != Ok("true");
-    let secure_str = if secure { "; Secure" } else { "" };
-    let val = format!(
-        "litegen_oauth_provider={}; Path=/; HttpOnly; SameSite=Lax; Max-Age=600{}",
-        provider, secure_str
-    );
-    axum::http::HeaderValue::from_str(&val)
-        .unwrap_or_else(|_| axum::http::HeaderValue::from_static(""))
+/// Where a round trip started, which is where a person who gets nowhere is sent back to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Origin {
+    /// The sign-in page, on the way to `next`.
+    Login { next: Option<String> },
+    /// The page of the invitation with this token.
+    Invitation(String),
+    /// The account page of the session with this stored id.
+    Account(String),
 }
 
-/// Build a `Set-Cookie` header value that clears the `litegen_oauth_provider` cookie.
-fn clear_oauth_provider_cookie() -> axum::http::HeaderValue {
-    axum::http::HeaderValue::from_static(
-        "litegen_oauth_provider=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0",
-    )
+impl Origin {
+    /// By the cookies it left.
+    fn of(headers: &HeaderMap, next: Option<String>) -> Self {
+        match (cookie_value(headers, CONNECT), cookie_value(headers, INVITE)) {
+            (Some(session), _) => Self::Account(session),
+            (None, Some(token)) => Self::Invitation(token),
+            (None, None) => Self::Login { next },
+        }
+    }
+
+    fn refused(&self, why: Refused) -> Response {
+        let code = why.code();
+        go_to(&match self {
+            Self::Login { next: Some(next) } if next != "/" => format!("/login?error={code}&next={}", urlencoding::encode(next)),
+            Self::Login { .. } => format!("/login?error={code}"),
+            Self::Invitation(token) => format!("/invite/{}?invite_error={code}", urlencoding::encode(token)),
+            Self::Account(_) => format!("/account?connect_error={code}"),
+        })
+    }
 }
 
-/// Resolve the post-login redirect target: the `litegen_oauth_next` cookie
-/// set at `start`, judged again by [`safe_next`], else `/`.
-fn resolve_next_target(headers: &HeaderMap, api_mounts: &[String]) -> String {
-    cookie_value(headers, "litegen_oauth_next")
-        .and_then(|v| urlencoding::decode(&v).ok().map(|c| c.into_owned()))
-        .and_then(|n| safe_next(&n, api_mounts))
-        .unwrap_or_else(|| "/".to_string())
+/// A redirect to `location` that ends the round trip.
+fn go_to(location: &str) -> Response {
+    let mut response = redirect(location);
+    set_round_trip(&mut response, &[], true);
+    response
 }
+
+fn redirect(location: &str) -> Response {
+    (StatusCode::FOUND, [(header::LOCATION, crate::util::header_value(location).unwrap_or(HeaderValue::from_static("/")))]).into_response()
+}
+
+// ─── The page to open once signed in ──────────────────────────────────────────
 
 /// Where the gateway's own API is mounted on the origin a `next` lands on.
 /// Two settings can say so, and either may be the one that's set:
@@ -171,9 +367,9 @@ fn api_mount_of(base_url: &str) -> String {
         .unwrap_or_default()
 }
 
-/// The post-sign-in path a `next` value may name, normalized, or `None`.
-/// Both start routes (the cookie) and the callback (the `Location` header)
-/// use it.
+/// The page a `next` value may name, normalized, or `None`. A start judges it
+/// before it goes into the cookie, and the callback again before it goes out
+/// as `Location`.
 ///
 /// Browsers resolve some values that look like paths to another host:
 /// `/\evil.example`, because they read `\` as `/`, and
@@ -219,2307 +415,346 @@ fn safe_next(raw: &str, api_mounts: &[String]) -> Option<String> {
     Some(path)
 }
 
-/// Resolve an OAuth identity to a `User`, auto-creating in hosted mode.
-///
-/// Order:
-///  1. existing user by `(provider, oauth_id)` → use as-is.
-///  2. existing user by verified `email` → LINK the oauth id, use it.
-///  3. no user:
-///       - hosted: AUTO-CREATE user (no password; role Owner) + org + app.
-///       - single_tenant: invite-only → return `None` (caller emits 403).
-///
-/// Outcome of resolving an OAuth identity to a local account.
-enum ResolveOutcome {
-    /// Resolved (existing, linked, or newly created) user — proceed to log in.
-    User(User),
-    /// single_tenant invite-only: no account exists and auto-create is disabled.
-    NotInvited,
-    /// A password (non-OAuth) account already owns this email. We refuse to
-    /// silently link the OAuth identity onto it — see the security note below.
-    EmailOwnedByPassword,
-    /// Hosted social sign-up: the provider's email isn't one an account may
-    /// be made with (`auth::email::account_email`), and why.
-    InvalidEmail(&'static str),
-}
+// ─── The start ────────────────────────────────────────────────────────────────
 
-/// `email` MUST already be lowercased by the caller.
-async fn resolve_or_create_user(
-    state: &Arc<AppState>,
-    provider: &str,
-    oauth_id: &str,
-    email: &str,
-) -> Result<ResolveOutcome, sqlx::Error> {
-    if let Some(u) = state.db.get_user_by_oauth(provider, oauth_id).await? {
-        return Ok(ResolveOutcome::User(u));
-    }
-    if let Some(u) = state.db.get_user_by_email(email).await? {
-        // Account-linking by email. The OAuth provider verifies the email it
-        // asserts (GitHub primary+verified / Google email_verified, checked by
-        // the caller), so linking a second OAuth provider onto an account that
-        // was ALSO created via a verified OAuth provider is safe — both sides'
-        // emails are provider-verified.
-        //
-        // A password-only account, however, has NO proof of email ownership
-        // (password signup performs no email verification). Silently linking
-        // the OAuth identity onto it would enable OAuth pre-account-hijacking:
-        // an attacker pre-registers `victim@example.com` via password signup,
-        // then the victim's later "Sign in with Google" gets bound to the
-        // attacker's account. So we refuse to auto-link onto a password-only
-        // account; the user must sign in with their password (and may link the
-        // provider explicitly from account settings).
-        let already_oauth = u.oauth_github_id.is_some() || u.oauth_google_id.is_some();
-        if already_oauth {
-            state.db.link_oauth(&u.id, provider, oauth_id).await?;
-            return Ok(ResolveOutcome::User(u));
-        }
-        return Ok(ResolveOutcome::EmailOwnedByPassword);
-    }
-    if state.mode != Mode::Hosted {
-        // single_tenant is invite-only: an admin must create the account first.
-        return Ok(ResolveOutcome::NotInvited);
-    }
-
-    // The provider verifies the address it asserts, but an account is made
-    // only with one signup and invitations would take (review round 4, S5's
-    // note).
-    let email = match crate::auth::email::account_email(email) {
-        Ok(email) => email,
-        Err(why) => return Ok(ResolveOutcome::InvalidEmail(why)),
-    };
-
-    // Hosted auto-create: new owner user with the matching oauth id.
-    let now = chrono::Utc::now();
-    let user = User {
-        id: format!("user-{}", uuid::Uuid::new_v4()),
-        email: email.clone(),
-        password_hash: None,
-        role: Role::Owner,
-        oauth_github_id: if provider == "github" { Some(oauth_id.to_string()) } else { None },
-        oauth_google_id: if provider == "google" { Some(oauth_id.to_string()) } else { None },
-        created_at: now,
-        updated_at: now,
-        last_login_at: None,
-        is_active: true,
-        sign_in_epoch: 0,
-    };
-    // The account with its org, owner membership and first app, made together
-    // (shared with password signup).
-    create_org_for_user(&state.db, crate::db::OrgOwner::New(&user), &email, None).await?;
-    Ok(ResolveOutcome::User(user))
-}
-
-/// Create a session for `user_id`, set the session + csrf cookies, clear the
-/// OAuth state + next cookies, and redirect (302) to the resolved `next` target.
-async fn finish_oauth_login(state: &Arc<AppState>, user_id: &str, begun: i64, headers: &HeaderMap) -> Response {
-    let next = resolve_next_target(headers, &api_mounts(state));
-    // `begun`: the account's sign-in epoch, from the row the sign-in resolved
-    // (review round 5, finding 2): a reset, deactivation or password change
-    // that commits after it refuses the session.
-    match crate::api::middleware::create_session_cookies_at(&state.db, user_id, None, None, begun).await {
-        Ok((_st, _ct, sc, cc)) => {
-            let mut resp = StatusCode::FOUND.into_response();
-            resp.headers_mut().insert(
-                "location",
-                axum::http::HeaderValue::from_str(&next)
-                    .unwrap_or_else(|_| axum::http::HeaderValue::from_static("/")),
-            );
-            resp.headers_mut().append("set-cookie", sc);
-            resp.headers_mut().append("set-cookie", cc);
-            resp.headers_mut().append("set-cookie", clear_oauth_state_cookie());
-            resp.headers_mut().append("set-cookie", clear_oauth_next_cookie());
-            resp.headers_mut().append("set-cookie", clear_oauth_provider_cookie());
-            resp.headers_mut().append("set-cookie", clear_oauth_invite_cookie());
-            resp
-        }
-        Err(e) => internal_clear_state("session_error", &e),
-    }
-}
-
-/// 302 back to the AcceptInvite SPA page with an error code, clearing all OAuth
-/// round-trip cookies (incl. the invite cookie).
-fn invite_error_redirect(token: &str, code: &str) -> Response {
-    let location = format!("/invite/{}?invite_error={}", urlencoding::encode(token), code);
-    let mut resp = StatusCode::FOUND.into_response();
-    resp.headers_mut().insert(
-        "location",
-        axum::http::HeaderValue::from_str(&location)
-            .unwrap_or_else(|_| axum::http::HeaderValue::from_static("/")),
-    );
-    resp.headers_mut().append("set-cookie", clear_oauth_state_cookie());
-    resp.headers_mut().append("set-cookie", clear_oauth_provider_cookie());
-    resp.headers_mut().append("set-cookie", clear_oauth_next_cookie());
-    resp.headers_mut().append("set-cookie", clear_oauth_invite_cookie());
-    resp
-}
-
-/// Apply an invitation during an OAuth callback. On success the returned user is
-/// created/linked, added to the invited org, and the invite is consumed — caller
-/// then mints a session. On any invite failure returns a 302 redirect (Err).
-async fn apply_invitation_oauth(
-    state: &Arc<AppState>,
-    provider: &str,
-    oauth_id: &str,
-    email: &str,
-    invite_token: &str,
-) -> Result<(String, i64), Response> {
-    let inv = match state.db.get_invitation(invite_token).await {
-        Ok(Some(i)) => i,
-        Ok(None) => return Err(invite_error_redirect(invite_token, "invitation_invalid")),
-        Err(e) => return Err(internal_clear_state("db_error", &e)),
-    };
-    if inv.used_at.is_some() || inv.expires_at < chrono::Utc::now() {
-        return Err(invite_error_redirect(invite_token, "invitation_invalid"));
-    }
-    // Strict verified-email match (both already lowercased by the caller / storage).
-    if inv.email.to_lowercase() != email {
-        return Err(invite_error_redirect(invite_token, "email_mismatch"));
-    }
-    // Whoever sent it may still send it (review round 7, finding 6).
-    match crate::api::handlers::orgs::sender_may_still_invite(state.db.as_ref(), &inv).await {
-        Ok(true) => {}
-        Ok(false) => return Err(invite_error_redirect(invite_token, "invitation_revoked")),
-        Err(e) => return Err(internal_clear_state("db_error", &e)),
-    }
-
-    // Resolve the user without auto-creating a fresh org. A new account is
-    // made below, in the same transaction as the acceptance.
-    let (user, is_new) = match state.db.get_user_by_oauth(provider, oauth_id).await {
-        Ok(Some(u)) => (u, false),
-        Ok(None) => match state.db.get_user_by_email(email).await {
-            Ok(Some(u)) => {
-                // Same anti-pre-hijacking rule as resolve_or_create_user: only
-                // auto-link onto an account already backed by a verified OAuth
-                // provider. A password-only account's email is unverified here,
-                // so refuse to silently bind the OAuth identity onto it — the
-                // invitee can accept by signing in with their password instead.
-                if u.oauth_github_id.is_some() || u.oauth_google_id.is_some() {
-                    let _ = state.db.link_oauth(&u.id, provider, oauth_id).await;
-                    (u, false)
-                } else {
-                    return Err(invite_error_redirect(invite_token, "email_password_account"));
-                }
-            }
-            Ok(None) => {
-                let now = chrono::Utc::now();
-                let u = User {
-                    id: format!("user-{}", uuid::Uuid::new_v4()),
-                    email: email.to_string(),
-                    password_hash: None,
-                    role: inv.role,
-                    oauth_github_id: if provider == "github" { Some(oauth_id.to_string()) } else { None },
-                    oauth_google_id: if provider == "google" { Some(oauth_id.to_string()) } else { None },
-                    created_at: now,
-                    updated_at: now,
-                    last_login_at: None,
-                    is_active: true,
-                    sign_in_epoch: 0,
-                };
-                (u, true)
-            }
-            Err(e) => return Err(internal_clear_state("db_error", &e)),
-        },
-        Err(e) => return Err(internal_clear_state("db_error", &e)),
-    };
-
-    if !user.is_active {
-        return Err(invite_error_redirect(invite_token, "account_inactive"));
-    }
-
-    // One transaction: the invite consumed while neither accepted nor
-    // revoked, with the new account and the membership (idempotent). One
-    // used or revoked meanwhile leaves nothing written; a failure part way
-    // leaves the invite unused.
-    match state.db.accept_invitation(invite_token, is_new.then_some(&user), &user.id, &inv.org_id, inv.role).await {
-        Ok(true) => Ok((user.id, user.sign_in_epoch)),
-        Ok(false) => Err(invite_error_redirect(invite_token, "invitation_invalid")),
-        Err(e) => Err(internal_clear_state("db_error", &e)),
-    }
-}
-
-// ─── Query params ──────────────────────────────────────────────────────────────
-
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub struct StartParams {
-    #[serde(default)]
+    /// The page to open once signed in.
     pub next: Option<String>,
-    #[serde(default)]
+    /// The token of an invitation to accept with this sign-in.
     pub invite: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
-pub struct CallbackParams {
-    pub code: String,
-    pub state: String,
-}
-
-// ─── GitHub ───────────────────────────────────────────────────────────────────
-
-/// GET /v1/auth/oauth/github/start — Redirect to GitHub OAuth authorize page.
+/// GET /v1/auth/oauth/github/start — Sign in with GitHub: a redirect to its page.
 #[utoipa::path(
     get,
     path = "/v1/auth/oauth/github/start",
-    responses(
-        (status = 302, description = "Redirect to GitHub authorize page"),
-        (status = 404, description = "GitHub OAuth not configured", body = crate::types::ErrorResponse),
-    ),
-    tag = "Auth"
-)]
-pub async fn github_start(
-    State(state): State<Arc<AppState>>,
-    Query(params): Query<StartParams>,
-) -> Response {
-    let Some(cfg) = &state.oauth.github else {
-        return (StatusCode::NOT_FOUND, Json(json!({"error": {"code": "oauth_not_configured", "message": "GitHub OAuth is not configured"}}))).into_response();
-    };
-
-    let oauth_state = generate_session_token();
-    let callback_base = state.oauth.callback_base.as_deref().unwrap_or("");
-    // Unified callback: both providers redirect to `{base}/auth/redirect`; the
-    // `litegen_oauth_provider` cookie tells the callback which provider it is.
-    let redirect_uri = format!("{}/auth/redirect", callback_base);
-
-    let authorize_base = state
-        .oauth
-        .github_authorize_base
-        .as_deref()
-        .unwrap_or("https://github.com");
-    let url = format!(
-        "{}/login/oauth/authorize?client_id={}&redirect_uri={}&scope=user:email&state={}",
-        authorize_base,
-        urlencoding::encode(&cfg.client_id),
-        urlencoding::encode(&redirect_uri),
-        urlencoding::encode(&oauth_state),
-    );
-
-    let mut resp = StatusCode::FOUND.into_response();
-    resp.headers_mut().insert(
-        "location",
-        axum::http::HeaderValue::from_str(&url)
-            .unwrap_or_else(|_| axum::http::HeaderValue::from_static("/")),
-    );
-    resp.headers_mut()
-        .append("set-cookie", make_oauth_state_cookie(&oauth_state));
-    resp.headers_mut()
-        .append("set-cookie", make_oauth_provider_cookie("github"));
-    let mounts = api_mounts(&state);
-    if let Some(next) = params.next.as_deref().and_then(|n| safe_next(n, &mounts)) {
-        resp.headers_mut()
-            .append("set-cookie", make_oauth_next_cookie(&next));
-    } else {
-        // No target, or a refused one: an earlier flow's must not stand in.
-        resp.headers_mut().append("set-cookie", clear_oauth_next_cookie());
-    }
-    // Invitation tokens are hex; anything else could add attributes to the
-    // cookie it's written into.
-    if let Some(invite) = params.invite.as_deref().filter(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_alphanumeric())) {
-        resp.headers_mut()
-            .append("set-cookie", make_oauth_invite_cookie(invite));
-    } else {
-        // Nor may an earlier flow's invitation.
-        resp.headers_mut().append("set-cookie", clear_oauth_invite_cookie());
-    }
-    resp
-}
-
-/// GET /v1/auth/oauth/github/callback — Handle GitHub OAuth callback.
-#[utoipa::path(
-    get,
-    path = "/v1/auth/oauth/github/callback",
     params(
-        ("code" = String, Query, description = "Authorization code from GitHub"),
-        ("state" = String, Query, description = "State for CSRF verification"),
+        ("next" = Option<String>, Query, description = "The page of the dashboard to open once signed in: a path on its own origin"),
+        ("invite" = Option<String>, Query, description = "The token of an invitation to accept with this sign-in"),
     ),
     responses(
-        (status = 302, description = "Redirect to app after successful auth"),
-        (status = 400, description = "State mismatch or no verified email", body = crate::types::ErrorResponse),
-        (status = 403, description = "Account not found or inactive", body = crate::types::ErrorResponse),
+        (status = 302, description = "To GitHub, or, where the deployment has no GitHub sign-in, back to `/login?error=oauth_not_configured`"),
     ),
     tag = "Auth"
 )]
-pub async fn github_callback(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    Query(params): Query<CallbackParams>,
-) -> Response {
-    handle_github_callback(&state, &headers, params).await
+pub async fn github_start(State(state): State<Arc<AppState>>, ApiQuery(params): ApiQuery<StartParams>) -> Response {
+    start(&state, Provider::GitHub, params)
 }
 
-/// Core GitHub OAuth callback logic, shared by the legacy
-/// `/v1/auth/oauth/github/callback` route and the unified `/auth/redirect`
-/// dispatcher.
-pub async fn handle_github_callback(
-    state: &Arc<AppState>,
-    headers: &HeaderMap,
-    params: CallbackParams,
-) -> Response {
-    // 1. Verify state cookie
-    let Some(cookie_state) = cookie_value(headers, "litegen_oauth_state") else {
-        return error_resp_clear_state(StatusCode::BAD_REQUEST, "state_missing", "OAuth state cookie missing");
-    };
-    if !constant_time_eq(&cookie_state, &params.state) {
-        return error_resp_clear_state(StatusCode::BAD_REQUEST, "state_mismatch", "OAuth state mismatch");
-    }
-
-    let Some(cfg) = &state.oauth.github else {
-        return error_resp_clear_state(StatusCode::NOT_FOUND, "oauth_not_configured", "GitHub OAuth not configured");
-    };
-
-    // 2. Exchange code for access token
-    let token_base = state
-        .oauth
-        .github_token_base
-        .as_deref()
-        .unwrap_or("https://github.com");
-    let token_url = format!("{}/login/oauth/access_token", token_base);
-    let client = reqwest::Client::new();
-
-    #[derive(Deserialize)]
-    struct GithubTokenResponse {
-        access_token: Option<String>,
-        #[allow(dead_code)]
-        token_type: Option<String>,
-        #[allow(dead_code)]
-        scope: Option<String>,
-        error: Option<String>,
-    }
-
-    let token_resp = client
-        .post(&token_url)
-        .header("accept", "application/json")
-        .json(&json!({
-            "client_id": cfg.client_id,
-            "client_secret": cfg.client_secret,
-            "code": params.code,
-        }))
-        .send()
-        .await;
-
-    let token_resp = match token_resp {
-        Ok(r) => r,
-        Err(_) => return error_resp_clear_state(StatusCode::BAD_GATEWAY, "oauth_upstream_error", "Failed to reach GitHub token endpoint"),
-    };
-
-    let token_data: GithubTokenResponse = match token_resp.json().await {
-        Ok(d) => d,
-        Err(_) => return error_resp_clear_state(StatusCode::BAD_GATEWAY, "oauth_upstream_error", "Failed to parse GitHub token response"),
-    };
-
-    if let Some(err) = token_data.error {
-        return error_resp_clear_state(StatusCode::BAD_GATEWAY, "oauth_upstream_error", &format!("GitHub token error: {}", err));
-    }
-
-    let access_token = match token_data.access_token {
-        Some(t) if !t.is_empty() => t,
-        _ => return error_resp_clear_state(StatusCode::BAD_GATEWAY, "oauth_upstream_error", "No access_token in GitHub response"),
-    };
-
-    // 3. Fetch GitHub user profile
-    let api_base = state
-        .oauth
-        .github_api_base
-        .as_deref()
-        .unwrap_or("https://api.github.com");
-
-    #[derive(Deserialize)]
-    struct GithubUser {
-        id: serde_json::Value, // number in JSON
-        #[allow(dead_code)]
-        login: String,
-    }
-
-    let user_resp = client
-        .get(format!("{}/user", api_base))
-        .header("authorization", format!("Bearer {}", access_token))
-        .header("user-agent", "litegen")
-        .header("accept", "application/json")
-        .send()
-        .await;
-
-    let gh_user: GithubUser = match user_resp {
-        Ok(r) => match r.json().await {
-            Ok(u) => u,
-            Err(_) => return error_resp_clear_state(StatusCode::BAD_GATEWAY, "oauth_upstream_error", "Failed to parse GitHub user"),
-        },
-        Err(_) => return error_resp_clear_state(StatusCode::BAD_GATEWAY, "oauth_upstream_error", "Failed to fetch GitHub user"),
-    };
-
-    // GitHub returns id as a JSON number — convert to string for storage
-    let gh_id = match &gh_user.id {
-        serde_json::Value::Number(n) => n.to_string(),
-        serde_json::Value::String(s) => s.clone(),
-        _ => return error_resp_clear_state(StatusCode::BAD_GATEWAY, "oauth_upstream_error", "Unexpected GitHub user id format"),
-    };
-
-    // 4. Fetch emails
-    #[derive(Deserialize)]
-    struct GithubEmail {
-        email: String,
-        primary: bool,
-        verified: bool,
-    }
-
-    let emails_resp = client
-        .get(format!("{}/user/emails", api_base))
-        .header("authorization", format!("Bearer {}", access_token))
-        .header("user-agent", "litegen")
-        .header("accept", "application/json")
-        .send()
-        .await;
-
-    let emails: Vec<GithubEmail> = match emails_resp {
-        Ok(r) => match r.json().await {
-            Ok(e) => e,
-            Err(_) => return error_resp_clear_state(StatusCode::BAD_GATEWAY, "oauth_upstream_error", "Failed to parse GitHub emails"),
-        },
-        Err(_) => return error_resp_clear_state(StatusCode::BAD_GATEWAY, "oauth_upstream_error", "Failed to fetch GitHub emails"),
-    };
-
-    let primary_email = emails
-        .into_iter()
-        .find(|e| e.primary && e.verified)
-        .map(|e| e.email.to_lowercase());
-
-    let Some(email) = primary_email else {
-        return error_resp_clear_state(StatusCode::BAD_REQUEST, "no_verified_email", "No verified primary email on GitHub");
-    };
-
-    // Invitation-aware path: an invite cookie means "join the inviter's org",
-    // not the normal resolve/auto-create flow.
-    if let Some(invite_token) = cookie_value(headers, "litegen_oauth_invite") {
-        return match apply_invitation_oauth(state, "github", &gh_id, &email, &invite_token).await {
-            Ok((user_id, begun)) => finish_oauth_login(state, &user_id, begun, headers).await,
-            Err(resp) => resp,
-        };
-    }
-
-    // 5. Resolve the user: existing (by oauth id / linked email) or, in hosted
-    //    mode, auto-create account + org + first app. single_tenant stays
-    //    invite-only (403 account_not_invited).
-    let user = match resolve_or_create_user(state, "github", &gh_id, &email).await {
-        Ok(ResolveOutcome::User(u)) => u,
-        Ok(ResolveOutcome::NotInvited) => {
-            return error_resp_clear_state(
-                StatusCode::FORBIDDEN,
-                "account_not_invited",
-                "No account exists for this email. Ask an admin to invite you.",
-            );
-        }
-        Ok(ResolveOutcome::EmailOwnedByPassword) => {
-            return error_resp_clear_state(
-                StatusCode::CONFLICT,
-                "email_password_account",
-                "An account with this email already exists. Sign in with your password, then link this provider from account settings.",
-            );
-        }
-        Ok(ResolveOutcome::InvalidEmail(why)) => {
-            return error_resp_clear_state(StatusCode::BAD_REQUEST, "invalid_email", why);
-        }
-        Err(e) => return internal_clear_state("session_error", &e),
-    };
-
-    if !user.is_active {
-        return error_resp_clear_state(StatusCode::FORBIDDEN, "account_inactive", "Account is inactive");
-    }
-
-    let _ = state.db.touch_last_login(&user.id).await;
-
-    // 6. Create session
-    finish_oauth_login(state, &user.id, user.sign_in_epoch, headers).await
-}
-
-// ─── Google ───────────────────────────────────────────────────────────────────
-
-/// GET /v1/auth/oauth/google/start — Redirect to Google OAuth authorize page.
+/// GET /v1/auth/oauth/google/start — Sign in with Google: a redirect to its page.
 #[utoipa::path(
     get,
     path = "/v1/auth/oauth/google/start",
-    responses(
-        (status = 302, description = "Redirect to Google authorize page"),
-        (status = 404, description = "Google OAuth not configured", body = crate::types::ErrorResponse),
-    ),
-    tag = "Auth"
-)]
-pub async fn google_start(
-    State(state): State<Arc<AppState>>,
-    Query(params): Query<StartParams>,
-) -> Response {
-    let Some(cfg) = &state.oauth.google else {
-        return (StatusCode::NOT_FOUND, Json(json!({"error": {"code": "oauth_not_configured", "message": "Google OAuth is not configured"}}))).into_response();
-    };
-
-    let oauth_state = generate_session_token();
-    let callback_base = state.oauth.callback_base.as_deref().unwrap_or("");
-    // Unified callback: both providers redirect to `{base}/auth/redirect`; the
-    // `litegen_oauth_provider` cookie tells the callback which provider it is.
-    let redirect_uri = format!("{}/auth/redirect", callback_base);
-
-    let authorize_base = state
-        .oauth
-        .google_authorize_base
-        .as_deref()
-        .unwrap_or("https://accounts.google.com");
-    let url = format!(
-        "{}/o/oauth2/v2/auth?client_id={}&redirect_uri={}&response_type=code&scope={}&state={}",
-        authorize_base,
-        urlencoding::encode(&cfg.client_id),
-        urlencoding::encode(&redirect_uri),
-        urlencoding::encode("openid email profile"),
-        urlencoding::encode(&oauth_state),
-    );
-
-    let mut resp = StatusCode::FOUND.into_response();
-    resp.headers_mut().insert(
-        "location",
-        axum::http::HeaderValue::from_str(&url)
-            .unwrap_or_else(|_| axum::http::HeaderValue::from_static("/")),
-    );
-    resp.headers_mut()
-        .append("set-cookie", make_oauth_state_cookie(&oauth_state));
-    resp.headers_mut()
-        .append("set-cookie", make_oauth_provider_cookie("google"));
-    let mounts = api_mounts(&state);
-    if let Some(next) = params.next.as_deref().and_then(|n| safe_next(n, &mounts)) {
-        resp.headers_mut()
-            .append("set-cookie", make_oauth_next_cookie(&next));
-    } else {
-        // No target, or a refused one: an earlier flow's must not stand in.
-        resp.headers_mut().append("set-cookie", clear_oauth_next_cookie());
-    }
-    // Invitation tokens are hex; anything else could add attributes to the
-    // cookie it's written into.
-    if let Some(invite) = params.invite.as_deref().filter(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_alphanumeric())) {
-        resp.headers_mut()
-            .append("set-cookie", make_oauth_invite_cookie(invite));
-    } else {
-        // Nor may an earlier flow's invitation.
-        resp.headers_mut().append("set-cookie", clear_oauth_invite_cookie());
-    }
-    resp
-}
-
-/// GET /v1/auth/oauth/google/callback — Handle Google OAuth callback.
-#[utoipa::path(
-    get,
-    path = "/v1/auth/oauth/google/callback",
     params(
-        ("code" = String, Query, description = "Authorization code from Google"),
-        ("state" = String, Query, description = "State for CSRF verification"),
+        ("next" = Option<String>, Query, description = "The page of the dashboard to open once signed in: a path on its own origin"),
+        ("invite" = Option<String>, Query, description = "The token of an invitation to accept with this sign-in"),
     ),
     responses(
-        (status = 302, description = "Redirect to app after successful auth"),
-        (status = 400, description = "State mismatch or unverified email", body = crate::types::ErrorResponse),
-        (status = 403, description = "Account not found or inactive", body = crate::types::ErrorResponse),
+        (status = 302, description = "To Google, or, where the deployment has no Google sign-in, back to `/login?error=oauth_not_configured`"),
     ),
     tag = "Auth"
 )]
-pub async fn google_callback(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    Query(params): Query<CallbackParams>,
-) -> Response {
-    handle_google_callback(&state, &headers, params).await
+pub async fn google_start(State(state): State<Arc<AppState>>, ApiQuery(params): ApiQuery<StartParams>) -> Response {
+    start(&state, Provider::Google, params)
 }
 
-/// Core Google OAuth callback logic, shared by the legacy
-/// `/v1/auth/oauth/google/callback` route and the unified `/auth/redirect`
-/// dispatcher.
-pub async fn handle_google_callback(
-    state: &Arc<AppState>,
-    headers: &HeaderMap,
-    params: CallbackParams,
-) -> Response {
-    // 1. Verify state cookie
-    let Some(cookie_state) = cookie_value(headers, "litegen_oauth_state") else {
-        return error_resp_clear_state(StatusCode::BAD_REQUEST, "state_missing", "OAuth state cookie missing");
-    };
-    if !constant_time_eq(&cookie_state, &params.state) {
-        return error_resp_clear_state(StatusCode::BAD_REQUEST, "state_mismatch", "OAuth state mismatch");
-    }
-
-    let Some(cfg) = &state.oauth.google else {
-        return error_resp_clear_state(StatusCode::NOT_FOUND, "oauth_not_configured", "Google OAuth not configured");
-    };
-
-    // 2. Exchange code for access token (form-encoded POST)
-    let token_base = state
-        .oauth
-        .google_token_base
-        .as_deref()
-        .unwrap_or("https://oauth2.googleapis.com");
-    let token_url = format!("{}/token", token_base);
-    let callback_base = state.oauth.callback_base.as_deref().unwrap_or("");
-    // Must match the `redirect_uri` sent at `google_start` (unified callback).
-    let redirect_uri = format!("{}/auth/redirect", callback_base);
-    let client = reqwest::Client::new();
-
-    #[derive(Deserialize)]
-    struct GoogleTokenResponse {
-        access_token: Option<String>,
-        #[allow(dead_code)]
-        id_token: Option<String>,
-        #[allow(dead_code)]
-        expires_in: Option<i64>,
-        #[allow(dead_code)]
-        token_type: Option<String>,
-        error: Option<String>,
-    }
-
-    let token_resp = client
-        .post(&token_url)
-        .header("content-type", "application/x-www-form-urlencoded")
-        .body(format!(
-            "grant_type=authorization_code&code={}&client_id={}&client_secret={}&redirect_uri={}",
-            urlencoding::encode(&params.code),
-            urlencoding::encode(&cfg.client_id),
-            urlencoding::encode(&cfg.client_secret),
-            urlencoding::encode(&redirect_uri),
-        ))
-        .send()
-        .await;
-
-    let token_resp = match token_resp {
-        Ok(r) => r,
-        Err(_) => return error_resp_clear_state(StatusCode::BAD_GATEWAY, "oauth_upstream_error", "Failed to reach Google token endpoint"),
-    };
-
-    let token_data: GoogleTokenResponse = match token_resp.json().await {
-        Ok(d) => d,
-        Err(_) => return error_resp_clear_state(StatusCode::BAD_GATEWAY, "oauth_upstream_error", "Failed to parse Google token response"),
-    };
-
-    if let Some(err) = token_data.error {
-        return error_resp_clear_state(StatusCode::BAD_GATEWAY, "oauth_upstream_error", &format!("Google token error: {}", err));
-    }
-
-    let access_token = match token_data.access_token {
-        Some(t) if !t.is_empty() => t,
-        _ => return error_resp_clear_state(StatusCode::BAD_GATEWAY, "oauth_upstream_error", "No access_token in Google response"),
-    };
-
-    // 3. Fetch userinfo
-    let userinfo_base = state
-        .oauth
-        .google_userinfo_base
-        .as_deref()
-        .unwrap_or("https://openidconnect.googleapis.com");
-    let userinfo_url = format!("{}/v1/userinfo", userinfo_base);
-
-    #[derive(Deserialize)]
-    struct GoogleUserinfo {
-        sub: String,
-        email: String,
-        email_verified: Option<serde_json::Value>,
-        #[allow(dead_code)]
-        name: Option<String>,
-    }
-
-    let userinfo_resp = client
-        .get(&userinfo_url)
-        .header("authorization", format!("Bearer {}", access_token))
-        .header("accept", "application/json")
-        .send()
-        .await;
-
-    let userinfo: GoogleUserinfo = match userinfo_resp {
-        Ok(r) => match r.json().await {
-            Ok(u) => u,
-            Err(_) => return error_resp_clear_state(StatusCode::BAD_GATEWAY, "oauth_upstream_error", "Failed to parse Google userinfo"),
-        },
-        Err(_) => return error_resp_clear_state(StatusCode::BAD_GATEWAY, "oauth_upstream_error", "Failed to fetch Google userinfo"),
-    };
-
-    // email_verified can be bool or "true"/"false" string depending on implementation
-    let email_verified = match &userinfo.email_verified {
-        Some(serde_json::Value::Bool(b)) => *b,
-        Some(serde_json::Value::String(s)) => s == "true",
-        _ => false,
-    };
-
-    if !email_verified {
-        return error_resp_clear_state(StatusCode::BAD_REQUEST, "no_verified_email", "Google email is not verified");
-    }
-
-    let google_id = userinfo.sub.clone();
-    let email = userinfo.email.to_lowercase();
-
-    // Invitation-aware path: an invite cookie means "join the inviter's org",
-    // not the normal resolve/auto-create flow.
-    if let Some(invite_token) = cookie_value(headers, "litegen_oauth_invite") {
-        return match apply_invitation_oauth(state, "google", &google_id, &email, &invite_token).await {
-            Ok((user_id, begun)) => finish_oauth_login(state, &user_id, begun, headers).await,
-            Err(resp) => resp,
+fn start(state: &AppState, provider: Provider, params: StartParams) -> Response {
+    let next = params.next.as_deref().and_then(|next| safe_next(next, &api_mounts(state)));
+    // Invitations' tokens are hex. Anything else could add attributes to the cookie it is written into.
+    let invite = params.invite.filter(|token| !token.is_empty() && token.bytes().all(|b| b.is_ascii_alphanumeric()));
+    let Some((page, mut cookies)) = send_to(state, provider) else {
+        let origin = match invite {
+            Some(token) => Origin::Invitation(token),
+            None => Origin::Login { next },
         };
-    }
-
-    // 4. Resolve the user: existing (by oauth id / linked email) or, in hosted
-    //    mode, auto-create account + org + first app. single_tenant stays
-    //    invite-only (403 account_not_invited).
-    let user = match resolve_or_create_user(state, "google", &google_id, &email).await {
-        Ok(ResolveOutcome::User(u)) => u,
-        Ok(ResolveOutcome::NotInvited) => {
-            return error_resp_clear_state(
-                StatusCode::FORBIDDEN,
-                "account_not_invited",
-                "No account exists for this email. Ask an admin to invite you.",
-            );
-        }
-        Ok(ResolveOutcome::EmailOwnedByPassword) => {
-            return error_resp_clear_state(
-                StatusCode::CONFLICT,
-                "email_password_account",
-                "An account with this email already exists. Sign in with your password, then link this provider from account settings.",
-            );
-        }
-        Ok(ResolveOutcome::InvalidEmail(why)) => {
-            return error_resp_clear_state(StatusCode::BAD_REQUEST, "invalid_email", why);
-        }
-        Err(e) => return internal_clear_state("session_error", &e),
+        return origin.refused(Refused::NotConfigured);
     };
-
-    if !user.is_active {
-        return error_resp_clear_state(StatusCode::FORBIDDEN, "account_inactive", "Account is inactive");
-    }
-
-    let _ = state.db.touch_last_login(&user.id).await;
-
-    // 5. Create session
-    finish_oauth_login(state, &user.id, user.sign_in_epoch, headers).await
+    cookies.extend(next.map(|next| (NEXT, urlencoding::encode(&next).into_owned())));
+    cookies.extend(invite.map(|token| (INVITE, token)));
+    let mut response = redirect(&page);
+    set_round_trip(&mut response, &cookies, secure(state));
+    response
 }
 
-// ─── Unified callback ───────────────────────────────────────────────────────────
+/// The provider's page that asks the person, and the cookies that go with being sent there. `None` where the deployment
+/// has no sign-in with it.
+fn send_to(state: &AppState, provider: Provider) -> Option<(String, Vec<(&'static str, String)>)> {
+    let config = provider.config(&state.oauth)?;
+    let nonce = generate_session_token();
+    let page = provider.authorize_url(&state.oauth, config, &nonce);
+    Some((page, vec![(STATE, nonce), (PROVIDER, provider.name().to_string())]))
+}
 
-/// GET /auth/redirect — Unified OAuth callback for BOTH providers.
+/// Where to send the browser to connect a provider.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct ConnectionStart {
+    /// The provider's page. It sends the browser back to `/account?connected=<provider>`, or to
+    /// `/account?connect_error=<code>`: `access_denied`, `sign_in_expired`, `oauth_upstream_error`, `no_verified_email`,
+    /// `email_mismatch` (the provider's address isn't the account's), `provider_in_use` (another account is connected to
+    /// it), or `server_error`.
+    pub authorize_url: String,
+}
+
+/// POST /v1/account/connections/{provider} — Connect GitHub or Google to your account, to sign in with it from then on.
+#[utoipa::path(
+    post,
+    path = "/v1/account/connections/{provider}",
+    params(("provider" = String, Path, description = "`github` or `google`")),
+    responses(
+        (status = 200, description = "Send the browser that sent this to `authorize_url`: the answer sets the cookies it needs there, which last ten minutes", body = ConnectionStart),
+        (status = 401, description = "Not authenticated", body = crate::types::ErrorResponse),
+        (status = 403, description = "`session_required`: only a person signed in to the dashboard connects one", body = crate::types::ErrorResponse),
+        (status = 404, description = "`oauth_not_configured`: this deployment has no sign-in with this provider", body = crate::types::ErrorResponse),
+    ),
+    tag = "Account"
+)]
+pub async fn connect_provider(State(state): State<Arc<AppState>>, Extension(ctx): Extension<KeyContext>, ApiPath(provider): ApiPath<String>) -> Response {
+    let Some(session) = ctx.session_id.clone() else {
+        return person_required(&state, &ctx);
+    };
+    if !ctx.permissions.contains(&Permission::UserReadSelf) {
+        return missing_permission("user:read:self");
+    }
+    let Some((authorize_url, mut cookies)) = Provider::named(&provider).and_then(|provider| send_to(&state, provider)) else {
+        return error(StatusCode::NOT_FOUND, "oauth_not_configured", "This deployment has no sign-in with this provider");
+    };
+    cookies.push((CONNECT, session));
+    let mut response = Json(ConnectionStart { authorize_url }).into_response();
+    set_round_trip(&mut response, &cookies, secure(&state));
+    response
+}
+
+/// DELETE /v1/account/connections/{provider} — Take GitHub or Google off your account: it signs in here no more.
 ///
-/// The deployed Google + GitHub OAuth apps share a single redirect URI
-/// (`https://app.litegen.ai/api/auth/redirect`, served to the backend as
-/// `/auth/redirect` once nginx strips `/api`). We disambiguate the provider via
-/// the short-lived `litegen_oauth_provider` cookie set at `*_start`, then
-/// dispatch to the matching core callback fn.
+/// Every other sign-in of yours ends with it, your connected apps' too, since whoever holds that GitHub or Google account
+/// may have made one. The session you ask from stays, and so do your API keys.
+#[utoipa::path(
+    delete,
+    path = "/v1/account/connections/{provider}",
+    params(("provider" = String, Path, description = "`github` or `google`")),
+    responses(
+        (status = 204, description = "Taken off, and your other sign-ins ended"),
+        (status = 401, description = "Not authenticated, or `sign_in_ended`: your sign-in ended while this request ran, and nothing changed", body = crate::types::ErrorResponse),
+        (status = 403, description = "`session_required`: only a person signed in to the dashboard takes one off", body = crate::types::ErrorResponse),
+        (status = 404, description = "`not_connected`: your account isn't connected to this provider", body = crate::types::ErrorResponse),
+        (status = 409, description = "`last_sign_in_method`: you have no other way to sign in here. Connect the other provider first, or ask an administrator for a password reset link, which gives you a password.", body = crate::types::ErrorResponse),
+    ),
+    tag = "Account"
+)]
+pub async fn disconnect_provider(State(state): State<Arc<AppState>>, Extension(ctx): Extension<KeyContext>, ApiPath(provider): ApiPath<String>) -> Response {
+    let (Some(session), Some(person)) = (ctx.session_id.as_deref(), ctx.user.as_ref()) else {
+        return person_required(&state, &ctx);
+    };
+    if !ctx.permissions.contains(&Permission::UserReadSelf) {
+        return missing_permission("user:read:self");
+    }
+    let ways = SignInWays { password: state.allow_password, github: state.oauth.github.is_some(), google: state.oauth.google.is_some() };
+    match state.db.disconnect_oauth(&person.user_id, &provider, ways, session).await {
+        Ok(Disconnected::Done) => {
+            audit_connection(&state, "account.disconnect", &person.user_id, &person.email, &provider).await;
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Ok(Disconnected::NotConnected) => error(StatusCode::NOT_FOUND, "not_connected", "Your account isn't connected to this provider"),
+        Ok(Disconnected::LastWayIn) => {
+            let message = "This is the only way you sign in here. Connect the other provider first, or ask an administrator for a password reset link.";
+            error(StatusCode::CONFLICT, "last_sign_in_method", message)
+        }
+        Ok(Disconnected::SignInEnded) => super::account::sign_in_ended(),
+        Err(e) => internal(&e),
+    }
+}
+
+// ─── The end ──────────────────────────────────────────────────────────────────
+
+/// What a provider sends the browser back with: a code, or an error, and the nonce.
+#[derive(Debug, Default, Deserialize)]
+pub struct CallbackParams {
+    pub code: Option<String>,
+    pub state: Option<String>,
+    pub error: Option<String>,
+}
+
+/// GET /auth/redirect — Where GitHub and Google send the browser back to.
+///
+/// Register this address at both, `{callback base}/auth/redirect`, with the base of `LITEGEN__OAUTH__CALLBACK_BASE`. A
+/// proxy that serves the API under a prefix strips it, so `/api/auth/redirect` arrives here as `/auth/redirect`.
 #[utoipa::path(
     get,
     path = "/auth/redirect",
     params(
-        ("code" = String, Query, description = "Authorization code from the provider"),
-        ("state" = String, Query, description = "State for CSRF verification"),
+        ("code" = Option<String>, Query, description = "The provider's authorization code"),
+        ("state" = Option<String>, Query, description = "What the start sent the provider, checked against its cookie"),
+        ("error" = Option<String>, Query, description = "Why the provider gives no code: `access_denied` when the person said no"),
     ),
     responses(
-        (status = 302, description = "Redirect to app after successful auth"),
-        (status = 400, description = "Missing/invalid provider context or state", body = crate::types::ErrorResponse),
-        (status = 403, description = "Account not found or inactive", body = crate::types::ErrorResponse),
+        (status = 302, description = "To the page asked for, signed in. Otherwise to the page this started from, with a code for what went wrong: `/login?error=<code>` (with its `next`), `/invite/{token}?invite_error=<code>`, or `/account?connect_error=<code>`. The codes: `access_denied`, `sign_in_expired`, `oauth_not_configured`, `oauth_upstream_error`, `no_verified_email`, `account_not_invited`, `email_password_account` and `account_exists` (an account has this address already, with a password or the other provider: sign in with that, then connect this one on the account page), `account_inactive`, `invalid_email`, `server_error`; of an invitation also `email_mismatch`, `invitation_invalid` and `invitation_revoked`; of a connection also `email_mismatch` and `provider_in_use`."),
     ),
     tag = "Auth"
 )]
 pub async fn oauth_redirect(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Query(params): Query<CallbackParams>,
+    visitor: Visitor,
+    ApiQuery(params): ApiQuery<CallbackParams>,
 ) -> Response {
-    match cookie_value(&headers, "litegen_oauth_provider").as_deref() {
-        Some("github") => handle_github_callback(&state, &headers, params).await,
-        Some("google") => handle_google_callback(&state, &headers, params).await,
-        _ => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({
-                "error": {
-                    "type": "invalid_oauth_state",
-                    "code": "invalid_oauth_state",
-                    "message": "Missing or invalid OAuth provider context"
-                }
-            })),
-        )
-            .into_response(),
+    let next = cookie_value(&headers, NEXT)
+        .and_then(|next| urlencoding::decode(&next).ok().map(|next| next.into_owned()))
+        .and_then(|next| safe_next(&next, &api_mounts(&state)));
+    let origin = Origin::of(&headers, next.clone());
+    let ended = async {
+        let who = who_came_back(&state, &headers, params).await?;
+        let account = match &origin {
+            Origin::Login { .. } => sign_in(&state, &who).await?,
+            Origin::Invitation(token) => join(&state, &who, token).await?,
+            Origin::Account(session) => {
+                connect(&state, &who, session, &headers).await?;
+                return Ok(go_to(&format!("/account?connected={}", who.provider.name())));
+            }
+        };
+        let _ = state.db.touch_last_login(&account.id).await;
+        // The epoch comes from the row this sign-in was judged by: a reset, a
+        // deactivation or a password change that commits after it refuses the
+        // session.
+        let (_, _, session, csrf) = create_session_cookies(&state.db, &account.id, &visitor, Some(account.sign_in_epoch), secure(&state)).await?;
+        let mut response = go_to(next.as_deref().unwrap_or("/"));
+        response.headers_mut().append(header::SET_COOKIE, session);
+        response.headers_mut().append(header::SET_COOKIE, csrf);
+        Ok(response)
+    };
+    ended.await.unwrap_or_else(|why: Refused| origin.refused(why))
+}
+
+/// Who came back from the provider this browser was sent to.
+async fn who_came_back(state: &AppState, headers: &HeaderMap, params: CallbackParams) -> Result<Identity, Refused> {
+    if let Some(error) = params.error {
+        if error == "access_denied" {
+            return Err(Refused::AccessDenied);
+        }
+        tracing::warn!(error = %error.chars().take(200).collect::<String>(), "a provider people sign in with sent somebody back with an error");
+        return Err(Refused::Upstream);
+    }
+    let provider = cookie_value(headers, PROVIDER).as_deref().and_then(Provider::named).ok_or(Refused::Expired)?;
+    let (Some(sent), Some(state_back), Some(code)) = (cookie_value(headers, STATE), params.state, params.code) else {
+        return Err(Refused::Expired);
+    };
+    if sent.is_empty() || !constant_time_eq(&sent, &state_back) {
+        return Err(Refused::Expired);
+    }
+    provider.identity(&state.oauth, &code).await
+}
+
+/// The account connected to `who`; `None` when nobody here is and no account has their address. An address alone never lets
+/// a provider in: it says who holds it there, not that the account's owner wants to sign in that way, and whoever holds
+/// somebody's GitHub account would hold their account here too. Its owner signs in as before and connects the provider.
+async fn account_of(state: &AppState, who: &Identity) -> Result<Option<User>, Refused> {
+    if let Some(account) = state.db.get_user_by_oauth(who.provider.name(), &who.id).await? {
+        return Ok(Some(account));
+    }
+    match state.db.get_user_by_email(&who.email).await? {
+        Some(account) if account.password_hash.is_some() => Err(Refused::PasswordAccount),
+        Some(_) => Err(Refused::AccountExists),
+        None => Ok(None),
     }
 }
 
-// ─── Tests ────────────────────────────────────────────────────────────────────
+/// An account for somebody a provider vouches for, before it is stored.
+fn new_account(who: &Identity, role: Role) -> User {
+    let now = chrono::Utc::now();
+    let at = |provider: Provider| (who.provider == provider).then(|| who.id.clone());
+    User {
+        id: format!("user-{}", uuid::Uuid::new_v4()),
+        email: who.email.clone(),
+        password_hash: None,
+        role,
+        oauth_github_id: at(Provider::GitHub),
+        oauth_google_id: at(Provider::Google),
+        created_at: now,
+        updated_at: now,
+        last_login_at: None,
+        is_active: true,
+        sign_in_epoch: 0,
+    }
+}
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use axum::{
-        body::Body,
-        http::Request,
-        routing::get,
-        Router,
+/// The account that `who` signs in to: theirs, or, in hosted mode, a new one with an organization of its own.
+async fn sign_in(state: &AppState, who: &Identity) -> Result<User, Refused> {
+    if let Some(account) = account_of(state, who).await? {
+        return if account.is_active { Ok(account) } else { Err(Refused::AccountInactive) };
+    }
+    if state.mode != Mode::Hosted {
+        return Err(Refused::NotInvited);
+    }
+    // The provider verifies the address, but an account is made only with one signup and invitations would take.
+    let email = crate::auth::email::account_email(&who.email).map_err(|_| Refused::InvalidEmail)?;
+    let account = User { email: email.clone(), ..new_account(who, Role::Owner) };
+    create_org_for_user(&state.db, crate::db::OrgOwner::New(&account), &email, None).await?;
+    Ok(account)
+}
+
+/// The account that `who` joins the invitation's organization with: theirs, or a new one, stored with the membership.
+async fn join(state: &AppState, who: &Identity, token: &str) -> Result<User, Refused> {
+    let invitation = state.db.get_invitation(token).await?.filter(|i| i.used_at.is_none() && i.expires_at > chrono::Utc::now());
+    let invitation = invitation.ok_or(Refused::InvitationInvalid)?;
+    if invitation.email.to_lowercase() != who.email {
+        return Err(Refused::EmailMismatch);
+    }
+    let own = account_of(state, who).await?;
+    let is_new = own.is_none();
+    let account = own.unwrap_or_else(|| new_account(who, invitation.role));
+    match state.db.accept_invitation(token, is_new.then_some(&account), &account.id).await? {
+        Accepted::Joined => {}
+        Accepted::Unusable | Accepted::Expired => return Err(Refused::InvitationInvalid),
+        Accepted::SenderRevoked => return Err(Refused::InvitationRevoked),
+        Accepted::AccountInactive => return Err(Refused::AccountInactive),
+    }
+    Ok(account)
+}
+
+/// Connect `who` to the account of the session this began in, which this browser must still have. Only with the
+/// account's own address: a browser may be signed in to GitHub or Google as somebody else, who would then get in here.
+async fn connect(state: &Arc<AppState>, who: &Identity, began_in: &str, headers: &HeaderMap) -> Result<(), Refused> {
+    let provider = who.provider.name();
+    let cookie = cookie_value(headers, "litegen_session").ok_or(Refused::Expired)?;
+    let account = match state.db.get_session_with_user(&cookie).await? {
+        Some((session, Some(account))) if session.id == began_in && session.expires_at > chrono::Utc::now() => account,
+        _ => return Err(Refused::Expired),
     };
-    use tower::ServiceExt;
-    use wiremock::matchers::{method, path};
-    use wiremock::{Mock, MockServer, ResponseTemplate};
-
-    use crate::auth::oauth::{OAuthConfig, ProviderConfig};
-    use crate::capabilities::CapabilityRegistry;
-    use crate::config::{AppConfig, CacheGlobalConfig};
-    use crate::db::sqlite::SqliteDatabase;
-    use crate::proxy::cache::GenerationCache;
-    use crate::proxy::materializer::{Materializer, MaterializeError, TempStorage};
-    use crate::proxy::registry::ProviderRegistry;
-    use crate::proxy::router::ProxyRouter;
-    use crate::proxy::storage::LocalStore;
-    use crate::types::{Invitation, Role, User};
-    use bytes::Bytes;
-
-    struct NoopStorage;
-    #[async_trait::async_trait]
-    impl TempStorage for NoopStorage {
-        async fn put(&self, key: &str, _bytes: Bytes, _ct: &str) -> Result<String, MaterializeError> {
-            Ok(format!("local://{}", key))
-        }
-        async fn delete(&self, _key: &str) -> Result<(), MaterializeError> {
+    if !account.is_active {
+        return Err(Refused::AccountInactive);
+    }
+    if account.email.to_lowercase() != who.email {
+        return Err(Refused::EmailMismatch);
+    }
+    if state.db.get_user_by_oauth(provider, &who.id).await?.is_some_and(|theirs| theirs.id != account.id) {
+        return Err(Refused::ProviderInUse);
+    }
+    // Both, once it has begun, also for whoever closes the browser meanwhile.
+    let connected = {
+        let (state, id) = (state.clone(), who.id.clone());
+        async move {
+            state.db.link_oauth(&account.id, provider, &id).await?;
+            audit_connection(&state, "account.connect", &account.id, &account.email, provider).await;
             Ok(())
         }
-    }
-
-    pub async fn build_state_with_oauth(oauth: OAuthConfig) -> Arc<AppState> {
-        build_state_with_oauth_and_config(oauth, AppConfig::default()).await
-    }
-
-    /// `build_state_with_oauth` with `config` in place of the defaults.
-    pub async fn build_state_with_oauth_and_config(oauth: OAuthConfig, config: AppConfig) -> Arc<AppState> {
-        let db = Arc::new(SqliteDatabase::connect("sqlite::memory:").await.expect("in-memory db"));
-        build_state_over(db, oauth, config).await
-    }
-
-    /// The state over a database the test keeps, to break it with raw SQL.
-    async fn build_state_over(db: Arc<SqliteDatabase>, oauth: OAuthConfig, config: AppConfig) -> Arc<AppState> {
-        let registry = Arc::new(ProviderRegistry::new());
-        let config = Arc::new(config);
-        let cache = Arc::new(GenerationCache::new(&CacheGlobalConfig::default()));
-        let image_store = Arc::new(LocalStore);
-        let router = Arc::new(ProxyRouter::new(registry, cache, config, image_store));
-        let materializer = Arc::new(Materializer::new(Arc::new(NoopStorage), reqwest::Client::new()));
-        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        p.pop();
-        p.push("models");
-        let cap_registry = Arc::new(CapabilityRegistry::from_dir(&p).expect("models"));
-        Arc::new(AppState {
-            router,
-            db,
-            master_key: None,
-            registry: cap_registry,
-            materializer,
-            rate_limiter: Arc::new(crate::api::middleware::rate_limit::RateLimiter::new()),
-            in_flight: Arc::new(crate::api::middleware::backpressure::InFlightLimit::new(64)),
-            oauth,
-            mode: crate::config::Mode::SingleTenant,
-            secrets_key: None,
-            dev: crate::config::DevFlags::default(),
-            allow_password: true,
-        })
-    }
-
-    /// Same as `build_state_with_oauth` but in hosted mode (enables OAuth
-    /// auto-create of account + org on first login).
-    pub async fn build_hosted_state_with_oauth(oauth: OAuthConfig) -> Arc<AppState> {
-        let mut state = build_state_with_oauth(oauth).await;
-        Arc::get_mut(&mut state).expect("unique Arc").mode = crate::config::Mode::Hosted;
-        state
-    }
-
-    /// Review round 4 (S5's note): hosted social sign-up made an account with
-    /// the provider's email unchecked. It takes the address rule signup and
-    /// invitations take, and an email that fails it makes no account.
-    #[tokio::test]
-    async fn hosted_social_sign_up_refuses_an_email_that_is_not_an_address() {
-        let state = build_hosted_state_with_oauth(OAuthConfig::default()).await;
-        let outcome = resolve_or_create_user(&state, "github", "gh-1", "owner\u{fe0f}@example.com").await.unwrap();
-        assert!(matches!(outcome, ResolveOutcome::InvalidEmail(_)), "a variation selector in the address");
-        assert_eq!(state.db.count_users().await.unwrap(), 0, "no account made");
-        let outcome = resolve_or_create_user(&state, "github", "gh-2", "owner@example.com").await.unwrap();
-        assert!(matches!(outcome, ResolveOutcome::User(_)), "a plain address signs up");
-    }
-
-    fn build_github_router(state: Arc<AppState>) -> Router {
-        Router::new()
-            .route("/v1/auth/oauth/github/start", get(github_start))
-            .route("/v1/auth/oauth/github/callback", get(github_callback))
-            .with_state(state)
-    }
-
-    pub async fn create_user(state: &Arc<AppState>, email: &str, github_id: Option<&str>, google_id: Option<&str>) {
-        let user = User {
-            id: format!("user-{}", uuid::Uuid::new_v4()),
-            email: email.to_string(),
-            password_hash: None,
-            role: Role::Member,
-            oauth_github_id: github_id.map(|s| s.to_string()),
-            oauth_google_id: google_id.map(|s| s.to_string()),
-            created_at: chrono::Utc::now(),
-            updated_at: chrono::Utc::now(),
-            last_login_at: None,
-            is_active: true,
-            sign_in_epoch: 0,
-        };
-        state.db.create_user(&user).await.unwrap();
-    }
-
-    // ─── GitHub tests ─────────────────────────────────────────────────────────
-
-    #[tokio::test]
-    async fn github_callback_state_mismatch_returns_400() {
-        let oauth = OAuthConfig {
-            github: Some(ProviderConfig {
-                client_id: "gh-id".to_string(),
-                client_secret: "gh-secret".to_string(),
-            }),
-            ..Default::default()
-        };
-        let state = build_state_with_oauth(oauth).await;
-        let app = build_github_router(state);
-
-        // Cookie state = "correct_state", query state = "wrong_state"
-        let req = Request::builder()
-            .method("GET")
-            .uri("/v1/auth/oauth/github/callback?code=someCode&state=wrong_state")
-            .header("cookie", "litegen_oauth_state=correct_state")
-            .body(Body::empty())
-            .unwrap();
-
-        let resp = app.oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(body["error"]["code"], "state_mismatch");
-    }
-
-    #[tokio::test]
-    async fn github_callback_unknown_email_returns_403_account_not_invited() {
-        let server = MockServer::start().await;
-
-        // Mock token exchange
-        Mock::given(method("POST"))
-            .and(path("/login/oauth/access_token"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "access_token": "gh-test-token",
-                "token_type": "bearer",
-                "scope": "user:email"
-            })))
-            .mount(&server)
-            .await;
-
-        // Mock /user
-        Mock::given(method("GET"))
-            .and(path("/user"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "id": 12345,
-                "login": "alice"
-            })))
-            .mount(&server)
-            .await;
-
-        // Mock /user/emails
-        Mock::given(method("GET"))
-            .and(path("/user/emails"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
-                {"email": "alice@x.com", "primary": true, "verified": true}
-            ])))
-            .mount(&server)
-            .await;
-
-        let server_uri = server.uri();
-        let oauth = OAuthConfig {
-            github: Some(ProviderConfig {
-                client_id: "gh-id".to_string(),
-                client_secret: "gh-secret".to_string(),
-            }),
-            github_token_base: Some(server_uri.clone()),
-            github_api_base: Some(server_uri.clone()),
-            ..Default::default()
-        };
-        // User is NOT in DB — should return 403 account_not_invited
-        let state = build_state_with_oauth(oauth).await;
-        let app = build_github_router(state);
-
-        let req = Request::builder()
-            .method("GET")
-            .uri("/v1/auth/oauth/github/callback?code=testcode&state=teststate")
-            .header("cookie", "litegen_oauth_state=teststate")
-            .body(Body::empty())
-            .unwrap();
-
-        let resp = app.oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
-        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(body["error"]["code"], "account_not_invited");
-    }
-
-    #[tokio::test]
-    async fn github_callback_existing_user_creates_session() {
-        let server = MockServer::start().await;
-
-        Mock::given(method("POST"))
-            .and(path("/login/oauth/access_token"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "access_token": "gh-test-token",
-                "token_type": "bearer",
-                "scope": "user:email"
-            })))
-            .mount(&server)
-            .await;
-
-        Mock::given(method("GET"))
-            .and(path("/user"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "id": 12345,
-                "login": "alice"
-            })))
-            .mount(&server)
-            .await;
-
-        Mock::given(method("GET"))
-            .and(path("/user/emails"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
-                {"email": "alice@x.com", "primary": true, "verified": true}
-            ])))
-            .mount(&server)
-            .await;
-
-        let server_uri = server.uri();
-        let oauth = OAuthConfig {
-            github: Some(ProviderConfig {
-                client_id: "gh-id".to_string(),
-                client_secret: "gh-secret".to_string(),
-            }),
-            github_token_base: Some(server_uri.clone()),
-            github_api_base: Some(server_uri.clone()),
-            ..Default::default()
-        };
-        let state = build_state_with_oauth(oauth).await;
-
-        // Pre-insert user with oauth_github_id = "12345"
-        create_user(&state, "alice@x.com", Some("12345"), None).await;
-
-        let app = build_github_router(state);
-
-        let req = Request::builder()
-            .method("GET")
-            .uri("/v1/auth/oauth/github/callback?code=testcode&state=teststate")
-            .header("cookie", "litegen_oauth_state=teststate")
-            .body(Body::empty())
-            .unwrap();
-
-        let resp = app.oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::FOUND);
-        // Check Location: /
-        let location = resp.headers().get("location").unwrap().to_str().unwrap();
-        assert_eq!(location, "/");
-        // Check Set-Cookie for litegen_session
-        let cookies: Vec<_> = resp
-            .headers()
-            .get_all("set-cookie")
-            .iter()
-            .map(|v| v.to_str().unwrap_or("").to_string())
-            .collect();
-        assert!(
-            cookies.iter().any(|c| c.contains("litegen_session=")),
-            "Should set session cookie; got: {:?}",
-            cookies
-        );
-    }
-
-    // ─── Google tests ─────────────────────────────────────────────────────────
-
-    fn build_google_router(state: Arc<AppState>) -> Router {
-        Router::new()
-            .route("/v1/auth/oauth/google/start", get(google_start))
-            .route("/v1/auth/oauth/google/callback", get(google_callback))
-            .with_state(state)
-    }
-
-    // ─── OAuth invitation-accept helpers ──────────────────────────────────────
-
-    /// Create an inviter + their org, then invite `invitee_email` into it.
-    /// Returns the org id the invitee should join.
-    async fn seed_org_and_invite(
-        state: &Arc<AppState>,
-        invitee_email: &str,
-        token: &str,
-        role: Role,
-        expires_at: chrono::DateTime<chrono::Utc>,
-    ) -> String {
-        create_user(state, "inviter@x.com", None, Some("inviter-oauth")).await;
-        let inviter = state.db.get_user_by_email("inviter@x.com").await.unwrap().unwrap();
-        crate::api::handlers::auth_password::create_org_for_user(
-            &state.db, crate::db::OrgOwner::Existing(&inviter.id), "inviter@x.com", Some("Acme".to_string()),
-        ).await.unwrap();
-        let org_id = state.db.list_orgs_for_user(&inviter.id).await.unwrap()[0].0.id.clone();
-        let inv = Invitation {
-            id: format!("inv-{}", uuid::Uuid::new_v4()),
-            email: invitee_email.to_string(),
-            role,
-            token: token.to_string(),
-            invited_by: Some(inviter.id.clone()),
-            org_id: org_id.clone(),
-            expires_at,
-            used_at: None,
-            created_at: chrono::Utc::now(),
-        };
-        state.db.create_invitation(&inv).await.unwrap();
-        org_id
-    }
-
-    /// Mount Google token + userinfo wiremock returning `email` for `sub`.
-    async fn google_mock(server: &MockServer, sub: &str, email: &str, verified: bool) -> OAuthConfig {
-        Mock::given(method("POST")).and(path("/token"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "access_token": "g", "id_token": "id", "expires_in": 3600, "token_type": "Bearer"})))
-            .mount(server).await;
-        Mock::given(method("GET")).and(path("/v1/userinfo"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "sub": sub, "email": email, "email_verified": verified, "name": "N"})))
-            .mount(server).await;
-        let uri = server.uri();
-        OAuthConfig {
-            google: Some(ProviderConfig { client_id: "g-id".into(), client_secret: "g-secret".into() }),
-            google_token_base: Some(uri.clone()),
-            google_userinfo_base: Some(uri),
-            ..Default::default()
-        }
-    }
-
-    /// What a failed callback answered: its status, body and Set-Cookie values.
-    async fn failed_callback(state: Arc<AppState>, cookie: &str) -> (StatusCode, String, Vec<String>) {
-        let req = Request::builder()
-            .method("GET")
-            .uri("/v1/auth/oauth/google/callback?code=c&state=s")
-            .header("cookie", cookie)
-            .body(Body::empty())
-            .unwrap();
-        let resp = build_google_router(state).oneshot(req).await.unwrap();
-        let status = resp.status();
-        let cookies = resp.headers().get_all("set-cookie").iter().map(|v| v.to_str().unwrap_or("").to_string()).collect();
-        let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-        (status, String::from_utf8_lossy(&body).to_string(), cookies)
-    }
-
-    /// SEC-DBERR: the OAuth callbacks need no sign-in, so a database error in
-    /// one must not reach the visitor: a fixed 500 that still clears the
-    /// state cookie.
-    #[tokio::test]
-    async fn a_database_error_in_a_sign_in_callback_is_not_shown() {
-        let server = MockServer::start().await;
-        let oauth = google_mock(&server, "alice-sub", "alice@x.com", true).await;
-        let db = Arc::new(SqliteDatabase::connect("sqlite::memory:").await.unwrap());
-        let state = build_state_over(db.clone(), oauth, AppConfig::default()).await;
-        create_user(&state, "alice@x.com", None, Some("alice-sub")).await;
-        sqlx::query("CREATE TRIGGER refuse_sessions BEFORE INSERT ON sessions BEGIN SELECT RAISE(ABORT, 'disk full'); END;")
-            .execute(db.pool())
-            .await
-            .unwrap();
-        let (status, body, cookies) = failed_callback(state, "litegen_oauth_state=s").await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
-        let json: serde_json::Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(json["error"]["code"], "session_error", "{body}");
-        assert!(!body.contains("disk full") && !body.contains("database"), "{body}");
-        assert!(cookies.iter().any(|c| c.starts_with("litegen_oauth_state=;")), "the state cookie is cleared: {cookies:?}");
-    }
-
-    /// SEC-DBERR, the invitation arm of a callback (`apply_invitation_oauth`).
-    #[tokio::test]
-    async fn a_database_error_applying_an_invitation_is_not_shown() {
-        let server = MockServer::start().await;
-        let oauth = google_mock(&server, "alice-sub", "alice@x.com", true).await;
-        let db = Arc::new(SqliteDatabase::connect("sqlite::memory:").await.unwrap());
-        let state = build_state_over(db.clone(), oauth, AppConfig::default()).await;
-        sqlx::query("ALTER TABLE invitations RENAME TO invitations_away").execute(db.pool()).await.unwrap();
-        let (status, body, cookies) = failed_callback(state, "litegen_oauth_state=s; litegen_oauth_invite=invtok").await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
-        let json: serde_json::Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(json["error"]["code"], "db_error", "{body}");
-        assert!(!body.contains("no such table") && !body.contains("invitations"), "{body}");
-        assert!(cookies.iter().any(|c| c.starts_with("litegen_oauth_state=;")), "the state cookie is cleared: {cookies:?}");
-    }
-
-    #[tokio::test]
-    async fn oauth_accept_invite_matching_email_joins_invited_org() {
-        let server = MockServer::start().await;
-        let oauth = google_mock(&server, "alice-sub", "alice@x.com", true).await;
-        let state = build_state_with_oauth(oauth).await; // single_tenant: invite path still works
-        let org_id = seed_org_and_invite(
-            &state, "alice@x.com", "invtok", Role::Member,
-            chrono::Utc::now() + chrono::Duration::days(7),
-        ).await;
-        let app = build_google_router(state.clone());
-
-        let req = Request::builder().method("GET")
-            .uri("/v1/auth/oauth/google/callback?code=c&state=s")
-            .header("cookie", "litegen_oauth_state=s; litegen_oauth_invite=invtok")
-            .body(Body::empty()).unwrap();
-        let resp = app.oneshot(req).await.unwrap();
-
-        assert_eq!(resp.status(), StatusCode::FOUND);
-        let cookies: Vec<_> = resp.headers().get_all("set-cookie").iter()
-            .map(|v| v.to_str().unwrap_or("").to_string()).collect();
-        assert!(cookies.iter().any(|c| c.contains("litegen_session=")), "session set; got {:?}", cookies);
-
-        let alice = state.db.get_user_by_email("alice@x.com").await.unwrap().expect("alice created");
-        assert_eq!(state.db.get_membership(&org_id, &alice.id).await.unwrap(), Some(Role::Member));
-        let alice_orgs = state.db.list_orgs_for_user(&alice.id).await.unwrap();
-        assert_eq!(alice_orgs.len(), 1, "alice is only in the invited org (no fresh org)");
-        assert_eq!(alice_orgs[0].0.id, org_id);
-        let inv = state.db.get_invitation("invtok").await.unwrap().unwrap();
-        assert!(inv.used_at.is_some(), "invitation consumed");
-    }
-
-    #[tokio::test]
-    async fn oauth_accept_invite_email_mismatch_is_rejected() {
-        let server = MockServer::start().await;
-        // Invitee signs in as eve@x.com but the invite is for alice@x.com.
-        let oauth = google_mock(&server, "eve-sub", "eve@x.com", true).await;
-        let state = build_state_with_oauth(oauth).await;
-        seed_org_and_invite(&state, "alice@x.com", "invtok", Role::Member,
-            chrono::Utc::now() + chrono::Duration::days(7)).await;
-        let app = build_google_router(state.clone());
-
-        let req = Request::builder().method("GET")
-            .uri("/v1/auth/oauth/google/callback?code=c&state=s")
-            .header("cookie", "litegen_oauth_state=s; litegen_oauth_invite=invtok")
-            .body(Body::empty()).unwrap();
-        let resp = app.oneshot(req).await.unwrap();
-
-        assert_eq!(resp.status(), StatusCode::FOUND);
-        let loc = resp.headers().get("location").unwrap().to_str().unwrap();
-        assert!(loc.contains("/invite/invtok") && loc.contains("invite_error=email_mismatch"), "got {}", loc);
-        let cookies: Vec<_> = resp.headers().get_all("set-cookie").iter()
-            .map(|v| v.to_str().unwrap_or("").to_string()).collect();
-        assert!(!cookies.iter().any(|c| c.contains("litegen_session=")), "no session on mismatch");
-        assert!(state.db.get_user_by_email("eve@x.com").await.unwrap().is_none(), "eve not created");
-        let inv = state.db.get_invitation("invtok").await.unwrap().unwrap();
-        assert!(inv.used_at.is_none(), "invite not consumed on mismatch");
-    }
-
-    #[tokio::test]
-    async fn oauth_accept_invite_expired_is_rejected() {
-        let server = MockServer::start().await;
-        let oauth = google_mock(&server, "alice-sub", "alice@x.com", true).await;
-        let state = build_state_with_oauth(oauth).await;
-        seed_org_and_invite(&state, "alice@x.com", "invtok", Role::Member,
-            chrono::Utc::now() - chrono::Duration::minutes(1)).await; // already expired
-        let app = build_google_router(state.clone());
-
-        let req = Request::builder().method("GET")
-            .uri("/v1/auth/oauth/google/callback?code=c&state=s")
-            .header("cookie", "litegen_oauth_state=s; litegen_oauth_invite=invtok")
-            .body(Body::empty()).unwrap();
-        let resp = app.oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::FOUND);
-        let loc = resp.headers().get("location").unwrap().to_str().unwrap();
-        assert!(loc.contains("invite_error=invitation_invalid"), "got {}", loc);
-        assert!(state.db.get_invitation("invtok").await.unwrap().unwrap().used_at.is_none());
-    }
-
-    /// Review round 7, finding 6, on the OAuth arm: an invitation whose
-    /// sender may no longer send it (here, demoted to a role that can't
-    /// invite) isn't accepted through a sign-in either.
-    #[tokio::test]
-    async fn oauth_accept_invite_from_a_sender_who_may_no_longer_invite_is_rejected() {
-        let server = MockServer::start().await;
-        let oauth = google_mock(&server, "alice-sub", "alice@x.com", true).await;
-        let state = build_state_with_oauth(oauth).await;
-        let org_id = seed_org_and_invite(&state, "alice@x.com", "invtok", Role::Member,
-            chrono::Utc::now() + chrono::Duration::days(7)).await;
-        let inviter = state.db.get_user_by_email("inviter@x.com").await.unwrap().unwrap();
-        state.db.update_member_role(&org_id, &inviter.id, Role::Member).await.unwrap();
-        let app = build_google_router(state.clone());
-
-        let req = Request::builder().method("GET")
-            .uri("/v1/auth/oauth/google/callback?code=c&state=s")
-            .header("cookie", "litegen_oauth_state=s; litegen_oauth_invite=invtok")
-            .body(Body::empty()).unwrap();
-        let resp = app.oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::FOUND);
-        let loc = resp.headers().get("location").unwrap().to_str().unwrap();
-        assert!(loc.contains("/invite/invtok") && loc.contains("invite_error=invitation_revoked"), "got {}", loc);
-        let cookies: Vec<_> = resp.headers().get_all("set-cookie").iter()
-            .map(|v| v.to_str().unwrap_or("").to_string()).collect();
-        assert!(!cookies.iter().any(|c| c.contains("litegen_session=")), "no session");
-        assert!(state.db.get_user_by_email("alice@x.com").await.unwrap().is_none(), "alice not created");
-        assert!(state.db.get_invitation("invtok").await.unwrap().unwrap().used_at.is_none(), "not consumed");
-    }
-
-    #[tokio::test]
-    async fn oauth_accept_invite_existing_user_joins_no_duplicate() {
-        let server = MockServer::start().await;
-        let oauth = google_mock(&server, "alice-sub", "alice@x.com", true).await;
-        let state = build_state_with_oauth(oauth).await;
-        let org_id = seed_org_and_invite(&state, "alice@x.com", "invtok", Role::Admin,
-            chrono::Utc::now() + chrono::Duration::days(7)).await;
-        // Alice already exists with this google id.
-        create_user(&state, "alice@x.com", None, Some("alice-sub")).await;
-        let app = build_google_router(state.clone());
-
-        let req = Request::builder().method("GET")
-            .uri("/v1/auth/oauth/google/callback?code=c&state=s")
-            .header("cookie", "litegen_oauth_state=s; litegen_oauth_invite=invtok")
-            .body(Body::empty()).unwrap();
-        let resp = app.oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::FOUND);
-        let alice = state.db.get_user_by_oauth("google", "alice-sub").await.unwrap().unwrap();
-        assert_eq!(state.db.get_membership(&org_id, &alice.id).await.unwrap(), Some(Role::Admin));
-        assert_eq!(alice.email, "alice@x.com");
-    }
-
-    #[tokio::test]
-    async fn google_callback_state_mismatch_returns_400() {
-        let oauth = OAuthConfig {
-            google: Some(ProviderConfig {
-                client_id: "g-id".to_string(),
-                client_secret: "g-secret".to_string(),
-            }),
-            ..Default::default()
-        };
-        let state = build_state_with_oauth(oauth).await;
-        let app = build_google_router(state);
-
-        let req = Request::builder()
-            .method("GET")
-            .uri("/v1/auth/oauth/google/callback?code=someCode&state=wrong_state")
-            .header("cookie", "litegen_oauth_state=correct_state")
-            .body(Body::empty())
-            .unwrap();
-
-        let resp = app.oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(body["error"]["code"], "state_mismatch");
-    }
-
-    #[tokio::test]
-    async fn google_callback_unknown_email_returns_403_account_not_invited() {
-        let server = MockServer::start().await;
-
-        // Mock token exchange
-        Mock::given(method("POST"))
-            .and(path("/token"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "access_token": "g-test-token",
-                "id_token": "id-tok",
-                "expires_in": 3600,
-                "token_type": "Bearer"
-            })))
-            .mount(&server)
-            .await;
-
-        // Mock userinfo
-        Mock::given(method("GET"))
-            .and(path("/v1/userinfo"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "sub": "google-sub-12345",
-                "email": "alice@x.com",
-                "email_verified": true,
-                "name": "Alice"
-            })))
-            .mount(&server)
-            .await;
-
-        let server_uri = server.uri();
-        let oauth = OAuthConfig {
-            google: Some(ProviderConfig {
-                client_id: "g-id".to_string(),
-                client_secret: "g-secret".to_string(),
-            }),
-            google_token_base: Some(server_uri.clone()),
-            google_userinfo_base: Some(server_uri.clone()),
-            ..Default::default()
-        };
-        // User is NOT in DB
-        let state = build_state_with_oauth(oauth).await;
-        let app = build_google_router(state);
-
-        let req = Request::builder()
-            .method("GET")
-            .uri("/v1/auth/oauth/google/callback?code=testcode&state=teststate")
-            .header("cookie", "litegen_oauth_state=teststate")
-            .body(Body::empty())
-            .unwrap();
-
-        let resp = app.oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
-        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(body["error"]["code"], "account_not_invited");
-    }
-
-    #[tokio::test]
-    async fn google_callback_existing_user_creates_session() {
-        let server = MockServer::start().await;
-
-        Mock::given(method("POST"))
-            .and(path("/token"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "access_token": "g-test-token",
-                "id_token": "id-tok",
-                "expires_in": 3600,
-                "token_type": "Bearer"
-            })))
-            .mount(&server)
-            .await;
-
-        Mock::given(method("GET"))
-            .and(path("/v1/userinfo"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "sub": "google-sub-12345",
-                "email": "alice@x.com",
-                "email_verified": true,
-                "name": "Alice"
-            })))
-            .mount(&server)
-            .await;
-
-        let server_uri = server.uri();
-        let oauth = OAuthConfig {
-            google: Some(ProviderConfig {
-                client_id: "g-id".to_string(),
-                client_secret: "g-secret".to_string(),
-            }),
-            google_token_base: Some(server_uri.clone()),
-            google_userinfo_base: Some(server_uri.clone()),
-            ..Default::default()
-        };
-        let state = build_state_with_oauth(oauth).await;
-
-        // Pre-insert user with oauth_google_id = "google-sub-12345"
-        create_user(&state, "alice@x.com", None, Some("google-sub-12345")).await;
-
-        let app = build_google_router(state);
-
-        let req = Request::builder()
-            .method("GET")
-            .uri("/v1/auth/oauth/google/callback?code=testcode&state=teststate")
-            .header("cookie", "litegen_oauth_state=teststate")
-            .body(Body::empty())
-            .unwrap();
-
-        let resp = app.oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::FOUND);
-        let location = resp.headers().get("location").unwrap().to_str().unwrap();
-        assert_eq!(location, "/");
-        let cookies: Vec<_> = resp
-            .headers()
-            .get_all("set-cookie")
-            .iter()
-            .map(|v| v.to_str().unwrap_or("").to_string())
-            .collect();
-        assert!(
-            cookies.iter().any(|c| c.contains("litegen_session=")),
-            "Should set session cookie; got: {:?}",
-            cookies
-        );
-    }
-
-    // ─── Security: OAuth state cookie cleared on error paths ──────────────────
-
-    fn cookies_from_resp(resp: &axum::response::Response) -> Vec<String> {
-        resp.headers()
-            .get_all("set-cookie")
-            .iter()
-            .map(|v| v.to_str().unwrap_or("").to_string())
-            .collect()
-    }
-
-    fn has_clear_state_cookie(cookies: &[String]) -> bool {
-        cookies.iter().any(|c| {
-            c.contains("litegen_oauth_state=") && c.contains("Max-Age=0")
-        })
-    }
-
-    #[tokio::test]
-    async fn github_callback_state_mismatch_clears_state_cookie() {
-        let oauth = OAuthConfig {
-            github: Some(ProviderConfig {
-                client_id: "gh-id".to_string(),
-                client_secret: "gh-secret".to_string(),
-            }),
-            ..Default::default()
-        };
-        let state = build_state_with_oauth(oauth).await;
-        let app = build_github_router(state);
-
-        let req = Request::builder()
-            .method("GET")
-            .uri("/v1/auth/oauth/github/callback?code=someCode&state=wrong_state")
-            .header("cookie", "litegen_oauth_state=correct_state")
-            .body(Body::empty())
-            .unwrap();
-
-        let resp = app.oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-        let cookies = cookies_from_resp(&resp);
-        assert!(
-            has_clear_state_cookie(&cookies),
-            "State mismatch error must clear state cookie; got: {:?}", cookies
-        );
-    }
-
-    #[tokio::test]
-    async fn github_callback_account_not_invited_clears_state_cookie() {
-        let server = MockServer::start().await;
-
-        Mock::given(method("POST"))
-            .and(path("/login/oauth/access_token"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "access_token": "gh-test-token", "token_type": "bearer", "scope": "user:email"
-            })))
-            .mount(&server)
-            .await;
-
-        Mock::given(method("GET"))
-            .and(path("/user"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "id": 99999, "login": "unknown"
-            })))
-            .mount(&server)
-            .await;
-
-        Mock::given(method("GET"))
-            .and(path("/user/emails"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
-                {"email": "unknown@nowhere.com", "primary": true, "verified": true}
-            ])))
-            .mount(&server)
-            .await;
-
-        let server_uri = server.uri();
-        let oauth = OAuthConfig {
-            github: Some(ProviderConfig {
-                client_id: "gh-id".to_string(),
-                client_secret: "gh-secret".to_string(),
-            }),
-            github_token_base: Some(server_uri.clone()),
-            github_api_base: Some(server_uri.clone()),
-            ..Default::default()
-        };
-        let state = build_state_with_oauth(oauth).await;
-        let app = build_github_router(state);
-
-        let req = Request::builder()
-            .method("GET")
-            .uri("/v1/auth/oauth/github/callback?code=testcode&state=teststate")
-            .header("cookie", "litegen_oauth_state=teststate")
-            .body(Body::empty())
-            .unwrap();
-
-        let resp = app.oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
-        let cookies = cookies_from_resp(&resp);
-        assert!(
-            has_clear_state_cookie(&cookies),
-            "account_not_invited error must clear state cookie; got: {:?}", cookies
-        );
-    }
-
-    #[tokio::test]
-    async fn google_callback_state_mismatch_clears_state_cookie() {
-        let oauth = OAuthConfig {
-            google: Some(ProviderConfig {
-                client_id: "g-id".to_string(),
-                client_secret: "g-secret".to_string(),
-            }),
-            ..Default::default()
-        };
-        let state = build_state_with_oauth(oauth).await;
-        let app = build_google_router(state);
-
-        let req = Request::builder()
-            .method("GET")
-            .uri("/v1/auth/oauth/google/callback?code=someCode&state=wrong_state")
-            .header("cookie", "litegen_oauth_state=correct_state")
-            .body(Body::empty())
-            .unwrap();
-
-        let resp = app.oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-        let cookies = cookies_from_resp(&resp);
-        assert!(
-            has_clear_state_cookie(&cookies),
-            "Google state mismatch must clear state cookie; got: {:?}", cookies
-        );
-    }
-
-    #[tokio::test]
-    async fn google_callback_account_not_invited_clears_state_cookie() {
-        let server = MockServer::start().await;
-
-        Mock::given(method("POST"))
-            .and(path("/token"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "access_token": "g-test-token", "id_token": "id-tok",
-                "expires_in": 3600, "token_type": "Bearer"
-            })))
-            .mount(&server)
-            .await;
-
-        Mock::given(method("GET"))
-            .and(path("/v1/userinfo"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "sub": "google-sub-unknown",
-                "email": "unknown@nowhere.com",
-                "email_verified": true,
-                "name": "Unknown"
-            })))
-            .mount(&server)
-            .await;
-
-        let server_uri = server.uri();
-        let oauth = OAuthConfig {
-            google: Some(ProviderConfig {
-                client_id: "g-id".to_string(),
-                client_secret: "g-secret".to_string(),
-            }),
-            google_token_base: Some(server_uri.clone()),
-            google_userinfo_base: Some(server_uri.clone()),
-            ..Default::default()
-        };
-        let state = build_state_with_oauth(oauth).await;
-        let app = build_google_router(state);
-
-        let req = Request::builder()
-            .method("GET")
-            .uri("/v1/auth/oauth/google/callback?code=testcode&state=teststate")
-            .header("cookie", "litegen_oauth_state=teststate")
-            .body(Body::empty())
-            .unwrap();
-
-        let resp = app.oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
-        let cookies = cookies_from_resp(&resp);
-        assert!(
-            has_clear_state_cookie(&cookies),
-            "Google account_not_invited error must clear state cookie; got: {:?}", cookies
-        );
-    }
-
-    // ─── Hosted auto-create ─────────────────────────────────────────────────────
-
-    #[tokio::test]
-    async fn oauth_unknown_user_autocreates_in_hosted_mode() {
-        let server = MockServer::start().await;
-
-        Mock::given(method("POST"))
-            .and(path("/login/oauth/access_token"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "access_token": "gh-test-token", "token_type": "bearer", "scope": "user:email"
-            })))
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path("/user"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "id": 778899, "login": "newbie"
-            })))
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path("/user/emails"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
-                {"email": "Newbie@Example.com", "primary": true, "verified": true}
-            ])))
-            .mount(&server)
-            .await;
-
-        let server_uri = server.uri();
-        let oauth = OAuthConfig {
-            github: Some(ProviderConfig {
-                client_id: "gh-id".to_string(),
-                client_secret: "gh-secret".to_string(),
-            }),
-            github_token_base: Some(server_uri.clone()),
-            github_api_base: Some(server_uri.clone()),
-            ..Default::default()
-        };
-        // Hosted mode — unknown user must be auto-created (no 403).
-        let state = build_hosted_state_with_oauth(oauth).await;
-        let app = build_github_router(state.clone());
-
-        let req = Request::builder()
-            .method("GET")
-            .uri("/v1/auth/oauth/github/callback?code=testcode&state=teststate")
-            .header("cookie", "litegen_oauth_state=teststate")
-            .body(Body::empty())
-            .unwrap();
-
-        let resp = app.oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::FOUND, "auto-create should redirect (200/302)");
-        let cookies: Vec<_> = resp.headers().get_all("set-cookie").iter()
-            .map(|v| v.to_str().unwrap_or("").to_string())
-            .collect();
-        assert!(
-            cookies.iter().any(|c| c.contains("litegen_session=")),
-            "should set a session cookie; got: {:?}", cookies
-        );
-
-        // Email is lowercased on storage + lookup.
-        let user = state.db.get_user_by_email("newbie@example.com").await.unwrap()
-            .expect("auto-created user must exist");
-        assert_eq!(user.oauth_github_id.as_deref(), Some("778899"));
-        assert!(user.password_hash.is_none(), "OAuth user has no password");
-        assert_eq!(user.role, Role::Owner);
-
-        // Org + owner membership + first app were provisioned.
-        let orgs = state.db.list_orgs_for_user(&user.id).await.unwrap();
-        assert_eq!(orgs.len(), 1, "should have created exactly one org");
-        let (org, role) = &orgs[0];
-        assert_eq!(*role, Role::Owner);
-        let apps = state.db.list_apps_for_org(&org.id).await.unwrap();
-        assert_eq!(apps.len(), 1, "should create exactly one default application");
-        assert_eq!(apps[0].slug, "default");
-    }
-
-    #[tokio::test]
-    async fn oauth_existing_email_links_id_in_hosted_mode() {
-        // A user already exists with this email (e.g. created by another flow);
-        // OAuth login must LINK the github id rather than duplicate the account.
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/login/oauth/access_token"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "access_token": "gh-test-token", "token_type": "bearer", "scope": "user:email"
-            })))
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path("/user"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": 4242, "login": "linker" })))
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path("/user/emails"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
-                {"email": "linker@example.com", "primary": true, "verified": true}
-            ])))
-            .mount(&server)
-            .await;
-
-        let server_uri = server.uri();
-        let oauth = OAuthConfig {
-            github: Some(ProviderConfig {
-                client_id: "gh-id".to_string(),
-                client_secret: "gh-secret".to_string(),
-            }),
-            github_token_base: Some(server_uri.clone()),
-            github_api_base: Some(server_uri.clone()),
-            ..Default::default()
-        };
-        let state = build_hosted_state_with_oauth(oauth).await;
-        // Pre-existing user with this email, already backed by a VERIFIED OAuth
-        // provider (google). Linking a second verified provider (github) is safe
-        // because both emails are provider-verified.
-        create_user(&state, "linker@example.com", None, Some("google-linker")).await;
-
-        let app = build_github_router(state.clone());
-        let req = Request::builder()
-            .method("GET")
-            .uri("/v1/auth/oauth/github/callback?code=testcode&state=teststate")
-            .header("cookie", "litegen_oauth_state=teststate")
-            .body(Body::empty())
-            .unwrap();
-        let resp = app.oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::FOUND);
-
-        // Github id is now linked to the existing user; no duplicate created.
-        let linked = state.db.get_user_by_oauth("github", "4242").await.unwrap()
-            .expect("github id should be linked to the existing user");
-        assert_eq!(linked.email, "linker@example.com");
-    }
-
-    #[tokio::test]
-    async fn oauth_password_account_email_not_auto_linked() {
-        // Security regression (OAuth pre-account-hijacking): an account that is
-        // NOT backed by a verified OAuth provider (here: no password + no oauth,
-        // i.e. an unverified-email account) must NOT have an OAuth identity
-        // silently linked to it by email match. Expect 409, and the github id
-        // must remain unlinked.
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/login/oauth/access_token"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "access_token": "gh-test-token", "token_type": "bearer", "scope": "user:email"
-            })))
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path("/user"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": 9001, "login": "victim" })))
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path("/user/emails"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
-                {"email": "victim@example.com", "primary": true, "verified": true}
-            ])))
-            .mount(&server)
-            .await;
-
-        let server_uri = server.uri();
-        let oauth = OAuthConfig {
-            github: Some(ProviderConfig {
-                client_id: "gh-id".to_string(),
-                client_secret: "gh-secret".to_string(),
-            }),
-            github_token_base: Some(server_uri.clone()),
-            github_api_base: Some(server_uri.clone()),
-            ..Default::default()
-        };
-        let state = build_hosted_state_with_oauth(oauth).await;
-        // Pre-seeded account with the victim's email but no verified OAuth id.
-        create_user(&state, "victim@example.com", None, None).await;
-
-        let app = build_github_router(state.clone());
-        let req = Request::builder()
-            .method("GET")
-            .uri("/v1/auth/oauth/github/callback?code=testcode&state=teststate")
-            .header("cookie", "litegen_oauth_state=teststate")
-            .body(Body::empty())
-            .unwrap();
-        let resp = app.oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::CONFLICT, "must refuse to auto-link onto an unverified account");
-
-        // The github id must NOT have been linked to the pre-seeded account.
-        assert!(
-            state.db.get_user_by_oauth("github", "9001").await.unwrap().is_none(),
-            "github id must remain unlinked",
-        );
-    }
-
-    // ─── Unified /auth/redirect callback ────────────────────────────────────────
-
-    fn build_redirect_router(state: Arc<AppState>) -> Router {
-        Router::new()
-            .route("/auth/redirect", get(oauth_redirect))
-            .with_state(state)
-    }
-
-    /// Mount a GitHub-backed wiremock server (token + /user + /user/emails) and
-    /// return its OAuthConfig, reused by the dispatch tests.
-    async fn github_mock_oauth(server: &MockServer, gh_id: i64, email: &str) -> OAuthConfig {
-        Mock::given(method("POST"))
-            .and(path("/login/oauth/access_token"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "access_token": "gh-test-token", "token_type": "bearer", "scope": "user:email"
-            })))
-            .mount(server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path("/user"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": gh_id, "login": "u" })))
-            .mount(server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path("/user/emails"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
-                {"email": email, "primary": true, "verified": true}
-            ])))
-            .mount(server)
-            .await;
-        let uri = server.uri();
-        OAuthConfig {
-            github: Some(ProviderConfig {
-                client_id: "gh-id".to_string(),
-                client_secret: "gh-secret".to_string(),
-            }),
-            github_token_base: Some(uri.clone()),
-            github_api_base: Some(uri),
-            ..Default::default()
-        }
-    }
-
-    #[tokio::test]
-    async fn oauth_redirect_dispatches_by_provider_cookie() {
-        // ── github cookie → github path (hosted auto-create → 302 + user) ──
-        let gh_server = MockServer::start().await;
-        let gh_oauth = github_mock_oauth(&gh_server, 5150, "gh@example.com").await;
-        let gh_state = build_hosted_state_with_oauth(gh_oauth).await;
-        let gh_app = build_redirect_router(gh_state.clone());
-
-        let req = Request::builder()
-            .method("GET")
-            .uri("/auth/redirect?code=testcode&state=teststate")
-            .header("cookie", "litegen_oauth_state=teststate; litegen_oauth_provider=github")
-            .body(Body::empty())
-            .unwrap();
-        let resp = gh_app.oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::FOUND, "github dispatch should redirect");
-        let cookies: Vec<_> = resp.headers().get_all("set-cookie").iter()
-            .map(|v| v.to_str().unwrap_or("").to_string()).collect();
-        assert!(cookies.iter().any(|c| c.contains("litegen_session=")), "github path should set session; got {:?}", cookies);
-        // provider cookie cleared on success
-        assert!(
-            cookies.iter().any(|c| c.contains("litegen_oauth_provider=") && c.contains("Max-Age=0")),
-            "provider cookie must be cleared on success; got {:?}", cookies
-        );
-        let user = gh_state.db.get_user_by_email("gh@example.com").await.unwrap()
-            .expect("github user auto-created via /auth/redirect");
-        assert_eq!(user.oauth_github_id.as_deref(), Some("5150"));
-
-        // ── google cookie → google path (hosted auto-create → 302 + user) ──
-        let g_server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/token"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "access_token": "g-test-token", "id_token": "id-tok", "expires_in": 3600, "token_type": "Bearer"
-            })))
-            .mount(&g_server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path("/v1/userinfo"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "sub": "g-sub-9001", "email": "g@example.com", "email_verified": true, "name": "G"
-            })))
-            .mount(&g_server)
-            .await;
-        let g_uri = g_server.uri();
-        let g_oauth = OAuthConfig {
-            google: Some(ProviderConfig {
-                client_id: "g-id".to_string(),
-                client_secret: "g-secret".to_string(),
-            }),
-            google_token_base: Some(g_uri.clone()),
-            google_userinfo_base: Some(g_uri),
-            ..Default::default()
-        };
-        let g_state = build_hosted_state_with_oauth(g_oauth).await;
-        let g_app = build_redirect_router(g_state.clone());
-
-        let req = Request::builder()
-            .method("GET")
-            .uri("/auth/redirect?code=testcode&state=teststate")
-            .header("cookie", "litegen_oauth_state=teststate; litegen_oauth_provider=google")
-            .body(Body::empty())
-            .unwrap();
-        let resp = g_app.oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::FOUND, "google dispatch should redirect");
-        let user = g_state.db.get_user_by_email("g@example.com").await.unwrap()
-            .expect("google user auto-created via /auth/redirect");
-        assert_eq!(user.oauth_google_id.as_deref(), Some("g-sub-9001"));
-
-        // ── no provider cookie → 400 invalid_oauth_state ──
-        let n_server = MockServer::start().await;
-        let n_oauth = github_mock_oauth(&n_server, 1, "n@example.com").await;
-        let n_state = build_hosted_state_with_oauth(n_oauth).await;
-        let n_app = build_redirect_router(n_state);
-        let req = Request::builder()
-            .method("GET")
-            .uri("/auth/redirect?code=testcode&state=teststate")
-            .header("cookie", "litegen_oauth_state=teststate")
-            .body(Body::empty())
-            .unwrap();
-        let resp = n_app.oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "missing provider cookie must be 400");
-        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(body["error"]["type"], "invalid_oauth_state");
-        assert_eq!(body["error"]["code"], "invalid_oauth_state");
-    }
-
-    #[tokio::test]
-    async fn oauth_start_with_invite_sets_invite_cookie() {
-        let oauth = OAuthConfig {
-            google: Some(ProviderConfig { client_id: "g-id".into(), client_secret: "g-secret".into() }),
-            callback_base: Some("https://app.example.com".into()),
-            ..Default::default()
-        };
-        let state = build_state_with_oauth(oauth).await;
-        let app = build_google_router(state);
-
-        let req = Request::builder()
-            .method("GET")
-            .uri("/v1/auth/oauth/google/start?invite=invtok123&next=/")
-            .body(Body::empty())
-            .unwrap();
-        let resp = app.oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::FOUND);
-        let cookies: Vec<_> = resp.headers().get_all("set-cookie").iter()
-            .map(|v| v.to_str().unwrap_or("").to_string()).collect();
-        assert!(
-            cookies.iter().any(|c| c.starts_with("litegen_oauth_invite=invtok123")),
-            "start must set the invite cookie; got {:?}", cookies
-        );
-    }
-
-    #[tokio::test]
-    async fn next_with_backslash_is_rejected() {
-        // A `next` cookie of `/\evil.com` (backslash) must NOT be honored: browsers
-        // normalize `\`→`/`, turning it into the external `//evil.com`. The callback
-        // must fall back to `/`.
-        let server = MockServer::start().await;
-        let oauth = github_mock_oauth(&server, 7777, "back@example.com").await;
-        let state = build_hosted_state_with_oauth(oauth).await;
-        let app = build_redirect_router(state);
-
-        let next = urlencoding::encode("/\\evil.com").into_owned();
-        let req = Request::builder()
-            .method("GET")
-            .uri("/auth/redirect?code=testcode&state=teststate")
-            .header(
-                "cookie",
-                format!(
-                    "litegen_oauth_state=teststate; litegen_oauth_provider=github; litegen_oauth_next={}",
-                    next
-                ),
-            )
-            .body(Body::empty())
-            .unwrap();
-        let resp = app.oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::FOUND);
-        let location = resp.headers().get("location").unwrap().to_str().unwrap();
-        assert_eq!(location, "/", "backslash `next` must fall back to `/`, not redirect off-origin");
-    }
-
-    // ─── Security fix 6 (2026-11-05): control characters in `next` ──────────
-
-    /// Browsers strip tab, line feed and carriage return before parsing a
-    /// URL, so `/<TAB>/evil.example` becomes `//evil.example`, another host.
-    #[test]
-    fn safe_next_keeps_only_same_origin_paths() {
-        for (raw, want) in [
-            ("/", "/"),
-            ("/keys", "/keys"),
-            ("/generations?id=g1&tab=files#x", "/generations?id=g1&tab=files#x"),
-            ("/a/../b", "/b"),
-        ] {
-            assert_eq!(safe_next(raw, &[]).as_deref(), Some(want), "{raw:?}");
-        }
-        for raw in [
-            "", "keys", "//evil.example", "/\\evil.example", "/\t/evil.example", "/\n/evil.example",
-            "/\r/evil.example", "/\r\n/evil.example", "\t//evil.example", " /keys", "/keys\u{0}", "/a b",
-            "/keys\u{7f}", "/.//evil.example", "/%2e//evil.example", "https://evil.example", "javascript:alert(1)",
-        ] {
-            assert_eq!(safe_next(raw, &[]), None, "{raw:?}");
-        }
-    }
-
-    #[tokio::test]
-    async fn next_with_a_control_character_is_rejected() {
-        let server = MockServer::start().await;
-        let oauth = github_mock_oauth(&server, 7778, "ctl@example.com").await;
-        let state = build_hosted_state_with_oauth(oauth).await;
-        let app = build_redirect_router(state);
-        for raw in ["/\t/evil.example", "/\n/evil.example", "/\r/evil.example"] {
-            let next = urlencoding::encode(raw).into_owned();
-            let req = Request::builder()
-                .method("GET")
-                .uri("/auth/redirect?code=testcode&state=teststate")
-                .header(
-                    "cookie",
-                    format!("litegen_oauth_state=teststate; litegen_oauth_provider=github; litegen_oauth_next={next}"),
-                )
-                .body(Body::empty())
-                .unwrap();
-            let resp = app.clone().oneshot(req).await.unwrap();
-            assert_eq!(resp.status(), StatusCode::FOUND, "{raw:?}");
-            let location = resp.headers().get("location").unwrap().to_str().unwrap();
-            assert_eq!(location, "/", "{raw:?} must fall back to `/`, not redirect off-origin");
-        }
-    }
-
-    #[tokio::test]
-    async fn the_start_route_keeps_no_next_with_a_control_character() {
-        let oauth = OAuthConfig {
-            github: Some(ProviderConfig { client_id: "gh-id".into(), client_secret: "gh-secret".into() }),
-            callback_base: Some("https://app.example.com".into()),
-            ..Default::default()
-        };
-        let app = build_github_router(build_state_with_oauth(oauth).await);
-        for (query, kept) in [("next=%2F%09%2Fevil.example", false), ("next=%2F%0A%2Fevil.example", false), ("next=%2Fkeys", true)] {
-            let req = Request::builder()
-                .method("GET")
-                .uri(format!("/v1/auth/oauth/github/start?{query}"))
-                .body(Body::empty())
-                .unwrap();
-            let resp = app.clone().oneshot(req).await.unwrap();
-            assert_eq!(resp.status(), StatusCode::FOUND, "{query}");
-            let cookies: Vec<String> = resp.headers().get_all("set-cookie").iter().map(|v| v.to_str().unwrap_or("").to_string()).collect();
-            // A kept `next` sets the cookie; a refused one only clears it.
-            let next_cookie = cookies.iter().any(|c| c.starts_with("litegen_oauth_next=") && !c.starts_with("litegen_oauth_next=;"));
-            assert_eq!(next_cookie, kept, "{query}: {cookies:?}");
-        }
-    }
-
-    // ─── Security fix 6, review: the API mount, stale cookies, invite tokens ──
-
-    /// The gateway's own API (`/api` in production) answers with redirects of
-    /// its own: MCP's authorize sends errors to a client's registered URI, so
-    /// a `next` there could still end off site after a genuine sign-in. No
-    /// dashboard page lives under it.
-    #[test]
-    fn safe_next_never_points_into_the_api_mount() {
-        let api = ["/api".to_string()];
-        for raw in ["/api", "/api/", "/api/oauth/authorize?client_id=lgc_x", "/API/oauth/authorize", "/%61pi/oauth/authorize", "/./api/x", "/x/../api/x"] {
-            assert_eq!(safe_next(raw, &api), None, "{raw:?}");
-        }
-        for raw in ["/apis", "/apikeys", "/keys", "/oauth/consent?request=r1"] {
-            assert_eq!(safe_next(raw, &api).as_deref(), Some(raw), "{raw:?}");
-        }
-        // With the API at the root there's no mount to keep out.
-        assert_eq!(safe_next("/api/x", &[]).as_deref(), Some("/api/x"));
-        // Every mount is kept out, and each is compared decoded.
-        let two = ["/api".to_string(), api_mount_of("https://app.litegen.ai/my%20api")];
-        for raw in ["/api/x", "/my%20api/x", "/MY%20API"] {
-            assert_eq!(safe_next(raw, &two), None, "{raw:?}");
-        }
-        assert_eq!(safe_next("/my%20apis", &two).as_deref(), Some("/my%20apis"));
-    }
-
-    #[test]
-    fn the_api_mount_is_a_base_urls_decoded_path() {
-        assert_eq!(api_mount_of("https://app.litegen.ai/api"), "/api");
-        assert_eq!(api_mount_of("https://app.litegen.ai/api/"), "/api");
-        assert_eq!(api_mount_of("http://127.0.0.1:4000"), "");
-        assert_eq!(api_mount_of("not a url"), "");
-        // Decoded, as the path it's compared with is.
-        assert_eq!(api_mount_of("https://app.litegen.ai/my%20api"), "/my api");
-    }
-
-    #[test]
-    fn safe_next_more_shapes() {
-        assert_eq!(safe_next("/a/..//evil.example", &[]), None);
-        assert_eq!(safe_next("/\u{ff0f}/evil.example", &[]).as_deref(), Some("/%EF%BC%8F/evil.example"));
-    }
-
-    #[tokio::test]
-    async fn the_start_routes_keep_only_a_normalized_safe_next_and_a_hex_invite() {
-        let oauth = OAuthConfig {
-            github: Some(ProviderConfig { client_id: "gh-id".into(), client_secret: "gh-secret".into() }),
-            google: Some(ProviderConfig { client_id: "g-id".into(), client_secret: "g-secret".into() }),
-            callback_base: Some("https://app.example.com".into()),
-            ..Default::default()
-        };
-        let state = build_state_with_oauth(oauth).await;
-        for start in ["/v1/auth/oauth/github/start", "/v1/auth/oauth/google/start"] {
-            let app = Router::new()
-                .route("/v1/auth/oauth/github/start", get(github_start))
-                .route("/v1/auth/oauth/google/start", get(google_start))
-                .with_state(state.clone());
-            let cookies = |resp: &axum::response::Response| -> Vec<String> {
-                resp.headers().get_all("set-cookie").iter().map(|v| v.to_str().unwrap_or("").to_string()).collect()
-            };
-            for (query, want_next) in [
-                ("next=%2Fa%2F..%2Fb", Some("litegen_oauth_next=%2Fb;")),
-                ("next=%2F%0D%2Fevil.example", None),
-                ("next=%2F%09%2Fevil.example", None),
-            ] {
-                let req = Request::builder().uri(format!("{start}?{query}")).body(Body::empty()).unwrap();
-                let resp = app.clone().oneshot(req).await.unwrap();
-                let got = cookies(&resp);
-                let next = got.iter().find(|c| c.starts_with("litegen_oauth_next="));
-                match want_next {
-                    Some(prefix) => assert!(next.is_some_and(|c| c.starts_with(prefix)), "{start}?{query}: {got:?}"),
-                    // A refused `next` clears an earlier flow's cookie.
-                    None => assert!(next.is_some_and(|c| c.starts_with("litegen_oauth_next=;") && c.contains("Max-Age=0")), "{start}?{query}: {got:?}"),
-                }
-            }
-            // An invite token is hex: anything else never reaches the cookie,
-            // so it can't add attributes to it.
-            let req = Request::builder().uri(format!("{start}?invite=x%3B%20Domain%3Dlitegen.ai")).body(Body::empty()).unwrap();
-            let resp = app.clone().oneshot(req).await.unwrap();
-            assert!(!cookies(&resp).iter().any(|c| c.starts_with("litegen_oauth_invite=x")), "{start}: {:?}", cookies(&resp));
-        }
-    }
-
-    // ─── Security fix 6, review round 2: whichever setting names the mount ──
-
-    /// The settings that can say where the API is mounted, as (name,
-    /// `public_base_url`, `oauth.callback_base`). `public_base_url` is needed
-    /// only for MCP, and the production compose file leaves it empty. The
-    /// callback base must be the API's public base, because GitHub and Google
-    /// check it, so it's right wherever social sign-in works. Either one alone
-    /// must keep `next` out of the API.
-    fn mount_settings() -> Vec<(&'static str, Option<String>, String)> {
-        vec![
-            ("public_base_url", Some("https://app.example.com/api".into()), "https://app.example.com".into()),
-            ("callback_base", None, "https://app.example.com/api".into()),
-        ]
-    }
-
-    fn set_cookies(resp: &axum::response::Response) -> Vec<String> {
-        resp.headers().get_all("set-cookie").iter().map(|v| v.to_str().unwrap_or("").to_string()).collect()
-    }
-
-    #[tokio::test]
-    async fn the_start_routes_keep_the_api_mount_out_whichever_setting_names_it() {
-        for (named_by, public_base_url, callback_base) in mount_settings() {
-            let mut config = AppConfig::default();
-            config.server.public_base_url = public_base_url;
-            let oauth = OAuthConfig {
-                github: Some(ProviderConfig { client_id: "gh-id".into(), client_secret: "gh-secret".into() }),
-                google: Some(ProviderConfig { client_id: "g-id".into(), client_secret: "g-secret".into() }),
-                callback_base: Some(callback_base),
-                ..Default::default()
-            };
-            let app = Router::new()
-                .route("/v1/auth/oauth/github/start", get(github_start))
-                .route("/v1/auth/oauth/google/start", get(google_start))
-                .with_state(build_state_with_oauth_and_config(oauth, config).await);
-            for start in ["/v1/auth/oauth/github/start", "/v1/auth/oauth/google/start"] {
-                for (next, kept) in [
-                    ("%2Fapi%2Foauth%2Fauthorize%3Fclient_id%3Dlgc_x", false),
-                    ("%2FAPI%2Fx", false),
-                    ("%2Fapis", true),
-                    ("%2Fkeys", true),
-                ] {
-                    let req = Request::builder().uri(format!("{start}?next={next}")).body(Body::empty()).unwrap();
-                    let got = set_cookies(&app.clone().oneshot(req).await.unwrap());
-                    let set = got.iter().any(|c| c.starts_with(&format!("litegen_oauth_next={next};")));
-                    let cleared = got.iter().any(|c| c.starts_with("litegen_oauth_next=;") && c.contains("Max-Age=0"));
-                    assert_eq!((set, cleared), (kept, !kept), "{named_by}: {start}?next={next}: {got:?}");
-                }
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn the_callback_keeps_the_api_mount_out_whichever_setting_names_it() {
-        for (i, (named_by, public_base_url, callback_base)) in mount_settings().into_iter().enumerate() {
-            let server = MockServer::start().await;
-            let mut oauth = github_mock_oauth(&server, 7790 + i as i64, &format!("mount{i}@example.com")).await;
-            oauth.callback_base = Some(callback_base);
-            let mut config = AppConfig::default();
-            config.server.public_base_url = public_base_url;
-            let mut state = build_state_with_oauth_and_config(oauth, config).await;
-            Arc::get_mut(&mut state).expect("unique Arc").mode = crate::config::Mode::Hosted;
-            let app = build_redirect_router(state);
-            for (next, want) in [("/api/oauth/authorize?client_id=lgc_x", "/"), ("/apis", "/apis")] {
-                let req = Request::builder()
-                    .uri("/auth/redirect?code=testcode&state=teststate")
-                    .header(
-                        "cookie",
-                        format!(
-                            "litegen_oauth_state=teststate; litegen_oauth_provider=github; litegen_oauth_next={}",
-                            urlencoding::encode(next)
-                        ),
-                    )
-                    .body(Body::empty())
-                    .unwrap();
-                let resp = app.clone().oneshot(req).await.unwrap();
-                assert_eq!(resp.status(), StatusCode::FOUND, "{named_by}: {next}");
-                assert_eq!(resp.headers().get("location").unwrap().to_str().unwrap(), want, "{named_by}: {next}");
-            }
-        }
-    }
-
-    /// Each start sets every round-trip cookie or clears it, so an abandoned
-    /// flow's invitation (valid ten minutes) never carries into the next one.
-    #[tokio::test]
-    async fn a_start_with_no_usable_invite_clears_an_earlier_one() {
-        let oauth = OAuthConfig {
-            github: Some(ProviderConfig { client_id: "gh-id".into(), client_secret: "gh-secret".into() }),
-            google: Some(ProviderConfig { client_id: "g-id".into(), client_secret: "g-secret".into() }),
-            callback_base: Some("https://app.example.com".into()),
-            ..Default::default()
-        };
-        let app = Router::new()
-            .route("/v1/auth/oauth/github/start", get(github_start))
-            .route("/v1/auth/oauth/google/start", get(google_start))
-            .with_state(build_state_with_oauth(oauth).await);
-        for start in ["/v1/auth/oauth/github/start", "/v1/auth/oauth/google/start"] {
-            for (query, kept) in [("next=%2F", false), ("invite=x%3B%20Domain%3Dlitegen.ai", false), ("invite=0a1b2c", true)] {
-                let req = Request::builder().uri(format!("{start}?{query}")).body(Body::empty()).unwrap();
-                let got = set_cookies(&app.clone().oneshot(req).await.unwrap());
-                let set = got.iter().any(|c| c.starts_with("litegen_oauth_invite=0a1b2c;"));
-                let cleared = got.iter().any(|c| c.starts_with("litegen_oauth_invite=;") && c.contains("Max-Age=0"));
-                assert_eq!((set, cleared), (kept, !kept), "{start}?{query}: {got:?}");
-            }
-        }
-    }
+    };
+    crate::shutdown::spawn_tracked(connected).await.unwrap_or(Err(Refused::Server))
 }
+
+/// In the audit log of each organization the account belongs to: a provider was connected to it, or taken off.
+async fn audit_connection(state: &AppState, action: &str, account_id: &str, email: &str, provider: &str) {
+    let orgs = match state.db.memberships_of(account_id, crate::api::pagination::MOST_ROWS).await {
+        Ok(orgs) if orgs.is_empty() => vec![audit::audit_org(state.mode, None)],
+        Ok(orgs) => orgs.into_iter().map(|(org, _)| Some(org)).collect(),
+        Err(e) => {
+            tracing::error!(error = %e, action, account_id, "could not tell whose audit log this belongs in");
+            vec![None]
+        }
+    };
+    let after = json!({ "provider": provider });
+    let entries = orgs.into_iter().map(|org| audit::entry(Actor::account(account_id, email), org, action, "user", account_id, Some(after.clone()))).collect();
+    let _ = audit::record(state.db.clone(), entries).await;
+}
+
+#[cfg(test)]
+mod tests;

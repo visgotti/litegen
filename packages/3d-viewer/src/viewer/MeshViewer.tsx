@@ -24,6 +24,8 @@ import { isViewerFormat, type StoredFrame, type UpAxis, type ViewerFile } from '
 import { FileServer, LoaderUnavailableError, loadModel, needsZUpTurn } from './loaders';
 import { FOV, frame } from './framing';
 import { hasWebGL2, WEBGL_MESSAGE } from './webgl';
+import Fallback from './Fallback';
+import type { FileLinkComponent } from '../link';
 import './viewer.css';
 
 export type ViewerBackground = 'dark' | 'light' | 'checker';
@@ -79,6 +81,8 @@ export interface MeshViewerProps {
   onRetry?: () => void;
   /** Where the fallback's download link points; else the model file itself. */
   downloadUrl?: string;
+  /** Draws that link; a plain one by default (see `FileLinkComponent`). */
+  link?: FileLinkComponent;
   /** Draw only while within 200px of the viewport, and give the WebGL
    *  context back when scrolled away: for pages with many viewers, since a
    *  browser keeps only so many contexts (Chrome: 16) and drops the oldest. */
@@ -233,38 +237,6 @@ function fileNameOf(url: string, format: string): string {
   return /\.[a-z0-9]+$/i.test(name) ? name : `model.${format}`;
 }
 
-/** The one presentation for every way the viewer can't show a model: the
- *  file is still downloadable, so it degrades to a link rather than an empty
- *  box. Retry is offered only where a second attempt can help. */
-function Fallback({ reason, message, href, fileName, testId, onRetry }: {
-  reason: ViewerFailure;
-  message: string;
-  href: string | null;
-  fileName: string;
-  testId?: string;
-  onRetry?: () => void;
-}) {
-  return (
-    <div role="alert" className="mv-fallback" data-reason={reason} data-testid={testId ? `${testId}-fallback` : undefined}>
-      <span>{message}</span>
-      <span className="mv-fallback-actions">
-        {href && (
-          // target=_blank: a remote URL is usually cross-origin, where
-          // browsers ignore `download`, and must not navigate the page away.
-          <a href={href} download={fileName} target="_blank" rel="noopener noreferrer" data-testid={testId ? `${testId}-fallback-link` : undefined}>
-            Download {fileName}
-          </a>
-        )}
-        {onRetry && (
-          <button type="button" className="btn btn-secondary mv-retry" data-testid={testId ? `${testId}-retry` : undefined} onClick={onRetry}>
-            Retry
-          </button>
-        )}
-      </span>
-    </div>
-  );
-}
-
 /** The main file as a blob: URL, for the fallback's download link. */
 function useBlobHref(files: ViewerFile[] | null, wanted: boolean): string | null {
   const main = files ? (files.find((f) => f.role === 'model') ?? files[0]) : undefined;
@@ -292,6 +264,7 @@ export default function MeshViewer({
   failure,
   onRetry,
   downloadUrl,
+  link,
   mountWhenVisible = false,
   testId,
   style,
@@ -575,7 +548,7 @@ export default function MeshViewer({
         </div>
       )}
       {state.status === 'error' && (
-        <Fallback reason={state.reason} message={state.message} href={href} fileName={fileName} testId={testId} onRetry={retry} />
+        <Fallback reason={state.reason} message={state.message} href={href} fileName={fileName} link={link} testId={testId} onRetry={retry} />
       )}
     </div>
   );

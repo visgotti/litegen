@@ -26,8 +26,11 @@ class SourceRef:
         Attributes:
             type (SourceKind): How a `SourceRef`'s `value` is to be read.
             value (str): The generation id, the upload id, the URL, or the base64 bytes (a
-                `data:` URI prefix is allowed).
-            format_ (Union[None, SourceFormat, Unset]):
+                `data:` URI prefix is allowed). A URL has at most 8,192 characters.
+            format_ (Union[None, SourceFormat, Unset]): The container: a clip's (`mp4`) or a mesh's (`glb`). Required for
+                `upload`, `url` and `base64`; a generation's is known. A mesh of
+                several files (an OBJ with its `.mtl` and textures, a `.gltf` with its
+                `.bin`) comes as one zip of them, under the mesh's own container.
     """
 
     type: SourceKind

@@ -1,12 +1,10 @@
 # 3D adapter template
 
-The reference implementation is `litegen-core/src/providers/model3d/fal.rs`.
-It was written after the 3D contract settled, and its comments explain every
-vendor trap it handles. Its committed version was proven with real billed
-runs on 2026-09-12. A rewrite was in progress on 2026-10-12, so re-run
-`tests/live_model3d.rs` before relying on a changed path.
-Read it first. This file condenses it into a vendor-neutral skeleton, with
-the pieces every 3D adapter needs and the places where vendors differ.
+The shortest adapter is `litegen-core/src/providers/model3d/runway.rs`; the
+fullest is `model3d/fal.rs`, whose comments explain every vendor trap it
+handles. Read one of them first. This file condenses them into a
+vendor-neutral skeleton, with the pieces every 3D adapter needs and the
+places where vendors differ.
 "Acme" is a placeholder.
 
 ## Contents
@@ -23,8 +21,7 @@ the pieces every 3D adapter needs and the places where vendors differ.
 //!
 //! Async: POST {api_base}/v1/{endpoint} → {task_id}; GET {api_base}/v1/tasks/{task_id}
 //! until status is terminal; the result lists per-format mesh URLs that EXPIRE
-//! ~5 min after success, so they are downloaded in the poll that sees success
-//! (poll_status_gated), once the delivery gate says this observer delivers.
+//! ~5 min after success, so they are downloaded in the poll that sees success.
 //!
 //! @see <https://docs.acme.example/3d/quick-start>        — submit/poll, auth
 //!   Verbatim: "Authorization: Bearer <token>"
@@ -33,26 +30,26 @@ the pieces every 3D adapter needs and the places where vendors differ.
 //! @see <https://docs.acme.example/3d/openapi.json> (2026-10-12) — every request/response type
 
 use async_trait::async_trait;
-use reqwest::Client;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::time::Duration;
 
-// Downloads and link checks are shared by every 3D adapter
-// (`providers/model3d/download.rs`): never write your own.
-use super::download::AssetError;
+// Shared by every adapter, never written again: the vendor's API with its key
+// (`providers/vendor_api.rs`), sending a call and reading its answer
+// (`providers/vendor_call.rs`), and how a 3D job ends
+// (`providers/model3d/download.rs`).
+use super::download::{Part, ResultFile, ResultFiles};
 use crate::capabilities::ModelSchema;
-use crate::providers::auth::{AuthSpec, ProviderCredentials};
+use crate::providers::auth::AuthSpec;
+use crate::providers::vendor_api::VendorApi;
+use crate::providers::vendor_call::{job_id, send, Call};
 use crate::providers::{
-    build_cost_estimate, ApiKeyPool, BaseGenerationRequest, KeyCheck, Model3dExtras,
-    Model3dFile, Model3dGenerationHandle, Model3dGenerationPollResult, Model3dProvider,
+    BaseGenerationRequest, Failure, KeyCheck, Model3dExtras,
+    Model3dGenerationHandle, Model3dGenerationPollResult, Model3dProvider,
     ProviderError, ProviderInstanceConfig,
 };
-use crate::proxy::materializer::{MaterializedRefForm, MaterializedRequest};
+use crate::proxy::materializer::MaterializedRequest;
 use crate::types::*;
-
-/// Largest result pulled down: bytes are held in memory through rehost, and
-/// litegen's mesh reader refuses anything larger anyway.
-const MAX_ASSET_BYTES: u64 = crate::mesh::MAX_INPUT_BYTES as u64;
 
 /// What ONE endpoint's schema accepts. Read every field from that endpoint's
 /// own schema. Vendors (aggregators especially) don't share a vocabulary.
@@ -73,50 +70,25 @@ const UNSUPPORTED: EndpointSpec = EndpointSpec {
 };
 
 pub struct AcmeModel3dProvider {
-    config: Option<ProviderInstanceConfig>,
-    key_pool: Option<ApiKeyPool>,
-    auth: AuthSpec,
-    client: Client,
-    /// Result downloads: no redirects, so a URL that passed the public-address
-    /// check cannot bounce into a private one. It never carries the API's
-    /// headers or key.
-    asset_client: Client,
-    /// Whether a result URL must resolve to a public address. Only the tests,
-    /// whose mock vendor runs on loopback, turn it off.
-    public_assets_only: bool,
+    api: VendorApi,
+    /// Where its result files come from: public addresses only, with no key.
+    /// A test whose mock vendor runs on loopback sets `files.public_only`.
+    files: ResultFiles,
 }
 
 impl AcmeModel3dProvider {
-    /// The client for Acme's API, carrying the operator's `extra_headers`
-    /// (result downloads use their own client and never carry them).
-    /// `providers::api_client` returns a shared, memoized client, one per
-    /// timeout and header set (`util/http_clients.rs`), so the poller's
-    /// instance for one row reuses the vendor connections.
-    fn api_client(extra_headers: &std::collections::HashMap<String, String>) -> Client {
-        crate::providers::api_client(std::time::Duration::from_secs(300), extra_headers)
-    }
-
     pub fn new() -> Self {
         Self {
-            config: None,
-            key_pool: None,
-            auth: AuthSpec::bearer(),
-            client: Self::api_client(&Default::default()),
-            // 600 s caps a large mesh's whole transfer; 60 s of silence fails
-            // a stalled one early (downloads run inline in the poller's tick).
-            asset_client: crate::util::ssrf::public_only_download_client(
-                std::time::Duration::from_secs(600),
-                std::time::Duration::from_secs(60),
-            ),
-            public_assets_only: true,
+            api: VendorApi::new("acme", "https://api.acme.example/v1", AuthSpec::bearer(), Duration::from_secs(300)),
+            files: ResultFiles::of("Acme"),
         }
     }
 
-    fn api_base(&self) -> &str {
-        self.config.as_ref().and_then(|c| c.api_base.as_deref()).unwrap_or("https://api.acme.example")
+    /// A task as Acme reports it. A question is `Call::Free`: whatever became
+    /// of its answer, it may be asked again.
+    async fn task(&self, id: &str) -> Result<Value, ProviderError> {
+        send(self.api.get(&format!("tasks/{id}"))?, "Acme", Call::Free).await?.json()
     }
-
-    fn creds(&self) -> Result<ProviderCredentials, ProviderError> { /* as in auth-and-credentials.md */ todo!() }
 
     /// One arm per model3d row in models/acme.yaml.
     fn resolve_spec(model: &str) -> EndpointSpec {
@@ -157,44 +129,31 @@ impl AcmeModel3dProvider {
         }
         requested.iter().find(|r| offers(r)).cloned().or_else(|| spec.format_values.first().map(|s| s.to_string()))
     }
-
-    /// Download one result file, or, for a job that keeps nothing
-    /// (`links_only`: the gate answered `Fetch::LinksOnly`), only check its
-    /// link. `super::download::fetch_or_check` does both, as tripo.rs,
-    /// meshy.rs and fal.rs call it:
-    /// - the public-address check first (unless `public_assets_only` is off,
-    ///   which only tests do), on `asset_client`, which follows no redirects
-    ///   and sends no credentials;
-    /// - a download checks the status, refuses a declared length over the
-    ///   cap before reading, and streams the body against the cap;
-    /// - a check is one ranged GET (`Range: bytes=0-0`, never HEAD), its body
-    ///   never read, the size from `Content-Range`;
-    /// - either fails as `AssetError::Transient` ("ask again later": a dropped
-    ///   connection, a 5xx, 408 or 429) or `AssetError::Gone` ("this will
-    ///   never download": gone, expired, refused, private or too large).
-    async fn fetch_or_check(&self, url: &str, links_only: bool) -> Result<super::download::Fetched, AssetError> {
-        super::download::fetch_or_check(&self.asset_client, url, MAX_ASSET_BYTES, self.public_assets_only, "acme 3d", links_only).await
-    }
 }
 
-/// Container from the URL's extension (object stores label everything
-/// octet-stream), then the content type, then glb. See fal.rs `format_of`.
-fn format_of(url: &str, content_type: &str) -> String { todo!() }
+/// The files a finished task names, of the containers its job wants, or why it
+/// has failed. `Part` says what one that is gone costs the job (SKILL.md,
+/// "Poll"); a `None` format is read off the link, then the content type.
+fn files_of(task: &Value) -> Result<Vec<ResultFile>, String> {
+    let link = |v: &Value| v.as_str().filter(|url| !url.is_empty()).map(str::to_string);
+    let output = &task["output"];
+    let glb = link(&output["model_urls"]["glb"]).ok_or("Acme's task finished without a glb")?;
+    let mut files = vec![ResultFile::new(Part::Mesh, Some("glb"), &glb)];
+    files.extend(link(&output["model_urls"]["fbx"]).map(|url| ResultFile::new(Part::Container, Some("fbx"), &url)));
+    files.extend(link(&output["thumbnail_url"]).map(|url| ResultFile::new(Part::Preview, None, &url)));
+    Ok(files)
+}
 
 #[async_trait]
 impl Model3dProvider for AcmeModel3dProvider {
     fn name(&self) -> &str { "acme" }
 
     fn configure(&mut self, config: ProviderInstanceConfig) {
-        if !config.api_keys.is_empty() {
-            self.key_pool = Some(ApiKeyPool::shared(config.api_keys.clone()));
-        }
-        self.client = Self::api_client(&config.extra_headers);
-        self.config = Some(config);
+        self.api.configure(config);
     }
 
     fn is_configured(&self) -> bool {
-        self.config.as_ref().is_some_and(|c| self.auth.is_satisfied_by(&c.credentials) || self.key_pool.is_some())
+        self.api.is_configured()
     }
 
     async fn generate(
@@ -204,17 +163,12 @@ impl Model3dProvider for AcmeModel3dProvider {
         extras: &Model3dExtras,
         materialized: &MaterializedRequest,
     ) -> Result<Model3dGenerationHandle, ProviderError> {
-        let creds = self.creds()?;
         let spec = Self::resolve_spec(&model.id);
 
-        // Mode from refs. A ref we can't forward is refused, never silently
-        // dropped. A `Url` form may hold an inline `data:` URI when the caller
-        // uploaded bytes (see known-gaps.md). If Acme can't take data URIs,
-        // refuse those too, or upload them to Acme's file API instead.
-        let images: Vec<String> = materialized.refs.iter().filter(|r| r.role == "init").map(|r| match &r.form {
-            MaterializedRefForm::Url(u) if !u.starts_with("data:") => Ok(u.clone()),
-            _ => Err(ProviderError::InvalidRequest(format!("{}: the init image must be a public http(s) URL", model.id))),
-        }).collect::<Result<_, _>>()?;
+        // Mode from refs. An uploaded image comes as a data URI. If Acme takes
+        // only links, the row says `data_uri: false` in `ref_inputs`, and
+        // litegen publishes the upload first (`proxy/ref_publish.rs`).
+        let images: Vec<String> = materialized.refs.iter().filter(|r| r.role == "init").map(|r| r.form.to_url()).collect();
         let endpoint = match (images.is_empty(), spec.text_to_3d, spec.image_to_3d) {
             (true, "", _) => return Err(ProviderError::InvalidRequest(format!("'{}' is image-to-3D only; supply an init image", model.id))),
             (true, t, _) => t,
@@ -244,16 +198,17 @@ impl Model3dProvider for AcmeModel3dProvider {
         }
         if let (false, Some(t)) = (spec.texture_field.is_empty(), extras.texture) { body[spec.texture_field] = json!(t); }
 
-        let url = format!("{}/v1/{endpoint}", self.api_base());
-        // … auth::apply + inject_trace_headers + send; map errors (submit: 429/5xx/connect retryable) …
-        let task_id: String = todo!("read the vendor's task id; missing → non-retryable error with the body");
-
+        // `Call::Billed`: once it may have reached Acme it is never sent again.
+        // A vendor that refuses in a 200's body, or with codes of its own,
+        // reads them in `json_unless` (tripo.rs, meshy.rs).
+        let task = send(self.api.post(endpoint)?.json(&body), "Acme", Call::Billed).await?.json()?;
+        let task_id = job_id(&task, "/task_id", "Acme")?;
         Ok(Model3dGenerationHandle {
             provider_job_id: task_id.clone(),
             provider: "acme".into(),
             model: model.id.clone(),
             // Persisted on the row at submit; the poller rebuilds the handle from it after a restart.
-            stage_context: Some(json!({ "endpoint": endpoint, "status_url": format!("{}/v1/tasks/{task_id}", self.api_base()) })),
+            stage_context: Some(json!({ "task_id": task_id })),
         })
     }
 
@@ -261,124 +216,55 @@ impl Model3dProvider for AcmeModel3dProvider {
         self.poll_status_gated(handle, &crate::providers::AlwaysFetch).await
     }
 
-    /// The poll itself. Once Acme reports success, `gate` decides whether this
-    /// observer downloads the files: only one observer of a finished job (a
-    /// client's poll or the poller, on any replica) does. Ask it once, after
-    /// the vendor's success and before any download.
+    /// The poll itself. `gate` is for `ResultFiles::deliver`, which asks it
+    /// whether this observer delivers the job before it downloads anything.
     async fn poll_status_gated(
         &self,
         handle: &Model3dGenerationHandle,
         gate: &dyn crate::providers::FetchGate,
     ) -> Result<Model3dGenerationPollResult, ProviderError> {
-        let ctx = handle.stage_context.clone().unwrap_or_else(|| json!({}));
-        let status_url = ctx["status_url"].as_str().map(str::to_string)
-            .unwrap_or_else(|| format!("{}/v1/tasks/{}", self.api_base(), handle.provider_job_id));
-        // … GET with auth; parse with crate::providers::video::read_poll_json(resp, "acme") …
-        let data: Value = todo!();
-        let meta = HashMap::from([("provider".to_string(), json!("acme")), ("task_id".to_string(), json!(handle.provider_job_id))]);
-
-        let failed = |error: String| Model3dGenerationPollResult {
-            status: GenerationStatus::Failed, progress: 100, files: Vec::new(), error: Some(error), metadata: meta.clone(),
-            stage_context: None, next_stage: None,
-        };
-        match data["status"].as_str() {
-            Some("queued") => return Ok(Model3dGenerationPollResult { status: GenerationStatus::Pending, progress: 5, files: vec![], error: None, metadata: meta, stage_context: None, next_stage: None }),
+        // The id is on the row even when the context isn't yet.
+        let ctx = handle.stage_context.as_ref();
+        let id = ctx.and_then(|c| c["task_id"].as_str()).unwrap_or(&handle.provider_job_id);
+        let task = self.task(id).await?;
+        let meta = HashMap::from([("provider".to_string(), json!("acme")), ("task_id".to_string(), json!(id))]);
+        let failed = |why: Failure| Model3dGenerationPollResult::failed(why, meta.clone());
+        Ok(match task["status"].as_str() {
+            Some("queued") => Model3dGenerationPollResult::at(GenerationStatus::Pending, 5, meta),
             Some("running") => {
-                let p = data["progress"].as_u64().map(|p| p.min(99) as u8).unwrap_or(50);
-                return Ok(Model3dGenerationPollResult { status: GenerationStatus::Processing, progress: p, files: vec![], error: None, metadata: meta, stage_context: None, next_stage: None });
+                let progress = task["progress"].as_u64().map_or(50, |p| p.min(99) as u8);
+                Model3dGenerationPollResult::at(GenerationStatus::Processing, progress, meta)
             }
-            Some("failed") | Some("cancelled") | Some("banned") => return Ok(failed(format!("Acme 3D failed: {}", data["error"]))),
-            Some("success") => {}
+            Some("success") => match files_of(&task) {
+                Ok(named) => {
+                    // Run only when this observer waited so long for its turn
+                    // that a signed link may have expired.
+                    let again = async { Ok::<_, ProviderError>(files_of(&self.task(id).await?).ok()) };
+                    return self.files.deliver(gate, named, again, meta).await;
+                }
+                // It may have made one, and bill it: words alone.
+                Err(why) => failed(why.into()),
+            },
+            // By Acme's own word it made nothing, and bills nothing (its
+            // pricing page, quoted here).
+            Some("failed" | "cancelled" | "banned") => failed(Failure::by_vendor(format!("Acme's task failed: {}", task["error"]))),
             // Undocumented (or none): fail now, naming it — never poll it to
             // the reaper's maximum age.
-            other => return Ok(failed(crate::providers::video::unknown_state_message("acme", other))),
-        }
-
-        // The gate, once, before anything is downloaded. StandAside: another
-        // observer delivers, so download nothing and report the job still
-        // processing. LinksOnly: the job keeps nothing (keep_outputs: false),
-        // so its links are handed out: check each one, download nothing. A
-        // long wait for the right (the poller waiting for a delivery slot)
-        // may outlast the signed URLs: read the task again.
-        let answer = gate.ask().await;
-        let data = match answer {
-            crate::providers::Fetch::StandAside => {
-                let mut aside = Model3dGenerationPollResult { status: GenerationStatus::Completed, progress: 100, files: vec![], error: None, metadata: meta, stage_context: None, next_stage: None };
-                crate::proxy::model3d_deliver::stand_aside(&mut aside);
-                return Ok(aside);
-            }
-            crate::providers::Fetch::Go { waited } | crate::providers::Fetch::LinksOnly { waited }
-                if waited >= crate::providers::REFRESH_LINKS_AFTER =>
-            {
-                let again: Value = todo!("the same GET of status_url");
-                if again["status"].as_str() == Some("success") { again } else { data }
-            }
-            crate::providers::Fetch::Go { .. } | crate::providers::Fetch::LinksOnly { .. } => data,
-        };
-        let links_only = matches!(answer, crate::providers::Fetch::LinksOnly { .. });
-
-        // Every mesh container the vendor produced, downloaded NOW (URLs expire),
-        // or, keeping nothing, its link checked.
-        let mut files = Vec::new();
-        if let Some(urls) = data["output"]["model_urls"].as_object() {
-            for (fmt, url) in urls {
-                let Some(url) = url.as_str() else { continue };
-                // The mesh is the deliverable. "Try again" is an Err; "it will
-                // never download" (expired, refused) is the vendor's result being
-                // unavailable, which is a verdict: Ok(Failed), which fires the webhook.
-                let got = match self.fetch_or_check(url, links_only).await {
-                    Ok(v) => v,
-                    Err(AssetError::Transient(e)) => return Err(e),
-                    Err(AssetError::Gone(why)) => return Ok(failed(format!("Acme 3D mesh unavailable: {why}"))),
-                };
-                files.push(Model3dFile {
-                    kind: Model3dAssetKind::Mesh,
-                    format: fmt.to_ascii_lowercase(),                    // or format_of(url, &got.content_type)
-                    content_type: got.content_type,
-                    bytes: got.bytes,                                    // empty when only the link was checked
-                    polycount: data["output"]["face_count"].as_u64().map(|n| n as u32), // only if the VENDOR reports it
-                    width: None,
-                    height: None,
-                    manifest: None,                                      // core measures it
-                    source_url: Some(url.to_string()),                   // what a keep-nothing job hands out
-                    size_bytes: got.size_bytes,                          // the link check's size; None after a download
-                });
-            }
-        }
-        if !files.iter().any(|f| f.kind == Model3dAssetKind::Mesh) {
-            return Ok(failed("Acme 3D reported success without a mesh".into()));
-        }
-        if let Some(url) = data["output"]["thumbnail_url"].as_str() {
-            match self.fetch_or_check(url, links_only).await {           // a bonus: never fails a good mesh
-                Ok(got) => files.push(Model3dFile { kind: Model3dAssetKind::Preview, format: format_of(url, &got.content_type), content_type: got.content_type, bytes: got.bytes, polycount: None, width: None, height: None, manifest: None, source_url: Some(url.to_string()), size_bytes: got.size_bytes }),
-                Err(_) => tracing::warn!("acme 3d: skipping a preview that would not download"),
-            }
-        }
-        Ok(Model3dGenerationPollResult { status: GenerationStatus::Completed, progress: 100, files, error: None, metadata: meta, stage_context: None, next_stage: None })
-    }
-
-    async fn estimate_cost(&self, model: &ModelSchema, _r: &Model3dGenerationRequest) -> Result<CostEstimate, ProviderError> {
-        // Flat, like billing. Multipliers live in the catalog's variable_pricing, unapplied.
-        Ok(build_cost_estimate(model.pricing.base_cost_usd, 0.0, CostSource::Estimated, None))
+            other => failed(crate::providers::video::unknown_state_message("acme", other).into()),
+        })
     }
 
     /// The question every Acme adapter asks about a key (rule 19). A vendor
     /// with only 3D has its `KEY_QUESTION` here, as in the image template.
     async fn check_key(&self) -> KeyCheck {
-        crate::providers::image::acme::KEY_QUESTION.ask(&self.client, self.api_base(), &self.auth, self.creds()).await
+        self.api.check_key(&crate::providers::image::acme::KEY_QUESTION).await
     }
 }
 ```
 
-Downloads and link checks are shared. `providers/model3d/download.rs` holds
-`fetch_or_check`, `fetch_asset`, `probe_asset` and `AssetError`, and
-tripo.rs, meshy.rs and fal.rs all call them. Call them too, never a copy.
-For the `todo!()` bodies, `fal.rs` does them well, so read its versions
-first: `format_of`, the error-envelope parser, and `trusted_queue_url` for
-status and result URLs the vendor returns. Lift what fits.
-
-`model3d/fal.rs` was being rewritten on 2026-10-12. Re-read it rather than
-trusting this summary.
+For what the skeleton leaves out, `fal.rs` has the fullest versions: the
+error-envelope parser, and `trusted_queue_url` for status and result URLs the
+vendor returns. Lift what fits.
 
 ## Tests
 
@@ -436,7 +322,7 @@ async fn success_without_a_mesh_is_failed_with_a_reason() { /* … */ }
 async fn a_preview_that_404s_does_not_fail_a_good_mesh() { /* … */ }
 
 #[tokio::test]
-async fn an_oversized_asset_is_refused_before_buffering() { /* Content-Length > MAX_ASSET_BYTES */ }
+async fn an_oversized_asset_is_refused_before_buffering() { /* Content-Length > p.files.most */ }
 
 #[tokio::test]
 async fn a_text_only_request_to_an_image_only_row_never_reaches_the_vendor() { /* zero received requests */ }
@@ -444,7 +330,7 @@ async fn a_text_only_request_to_an_image_only_row_never_reaches_the_vendor() { /
 #[tokio::test]
 async fn a_handle_rebuilt_from_the_row_polls_the_stored_status_url() {
     // Build Model3dGenerationHandle { provider_job_id, provider, model, stage_context } by hand,
-    // the way poller.rs does from gen.metadata["stage_context"].
+    // the way the poller does from gen.metadata["stage_context"].
 }
 
 /// A delivery gate that always says another observer delivers.
@@ -498,7 +384,8 @@ async fn a_job_that_keeps_nothing_checks_each_link_and_downloads_nothing() {
     # @see https://acme.example/pricing.md (2026-10-12)
     pricing:
       base_cost_usd: 0.20
-      variable_pricing: { textured_multiplier: 1.5 }
+      variable_pricing:
+        - { when: { texture: true }, multiply: 1.5 }
     capabilities: { text_to_3d: true, image_to_3d: true }
     prompt: { required: false, max_length: 1024 }
     params:
@@ -554,5 +441,5 @@ fn assert_fbx(b: &[u8]) { assert!(b.starts_with(b"Kaydara FBX Binary"), "genuine
 
 Also check that the obj has no `mtllib` or `usemtl` lines, that the ply
 header says `binary_little_endian` with counts matching the data, and that
-triangle and vertex counts agree across every derived format. Record the
-date, cost and results in the 3D section of the param-mapping matrix.
+triangle and vertex counts agree across every derived format. Give the date,
+cost and results in the report.

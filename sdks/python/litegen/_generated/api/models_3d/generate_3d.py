@@ -14,10 +14,18 @@ from ...types import UNSET, Response, Unset
 def _get_kwargs(
     *,
     body: Model3DGenerationRequest,
+    x_litegen_end_user: Union[None, Unset, str] = UNSET,
+    x_litegen_tags: Union[None, Unset, str] = UNSET,
     idempotency_key: Union[None, Unset, str] = UNSET,
     x_litegen_keep_outputs: Union[None, Unset, str] = UNSET,
 ) -> Dict[str, Any]:
     headers: Dict[str, Any] = {}
+    if not isinstance(x_litegen_end_user, Unset):
+        headers["X-Litegen-End-User"] = x_litegen_end_user
+
+    if not isinstance(x_litegen_tags, Unset):
+        headers["X-Litegen-Tags"] = x_litegen_tags
+
     if not isinstance(idempotency_key, Unset):
         headers["Idempotency-Key"] = idempotency_key
 
@@ -49,6 +57,18 @@ def _parse_response(
         response_400 = ErrorResponse.from_dict(response.json())
 
         return response_400
+    if response.status_code == 401:
+        response_401 = ErrorResponse.from_dict(response.json())
+
+        return response_401
+    if response.status_code == 402:
+        response_402 = ErrorResponse.from_dict(response.json())
+
+        return response_402
+    if response.status_code == 403:
+        response_403 = ErrorResponse.from_dict(response.json())
+
+        return response_403
     if response.status_code == 404:
         response_404 = ErrorResponse.from_dict(response.json())
 
@@ -73,10 +93,22 @@ def _parse_response(
         response_422 = ErrorResponse.from_dict(response.json())
 
         return response_422
+    if response.status_code == 424:
+        response_424 = ErrorResponse.from_dict(response.json())
+
+        return response_424
+    if response.status_code == 429:
+        response_429 = ErrorResponse.from_dict(response.json())
+
+        return response_429
     if response.status_code == 500:
         response_500 = ErrorResponse.from_dict(response.json())
 
         return response_500
+    if response.status_code == 502:
+        response_502 = ErrorResponse.from_dict(response.json())
+
+        return response_502
     if response.status_code == 503:
         response_503 = ErrorResponse.from_dict(response.json())
 
@@ -106,12 +138,16 @@ def sync_detailed(
     *,
     client: Union[AuthenticatedClient, Client],
     body: Model3DGenerationRequest,
+    x_litegen_end_user: Union[None, Unset, str] = UNSET,
+    x_litegen_tags: Union[None, Unset, str] = UNSET,
     idempotency_key: Union[None, Unset, str] = UNSET,
     x_litegen_keep_outputs: Union[None, Unset, str] = UNSET,
 ) -> Response[Union[ErrorResponse, Model3DGenerationResponse]]:
     """POST /v1/models3d/generations — Start a 3D (mesh) generation.
 
     Args:
+        x_litegen_end_user (Union[None, Unset, str]):
+        x_litegen_tags (Union[None, Unset, str]):
         idempotency_key (Union[None, Unset, str]):
         x_litegen_keep_outputs (Union[None, Unset, str]):
         body (Model3DGenerationRequest): Request body for `POST /v1/models3d/generations` and
@@ -136,6 +172,8 @@ def sync_detailed(
 
     kwargs = _get_kwargs(
         body=body,
+        x_litegen_end_user=x_litegen_end_user,
+        x_litegen_tags=x_litegen_tags,
         idempotency_key=idempotency_key,
         x_litegen_keep_outputs=x_litegen_keep_outputs,
     )
@@ -151,12 +189,16 @@ def sync(
     *,
     client: Union[AuthenticatedClient, Client],
     body: Model3DGenerationRequest,
+    x_litegen_end_user: Union[None, Unset, str] = UNSET,
+    x_litegen_tags: Union[None, Unset, str] = UNSET,
     idempotency_key: Union[None, Unset, str] = UNSET,
     x_litegen_keep_outputs: Union[None, Unset, str] = UNSET,
 ) -> Optional[Union[ErrorResponse, Model3DGenerationResponse]]:
     """POST /v1/models3d/generations — Start a 3D (mesh) generation.
 
     Args:
+        x_litegen_end_user (Union[None, Unset, str]):
+        x_litegen_tags (Union[None, Unset, str]):
         idempotency_key (Union[None, Unset, str]):
         x_litegen_keep_outputs (Union[None, Unset, str]):
         body (Model3DGenerationRequest): Request body for `POST /v1/models3d/generations` and
@@ -182,6 +224,8 @@ def sync(
     return sync_detailed(
         client=client,
         body=body,
+        x_litegen_end_user=x_litegen_end_user,
+        x_litegen_tags=x_litegen_tags,
         idempotency_key=idempotency_key,
         x_litegen_keep_outputs=x_litegen_keep_outputs,
     ).parsed
@@ -191,12 +235,16 @@ async def asyncio_detailed(
     *,
     client: Union[AuthenticatedClient, Client],
     body: Model3DGenerationRequest,
+    x_litegen_end_user: Union[None, Unset, str] = UNSET,
+    x_litegen_tags: Union[None, Unset, str] = UNSET,
     idempotency_key: Union[None, Unset, str] = UNSET,
     x_litegen_keep_outputs: Union[None, Unset, str] = UNSET,
 ) -> Response[Union[ErrorResponse, Model3DGenerationResponse]]:
     """POST /v1/models3d/generations — Start a 3D (mesh) generation.
 
     Args:
+        x_litegen_end_user (Union[None, Unset, str]):
+        x_litegen_tags (Union[None, Unset, str]):
         idempotency_key (Union[None, Unset, str]):
         x_litegen_keep_outputs (Union[None, Unset, str]):
         body (Model3DGenerationRequest): Request body for `POST /v1/models3d/generations` and
@@ -221,6 +269,8 @@ async def asyncio_detailed(
 
     kwargs = _get_kwargs(
         body=body,
+        x_litegen_end_user=x_litegen_end_user,
+        x_litegen_tags=x_litegen_tags,
         idempotency_key=idempotency_key,
         x_litegen_keep_outputs=x_litegen_keep_outputs,
     )
@@ -234,12 +284,16 @@ async def asyncio(
     *,
     client: Union[AuthenticatedClient, Client],
     body: Model3DGenerationRequest,
+    x_litegen_end_user: Union[None, Unset, str] = UNSET,
+    x_litegen_tags: Union[None, Unset, str] = UNSET,
     idempotency_key: Union[None, Unset, str] = UNSET,
     x_litegen_keep_outputs: Union[None, Unset, str] = UNSET,
 ) -> Optional[Union[ErrorResponse, Model3DGenerationResponse]]:
     """POST /v1/models3d/generations — Start a 3D (mesh) generation.
 
     Args:
+        x_litegen_end_user (Union[None, Unset, str]):
+        x_litegen_tags (Union[None, Unset, str]):
         idempotency_key (Union[None, Unset, str]):
         x_litegen_keep_outputs (Union[None, Unset, str]):
         body (Model3DGenerationRequest): Request body for `POST /v1/models3d/generations` and
@@ -266,6 +320,8 @@ async def asyncio(
         await asyncio_detailed(
             client=client,
             body=body,
+            x_litegen_end_user=x_litegen_end_user,
+            x_litegen_tags=x_litegen_tags,
             idempotency_key=idempotency_key,
             x_litegen_keep_outputs=x_litegen_keep_outputs,
         )

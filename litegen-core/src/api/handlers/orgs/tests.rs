@@ -19,24 +19,11 @@ use crate::config::{AppConfig, CacheGlobalConfig, DevFlags, Mode};
 use crate::db::sqlite::SqliteDatabase;
 use crate::db::DatabaseStore;
 use crate::proxy::cache::GenerationCache;
-use crate::proxy::materializer::{MaterializeError, Materializer, TempStorage};
+use crate::proxy::materializer::Materializer;
 use crate::proxy::registry::ProviderRegistry;
 use crate::proxy::router::ProxyRouter;
-use crate::proxy::storage::LocalStore;
 use crate::types::{Role, Session, User};
-use bytes::Bytes;
 use uuid::Uuid;
-
-struct NoopStorage;
-#[async_trait::async_trait]
-impl TempStorage for NoopStorage {
-    async fn put(&self, key: &str, _bytes: Bytes, _ct: &str) -> Result<String, MaterializeError> {
-        Ok(format!("local://{}", key))
-    }
-    async fn delete(&self, _key: &str) -> Result<(), MaterializeError> {
-        Ok(())
-    }
-}
 
 async fn build_db() -> Arc<SqliteDatabase> {
     Arc::new(
@@ -62,13 +49,9 @@ async fn build_state_full(
     let registry = Arc::new(ProviderRegistry::new());
     let config = Arc::new(AppConfig::default());
     let cache = Arc::new(GenerationCache::new(&CacheGlobalConfig::default()));
-    let image_store = Arc::new(LocalStore);
-    let router = Arc::new(ProxyRouter::new(registry, cache, config, image_store));
-    let materializer = Arc::new(Materializer::new(Arc::new(NoopStorage), reqwest::Client::new()));
-    let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    p.pop();
-    p.push("models");
-    let cap_registry = Arc::new(CapabilityRegistry::from_dir(&p).expect("models"));
+    let router = Arc::new(ProxyRouter::new(registry, cache, config));
+    let materializer = Arc::new(Materializer::new());
+    let cap_registry = Arc::new(CapabilityRegistry::shipped());
     Arc::new(AppState {
         router,
         db,
@@ -277,14 +260,7 @@ async fn a_member_role_change_needs_a_higher_role_and_is_audited() {
     }
     assert_eq!(db.get_membership(&org, &peer.id).await.unwrap(), Some(Role::Member));
     assert_eq!(db.get_membership(&org, &member.id).await.unwrap(), Some(Role::Viewer));
-    let mut entries = audit_with(&db, &org, "org.member.update").await;
-    for _ in 0..200 {
-        if entries.iter().filter(|e| e.action == "org.member.update").count() >= 2 {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        entries = db.list_audit_log_for_tenant(&org, 1, 100).await.unwrap().0;
-    }
+    let entries = db.audited(&org, "org.member.update", 2).await;
     let changes: Vec<(String, String, String)> = entries
         .iter()
         .filter(|e| e.action == "org.member.update")
@@ -322,7 +298,7 @@ async fn inviting_needs_a_role_above_the_invited_one() {
     assert_eq!(resp.status(), StatusCode::FORBIDDEN, "an admin inviting an admin");
     let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
     let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(body["error"]["code"], "forbidden", "{body}");
+    assert_eq!(body["error"]["code"], "forbidden_permission", "{body}");
     for (who, req) in [
         ("an admin inviting a member", invite("new-member@test.com", "member", as_admin)),
         ("an admin inviting a viewer", invite("new-viewer@test.com", "viewer", as_admin)),
@@ -364,7 +340,7 @@ async fn removing_a_member_needs_a_higher_role_and_leaving_stays_allowed() {
     assert_eq!(resp.status(), StatusCode::FORBIDDEN, "an admin removing a peer admin");
     let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
     let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(body["error"]["code"], "forbidden", "{body}");
+    assert_eq!(body["error"]["code"], "forbidden_permission", "{body}");
     assert_eq!(db.get_membership(&org, &peer.id).await.unwrap(), Some(Role::Admin), "the peer stays");
     for (who, req) in [
         ("an admin removing a member", remove(&member.id, as_admin)),
@@ -399,7 +375,7 @@ async fn an_org_that_fails_to_be_made_leaves_nothing_behind() {
     let resp = app.clone().oneshot(req).await.unwrap();
     sqlx::query("ALTER TABLE applications_away RENAME TO applications").execute(db.pool()).await.unwrap();
     assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
-    assert!(db.list_orgs_for_user(&owner.id).await.unwrap().is_empty(), "no org or membership left behind");
+    assert!(db.list_orgs_for_user(&owner.id, None, 1, 100).await.unwrap().0.is_empty(), "no org or membership left behind");
     assert!(db.get_org_by_slug("acme").await.unwrap().is_none(), "no org left behind");
 
     let id = new_org(&app, &sess, &csrf, "Acme").await;
@@ -438,7 +414,7 @@ async fn an_org_invitation_to_what_is_not_an_address_is_refused() {
         let body = body_json(resp).await;
         assert_eq!(body["error"]["code"], "invalid_email", "{email}: {body}");
     }
-    assert!(db.list_invitations().await.unwrap().is_empty(), "no invitation stored");
+    assert!(db.list_unused_invitations(&org_id, chrono::Utc::now(), 1, 100).await.unwrap().0.is_empty(), "no invitation stored");
 }
 
 // ─── Invitations: listed and revoked ───────────────────────────────────────────
@@ -475,14 +451,8 @@ fn stored_invitation(org_id: &str, email: &str, age: chrono::Duration, ttl: chro
 /// The org's audit log once `action` is in it (entries are written in the
 /// background).
 async fn audit_with(db: &SqliteDatabase, org_id: &str, action: &str) -> Vec<crate::types::AuditLogEntry> {
-    for _ in 0..200 {
-        let (entries, _) = db.list_audit_log_for_tenant(org_id, 1, 100).await.unwrap();
-        if entries.iter().any(|e| e.action == action) {
-            return entries;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
-    panic!("no {action} audit entry in {org_id}");
+    db.audited(org_id, action, 1).await;
+    db.audit_log(org_id).await
 }
 
 /// An org's pending invitations are listed to those who may invite there,
@@ -510,7 +480,7 @@ async fn an_orgs_pending_invitations_are_listed_without_their_tokens() {
     for inv in [&older, &newer, &expired, &accepted, &elsewhere] {
         db.create_invitation(inv).await.unwrap();
     }
-    assert!(db.mark_invitation_used(&accepted.token).await.unwrap());
+    assert_eq!(db.accept_for_a_new_account(&accepted.token).await.unwrap(), crate::db::Accepted::Joined);
 
     let list = |auth: (&'static str, String)| {
         Request::builder().uri(format!("/v1/orgs/{org_id}/invitations")).header(auth.0, auth.1).body(Body::empty()).unwrap()
@@ -553,7 +523,7 @@ async fn a_revoked_invitation_no_longer_accepts() {
     for inv in [&mine, &theirs, &accepted] {
         db.create_invitation(inv).await.unwrap();
     }
-    assert!(db.mark_invitation_used(&accepted.token).await.unwrap());
+    assert_eq!(db.accept_for_a_new_account(&accepted.token).await.unwrap(), crate::db::Accepted::Joined);
     let revoke = |id: &str, sess: &str, csrf: &str| {
         Request::builder()
             .method("DELETE")
@@ -679,11 +649,11 @@ async fn a_demotion_and_a_removal_audit_the_invitations_they_revoke() {
         .body(Body::empty())
         .unwrap();
     assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::NO_CONTENT, "the owner removes them");
-    assert!(db.list_invitations().await.unwrap().is_empty(), "all three revoked");
+    assert!(db.list_unused_invitations(&org_id, chrono::Utc::now(), 1, 100).await.unwrap().0.is_empty(), "all three revoked");
 
     // Written before each answer went out (review round 7, cleanup): one
     // read, no polling.
-    let (entries, _) = db.list_audit_log_for_tenant(&org_id, 1, 100).await.unwrap();
+    let entries = db.audit_log(&org_id).await;
     let revokes = entries.into_iter().filter(|e| e.action == "invitation.revoke").collect::<Vec<_>>();
     for (inv, reason) in [(&sent_before_demotion, "inviter_role_changed"), (&sent_before_removal, "member_removed"), (&to_them, "member_removed")] {
         let entry = revokes.iter().find(|e| e.target_id == inv.id).unwrap_or_else(|| panic!("{}: {revokes:?}", inv.email));
@@ -795,7 +765,7 @@ async fn non_member_403_on_get_app() {
     let resp = app.clone().oneshot(req).await.unwrap();
     let org = body_json(resp).await;
     let org_id = org["id"].as_str().unwrap().to_string();
-    let apps = db.list_apps_for_org(&org_id).await.unwrap();
+    let apps = db.list_apps_for_org(&org_id, 1, 100).await.unwrap().0;
     let app_id = apps[0].id.clone();
 
     // Owner can read it.
@@ -826,13 +796,9 @@ async fn create_org_requires_session_not_just_auth() {
     let registry = Arc::new(ProviderRegistry::new());
     let config = Arc::new(AppConfig::default());
     let cache = Arc::new(GenerationCache::new(&CacheGlobalConfig::default()));
-    let image_store = Arc::new(LocalStore);
-    let router = Arc::new(ProxyRouter::new(registry, cache, config, image_store));
-    let materializer = Arc::new(Materializer::new(Arc::new(NoopStorage), reqwest::Client::new()));
-    let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    p.pop();
-    p.push("models");
-    let cap_registry = Arc::new(CapabilityRegistry::from_dir(&p).expect("models"));
+    let router = Arc::new(ProxyRouter::new(registry, cache, config));
+    let materializer = Arc::new(Materializer::new());
+    let cap_registry = Arc::new(CapabilityRegistry::shipped());
     let state = Arc::new(AppState {
         router,
         db: db.clone(),
@@ -849,7 +815,7 @@ async fn create_org_requires_session_not_just_auth() {
     });
     let app = create_router(state);
 
-    // Bearer master key → ctx.user is None → create_org returns 401 session_required.
+    // The master key is no person, and an organization has an owner.
     let req = Request::builder()
         .method("POST")
         .uri("/v1/orgs")
@@ -858,7 +824,8 @@ async fn create_org_requires_session_not_just_auth() {
         .body(Body::from(serde_json::to_vec(&json!({ "name": "Acme" })).unwrap()))
         .unwrap();
     let resp = app.clone().oneshot(req).await.unwrap();
-    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    assert_eq!(body_json(resp).await["error"]["code"], "session_required");
 }
 
 // ─── rename org: PATCH /v1/orgs/{id} by Owner ─────────────────────────────────
@@ -923,7 +890,7 @@ async fn delete_app_returns_2xx_and_app_gone() {
     assert_eq!(resp.status(), StatusCode::OK);
     let org = body_json(resp).await;
     let org_id = org["id"].as_str().unwrap().to_string();
-    let apps = db.list_apps_for_org(&org_id).await.unwrap();
+    let apps = db.list_apps_for_org(&org_id, 1, 100).await.unwrap().0;
     let app_id = apps[0].id.clone();
 
     // Delete the app.
@@ -974,7 +941,7 @@ async fn delete_org_db_deletes_when_no_fk_rows() {
     db.create_organization(&org).await.unwrap();
 
     // DB-level delete succeeds when no FK child rows exist.
-    let deleted = db.delete_organization(&org_id).await.unwrap();
+    let deleted = db.delete_organization(&org_id, None).await.unwrap();
     assert!(deleted, "delete_organization should return true for an existing org");
     let gone = db.get_organization(&org_id).await.unwrap();
     assert!(gone.is_none(), "org should be absent from DB after delete");
@@ -1001,20 +968,31 @@ async fn delete_org_endpoint_requires_membership() {
     let org_id = org["id"].as_str().unwrap().to_string();
 
     // A non-member should be denied.
-    let (_, outsider_sess, _) = seed_user(&db, "outsider@delorg2.com").await;
+    let (_, outsider_sess, outsider_csrf) = seed_user(&db, "outsider@delorg2.com").await;
     let req = Request::builder()
         .method("DELETE")
         .uri(format!("/v1/orgs/{}", org_id))
         .header("cookie", cookie(&outsider_sess))
-        .header("x-csrf-token", &csrf)
+        .header("x-csrf-token", &outsider_csrf)
         .body(Body::empty())
         .unwrap();
     let resp = app.clone().oneshot(req).await.unwrap();
-    assert_eq!(
-        resp.status(),
-        StatusCode::FORBIDDEN,
-        "non-member must be denied delete"
-    );
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN, "non-member must be denied delete");
+    let refusal = body_json(resp).await;
+    assert_eq!(refusal["error"]["message"], "not a member of this organization", "for not being a member: {refusal}");
+}
+
+/// The vendor keys kept before their provider's name was checked are
+/// found at startup.
+#[tokio::test]
+async fn keys_kept_under_a_name_no_provider_has_are_found() {
+    let db = build_db().await;
+    for provider in ["openai", "OpenAI", "opnai"] {
+        db.upsert_org_provider_credential(crate::api::middleware::DEFAULT_ORG_ID, provider, "ciphertext", "nonce", None).await.unwrap();
+    }
+    let found = super::keys_of_unknown_providers(&*db).await.unwrap();
+    assert_eq!(found.iter().map(|(_, provider)| provider.as_str()).collect::<Vec<_>>(), ["OpenAI", "opnai"]);
+    assert!(found.iter().all(|(org, _)| org == crate::api::middleware::DEFAULT_ORG_ID));
 }
 
 #[test]
@@ -1542,7 +1520,7 @@ async fn org_provider_credential_cross_tenant_403() {
 
 /// Without a secrets key (`build_state(db, None)`), POST to
 /// `/v1/orgs/{org_id}/provider-credentials` returns 400 with
-/// `code = secrets_not_configured`.
+/// `code = secrets_key_missing`.
 #[tokio::test]
 async fn org_provider_credential_post_400_without_secrets_key() {
     let db = build_db().await;
@@ -1563,7 +1541,7 @@ async fn org_provider_credential_post_400_without_secrets_key() {
     assert_eq!(resp.status(), StatusCode::OK, "setup: create org");
     let org_id = body_json(resp).await["id"].as_str().unwrap().to_string();
 
-    // POST credential → 400 secrets_not_configured.
+    // POST credential → 400 secrets_key_missing.
     let req = Request::builder()
         .method("POST")
         .uri(format!("/v1/orgs/{}/provider-credentials", org_id))
@@ -1580,8 +1558,8 @@ async fn org_provider_credential_post_400_without_secrets_key() {
     let body = body_json(resp).await;
     assert_eq!(
         body["error"]["code"].as_str().unwrap_or(""),
-        "secrets_not_configured",
-        "error code must be secrets_not_configured"
+        "secrets_key_missing",
+        "error code must be secrets_key_missing"
     );
 }
 
@@ -1698,7 +1676,7 @@ async fn internal_error_does_not_leak_the_raw_detail() {
     // body carries only a generic message.
     let secret_detail =
         "error returned from database: value too long for type character varying(255) in table users";
-    let resp = super::internal_error(secret_detail);
+    let resp = super::internal(secret_detail);
     let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
     let text = String::from_utf8_lossy(&body);
     assert!(
@@ -1741,7 +1719,7 @@ async fn deleting_a_provider_credential_writes_an_audit_entry() {
     // log_audit is fire-and-forget (tokio::spawn); let it land.
     tokio::time::sleep(std::time::Duration::from_millis(150)).await;
 
-    let (entries, _) = db.list_audit_log_for_tenant(&org_id, 1, 100).await.unwrap();
+    let entries = db.audit_log(&org_id).await;
     assert!(
         entries.iter().any(|e| e.action == "org.provider_credential.delete"),
         "deleting a provider credential must write an audit entry, got: {:?}",

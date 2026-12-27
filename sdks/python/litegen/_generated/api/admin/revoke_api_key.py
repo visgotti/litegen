@@ -31,6 +31,14 @@ def _parse_response(
         response_200 = RevokeKeyResponse.from_dict(response.json())
 
         return response_200
+    if response.status_code == 401:
+        response_401 = ErrorResponse.from_dict(response.json())
+
+        return response_401
+    if response.status_code == 403:
+        response_403 = ErrorResponse.from_dict(response.json())
+
+        return response_403
     if response.status_code == 404:
         response_404 = ErrorResponse.from_dict(response.json())
 
@@ -57,7 +65,9 @@ def sync_detailed(
     *,
     client: Union[AuthenticatedClient, Client],
 ) -> Response[Union[ErrorResponse, RevokeKeyResponse]]:
-    """DELETE /v1/keys/:id — Revoke an API key.
+    """DELETE /v1/keys/:id — Revoke an API key for good. To stop one for a while, block it. The master key
+    may revoke any
+    organization's key.
 
     Args:
         id (UUID):
@@ -86,7 +96,9 @@ def sync(
     *,
     client: Union[AuthenticatedClient, Client],
 ) -> Optional[Union[ErrorResponse, RevokeKeyResponse]]:
-    """DELETE /v1/keys/:id — Revoke an API key.
+    """DELETE /v1/keys/:id — Revoke an API key for good. To stop one for a while, block it. The master key
+    may revoke any
+    organization's key.
 
     Args:
         id (UUID):
@@ -110,7 +122,9 @@ async def asyncio_detailed(
     *,
     client: Union[AuthenticatedClient, Client],
 ) -> Response[Union[ErrorResponse, RevokeKeyResponse]]:
-    """DELETE /v1/keys/:id — Revoke an API key.
+    """DELETE /v1/keys/:id — Revoke an API key for good. To stop one for a while, block it. The master key
+    may revoke any
+    organization's key.
 
     Args:
         id (UUID):
@@ -137,7 +151,9 @@ async def asyncio(
     *,
     client: Union[AuthenticatedClient, Client],
 ) -> Optional[Union[ErrorResponse, RevokeKeyResponse]]:
-    """DELETE /v1/keys/:id — Revoke an API key.
+    """DELETE /v1/keys/:id — Revoke an API key for good. To stop one for a while, block it. The master key
+    may revoke any
+    organization's key.
 
     Args:
         id (UUID):

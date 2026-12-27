@@ -71,7 +71,8 @@ to hide in the server's `disabledTools`:
 ## Long jobs
 
 Windsurf documents no tool-call timeout setting for MCP servers. Video and
-3D generations return a job at once, and `wait_for_generation` waits at most
+3D generations return a job at once, and so does an image that isn't ready after
+45 seconds, if its vendor works in jobs. `wait_for_generation` waits at most
 45 seconds by default (`timeout_seconds`, up to 230) before returning the
 progress so far, so long jobs never hold one call open for minutes.
 
@@ -100,7 +101,7 @@ After you refresh, Windsurf finds LiteGen's sign-in from the server's
 answer and opens LiteGen's sign-in page in your browser: pick the
 organization, the app and the scopes, and approve. To cut Windsurf off on
 LiteGen's side, revoke it under **Connected apps** on the dashboard's
-Connect AI tools page.
+Connect page.
 
 ## Troubleshooting
 

@@ -1,6 +1,8 @@
 import { defineConfig } from '@playwright/test';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { recording } from './e2e/recording';
+import { BINARY_PATH, SERVER_ENV } from './e2e/server';
 
 // Gateway-wide settings on the dashboard, on a hosted backend of their own so
 // what they change never reaches another suite:
@@ -15,12 +17,10 @@ import { fileURLToPath } from 'url';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const BINARY_PATH = process.env.LITEGEN_E2E_BINARY
-  ? path.resolve(process.env.LITEGEN_E2E_BINARY)
-  : path.resolve(__dirname, '../litegen-core/target/release/litegen');
-
 export default defineConfig({
   testDir: './e2e-access',
+  // A test.only left in a spec fails CI instead of hiding the rest.
+  forbidOnly: !!process.env.CI,
   outputDir: './test-results-access',
   timeout: 240_000,
   // The specs change gateway-wide settings on one backend: one at a time.
@@ -29,9 +29,7 @@ export default defineConfig({
   reporter: [['list']],
   use: {
     baseURL: 'http://127.0.0.1:5374/',
-    viewport: { width: 1280, height: 720 },
-    video: { mode: 'on', size: { width: 1280, height: 720 } },
-    launchOptions: { slowMo: 250 },
+    ...recording(),
   },
   webServer: [
     {
@@ -41,18 +39,14 @@ export default defineConfig({
       reuseExistingServer: false,
       timeout: 60_000,
       env: {
-        LITEGEN__SERVER__HOST: '127.0.0.1',
+        ...SERVER_ENV,
         LITEGEN__SERVER__PORT: '5399',
         LITEGEN__DATABASE_URL: 'sqlite://:memory:',
         LITEGEN__MODE: 'hosted',
         LITEGEN__MASTER_KEY: 'access-e2e-master',
         // Also keys the signed links to litegen's own files.
         LITEGEN__SECRETS_KEY: 'MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=',
-        LITEGEN_MODELS_DIR: path.resolve(__dirname, '../models'),
-        LITEGEN__PROVIDERS__MOCK__API_KEY: '',
         LITEGEN_CORS_ORIGINS: 'http://localhost:5374,http://127.0.0.1:5374',
-        LITEGEN__CORS__ALLOW_CREDENTIALS: 'true',
-        LITEGEN__COOKIE_INSECURE_DEV: 'true',
       },
     },
     {

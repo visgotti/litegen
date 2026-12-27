@@ -1,7 +1,7 @@
 export interface Toast {
   id: number;
   message: string;
-  level: 'info' | 'warning' | 'error';
+  level: 'info' | 'error';
   ttlMs: number;
 }
 
@@ -15,7 +15,8 @@ export function subscribe(fn: (t: Toast) => void): () => void {
   };
 }
 
-export function showToast(message: string, level: 'info' | 'warning' | 'error' = 'info'): void {
-  const toast: Toast = { id: counter++, message, level, ttlMs: 4000 };
+/** Say that something went through. A failure is said where it happened instead (`ErrorBanner`), and stays there. */
+export function showToast(message: string, level: Toast['level'] = 'info'): void {
+  const toast: Toast = { id: counter++, message, level, ttlMs: level === 'error' ? 8000 : 4000 };
   listeners.forEach(fn => fn(toast));
 }

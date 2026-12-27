@@ -12,5 +12,6 @@ export type { RemoteMeshViewerProps } from './viewer/RemoteMeshViewer';
 export { fetchModel, ModelFetchError } from './viewer/fetch-model';
 export { default as ModelInspector } from './inspector/ModelInspector';
 export type { InspectorSource, ModelInspectorProps } from './inspector/ModelInspector';
+export type { FileLinkComponent, LinkToFile } from './link';
 export { Chip, ClipTable, CopyUrlButton, DataTable, FactList, InspectorError, NoteList, Thumbnails } from './inspector/parts';
 export type { ClipRow, TableColumn, TableRow, Thumbnail } from './inspector/parts';

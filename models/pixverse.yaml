@@ -622,8 +622,11 @@ models:
     docs_url: https://docs.platform.pixverse.ai/text-to-video-13016634e0
     # @see https://docs.platform.pixverse.ai/pixverse-api-pricing-2394995m0.md (2026-12-23)
     # "Fixed Credits per request for the selected duration and audio setting."
-    # Without audio: 5 s 35 credits at 360p/540p, 45 at 720p, 75 at 1080p; 8 s
-    # 70, 90, 150; 10 s 77, 99. With audio, 45 more on each.
+    # At 360p, 540p, 720p and 1080p, without audio:
+    #   "5 seconds | Off | **35 Credits**<br>US$0.156 | **35 Credits**<br>US$0.156 | **45 Credits**<br>US$0.200 | **75 Credits**<br>US$0.333"
+    #   "8 seconds | Off | **70 Credits**<br>US$0.311 | **70 Credits**<br>US$0.311 | **90 Credits**<br>US$0.400 | **150 Credits**<br>US$0.667"
+    #   "10 seconds | Off | **77 Credits**<br>US$0.342 | **77 Credits**<br>US$0.342 | **99 Credits**<br>US$0.440"
+    # Audio adds 45 to each ("5 seconds | On | **80 Credits**").
     pricing:
       base_cost_usd: 0.1555556
       variable_pricing:
@@ -684,9 +687,12 @@ models:
     docs_url: https://docs.platform.pixverse.ai/text-to-video-13016634e0
     # @see https://docs.platform.pixverse.ai/pixverse-api-pricing-2394995m0.md (2026-12-23)
     # "Fixed Credits per request. Single-shot and multi-shot modes are shown
-    # separately." Single-shot without audio: 5 s 45 credits at 360p/540p, 60 at
-    # 720p, 120 at 1080p; 8 s 90, 120, 240; 10 s 99, 132. Audio adds 10 on each,
-    # multi-shot 30.
+    # separately." At 360p, 540p, 720p and 1080p, single-shot without audio:
+    #   "5 seconds | Off | **45 Credits**<br>US$0.200 | **45 Credits**<br>US$0.200 | **60 Credits**<br>US$0.267 | **120 Credits**<br>US$0.533"
+    #   "8 seconds | Off | **90 Credits**<br>US$0.400 | **90 Credits**<br>US$0.400 | **120 Credits**<br>US$0.533 | **240 Credits**<br>US$1.067"
+    #   "10 seconds | Off | **99 Credits**<br>US$0.440 | **99 Credits**<br>US$0.440 | **132 Credits**<br>US$0.587"
+    # Audio adds 10 to each ("5 seconds | On | **55 Credits**"), multi-shot 30
+    # ("5 seconds | Off | **75 Credits**").
     pricing:
       base_cost_usd: 0.2
       variable_pricing:

@@ -12,14 +12,15 @@ pub mod dispatch;
 pub mod gate;
 pub mod oauth;
 pub mod registry;
+mod replace;
 pub mod schema;
 pub mod server;
 pub mod wait;
+mod words;
 #[cfg(test)]
 mod tests;
 
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
 
 use rmcp::transport::streamable_http_server::session::never::NeverSessionManager;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
@@ -86,7 +87,7 @@ impl Surface {
             Surface::Ai => &["images", "videos", "models3d", "catalog", "generations", "account"],
             Surface::Admin => &[
                 "keys", "budgets", "end_users", "spend", "logs", "audit", "orgs", "members", "apps", "users",
-                "gateway", "system", "account", "oauth",
+                "gateway", "catalog", "system", "account", "oauth",
             ],
         }
     }
@@ -107,19 +108,19 @@ impl Surface {
     }
 }
 
-/// What every MCP request handler shares: the app state, the API router tool
-/// calls are dispatched through, and an HTTP client for fetching previews.
+/// What every MCP request handler shares: the app state and the API router
+/// tool calls are dispatched through.
 pub struct McpShared {
     pub state: Arc<AppState>,
     pub api: axum::Router,
     pub registry: Arc<Registry>,
-    pub http: reqwest::Client,
     pub origins: OriginPolicy,
     /// What MCP request bodies are read against (`auth::mcp_auth`): a budget
-    /// of their own, `max_in_flight` bodies of up to `MAX_BODY_BYTES`. A
-    /// call's body stays charged until the call ends, and the request its
-    /// tool sends on through `api` is charged there, to the API's budget; one
-    /// shared budget would count every call twice.
+    /// of their own (`config::RequestMemory`). A
+    /// call's body stays charged until its answer has been read, and so do the
+    /// files it names (`Caller::rooms`). The request its tool sends on through `api` is
+    /// charged there, to the API's budget; one shared budget would count every
+    /// call twice.
     pub body: BodyBudget,
 }
 
@@ -153,8 +154,9 @@ pub fn router(state: Arc<AppState>, api: axum::Router) -> axum::Router {
         Some(hosts)
     };
 
-    let body = BodyBudget::new(config.backpressure.max_in_flight, MAX_BODY_BYTES, config.server.request_body_timeout());
-    let shared = Arc::new(McpShared { state, api, registry: tool_registry(), http: preview_client(), origins: OriginPolicy::new(origins), body });
+    let body = BodyBudget::of_bytes("MCP messages", crate::config::RequestMemory::of(&config).mcp, config.server.request_body_timeout())
+        .with_files_of_its_own("files that MCP tools read");
+    let shared = Arc::new(McpShared { state, api, registry: tool_registry(), origins: OriginPolicy::new(origins), body });
 
     let mut routes = axum::Router::new();
     if !config.mcp.enabled {
@@ -177,15 +179,6 @@ pub fn router(state: Arc<AppState>, api: axum::Router) -> axum::Router {
 /// paste either, and one form must not 404 while the other works.
 fn mount(routes: axum::Router, surface: Surface, svc: StreamableHttpService<server::LiteGenMcp, NeverSessionManager>) -> axum::Router {
     routes.route_service(surface.path(), svc.clone()).route_service(&format!("{}/", surface.path()), svc)
-}
-
-/// The client that fetches external images for previews. It never follows a
-/// redirect: a URL passes `validate_public_url` first, and a public host must
-/// not be able to 3xx the fetch into a private address. It connects only to
-/// public addresses, so a name whose answer changes after that check can't
-/// reach one either.
-pub(crate) fn preview_client() -> reqwest::Client {
-    crate::util::ssrf::public_only_client_with_timeout(Duration::from_secs(10))
 }
 
 fn service(

@@ -7,12 +7,13 @@ use std::collections::HashMap;
 use crate::capabilities::ModelSchema;
 use crate::proxy::materializer::{MaterializedRefForm, MaterializedRequest};
 use crate::providers::key_check::Question;
-use crate::providers::auth::{AuthSpec, ProviderCredentials};
+use crate::providers::vendor_api::VendorApi;
+use crate::providers::vendor_call::{cause, job_id, passing, send, with_json, Call};
+use crate::providers::auth::AuthSpec;
 use crate::providers::{
-    ApiKeyPool, BaseGenerationRequest, GenerationOutput, ImageExtras,
-    ImageProvider, KeyCheck, ProviderError, ProviderInstanceConfig, build_cost_estimate,
+    BaseGenerationRequest, Failure, GenerationOutput, ImageExtras,
+    ImageProvider, KeyCheck, ProviderError, ProviderInstanceConfig,
 };
-use crate::types::*;
 
 /// Leonardo's free question about a key: whose it is.
 /// @see <https://docs.leonardo.ai/v1.0/reference/getuserself.md> (2026-12-23) — `GET /me`
@@ -44,12 +45,9 @@ pub(crate) const KEY_QUESTION: Question = Question::get("Leonardo", "/me", |a| m
 /// reaches `upload_client`'s public-only resolver), and `upload_client` must be
 /// a public-only client that follows no redirect (SEC-LEONARDO).
 pub(crate) async fn upload_init_image(
-    client: &Client,
+    api: &VendorApi,
     upload_client: &Client,
     public_only: bool,
-    api_base: &str,
-    auth: &AuthSpec,
-    creds: &ProviderCredentials,
     bytes: &[u8],
 ) -> Result<String, ProviderError> {
     let (extension, mime) = match crate::proxy::materializer::sniff_image_mime(bytes) {
@@ -63,43 +61,22 @@ pub(crate) async fn upload_init_image(
             )))
         }
     };
-    let url = format!("{api_base}/init-image");
-    let builder = crate::providers::auth::apply(
-        auth,
-        creds,
-        client.post(&url).header("Content-Type", "application/json").json(&json!({ "extension": extension })),
-    )?;
     // An upload is not a billed job, so a failed one may be asked again.
-    let resp = crate::providers::inject_trace_headers(builder).send().await.map_err(|e| ProviderError::RequestFailed {
-        message: format!("Leonardo init-image request failed: {e}"),
-        status_code: None,
-        provider_error: None,
-        retryable: true,
-    })?;
-    let data = read_create(resp, "Leonardo init-image").await?;
-
+    let data = send(with_json(api.post("init-image")?, json!({ "extension": extension })), "Leonardo", Call::Free).await?.json()?;
     let uii = &data["uploadInitImage"];
-    let image_id = uii["id"].as_str().ok_or_else(|| ProviderError::RequestFailed {
-        message: "Leonardo init-image missing uploadInitImage.id".to_string(),
-        status_code: None,
-        provider_error: Some(data.clone()),
-        retryable: false,
-    })?;
-    let s3_url = uii["url"].as_str().ok_or_else(|| ProviderError::RequestFailed {
-        message: "Leonardo init-image missing uploadInitImage.url".to_string(),
-        status_code: None,
-        provider_error: Some(data.clone()),
-        retryable: false,
-    })?;
     // Leonardo was called by now: an answer litegen can't read is a vendor
-    // failure, not a refusal before any call (E9). The presign is free, so it
-    // may be asked again.
-    let fields: HashMap<String, String> = serde_json::from_str(uii["fields"].as_str().unwrap_or("{}")).map_err(|e| ProviderError::RequestFailed {
-        message: format!("Leonardo init-image fields parse: {e}"),
+    // failure, not a refusal before any call (E9). The presign is free: it makes
+    // nothing, and may be asked again.
+    let unread = |what: String, retryable| ProviderError::RequestFailed {
+        message: format!("Leonardo init-image {what}"),
         status_code: None,
         provider_error: Some(data.clone()),
-        retryable: true,
-    })?;
+        retryable,
+    };
+    let named = |field: &str| uii[field].as_str().ok_or_else(|| unread(format!("missing uploadInitImage.{field}"), false));
+    let (image_id, s3_url) = (named("id")?, named("url")?);
+    let fields: HashMap<String, String> =
+        serde_json::from_str(uii["fields"].as_str().unwrap_or("{}")).map_err(|e| unread(format!("fields parse: {e}"), true))?;
 
     if public_only {
         crate::util::ssrf::check_public_url(s3_url).await.map_err(|why| match why {
@@ -132,50 +109,23 @@ pub(crate) async fn upload_init_image(
             .mime_str(mime)
             .map_err(|e| ProviderError::RequestFailed { message: format!("leonardo ref mime: {e}"), status_code: None, provider_error: None, retryable: false })?,
     );
-    let s3_resp = upload_client.post(s3_url).multipart(form).send().await.map_err(|e| ProviderError::RequestFailed {
-        message: format!("Leonardo S3 upload failed: {e}"),
+    let stored = upload_client.post(s3_url).multipart(form).send().await.map_err(|e| ProviderError::RequestFailed {
+        // Without the URL, whose query is signed.
+        message: format!("Leonardo S3 upload failed: {}", cause(e)),
         status_code: None,
         provider_error: None,
         retryable: true,
     })?;
-    if !s3_resp.status().is_success() {
+    if !stored.status().is_success() {
         return Err(ProviderError::RequestFailed {
-            message: format!("Leonardo S3 upload returned HTTP {}", s3_resp.status()),
-            status_code: Some(s3_resp.status().as_u16()),
+            message: format!("Leonardo S3 upload returned HTTP {}", stored.status()),
+            status_code: Some(stored.status().as_u16()),
             provider_error: None,
-            retryable: false,
+            // An upload bills nothing.
+            retryable: passing(stored.status()),
         });
     }
     Ok(image_id.to_string())
-}
-
-/// A create's answer, shared by the image and video providers: its JSON on
-/// success, otherwise an error with Leonardo's status that may be sent again
-/// only when Leonardo turned the call away (429, 5xx).
-pub(crate) async fn read_create(resp: reqwest::Response, what: &str) -> Result<Value, ProviderError> {
-    let status = resp.status();
-    let retry_after = crate::providers::retry_after_ms(resp.headers());
-    let text = resp.text().await.unwrap_or_default();
-    if !status.is_success() {
-        let snippet: String = text.chars().take(200).collect();
-        let body: Option<Value> = serde_json::from_str(&text).ok();
-        let message = format!("{what} returned HTTP {}: {snippet}", status.as_u16());
-        if let Some(e) = crate::providers::rate_limited("leonardo", status, retry_after, &message, body.as_ref()) {
-            return Err(e);
-        }
-        return Err(ProviderError::RequestFailed {
-            message: format!("{what} returned HTTP {}: {snippet}", status.as_u16()),
-            status_code: Some(status.as_u16()),
-            provider_error: serde_json::from_str(&text).ok(),
-            retryable: status.as_u16() == 429 || status.is_server_error(),
-        });
-    }
-    serde_json::from_str(&text).map_err(|e| ProviderError::RequestFailed {
-        message: format!("Failed to parse {what} response: {e}"),
-        status_code: Some(status.as_u16()),
-        provider_error: None,
-        retryable: false,
-    })
 }
 
 /// What litegen itself sends to `POST /generations`; `extra` cannot replace it.
@@ -194,10 +144,7 @@ const OWNED_FIELDS: &[&str] = &[
 /// @see <https://docs.leonardo.ai/v1.0/reference/creategeneration> (2026-10-30) — POST /generations
 /// @see <https://docs.leonardo.ai/v1.0/reference/getgenerationbyid> (2026-10-30) — GET /generations/{id}
 pub struct LeonardoImageProvider {
-    config: Option<ProviderInstanceConfig>,
-    key_pool: Option<ApiKeyPool>,
-    auth: AuthSpec,
-    client: Client,
+    api: VendorApi,
     /// Result downloads: no redirects, so a URL that passed the public-address
     /// check cannot bounce into a private one.
     asset_client: Client,
@@ -216,53 +163,20 @@ const DEFAULT_MODEL_ID: &str = "b24e16ff-06e3-43eb-8d33-4416c2d75876";
 const DIFFUSION_XL_MODEL_ID: &str = "1e60896f-3c26-4296-8ecc-53e2afecc132";
 
 impl LeonardoImageProvider {
-    /// The client for the vendor's API, carrying the operator's `extra_headers`
-    /// (result downloads use their own client and never carry them).
-    fn api_client(extra_headers: &std::collections::HashMap<String, String>) -> Client {
-        crate::providers::api_client(std::time::Duration::from_secs(180), extra_headers)
-    }
-
     pub fn new() -> Self {
         Self {
-            config: None,
-            key_pool: None,
-            auth: AuthSpec::bearer(),
-            client: Self::api_client(&Default::default()),
-            asset_client: crate::util::ssrf::public_only_download_client(
-                std::time::Duration::from_secs(120),
-                std::time::Duration::from_secs(30),
-            ),
+            api: VendorApi::new("leonardo", "https://cloud.leonardo.ai/api/rest/v1", AuthSpec::bearer(), super::LONGEST_CALL),
+            asset_client: super::download_client(),
             public_assets_only: true,
         }
-    }
-
-    fn api_base(&self) -> &str {
-        self.config
-            .as_ref()
-            .and_then(|c| c.api_base.as_deref())
-            .unwrap_or("https://cloud.leonardo.ai/api/rest/v1")
-    }
-
-    fn creds(&self) -> Result<ProviderCredentials, ProviderError> {
-        let base = self
-            .config
-            .as_ref()
-            .map(|c| c.credentials.clone())
-            .ok_or_else(|| ProviderError::NotConfigured("leonardo".into()))?;
-        if let Some(pool) = &self.key_pool {
-            return Ok(base.with_api_key(pool.next().to_string()));
-        }
-        Ok(base)
     }
 
     /// Resolve the Leonardo modelId (UUID). Honors config.model_mapping, a
     /// known alias, or an id that already is a UUID; anything else is `None`
     /// and refused rather than billed as another model (L13).
     fn resolve_model_id(&self, model_id: &str) -> Option<String> {
-        if let Some(cfg) = &self.config {
-            if let Some(m) = cfg.mapped_model(model_id) {
-                return Some(m.to_string());
-            }
+        if let Some(mapped) = self.api.config().and_then(|c| c.mapped_model(model_id)) {
+            return Some(mapped.to_string());
         }
         match model_id.strip_prefix("leonardo/").unwrap_or(model_id) {
             "diffusion-xl" => Some(DIFFUSION_XL_MODEL_ID.to_string()),
@@ -273,48 +187,16 @@ impl LeonardoImageProvider {
         }
     }
 
-    async fn poll_generation(&self, id: &str) -> Result<Value, ProviderError> {
-        let creds = self.creds()?;
-        let url = format!("{}/generations/{}", self.api_base(), id);
-        // As long as litegen waits for this call (the vendor timeout,
-        // docs/gateway-settings.md); 180 s when called directly.
-        let started = std::time::Instant::now();
-        let mut budget = crate::providers::PollBudget::new(std::time::Duration::from_secs(180), std::time::Duration::from_secs(2));
-        while budget.next().await {
-            let builder = crate::providers::auth::apply(&self.auth, &creds, self.client.get(&url))?;
-            let resp = match crate::providers::inject_trace_headers(builder).send().await {
-                Ok(resp) => resp,
-                // The generation is Leonardo's now; a dropped poll is asked again.
-                Err(_) => continue,
-            };
-            // A 5xx or 429 is asked again; any other error status is the answer.
-            let data = match crate::providers::video::read_poll_json(resp, "leonardo").await {
-                Ok(data) => data,
-                Err(ProviderError::RequestFailed { retryable: true, .. }) => continue,
-                Err(e) => return Err(e),
-            };
-            match data["generations_by_pk"]["status"].as_str() {
-                Some("COMPLETE") => return Ok(data),
-                Some("FAILED") => {
-                    return Err(ProviderError::RequestFailed {
-                        message: "Leonardo generation failed (status FAILED)".to_string(),
-                        status_code: None,
-                        provider_error: Some(data),
-                        retryable: false,
-                    })
-                }
-                // job_status: PENDING | COMPLETE | FAILED.
-                Some("PENDING") => continue,
-                other => return Err(super::unknown_state("leonardo", other)),
-            }
+    /// Ask about a generation: its answer once it is complete. A job is
+    /// PENDING, COMPLETE or FAILED.
+    async fn look(&self, id: &str) -> Result<Option<Value>, ProviderError> {
+        let data = super::ask(self.api.get(&format!("generations/{id}"))?, "Leonardo").await?.json()?;
+        match data["generations_by_pk"]["status"].as_str() {
+            Some("COMPLETE") => Ok(Some(data)),
+            Some("PENDING") => Ok(None),
+            Some("FAILED") => Err(super::failed(Failure::by_vendor("Leonardo generation failed (status FAILED)"), &data)),
+            other => Err(super::unknown_state("leonardo", other)),
         }
-        Err(ProviderError::Timeout { timeout_ms: budget.total_ms(started) })
-    }
-
-    /// A non-2xx (an expired or throttled presigned CDN URL) is an error, not
-    /// image bytes: storing its body would bill for a broken asset.
-    async fn fetch_image_bytes(&self, url: &str) -> Result<Vec<u8>, ProviderError> {
-        super::fetch_result(&self.asset_client, url, self.public_assets_only, "leonardo image").await
     }
 }
 
@@ -327,22 +209,12 @@ impl Default for LeonardoImageProvider {
 impl LeonardoImageProvider {
     /// A finished job's result, as `generate` returns it: its image
     /// downloaded, with the vendor's ids.
-    async fn finish(&self, gen_id: &str, result: Value) -> Result<GenerationOutput, ProviderError> {
-        let image_url = result["generations_by_pk"]["generated_images"][0]["url"]
-            .as_str()
-            .ok_or_else(|| ProviderError::RequestFailed {
-                message: "Leonardo result missing generated_images[0].url".to_string(),
-                status_code: None,
-                provider_error: Some(result.clone()),
-                retryable: false,
-            })?;
-
-        let bytes = self.fetch_image_bytes(image_url).await?;
-        let mut metadata = HashMap::new();
-        metadata.insert("generation_id".to_string(), Value::String(gen_id.to_string()));
-        metadata.insert("url".to_string(), Value::String(image_url.to_string()));
-
-        Ok(GenerationOutput { data: bytes, content_type: "image/png".to_string(), metadata, more: Vec::new() })
+    async fn finish(&self, gen_id: &str, result: Value) -> Result<GenerationOutput, super::NoImage> {
+        let url = result["generations_by_pk"]["generated_images"][0]["url"].as_str();
+        let url = url.ok_or_else(|| super::failed("Leonardo result missing generated_images[0].url", &result))?;
+        let bytes = super::fetch_result(&self.asset_client, url, self.public_assets_only, "leonardo image").await?;
+        let metadata = HashMap::from([("generation_id".to_string(), json!(gen_id)), ("url".to_string(), json!(url))]);
+        Ok(super::output(bytes, "image/png", metadata))
     }
 }
 
@@ -353,17 +225,11 @@ impl ImageProvider for LeonardoImageProvider {
     }
 
     fn configure(&mut self, config: ProviderInstanceConfig) {
-        if !config.api_keys.is_empty() {
-            self.key_pool = Some(ApiKeyPool::shared(config.api_keys.clone()));
-        }
-        self.client = Self::api_client(&config.extra_headers);
-        self.config = Some(config);
+        self.api.configure(config);
     }
 
     fn is_configured(&self) -> bool {
-        self.config
-            .as_ref()
-            .is_some_and(|c| self.auth.is_satisfied_by(&c.credentials) || self.key_pool.is_some())
+        self.api.is_configured()
     }
 
     async fn generate(
@@ -373,29 +239,18 @@ impl ImageProvider for LeonardoImageProvider {
         extras: &ImageExtras,
         materialized: &MaterializedRequest,
     ) -> Result<GenerationOutput, ProviderError> {
-        let creds = self.creds()?;
         let model_id = self.resolve_model_id(&model.id).ok_or_else(|| ProviderError::ModelNotSupported { model: model.id.clone(), provider: "leonardo".into() })?;
 
         // Upload the first reference image (if any) -> init_image_id.
         let mut init_image_id: Option<String> = None;
         for r in &materialized.refs {
             if let MaterializedRefForm::MultipartField { bytes, .. } = &r.form {
-                init_image_id = Some(
-                    upload_init_image(&self.client, &self.asset_client, self.public_assets_only, self.api_base(), &self.auth, &creds, bytes).await?,
-                );
+                init_image_id = Some(upload_init_image(&self.api, &self.asset_client, self.public_assets_only, bytes).await?);
                 break;
             }
         }
 
-        let (mut w, mut h) = (1024u64, 768u64);
-        if let Some(size) = extras.size.as_deref() {
-            if let Some((sw, sh)) = size.split_once('x') {
-                if let (Ok(a), Ok(b)) = (sw.parse(), sh.parse()) {
-                    w = a;
-                    h = b;
-                }
-            }
-        }
+        let (w, h) = super::asked_size(extras).unwrap_or((1024, 768));
 
         // One image: `num_images` defaults to 4, and litegen returns and bills
         // one. Alchemy off unless asked for: it defaults on, and "when using
@@ -427,8 +282,11 @@ impl ImageProvider for LeonardoImageProvider {
         }
         if let Some(id) = init_image_id {
             body["init_image_id"] = Value::String(id);
+            // "How strongly the generated images should reflect the original
+            // image": litegen's strength (0 keeps it) the other way round, to
+            // two places, since 1 less 0.9 is a hair under the 0.1 it takes.
             if let Some(strength) = extras.strength {
-                body["init_strength"] = json!(strength);
+                body["init_strength"] = json!(((1.0 - strength) * 100.0).round() / 100.0);
             }
         }
         if let Some(obj) = body.as_object_mut() {
@@ -437,66 +295,24 @@ impl ImageProvider for LeonardoImageProvider {
             }
         }
 
-        let url = format!("{}/generations", self.api_base());
-        let builder = crate::providers::auth::apply(
-            &self.auth,
-            &creds,
-            self.client.post(&url).header("Content-Type", "application/json").json(&body),
-        )?;
-        let resp = crate::providers::inject_trace_headers(builder)
-            .send()
-            .await
-            .map_err(|e| ProviderError::RequestFailed {
-                message: format!("Leonardo request failed: {e}"),
-                status_code: e.status().map(|s| s.as_u16()),
-                provider_error: None,
-                // Only a connection that never opened is safe to retry: a
-                // request that timed out may have been accepted and billed.
-                retryable: e.is_connect(),
-            })?;
-        let submit = read_create(resp, "Leonardo").await?;
-
-        let gen_id = submit["sdGenerationJob"]["generationId"].as_str().ok_or_else(|| ProviderError::RequestFailed {
-            message: "Leonardo response missing sdGenerationJob.generationId".to_string(),
-            status_code: None,
-            provider_error: Some(submit.clone()),
-            retryable: false,
-        })?;
+        let submit = send(with_json(self.api.post("generations")?, body), "Leonardo", Call::Billed).await?.json()?;
+        let gen_id = job_id(&submit, "/sdGenerationJob/generationId", "Leonardo")?;
         // Accepted: from here on a failure must not re-send the job (L1).
-        extras.vendor_job.record(gen_id);
-
-        let result = self.poll_generation(gen_id).await?;
-        self.finish(gen_id, result).await
+        extras.vendor_job.record(&gen_id);
+        super::wait_for(super::ASK_EVERY, || self.look(&gen_id), |result| self.finish(&gen_id, result)).await
     }
 
     fn resumable(&self, _model: &ModelSchema) -> bool {
         true
     }
 
-    /// One look at an accepted job, read as `generate`'s own poll loop reads it.
+    /// One look at an accepted job, read as `generate` reads it.
     async fn poll_job(&self, _model: &str, job: &str, _resume: Option<&Value>) -> Result<crate::providers::ImageJobPoll, ProviderError> {
-        match super::poll_once(self.poll_generation(job)).await {
-            Ok(Some(result)) => self.finish(job, result).await.map(crate::providers::ImageJobPoll::Done),
-            Ok(None) => Ok(crate::providers::ImageJobPoll::Running),
-            Err(e) => super::job_failed(e),
-        }
-    }
-
-    async fn estimate_cost(
-        &self,
-        model: &ModelSchema,
-        _request: &ImageGenerationRequest,
-    ) -> Result<CostEstimate, ProviderError> {
-        Ok(build_cost_estimate(
-            model.pricing.base_cost_usd,
-            0.0,
-            CostSource::Estimated,
-            Some(json!({ "model": model.id })),
-        ))
+        super::look_again(self.look(job), |result| self.finish(job, result)).await
     }
 
     async fn check_key(&self) -> KeyCheck {
-        KEY_QUESTION.ask(&self.client, self.api_base(), &self.auth, self.creds()).await
+        self.api.check_key(&KEY_QUESTION).await
     }
 }
 
@@ -504,7 +320,7 @@ impl ImageProvider for LeonardoImageProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::proxy::materializer::Cleanup;
+    use crate::types::*;
     use wiremock::matchers::{method, path, path_regex};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -512,10 +328,7 @@ mod tests {
     /// rather than billed as another model.
     #[test]
     fn every_catalog_row_resolves_and_an_unknown_id_does_not() {
-        let mut dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        dir.pop();
-        dir.push("models");
-        let catalog = crate::capabilities::CapabilityRegistry::from_dir(&dir).unwrap();
+        let catalog = crate::capabilities::CapabilityRegistry::shipped();
         for m in catalog.for_provider("leonardo").filter(|m| m.media_type == crate::capabilities::MediaType::Image) {
             assert!(LeonardoImageProvider::new().resolve_model_id(&m.id).is_some(), "{} has no arm", m.id);
         }
@@ -523,10 +336,7 @@ mod tests {
     }
 
     fn ref_schema(id: &str) -> crate::capabilities::ModelSchema {
-        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        p.pop();
-        p.push("models");
-        let r = crate::capabilities::CapabilityRegistry::from_dir(&p).expect("load");
+        let r = crate::capabilities::CapabilityRegistry::shipped();
         r.get(id).expect("model").clone()
     }
 
@@ -555,10 +365,10 @@ mod tests {
             .await;
 
         let p = make_provider("http://unused.invalid");
-        let result = p.fetch_image_bytes(&format!("{}/expired.png", cdn.uri())).await;
+        let result = super::super::fetch_result(&p.asset_client, &format!("{}/expired.png", cdn.uri()), p.public_assets_only, "Leonardo").await;
         assert!(
             result.is_err(),
-            "fetch_image_bytes must error on HTTP 403, got Ok with {:?} bytes",
+            "an HTTP 403 is no image, got {:?} bytes",
             result.map(|b| b.len())
         );
     }
@@ -614,7 +424,7 @@ mod tests {
         let schema = ref_schema("leonardo/diffusion-xl");
         let base = make_base("an enchanted forest", "leonardo/diffusion-xl");
         let extras = make_extras();
-        let materialized = MaterializedRequest { refs: vec![], cleanup: Cleanup::empty() };
+        let materialized = MaterializedRequest { refs: vec![] };
 
         let result = provider.generate(&schema, &base, &extras, &materialized).await;
         // The vendor accepted the job before the poll: the router must never re-send it.
@@ -646,7 +456,7 @@ mod tests {
     // ─── Leonardo audit, 2026-10-30 ─────────────────────────────────────────
 
     fn no_refs() -> MaterializedRequest {
-        MaterializedRequest { refs: vec![], cleanup: Cleanup::empty() }
+        MaterializedRequest { refs: vec![] }
     }
 
     /// Leonardo answers every create with a 400, so only the outbound body matters.
@@ -759,7 +569,6 @@ mod tests {
                 },
                 time_s: None,
             }],
-            cleanup: Cleanup::empty(),
         };
         let provider = make_provider(&server.uri());
         let schema = ref_schema("leonardo/diffusion-xl");
@@ -776,6 +585,40 @@ mod tests {
         let err = provider.generate(&schema, &base, &make_extras(), &one(b"GIF89a\x01\x00\x01\x00")).await.unwrap_err();
         assert!(matches!(err, ProviderError::InvalidRequest(_)), "{err:?}");
         assert_eq!(server.received_requests().await.unwrap().len(), before, "a GIF reached Leonardo");
+    }
+
+    /// litegen's `strength` says how far to go from the image ("near 0 keeps
+    /// it"), Leonardo's `init_strength` "How strongly the generated images
+    /// should reflect the original image", "between 0.1 and 0.9": what one is
+    /// high, the other is low.
+    /// @see <https://docs.leonardo.ai/v1.0/reference/creategeneration> (2026-12-27)
+    #[tokio::test]
+    async fn strength_goes_the_other_way_round() {
+        for (asked, sent) in [(Some(0.9), json!(0.1)), (Some(0.1), json!(0.9)), (Some(0.35), json!(0.65)), (None, Value::Null)] {
+            let server = refusing_server().await;
+            Mock::given(method("POST"))
+                .and(path("/init-image"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                    "uploadInitImage": { "id": "init-1", "url": format!("{}/upload", server.uri()), "fields": "{\"key\":\"k\"}" }
+                })))
+                .mount(&server)
+                .await;
+            Mock::given(method("POST")).and(path("/upload")).respond_with(ResponseTemplate::new(204)).mount(&server).await;
+            let photo = MaterializedRequest {
+                refs: vec![crate::proxy::materializer::MaterializedRef {
+                    role: "init".into(),
+                    form: MaterializedRefForm::MultipartField {
+                        field_name: "file".into(),
+                        bytes: bytes::Bytes::from_static(&[0xFF, 0xD8, 0xFF, 0xE0, 0, 16]),
+                        content_type: "image/jpeg".into(),
+                    },
+                    time_s: None,
+                }],
+            };
+            let extras = ImageExtras { strength: asked, ..make_extras() };
+            let _ = make_provider(&server.uri()).generate(&ref_schema("leonardo/diffusion-xl"), &make_base("x", "leonardo/diffusion-xl"), &extras, &photo).await;
+            assert_eq!(created_body(&server).await["init_strength"], sent, "{asked:?}");
+        }
     }
 
     /// SEC-LEONARDO: the upload URL comes from Leonardo's answer. An IP
@@ -804,7 +647,6 @@ mod tests {
                 },
                 time_s: None,
             }],
-            cleanup: Cleanup::empty(),
         };
         let mut provider = make_provider(&server.uri());
         provider.public_assets_only = true;
@@ -842,7 +684,6 @@ mod tests {
                 },
                 time_s: None,
             }],
-            cleanup: Cleanup::empty(),
         };
         let schema = ref_schema("leonardo/diffusion-xl");
         let err = make_provider(&server.uri()).generate(&schema, &make_base("x", "leonardo/diffusion-xl"), &make_extras(), &jpeg).await.unwrap_err();
@@ -874,9 +715,9 @@ mod tests {
             .mount(&slow)
             .await;
         let mut p = make_provider(&slow.uri());
-        p.client = reqwest::Client::builder().timeout(std::time::Duration::from_millis(100)).build().unwrap();
+        p.api.client = reqwest::Client::builder().timeout(std::time::Duration::from_millis(100)).build().unwrap();
         let err = p.generate(&schema, &base, &make_extras(), &no_refs()).await.unwrap_err();
-        assert!(matches!(err, ProviderError::RequestFailed { retryable: false, .. }), "{err:?}");
+        assert!(matches!(err, ProviderError::Lost { .. }), "{err:?}");
     }
 
     /// #13: a poll Leonardo answers with an error is that error, not a
@@ -926,7 +767,7 @@ mod tests {
             .generate(&ref_schema("leonardo/diffusion-xl"), &make_base("x", "leonardo/diffusion-xl"), &make_extras(), &no_refs())
             .await
             .unwrap_err();
-        assert!(matches!(err, ProviderError::RequestFailed { retryable: false, .. }), "{err:?}");
+        assert!(matches!(err, ProviderError::Lost { unwell: false, .. }), "{err:?}");
         assert!(cdn.received_requests().await.unwrap().is_empty(), "a private address was fetched");
     }
 

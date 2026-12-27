@@ -262,6 +262,19 @@ pub fn outranks(a: Role, b: Role) -> bool {
     standing(a) > standing(b)
 }
 
+/// Whether someone whose role in an org is `mine` may act there on someone whose role is, or would be, `theirs`: change
+/// it, remove them, invite to it. They hold `member:write` and stand above it. The handlers ask this, the writes ask it
+/// again where it could have changed, and `GET /v1/auth/me` lists what it allows.
+pub fn may_act_on(mine: Role, theirs: Role) -> bool {
+    role_has(mine, Permission::MemberWrite) && outranks(mine, theirs)
+}
+
+/// Whether `role` may send invitations (`member:invite`, `invitation:send`). Someone moved to one that may not loses the
+/// pending ones they sent.
+pub fn role_may_invite(role: Role) -> bool {
+    role_has(role, Permission::MemberInvite) || role_has(role, Permission::InvitationSend)
+}
+
 /// Whether the person who issued a reset link may still issue it now, as
 /// `POST /v1/users/{id}/password-reset` decided at issue (review round 4,
 /// findings 4 and 5); confirming checks it inside its transaction. The
@@ -284,7 +297,7 @@ pub fn issuer_may_still_issue(
         return false;
     }
     let outranks_everywhere = account_roles.iter().all(|(org, theirs)| {
-        role_in(issuer_roles, org).is_some_and(|mine| role_has(mine, Permission::MemberWrite) && outranks(mine, *theirs))
+        role_in(issuer_roles, org).is_some_and(|mine| may_act_on(mine, *theirs))
     });
     if !outranks_everywhere {
         return false;

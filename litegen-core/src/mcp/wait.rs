@@ -16,7 +16,7 @@ use super::auth::Caller;
 use super::dispatch::HttpReply;
 use super::registry::{ToolSpec, WAIT_DEFAULT_SECS, WAIT_MAX_SECS};
 use super::{content, dispatch, McpShared};
-use crate::api::middleware::Scope;
+use crate::api::middleware::{Scope, QUESTIONS};
 
 /// The first pause between reads of a job's state, and the longest.
 pub const POLL_INTERVAL: Duration = Duration::from_secs(2);
@@ -26,12 +26,13 @@ pub const MAX_POLL_INTERVAL: Duration = Duration::from_secs(10);
 /// each read up to ten, so a quick job is seen at once and a long one is not
 /// read every two seconds. Never shorter than the reply asks: a 429's or 503's
 /// `Retry-After`, and for a key with a rate limit (its replies carry
-/// `X-RateLimit-Limit`), long enough that waiting spends at most half of its
-/// requests per minute and leaves the rest to the agent's other calls.
+/// `X-RateLimit-Limit`), long enough that waiting takes at most half of the
+/// questions about jobs it may ask in a minute, and leaves the rest to the
+/// agent's other jobs.
 pub fn next_delay(reads: u32, reply: &HttpReply) -> Duration {
     let schedule = (1..reads).fold(POLL_INTERVAL, |pause, _| (pause * 3 / 2).min(MAX_POLL_INTERVAL));
     let retry_after = header_number(reply, header::RETRY_AFTER.as_str()).map(Duration::from_secs);
-    let fair_share = header_number(reply, "x-ratelimit-limit").filter(|limit| *limit > 0).map(|limit| Duration::from_secs_f64(120.0 / limit as f64));
+    let fair_share = header_number(reply, "x-ratelimit-limit").filter(|limit| *limit > 0).map(|limit| Duration::from_secs_f64(120.0 / (limit as f64 * f64::from(QUESTIONS))));
     [Some(schedule), retry_after, fair_share].into_iter().flatten().max().unwrap_or(schedule)
 }
 
@@ -87,9 +88,14 @@ impl ProgressSink {
 }
 
 pub async fn run(shared: &McpShared, caller: &Caller, spec: &ToolSpec, args: &JsonObject, progress: Option<&ProgressSink>) -> CallToolResult {
+    let refused = |message: String| CallToolResult::error(vec![ContentBlock::text(message)]);
+    let takes = |name: &str| spec.tool.input_schema.get("properties").is_some_and(|properties| properties.get(name).is_some());
     let Some(id) = args.get("id").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) else {
-        return CallToolResult::error(vec![ContentBlock::text("missing required argument 'id'")]);
+        return refused(dispatch::missing(spec, takes, args, "id"));
     };
+    if let Some(unknown) = args.keys().find(|name| !takes(name)) {
+        return refused(format!("unknown argument '{unknown}'. {}", dispatch::what_it_takes(spec)));
+    }
     let timeout = args.get("timeout_seconds").and_then(Value::as_u64).unwrap_or(WAIT_DEFAULT_SECS).clamp(1, WAIT_MAX_SECS);
     let deadline = Duration::from_secs(timeout);
     let started = Instant::now();
@@ -107,7 +113,9 @@ pub async fn run(shared: &McpShared, caller: &Caller, spec: &ToolSpec, args: &Js
         if reply.status.is_success() {
             let (status, percent) = state_of(&reply);
             if matches!(status.as_str(), "completed" | "failed" | "cancelled") {
-                return shaped(spec, &reply);
+                let mut result = shaped(spec, &reply);
+                content::add_pictures(shared, caller, spec, args, &mut result).await;
+                return result;
             }
             if let Some(sink) = progress {
                 sink.report(percent, format!("{status} ({percent}%)")).await;
@@ -117,11 +125,11 @@ pub async fn run(shared: &McpShared, caller: &Caller, spec: &ToolSpec, args: &Js
             }
             latest = Some(reply);
         } else if !busy(reply.status) {
-            return content::error_result(&reply, serde_json::from_slice(&reply.body).ok());
+            return content::error_result(spec, &reply, serde_json::from_slice(&reply.body).ok());
         } else if out_of_time {
             return match &latest {
                 Some(state) => still_running(spec, state),
-                None => content::error_result(&reply, serde_json::from_slice(&reply.body).ok()),
+                None => content::error_result(spec, &reply, serde_json::from_slice(&reply.body).ok()),
             };
         }
         tokio::time::sleep(delay).await;

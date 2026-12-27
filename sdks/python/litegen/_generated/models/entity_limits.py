@@ -13,7 +13,8 @@ T = TypeVar("T", bound="EntityLimits")
 
 @_attrs_define
 class EntityLimits:
-    """Budget and access limits for one key, org, app, org member or end user.
+    """Budget and access limits for one key, org, app, org member or end user, or
+    what the gateway's operator lets an org use (`org_cap`).
 
     `spend_usd` is the spend inside the current budget window. With a
     `budget_duration` the window resets (spend back to 0) at `budget_reset_at`;
@@ -21,8 +22,11 @@ class EntityLimits:
 
         Attributes:
             created_at (datetime.datetime):
-            entity_id (str):
-            entity_type (EntityType): Which principal a limits row belongs to.
+            entity_id (str): Its id: an end user's is the name that the requests give it.
+            entity_type (EntityType): Whose limits a row holds. `org_cap` is what the gateway's operator lets an
+                organization use: its people can read it, and only the operator can change
+                it (`/v1/admin/orgs/{id}/limits`). Its budget counts only what runs on the
+                gateway's own vendor keys.
             spend_usd (float): Spend inside the current window, including in-flight reservations.
             updated_at (datetime.datetime):
             allowed_models (Union[List[str], None, Unset]): Model ids this principal may generate with. None = no
@@ -30,9 +34,25 @@ class EntityLimits:
             budget_duration (Union[None, Unset, str]): Window length: `30s`, `30m`, `12h`, `30d`, `1w` or `1mo`. None =
                 never resets.
             budget_reset_at (Union[None, Unset, datetime.datetime]): When the current window ends and `spend_usd` resets.
+            entity_name (Union[None, Unset, str]): In a list, whom this row holds, by name: the key's, the application's or
+                the organization's, the member's e-mail address, or the end user's alias,
+                or else its id. Absent where there is nobody by that id any more, and
+                where the caller may not read the name.
+            follows_default (Union[Unset, bool]): Whether nobody set these limits: the budget is the gateway's default for
+                an organization (`org_cap`) or an end user, and changes with it, while
+                the spend stays. Setting limits of its own ends that.
+            hard_budget_alerted_at (Union[None, Unset, datetime.datetime]): When the hard budget was found spent in the
+                current window, if it was.
+            left_out (Union[Unset, List[str]]): In a list, what isn't in this row, or not all of it, because it is large
+                (these limits by themselves have it): `metadata` over 16 KiB, or for which
+                a page of 4 MiB had no room, a `budget_duration` over 256 characters, which
+                is cut, or `allowed_models` over 64 KiB, which then reads `[]`. Absent when
+                nothing was left out.
             max_budget_usd (Union[None, Unset, float]): Hard cap in USD for the current window. Requests that would exceed
                 it
-                are refused with 402 `budget_exceeded`. None = unlimited.
+                are refused with 402 `budget_exceeded`. The first one records a
+                `budget.hard_limit_reached` audit entry and fires the gateway's alert
+                webhook, once per window. None = unlimited.
             max_parallel_requests (Union[None, Unset, int]): Concurrent in-flight generation cap. None = unlimited.
             metadata (Union[Unset, Any]): Free-form JSON object for the caller's own bookkeeping.
             org_id (Union[None, Unset, str]): Owning org (None only for keys minted with no tenant).
@@ -52,6 +72,10 @@ class EntityLimits:
     allowed_models: Union[List[str], None, Unset] = UNSET
     budget_duration: Union[None, Unset, str] = UNSET
     budget_reset_at: Union[None, Unset, datetime.datetime] = UNSET
+    entity_name: Union[None, Unset, str] = UNSET
+    follows_default: Union[Unset, bool] = UNSET
+    hard_budget_alerted_at: Union[None, Unset, datetime.datetime] = UNSET
+    left_out: Union[Unset, List[str]] = UNSET
     max_budget_usd: Union[None, Unset, float] = UNSET
     max_parallel_requests: Union[None, Unset, int] = UNSET
     metadata: Union[Unset, Any] = UNSET
@@ -94,6 +118,26 @@ class EntityLimits:
             budget_reset_at = self.budget_reset_at.isoformat()
         else:
             budget_reset_at = self.budget_reset_at
+
+        entity_name: Union[None, Unset, str]
+        if isinstance(self.entity_name, Unset):
+            entity_name = UNSET
+        else:
+            entity_name = self.entity_name
+
+        follows_default = self.follows_default
+
+        hard_budget_alerted_at: Union[None, Unset, str]
+        if isinstance(self.hard_budget_alerted_at, Unset):
+            hard_budget_alerted_at = UNSET
+        elif isinstance(self.hard_budget_alerted_at, datetime.datetime):
+            hard_budget_alerted_at = self.hard_budget_alerted_at.isoformat()
+        else:
+            hard_budget_alerted_at = self.hard_budget_alerted_at
+
+        left_out: Union[Unset, List[str]] = UNSET
+        if not isinstance(self.left_out, Unset):
+            left_out = self.left_out
 
         max_budget_usd: Union[None, Unset, float]
         if isinstance(self.max_budget_usd, Unset):
@@ -152,6 +196,14 @@ class EntityLimits:
             field_dict["budget_duration"] = budget_duration
         if budget_reset_at is not UNSET:
             field_dict["budget_reset_at"] = budget_reset_at
+        if entity_name is not UNSET:
+            field_dict["entity_name"] = entity_name
+        if follows_default is not UNSET:
+            field_dict["follows_default"] = follows_default
+        if hard_budget_alerted_at is not UNSET:
+            field_dict["hard_budget_alerted_at"] = hard_budget_alerted_at
+        if left_out is not UNSET:
+            field_dict["left_out"] = left_out
         if max_budget_usd is not UNSET:
             field_dict["max_budget_usd"] = max_budget_usd
         if max_parallel_requests is not UNSET:
@@ -226,6 +278,40 @@ class EntityLimits:
             return cast(Union[None, Unset, datetime.datetime], data)
 
         budget_reset_at = _parse_budget_reset_at(d.pop("budget_reset_at", UNSET))
+
+        def _parse_entity_name(data: object) -> Union[None, Unset, str]:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            return cast(Union[None, Unset, str], data)
+
+        entity_name = _parse_entity_name(d.pop("entity_name", UNSET))
+
+        follows_default = d.pop("follows_default", UNSET)
+
+        def _parse_hard_budget_alerted_at(
+            data: object,
+        ) -> Union[None, Unset, datetime.datetime]:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            try:
+                if not isinstance(data, str):
+                    raise TypeError()
+                hard_budget_alerted_at_type_0 = isoparse(data)
+
+                return hard_budget_alerted_at_type_0
+            except:  # noqa: E722
+                pass
+            return cast(Union[None, Unset, datetime.datetime], data)
+
+        hard_budget_alerted_at = _parse_hard_budget_alerted_at(
+            d.pop("hard_budget_alerted_at", UNSET)
+        )
+
+        left_out = cast(List[str], d.pop("left_out", UNSET))
 
         def _parse_max_budget_usd(data: object) -> Union[None, Unset, float]:
             if data is None:
@@ -306,6 +392,10 @@ class EntityLimits:
             allowed_models=allowed_models,
             budget_duration=budget_duration,
             budget_reset_at=budget_reset_at,
+            entity_name=entity_name,
+            follows_default=follows_default,
+            hard_budget_alerted_at=hard_budget_alerted_at,
+            left_out=left_out,
             max_budget_usd=max_budget_usd,
             max_parallel_requests=max_parallel_requests,
             metadata=metadata,

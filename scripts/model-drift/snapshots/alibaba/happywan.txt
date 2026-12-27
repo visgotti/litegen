@@ -2,7 +2,7 @@ models: happywan, happywan-prime, happywan-prime-us
 model `string` (Required)
 - `happywan`: The standard version.
 - `happywan-prime`: The fast version, which completes tasks faster, has the same capabilities as the standard version, and additionally supports 4K resolution and HDR dynamic range output.
-- `happywan-prime-us`: The fast version, which completes tasks faster and has the same capabilities as the standard version.
+- `happywan-prime-us`: The fast version, which completes tasks faster, has the same capabilities as the standard version, and additionally supports 4K resolution and HDR dynamic range output.
 input `object` (Required)
 The basic input information. At least one of `prompt` or `media` is required.
 prompt `string` (Conditionally required)
@@ -63,7 +63,7 @@ The resolution level of the generated video. Defaults to `1080P`. Valid values:
 - `720P`
 - `480P`
 - `4K`
-`4K` is supported only by `happywan-prime`. Passing `4K` to the standard version `happywan` returns an error. 4K videos use 10bit color depth with H.265/HEVC encoding.
+`4K` is supported only by `happywan-prime` and `happywan-prime-us`. Passing `4K` to the standard version `happywan` returns an error. 4K videos use 12-bit color depth and H.265 or ProRes 4444 encoding.
 dynamic_range `string` (Optional)
 The dynamic range of the generated video. Defaults to `sdr`. Valid values:
 - `sdr`: Standard dynamic range.
@@ -82,7 +82,7 @@ The aspect ratio of the generated video. Defaults to `adaptive`. Valid values:
 - `DCI`: For 4K resolution only, corresponding to a 17:9 frame.
 - For video editing and extension tasks, `ratio` must be `adaptive`.
 - `UHD` and `DCI` can be selected only when `resolution` is set to `4K`. At 4K resolution, both `UHD` and `16:9` produce a 16:9 video.
-- Image-to-video tasks do not support UHD 4K or DCI 4K output.
+- For image-to-video tasks, setting `ratio` to `UHD` or `DCI` overrides the aspect ratio of the source image.
 duration `integer` (Optional)
 The duration of the generated video in seconds. Defaults to `-1`. When you specify a duration, use an integer within [2, 45].
 Set to `-1` to enable intelligent duration mode. The model automatically determines the video duration from `prompt` and the media assets. The duration is also within [2, 45] seconds.
@@ -101,11 +101,12 @@ output_format `string` (Optional)
 The output video format. Defaults to `mp4`. Valid values:
 - `mp4`
 - `mov`
-When `resolution` is set to `4K`, `output_format` must be set to `mp4`; `mov` is not supported yet.
+When `resolution` is `4K` and `output_format` is `mov`, the default setting (`watermark=false`) produces a 12-bit ProRes 4444 video without a watermark. If you set `watermark=true`, the service adds a watermark and re-encodes the video in H.265.
 watermark `boolean` (Optional)
 Whether to add a watermark. Defaults to `false`. Valid values:
 - `true`: Adds a watermark.
 - `false`: Does not add a watermark.
+With `watermark=true`, the service re-encodes the video when it adds the watermark. It converts 4K MOV videos from ProRes 4444 to H.265 and uses H.264 or H.265 for other videos.
 Generate a video using only `prompt`, without media files. Set `reference_task_type` to `auto`.
 Use `first_frame` to specify the first frame of the video. Set `reference_task_type` to `auto` and `ratio` to `adaptive`.
 Use `last_frame` to specify the last frame of the video. Set `reference_task_type` to `auto` and `ratio` to `adaptive`.

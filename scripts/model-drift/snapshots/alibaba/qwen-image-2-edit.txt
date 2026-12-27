@@ -16,7 +16,7 @@ The URL or Base64-encoded data of the input image. You can provide one to three 
 2. Base64-encoded image string
 - For Base64 encoding specifications, see Pass an image using Base64 encoding.
 text`string`(Required)
-Supports Chinese and English. The `qwen-image-2.0` series accept up to 1,300 tokens. The system truncates excess tokens.
+Use Simplified Chinese or English for prompts. Results may vary with other languages. The qwen-image-2.0 series truncates prompts longer than 1,300 tokens.
 Note: The `content` array must contain exactly one `text` object. Otherwise, an error will occur.
 parameters `object` (Optional)
 n `integer` (Optional)

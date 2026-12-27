@@ -35,7 +35,7 @@ function answeringWith(status: number, body: unknown) {
 describe("health.check on a provider that is down", () => {
   // `GET /health` answers 503 with the same body as its 200 when a provider
   // did not check healthy (`status: "degraded"`): a monitoring caller reads it.
-  const degraded: HealthResponse = {
+  const degraded = {
     status: "degraded",
     providers: [
       { provider: "openai", modality: "image", healthy: false, key: "unknown", latency_ms: 1, last_checked: "2026-11-15T00:00:00Z", message: "connection refused" },

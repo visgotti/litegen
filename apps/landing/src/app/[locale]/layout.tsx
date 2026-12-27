@@ -1,9 +1,11 @@
-import type { Metadata } from 'next';
+import type { Metadata, Viewport } from 'next';
 import { NextIntlClientProvider } from 'next-intl';
 import { getMessages, getTranslations, setRequestLocale } from 'next-intl/server';
 import { notFound } from 'next/navigation';
 import { routing, type Locale } from '@/i18n/routing';
+import { COUNTS } from '@/config/counts';
 import { siteConfig } from '@/config/site';
+import { pageMetadata } from '@/lib/metadata';
 import '@/styles/globals.css';
 
 type LocaleParams = { params: Promise<{ locale: string }> };
@@ -17,45 +19,25 @@ export async function generateMetadata({ params }: LocaleParams): Promise<Metada
   const { locale } = await params;
   const t = await getTranslations({ locale, namespace: 'meta' });
 
-  // hreflang alternates so search engines serve the right language.
-  const languages = Object.fromEntries(routing.locales.map((l) => [l, `/${l}`]));
-
   return {
     metadataBase: new URL(siteConfig.url),
-    title: { default: t('title'), template: `%s · ${siteConfig.name}` },
-    description: t('description'),
+    ...pageMetadata({ locale, title: t('title'), description: t('description', COUNTS) }),
     applicationName: siteConfig.name,
     keywords: [
       'AI image generation',
       'AI video generation',
+      'AI 3D model generation',
       'OpenAI compatible',
       'image generation proxy',
       'LiteLLM for images',
       'GPT Image',
-      'AI 3D model generation',
-      'Stable Diffusion',
+      'FLUX',
       'Replicate',
       'Fal',
+      'MCP server',
       'self-hosted AI gateway',
     ],
     authors: [{ name: 'LiteGen' }],
-    alternates: {
-      canonical: `/${locale}`,
-      languages,
-    },
-    openGraph: {
-      type: 'website',
-      siteName: siteConfig.name,
-      title: t('title'),
-      description: t('description'),
-      url: `${siteConfig.url}/${locale}`,
-      locale,
-    },
-    twitter: {
-      card: 'summary_large_image',
-      title: t('title'),
-      description: t('description'),
-    },
     robots: {
       index: true,
       follow: true,
@@ -63,6 +45,9 @@ export async function generateMetadata({ params }: LocaleParams): Promise<Metada
     },
   };
 }
+
+/** The site is dark and has no light side: the browser's own parts, scroll bars and bars, are too. */
+export const viewport: Viewport = { themeColor: '#0f1117', colorScheme: 'dark' };
 
 export default async function LocaleLayout({
   children,

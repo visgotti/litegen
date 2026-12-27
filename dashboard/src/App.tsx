@@ -1,183 +1,177 @@
-import { BrowserRouter, Routes, Route, NavLink } from 'react-router-dom';
-import { BarChart3, Activity, Layers, Database, Key, Plug, PlugZap, Sparkles, Film, ShieldAlert, Users as UsersIcon, Building2, Wallet, PieChart, UserRound, SlidersHorizontal } from 'lucide-react';
-import { useState, useEffect } from 'react';
-import Overview from './pages/Overview';
-import Logs from './pages/Logs';
-import Models from './pages/Models';
-import Health from './pages/Health';
-import Keys from './pages/Keys';
-import Playground from './pages/Playground';
-import Generations from './pages/Generations';
-import Audit from './pages/Audit';
-import Login from './pages/Login';
-import Signup from './pages/Signup';
-import AcceptInvite from './pages/AcceptInvite';
-import ForgotPassword from './pages/ForgotPassword';
-import ResetPassword from './pages/ResetPassword';
-import OAuthConsent from './pages/OAuthConsent';
-import Connect from './pages/Connect';
-import Account from './pages/Account';
-import Users from './pages/Users';
-import Organization from './pages/Organization';
-import Providers from './pages/Providers';
-import Members from './pages/Members';
-import Budgets from './pages/Budgets';
-import Spend from './pages/Spend';
-import EndUsers from './pages/EndUsers';
-import Gateway from './pages/Gateway';
+import { Suspense, type ReactNode } from 'react';
+import { BrowserRouter, Navigate, Outlet, Route, Routes, matchPath, useLocation } from 'react-router-dom';
+import {
+  Activity, BarChart3, Building2, Database, Film, Key, Layers, PieChart, Plug, PlugZap, ShieldAlert, SlidersHorizontal, Sparkles,
+  UserRound, Users as UsersIcon, Wallet, type LucideIcon,
+} from 'lucide-react';
 import NoOrganization from './pages/NoOrganization';
-import UserMenu from './components/UserMenu';
-import RequirePermission from './components/RequirePermission';
-import { useCan } from './components/useCan';
+import ConfirmProvider from './components/ConfirmProvider';
+import ErrorBanner from './components/ErrorBanner';
+import NotOffered from './components/NotOffered';
+import PageBoundary from './components/PageBoundary';
 import RequireAuth from './components/RequireAuth';
+import Sidebar, { type MenuEntry } from './components/Sidebar';
 import ToastContainer from './components/Toast';
+import UserMenu from './components/UserMenu';
+import { keepsAccount, missingFor, startOf, type PageNeeds } from './components/permissions';
 import { TenantProvider } from './context/TenantContext';
 import { useTenant } from './context/tenant';
-import { client, getApiKey } from './sdk-client';
+import { usePageStart } from './hooks/usePageStart';
+import { useTitle } from './hooks/useTitle';
+import { lazyPage } from './lazy-page';
 import './App.css';
 
-const BASE_NAV_ITEMS = [
-  { to: '/', icon: BarChart3, label: 'Overview', testid: undefined as string | undefined },
-  { to: '/logs', icon: Activity, label: 'Logs', testid: undefined },
-  { to: '/models', icon: Layers, label: 'Models', testid: undefined },
-  { to: '/health', icon: Database, label: 'Health', testid: undefined },
-  { to: '/providers', icon: Plug, label: 'Providers', testid: 'nav-providers' },
-  { to: '/keys', icon: Key, label: 'API Keys', testid: undefined },
-  { to: '/connect', icon: PlugZap, label: 'Connect AI tools', testid: 'nav-connect' },
-  { to: '/playground', icon: Sparkles, label: 'Playground', testid: undefined },
-  { to: '/generations', icon: Film, label: 'Generations', testid: undefined },
-  { to: '/audit', icon: ShieldAlert, label: 'Audit', testid: undefined },
-  { to: '/organization', icon: Building2, label: 'Organization', testid: 'nav-organization' },
-  { to: '/members', icon: UsersIcon, label: 'Members', testid: 'nav-members' },
-  { to: '/budgets', icon: Wallet, label: 'Budgets', testid: 'nav-budgets' },
-  { to: '/spend', icon: PieChart, label: 'Spend', testid: 'nav-spend' },
-  { to: '/end-users', icon: UserRound, label: 'End users', testid: 'nav-end-users' },
-  { to: '/gateway', icon: SlidersHorizontal, label: 'Gateway', testid: 'nav-gateway' },
-];
+// Each page's code comes when somebody first opens it: a sign-in needs none of the charts.
+const Overview = lazyPage(() => import('./pages/Overview'));
+const Logs = lazyPage(() => import('./pages/Logs'));
+const Models = lazyPage(() => import('./pages/Models'));
+const Health = lazyPage(() => import('./pages/Health'));
+const Keys = lazyPage(() => import('./pages/Keys'));
+const Playground = lazyPage(() => import('./pages/Playground'));
+const Generations = lazyPage(() => import('./pages/Generations'));
+const Audit = lazyPage(() => import('./pages/Audit'));
+const Login = lazyPage(() => import('./pages/Login'));
+const Signup = lazyPage(() => import('./pages/Signup'));
+const AcceptInvite = lazyPage(() => import('./pages/AcceptInvite'));
+const ForgotPassword = lazyPage(() => import('./pages/ForgotPassword'));
+const ResetPassword = lazyPage(() => import('./pages/ResetPassword'));
+const OAuthConsent = lazyPage(() => import('./pages/OAuthConsent'));
+const Connect = lazyPage(() => import('./pages/Connect'));
+const Account = lazyPage(() => import('./pages/Account'));
+const Users = lazyPage(() => import('./pages/Users'));
+const Organization = lazyPage(() => import('./pages/Organization'));
+const Providers = lazyPage(() => import('./pages/Providers'));
+const Members = lazyPage(() => import('./pages/Members'));
+const Budgets = lazyPage(() => import('./pages/Budgets'));
+const Spend = lazyPage(() => import('./pages/Spend'));
+const EndUsers = lazyPage(() => import('./pages/EndUsers'));
+const Gateway = lazyPage(() => import('./pages/Gateway'));
 
-function useHosted() {
-  // hosted (multi-tenant) mode. The global Users admin page is single-tenant
-  // only; in hosted mode members are managed per-org via the Members page.
-  // `null` = not yet resolved: we only expose the Users route/link once we have
-  // POSITIVELY confirmed single-tenant (hosted === false), so it never flashes
-  // in hosted mode before config() resolves and stays hidden if config() fails.
-  const [hosted, setHosted] = useState<boolean | null>(null);
-
-  useEffect(() => {
-    // signup_open is true only in hosted mode.
-    client.auth.config()
-      .then(cfg => setHosted(!!(cfg as { signup_open?: boolean }).signup_open))
-      .catch(() => setHosted(null));
-  }, []);
-
-  return hosted;
+interface Page extends PageNeeds {
+  path: string;
+  element: ReactNode;
+  /** What it is called: in the menu, and in the browser's tab. */
+  label: string;
+  /** Beside its entry in the menu; a page without one has none there, and is reached another way. */
+  icon?: LucideIcon;
+  testid?: string;
+  /** What to say to someone it is not for, when "you need this permission" says too little. */
+  why?: ReactNode;
 }
 
-/** The authenticated application shell: sidebar + header + the app routes. */
-function AppShell() {
-  const hosted = useHosted();
-  const can = useCan();
-  const { orgs, activePermissions } = useTenant();
+/** Every page, in the menu's order, with what it needs of whoever opens it. */
+const PAGES: Page[] = [
+  { path: '/', label: 'Overview', icon: BarChart3, element: <Overview />, needs: 'org', perm: 'org:read' },
+  // Logs and Spend need no organization: whoever runs a hosted gateway acts in none, and sees what every one of them uses.
+  { path: '/logs', label: 'Logs', icon: Activity, element: <Logs />, perm: 'org:read' },
+  { path: '/models', label: 'Models', icon: Layers, element: <Models /> },
+  // Not `/health`: that address is the API's own, where litegen serves both.
+  { path: '/status', label: 'Health', icon: Database, element: <Health /> },
+  { path: '/providers', label: 'Providers', icon: Plug, testid: 'nav-providers', element: <Providers />, needs: 'account', perm: 'provider_cred:write' },
+  { path: '/keys', label: 'API Keys', icon: Key, element: <Keys />, needs: 'org', perm: ['key:read:own', 'key:read:any'] },
+  { path: '/connect', label: 'Connect', icon: PlugZap, testid: 'nav-connect', element: <Connect />, needs: 'org' },
+  {
+    path: '/playground', label: 'Playground', icon: Sparkles, element: <Playground />, needs: 'org', perm: 'generation:create',
+    why: 'Your role reads generations: making one, or asking what one would cost, takes a member’s role. The ones you may read are under Generations.',
+  },
+  { path: '/generations', label: 'Generations', icon: Film, element: <Generations />, needs: 'org', perm: ['generation:read:own', 'generation:read:any'] },
+  { path: '/audit', label: 'Audit', icon: ShieldAlert, element: <Audit />, perm: 'audit:read' },
+  { path: '/organization', label: 'Organization', icon: Building2, testid: 'nav-organization', element: <Organization />, needs: 'account' },
+  { path: '/members', label: 'Members', icon: UsersIcon, testid: 'nav-members', element: <Members />, needs: 'account' },
+  { path: '/budgets', label: 'Budgets', icon: Wallet, testid: 'nav-budgets', element: <Budgets />, needs: 'org', perm: 'org:read' },
+  { path: '/spend', label: 'Spend', icon: PieChart, testid: 'nav-spend', element: <Spend />, perm: 'org:read' },
+  { path: '/end-users', label: 'End users', icon: UserRound, testid: 'nav-end-users', element: <EndUsers />, needs: 'org', perm: 'org:read' },
+  { path: '/gateway', label: 'Gateway', icon: SlidersHorizontal, testid: 'nav-gateway', element: <Gateway />, perm: 'system:config' },
+  // The deployment's own accounts. A hosted gateway has none of its own: each
+  // organization's people are under Members.
+  {
+    path: '/users', label: 'Users', icon: UsersIcon, element: <Users />, perm: 'user:read:any', mode: 'single_tenant',
+    why: 'The accounts of this gateway are managed by its Owner and Admins, signed in with their own account and acting in the gateway’s own organization, or with the master key.',
+  },
+  { path: '/account', label: 'Account', element: <Account />, needs: 'account' },
+];
 
-  // A session in no organization (removed from its only one, or its org
-  // deleted) can act nowhere: it gets a screen to make an org or join one by
-  // an invitation, and its account. The API-key login is the master key.
-  if (!getApiKey() && orgs.length === 0) {
-    return (
-      <div className="app">
-        <nav className="sidebar">
-          <div className="sidebar-header">
-            <h1><img className="brand-mark" src="/litegen-logo.png" alt="" /> LiteGen</h1>
-            <span className="subtitle">Proxy Dashboard</span>
-          </div>
-        </nav>
-        <main className="content">
-          <UserMenu />
-          <Routes>
-            <Route path="/account" element={<Account />} />
-            <Route path="*" element={<NoOrganization />} />
-          </Routes>
+/** What stands in the page's place until its code is there, and if it never comes. */
+function Loaded({ children }: { children: ReactNode }) {
+  // Another address is another page: one that failed doesn't stand in its way.
+  const { pathname } = useLocation();
+  // The page before stays until the next one's code is there: only the first of all shows that it loads.
+  return (
+    <Suspense fallback={<div className="loading">Loading…</div>}>
+      <PageBoundary key={pathname}>{children}</PageBoundary>
+    </Suspense>
+  );
+}
+
+/** What stands around every page: a way past the menu for the keyboard, the menu, and the bar above the page. */
+function Frame({ pages, title, children }: { pages: MenuEntry[]; title: string; children: ReactNode }) {
+  const main = usePageStart<HTMLElement>();
+  const { who } = useTenant();
+  const suspended = who?.kind === 'person' ? who.org?.suspended : null;
+  useTitle(title);
+  return (
+    <div className="app">
+      <a className="skip-link" href="#page" onClick={e => { e.preventDefault(); main.current?.focus(); }}>Skip to the page</a>
+      <Sidebar pages={pages} />
+      <div className="content">
+        <UserMenu />
+        <main ref={main} id="page" tabIndex={-1} aria-label={title || undefined}>
+          {suspended && (
+            <p className="notice notice-bad page-notice" data-testid="org-suspended">
+              This organization has been suspended since {new Date(suspended.at).toLocaleString()}{suspended.reason ? `: ${suspended.reason.replace(/[.\s]+$/, '')}` : ''}. What
+              it has can be read, and nothing made or changed until whoever runs this gateway lets it go on.
+            </p>
+          )}
+          {children}
         </main>
       </div>
+    </div>
+  );
+}
+
+/** The signed-in application: the page, of those offered to whoever is signed in. */
+function AppShell() {
+  const { who, hosted, activeOrg, activeApp, appsError, switching, refresh } = useTenant();
+  const { pathname } = useLocation();
+
+  // Someone in no organization (removed from their only one, or it was
+  // deleted) can act nowhere: the page says what they can still do.
+  if (who?.kind === 'person' && !who.org) {
+    return (
+      <Frame pages={[]} title={matchPath('/account', pathname) ? 'Account' : 'No organization'}>
+        <Loaded>
+          <Routes>
+            {keepsAccount(who, hosted) && <Route path="/account" element={<Account />} />}
+            <Route path="*" element={<NoOrganization />} />
+          </Routes>
+        </Loaded>
+      </Frame>
     );
   }
 
-  // The global Users page operates on the platform-wide users table and is
-  // restricted to single-tenant deployments (the backend rejects tenant
-  // principals in hosted mode). Hosted tenants use the per-org Members page.
-  // Offered to a session whose active org's served permissions hold
-  // user:read:any; the master key's login has no link, as before.
-  const canSeeUsers = hosted === false && activePermissions.includes('user:read:any');
-
-  const navItems = [
-    // A Viewer makes no generations: no Playground (its page says so if visited).
-    ...BASE_NAV_ITEMS.filter(item => item.to !== '/playground' || can('generation:create')),
-    ...(canSeeUsers ? [{ to: '/users', icon: UsersIcon, label: 'Users', testid: undefined }] : []),
-  ];
-
+  const offered = PAGES.filter(p => missingFor(p, who, hosted) === null);
   return (
-    <div className="app">
-      <nav className="sidebar">
-        <div className="sidebar-header">
-          <h1><img className="brand-mark" src="/litegen-logo.png" alt="" /> LiteGen</h1>
-          <span className="subtitle">Proxy Dashboard</span>
-        </div>
-        <ul className="nav-list">
-          {navItems.map(({ to, icon: Icon, label, testid }) => (
-            <li key={to}>
-              <NavLink
-                to={to}
-                end={to === '/'}
-                data-testid={testid}
-                className={({ isActive }) => isActive ? 'active' : ''}
-              >
-                <Icon size={18} />
-                <span>{label}</span>
-              </NavLink>
-            </li>
-          ))}
-        </ul>
-      </nav>
-      <main className="content">
-        <UserMenu />
-        <Routes>
-          <Route path="/" element={<Overview />} />
-          <Route path="/logs" element={<Logs />} />
-          <Route path="/models" element={<Models />} />
-          <Route path="/health" element={<Health />} />
-          <Route path="/keys" element={<Keys />} />
-          <Route path="/connect" element={<Connect />} />
-          <Route path="/playground" element={<Playground />} />
-          <Route path="/generations" element={<Generations />} />
-          <Route path="/audit" element={<Audit />} />
-          <Route path="/account" element={<Account />} />
-          <Route path="/providers" element={<Providers />} />
-          <Route path="/organization" element={<Organization />} />
-          <Route path="/members" element={<Members />} />
-          <Route path="/budgets" element={<Budgets />} />
-          <Route path="/spend" element={<Spend />} />
-          <Route path="/end-users" element={<EndUsers />} />
-          {/* Gateway admin: a session holding system:config in the org it
-              acts in, as /v1/auth/me serves it, and the master key. */}
-          <Route path="/gateway" element={
-            <RequirePermission perm="system:config">
-              <Gateway />
-            </RequirePermission>
-          } />
-          {/* The global Users page exists only in single-tenant mode. The nav
-              link is further gated on user:read:any (canSeeUsers); anyone else
-              who navigates here directly still gets RequirePermission's 403. In
-              hosted mode the route is absent entirely (members are managed per-org). */}
-          {hosted === false && (
-            <Route path="/users" element={
-              <RequirePermission perm="user:read:any">
-                <Users />
-              </RequirePermission>
-            } />
-          )}
-        </Routes>
-      </main>
-    </div>
+    <Frame pages={offered.filter(p => p.icon)} title={PAGES.find(p => matchPath(p.path, pathname))?.label ?? ''}>
+      <ErrorBanner error={appsError && `This organization's applications could not be read. ${appsError}`} testid="apps-load-error" onRetry={() => void refresh()} />
+      {switching ? <div className="loading">Loading…</div> : (
+        // One mount per organization and application: a switch starts every
+        // page afresh, so nothing on it can belong to the one left behind.
+        <Loaded key={`${activeOrg}:${activeApp}`}>
+          <Routes>
+            {PAGES.map(page => {
+              const missing = missingFor(page, who, hosted);
+              const element = missing === null ? page.element
+                // Whoever has no Overview starts elsewhere.
+                : page.path === '/' ? <Navigate to={startOf(offered.map(p => p.path))} replace />
+                  : <NotOffered missing={missing} perm={page.perm} why={page.why} />;
+              return <Route key={page.path} path={page.path} element={element} />;
+            })}
+            <Route path="/health" element={<Navigate to="/status" replace />} />
+            <Route path="*" element={<NotOffered missing="page" />} />
+          </Routes>
+        </Loaded>
+      )}
+    </Frame>
   );
 }
 
@@ -187,25 +181,17 @@ function App() {
       <TenantProvider>
         <ToastContainer />
         <Routes>
-          {/* Public full-screen routes — rendered WITHOUT the sidebar/app chrome. */}
-          <Route path="/login" element={<Login />} />
-          <Route path="/signup" element={<Signup />} />
-          <Route path="/invite/:token" element={<AcceptInvite />} />
-          <Route path="/forgot-password" element={<ForgotPassword />} />
-          <Route path="/reset-password/:token" element={<ResetPassword />} />
-          {/* An MCP client's OAuth sign-in: a session is needed, the app shell is not. */}
-          <Route path="/oauth/consent" element={
-            <RequireAuth>
-              <OAuthConsent />
-            </RequireAuth>
-          } />
-
-          {/* Everything else requires a session and renders the full app shell. */}
-          <Route path="*" element={
-            <RequireAuth>
-              <AppShell />
-            </RequireAuth>
-          } />
+          <Route element={<Loaded><Outlet /></Loaded>}>
+            {/* The pages of someone not signed in yet: no menu around them. */}
+            <Route path="/login" element={<Login />} />
+            <Route path="/signup" element={<Signup />} />
+            <Route path="/invite/:token" element={<AcceptInvite />} />
+            <Route path="/forgot-password" element={<ForgotPassword />} />
+            <Route path="/reset-password/:token" element={<ResetPassword />} />
+            {/* An MCP client's OAuth sign-in: a session is needed, the menu is not. */}
+            <Route path="/oauth/consent" element={<RequireAuth><OAuthConsent /></RequireAuth>} />
+          </Route>
+          <Route path="*" element={<RequireAuth><ConfirmProvider><AppShell /></ConfirmProvider></RequireAuth>} />
         </Routes>
       </TenantProvider>
     </BrowserRouter>

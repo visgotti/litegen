@@ -5,6 +5,7 @@ import httpx
 
 from ... import errors
 from ...client import AuthenticatedClient, Client
+from ...models.error_response import ErrorResponse
 from ...models.limits_list_response import LimitsListResponse
 from ...types import Response
 
@@ -20,11 +21,15 @@ def _get_kwargs() -> Dict[str, Any]:
 
 def _parse_response(
     *, client: Union[AuthenticatedClient, Client], response: httpx.Response
-) -> Optional[LimitsListResponse]:
+) -> Optional[Union[ErrorResponse, LimitsListResponse]]:
     if response.status_code == 200:
         response_200 = LimitsListResponse.from_dict(response.json())
 
         return response_200
+    if response.status_code == 401:
+        response_401 = ErrorResponse.from_dict(response.json())
+
+        return response_401
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
     else:
@@ -33,7 +38,7 @@ def _parse_response(
 
 def _build_response(
     *, client: Union[AuthenticatedClient, Client], response: httpx.Response
-) -> Response[LimitsListResponse]:
+) -> Response[Union[ErrorResponse, LimitsListResponse]]:
     return Response(
         status_code=HTTPStatus(response.status_code),
         content=response.content,
@@ -45,16 +50,17 @@ def _build_response(
 def sync_detailed(
     *,
     client: Union[AuthenticatedClient, Client],
-) -> Response[LimitsListResponse]:
+) -> Response[Union[ErrorResponse, LimitsListResponse]]:
     """GET /v1/limits/me — The limits that apply to the calling key or session:
-    its key, org, app and member rows (LiteLLM's `/key/info` for the caller).
+    its key, org, app and member rows (LiteLLM's `/key/info` for the caller),
+    and what the gateway's operator lets its organization use (`org_cap`).
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[LimitsListResponse]
+        Response[Union[ErrorResponse, LimitsListResponse]]
     """
 
     kwargs = _get_kwargs()
@@ -69,16 +75,17 @@ def sync_detailed(
 def sync(
     *,
     client: Union[AuthenticatedClient, Client],
-) -> Optional[LimitsListResponse]:
+) -> Optional[Union[ErrorResponse, LimitsListResponse]]:
     """GET /v1/limits/me — The limits that apply to the calling key or session:
-    its key, org, app and member rows (LiteLLM's `/key/info` for the caller).
+    its key, org, app and member rows (LiteLLM's `/key/info` for the caller),
+    and what the gateway's operator lets its organization use (`org_cap`).
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        LimitsListResponse
+        Union[ErrorResponse, LimitsListResponse]
     """
 
     return sync_detailed(
@@ -89,16 +96,17 @@ def sync(
 async def asyncio_detailed(
     *,
     client: Union[AuthenticatedClient, Client],
-) -> Response[LimitsListResponse]:
+) -> Response[Union[ErrorResponse, LimitsListResponse]]:
     """GET /v1/limits/me — The limits that apply to the calling key or session:
-    its key, org, app and member rows (LiteLLM's `/key/info` for the caller).
+    its key, org, app and member rows (LiteLLM's `/key/info` for the caller),
+    and what the gateway's operator lets its organization use (`org_cap`).
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[LimitsListResponse]
+        Response[Union[ErrorResponse, LimitsListResponse]]
     """
 
     kwargs = _get_kwargs()
@@ -111,16 +119,17 @@ async def asyncio_detailed(
 async def asyncio(
     *,
     client: Union[AuthenticatedClient, Client],
-) -> Optional[LimitsListResponse]:
+) -> Optional[Union[ErrorResponse, LimitsListResponse]]:
     """GET /v1/limits/me — The limits that apply to the calling key or session:
-    its key, org, app and member rows (LiteLLM's `/key/info` for the caller).
+    its key, org, app and member rows (LiteLLM's `/key/info` for the caller),
+    and what the gateway's operator lets its organization use (`org_cap`).
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        LimitsListResponse
+        Union[ErrorResponse, LimitsListResponse]
     """
 
     return (

@@ -1,3 +1,4 @@
+pub mod auth_key;
 pub mod auth_password;
 pub mod oauth;
 pub mod users;
@@ -11,7 +12,7 @@ pub use auth_password::{
     auth_config, csrf_token, login, logout, me, password_reset_confirm, password_reset_request,
     signup,
 };
-pub use oauth::{github_callback, github_start, google_callback, google_start, oauth_redirect};
+pub use oauth::{github_start, google_start, oauth_redirect};
 pub use users::{
     accept_invitation, delete_user, get_invitation, invite_user, list_users, patch_user,
     transfer_owner,
@@ -40,6 +41,7 @@ mod buckets;
 pub(crate) use buckets::*;
 mod files;
 pub use files::*;
+mod thumbnail;
 mod generations;
 pub use generations::*;
 mod submit;
@@ -52,8 +54,9 @@ mod images;
 pub use images::*;
 
 use crate::access::present::FileOwner;
+use crate::api::extract::{ApiJson, ApiPath, ApiQuery};
 use axum::{
-    extract::{Extension, Json, Path, Query, State},
+    extract::{Extension, Json, State},
     http::StatusCode,
     response::IntoResponse,
 };
@@ -61,8 +64,6 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tracing::error;
 use uuid::Uuid;
-
-// CSV helpers
 
 use crate::types::UpdateApiKeyRequest;
 // Pure reads of a generation row, now in types (engine boundary, D4); kept at
@@ -72,41 +73,10 @@ pub(crate) use crate::types::generation::{generation_assets, model3d_response_fr
 use crate::providers::{ImageExtras, Model3dExtras, VideoExtras};
 use crate::types::*;
 
-use super::middleware::{AppState, KeyContext};
+use super::middleware::{no_active_org_response, AppState, KeyContext};
 use super::middleware::validator::{ValidatedImage, ValidatedModel3d, ValidatedVideo, dropped_header};
 
-// ─── Key context extractor ───────────────────────────────────────────────────
-
-// ─── Image Generation ───────────────────────────────────────────────────────
-
-// ─── Video Generation ───────────────────────────────────────────────────────
-
-// ─── 3D Model Generation ────────────────────────────────────────────────────
-
-// ─── Models ─────────────────────────────────────────────────────────────────
-
-// ─── Health ─────────────────────────────────────────────────────────────────
-
-// ─── Stats / Dashboard ──────────────────────────────────────────────────────
-
-// ─── API Key Management ─────────────────────────────────────────────────────
-
-// ─── Generation List & Cancel ───────────────────────────────────────────────
-
-// ─── Key Rotate ──────────────────────────────────────────────────────────────
-
-// ─── Key Test-Webhook ────────────────────────────────────────────────────────
-
-// ─── Logs with Filters ───────────────────────────────────────────────────────
-
-// ─── Webhook Delivery Log ────────────────────────────────────────────────────
-
-// ─── Audit Log ─────────────────────────────────────────────────────────────
-
-// ─── Cache Management ───────────────────────────────────────────────────────
-
-// ─── Router Setup ───────────────────────────────────────────────────────────
-
+/// The router with no generation call hooks.
 pub fn create_router(state: Arc<AppState>) -> axum::Router {
     create_router_with_hooks(state, None)
 }
@@ -119,7 +89,7 @@ pub fn create_router_with_hooks(state: Arc<AppState>, hooks: Option<Arc<crate::h
     use axum::routing::{delete, get, patch, post, put};
     use axum::middleware;
     use super::metrics::metrics_handler;
-    use super::middleware::{auth_middleware, check_any_scope, check_generation_principal, check_scope, csrf_middleware, Scope};
+    use super::middleware::{address_limit, auth_middleware, check_any_scope, check_generation_principal, check_scope, csrf_middleware, Scope};
 
     // The request fields the validator knows (E2) come from the OpenAPI
     // document: build them now, so no request waits for the document and a
@@ -127,6 +97,9 @@ pub fn create_router_with_hooks(state: Arc<AppState>, hooks: Option<Arc<crate::h
     for name in crate::api::openapi::REQUEST_SCHEMAS {
         crate::api::openapi::request_fields(name);
     }
+
+    // What the router finds out from now on goes to the alert webhook.
+    state.router.tells(crate::management::alerts::ToTheOperator::of(&state));
 
     let auth_state = state.clone();
     let csrf_state = state.clone();
@@ -140,6 +113,7 @@ pub fn create_router_with_hooks(state: Arc<AppState>, hooks: Option<Arc<crate::h
     // `routes:` name it. A route added here joins one of the groups.
     let generation_routes = axum::Router::new()
         .route("/v1/images/generations", post(generate_image).route_layer(idempotent()))
+        .route("/v1/images/edits", post(edit_image).route_layer(idempotent()))
         .route("/v1/images/segmentations", post(segment_image).route_layer(idempotent()))
         .route("/v1/videos/generations", post(generate_video).route_layer(idempotent()))
         .route("/v1/models3d/generations", post(generate_3d).route_layer(idempotent()));
@@ -148,6 +122,9 @@ pub fn create_router_with_hooks(state: Arc<AppState>, hooks: Option<Arc<crate::h
         .route("/v1/videos/cost", post(estimate_video_cost))
         .route("/v1/models3d/cost", post(estimate_3d_cost));
     let status_routes = axum::Router::new()
+        // The literal segments beside it (`generations`, `cost`, …) go before
+        // this capture, as for the 3D routes below.
+        .route("/v1/images/{id}", get(get_image_status))
         .route("/v1/videos/{id}", get(get_video_status))
         // axum/matchit gives the literal segments of `/v1/models3d/generations`
         // and `/v1/models3d/cost` precedence over this capture, wherever they
@@ -186,13 +163,25 @@ pub fn create_router_with_hooks(state: Arc<AppState>, hooks: Option<Arc<crate::h
         .route("/v1/providers", get(list_providers))
         .route("/v1/utils/models3d/formats", get(convert::list_model3d_convert_formats))
         .route("/v1/generations", get(list_generations))
-        .route("/v1/generations/{id}", get(get_generation))
         .route("/v1/generations/{id}/assets", get(list_generation_assets))
         .layer(middleware::from_fn(|req: axum::extract::Request, next: middleware::Next| async {
             check_any_scope(&[Scope::Generate, Scope::Read], req, next).await
         }))
         // CSRF: no-ops for safe methods and Bearer/API-key auth; only enforces
         // on mutating cookie-session requests.
+        .layer(middleware::from_fn_with_state(
+            csrf_state.clone(),
+            csrf_middleware,
+        ));
+
+    // Reading one generation, open to the same scopes as the reads above. A
+    // hook can cover it (the `jobs` group below): an image that runs on after
+    // its request is found nowhere else.
+    let generation_read_route = axum::Router::new()
+        .route("/v1/generations/{id}", get(get_generation))
+        .layer(middleware::from_fn(|req: axum::extract::Request, next: middleware::Next| async {
+            check_any_scope(&[Scope::Generate, Scope::Read], req, next).await
+        }))
         .layer(middleware::from_fn_with_state(
             csrf_state.clone(),
             csrf_middleware,
@@ -206,6 +195,7 @@ pub fn create_router_with_hooks(state: Arc<AppState>, hooks: Option<Arc<crate::h
         .route("/v1/uploads", post(uploads::create_upload))
         .route("/v1/generations/{id}/revoke-links", post(revoke_generation_links))
         .route("/v1/generations/{id}", delete(delete_generation).patch(cancel_generation))
+        .layer(middleware::from_fn(super::middleware::finish_changes))
         .layer(middleware::from_fn_with_state(state.mode, check_generation_principal))
         .layer(middleware::from_fn(|req: axum::extract::Request, next: middleware::Next| async {
             check_scope(Scope::Generate, req, next).await
@@ -226,6 +216,7 @@ pub fn create_router_with_hooks(state: Arc<AppState>, hooks: Option<Arc<crate::h
         )
         .route("/v1/stats", get(get_stats))
         .route("/v1/logs", get(get_logs_filtered))
+        .route("/v1/logs/{id}", get(get_log))
         .route("/v1/logs/{id}/artifact", get(get_log_artifact))
         .layer(middleware::from_fn(|req: axum::extract::Request, next: middleware::Next| async {
             check_scope(Scope::Read, req, next).await
@@ -247,9 +238,12 @@ pub fn create_router_with_hooks(state: Arc<AppState>, hooks: Option<Arc<crate::h
         .route("/v1/keys/{id}/rotate", post(rotate_api_key))
         .route("/v1/keys/{id}/test-webhook", post(test_webhook))
         .route("/v1/keys/{id}/webhook-deliveries", get(list_webhook_deliveries))
+        .route("/v1/keys/{id}/webhook-deliveries/{attempt_id}", get(get_webhook_delivery))
         .route("/v1/keys/{id}/webhook-deliveries/{delivery_id}/redeliver", post(redeliver_webhook_delivery))
         .route("/v1/cache", delete(clear_cache))
         .route("/v1/audit", get(list_audit))
+        .route("/v1/audit/{id}", get(get_audit_entry))
+        .layer(axum::Extension(super::extract::KnownFieldsOnly))
         .layer(middleware::from_fn(|req: axum::extract::Request, next: middleware::Next| async {
             check_scope(Scope::Admin, req, next).await
         }))
@@ -265,6 +259,7 @@ pub fn create_router_with_hooks(state: Arc<AppState>, hooks: Option<Arc<crate::h
     let auth_required_routes = axum::Router::new()
         .route("/v1/auth/logout", post(logout))
         .route("/v1/auth/me", get(me))
+        .route("/v1/auth/key", get(auth_key::who_am_i))
         .route("/v1/auth/csrf", get(csrf_token))
         // User management. The GLOBAL (non-org-scoped) endpoints — list_users,
         // patch_user, delete_user, transfer_owner — are restricted to the
@@ -279,6 +274,8 @@ pub fn create_router_with_hooks(state: Arc<AppState>, hooks: Option<Arc<crate::h
         .route("/v1/account", get(get_account).patch(patch_account))
         .route("/v1/account/sessions", get(list_sessions))
         .route("/v1/account/sessions/{id}", delete(revoke_session))
+        .route("/v1/account/connections/{provider}", post(oauth::connect_provider).delete(oauth::disconnect_provider))
+        .route("/v1/account/invitations/{token}/accept", post(users::accept_invitation_signed_in))
         // ─── Organizations / Applications / Members / Provider credentials ──
         // Session-authed; each handler authorizes against the PATH org via the
         // caller's membership role (not the active-org header).
@@ -299,6 +296,7 @@ pub fn create_router_with_hooks(state: Arc<AppState>, hooks: Option<Arc<crate::h
             "/v1/orgs/{org_id}/provider-credentials/{provider}",
             delete(orgs::delete_org_provider_credential),
         )
+        .route("/v1/orgs/{org_id}/provider-credentials/{provider}/check", post(orgs::check_org_provider_credential))
         .route(
             "/v1/apps/{app_id}/storage",
             get(orgs::get_app_storage)
@@ -323,29 +321,36 @@ pub fn create_router_with_hooks(state: Arc<AppState>, hooks: Option<Arc<crate::h
         // The apps a person has connected through OAuth.
         .route("/v1/oauth/grants", get(crate::mcp::oauth::grants::list_grants))
         .route("/v1/oauth/grants/{id}", delete(crate::mcp::oauth::grants::revoke_grant))
+        .layer(axum::Extension(super::extract::KnownFieldsOnly))
         .layer(middleware::from_fn_with_state(
             csrf_state.clone(),
             csrf_middleware,
         ));
 
-    // Unauthenticated auth routes
-    let unauth_routes = axum::Router::new()
-        .route("/v1/auth/config", get(auth_config))
+    // Open to anyone, and each may check or set a password, which costs 64 MiB
+    // and a good part of a second: an address gets so many a minute, over all
+    // five together. `route_layer`, as for the metrics below.
+    let sign_in_routes = axum::Router::new()
         .route("/v1/auth/signup", post(signup))
         .route("/v1/auth/login", post(login))
         .route("/v1/auth/password-reset/request", post(password_reset_request))
         .route("/v1/auth/password-reset/confirm", post(password_reset_confirm))
-        // Invitation lookup + accept (no auth needed)
-        .route("/v1/auth/invitations/{token}", get(get_invitation))
         .route("/v1/auth/invitations/{token}/accept", post(accept_invitation))
+        .route_layer(axum::Extension(super::extract::MostBytes(address_limit::SIGN_IN_MAX_BYTES)))
+        .route_layer(middleware::from_fn_with_state(address_limit::SignInLimit::of(&state), address_limit::limit_sign_in));
+
+    // Unauthenticated auth routes
+    let unauth_routes = axum::Router::new()
+        .merge(sign_in_routes)
+        .route("/v1/auth/config", get(auth_config))
+        .route("/v1/auth/invitations/{token}", get(get_invitation))
         // OAuth routes — no auth middleware, no CSRF
         .route("/v1/auth/oauth/github/start", get(github_start))
-        .route("/v1/auth/oauth/github/callback", get(github_callback))
         .route("/v1/auth/oauth/google/start", get(google_start))
-        .route("/v1/auth/oauth/google/callback", get(google_callback))
-        // Unified callback for both providers (single deployed redirect URI).
-        // nginx strips `/api`, so `…/api/auth/redirect` arrives here as `/auth/redirect`.
-        .route("/auth/redirect", get(oauth_redirect));
+        // Where both send the browser back to. A proxy in front strips `/api`,
+        // so `…/api/auth/redirect` arrives here as `/auth/redirect`.
+        .route("/auth/redirect", get(oauth_redirect))
+        .layer(middleware::from_fn(super::middleware::finish_changes));
 
     // Auth middleware only wraps routes that need authentication/authorization context.
     // Unauthenticated routes (signup, login, invitations, oauth, health probes) are kept separate.
@@ -375,18 +380,20 @@ pub fn create_router_with_hooks(state: Arc<AppState>, hooks: Option<Arc<crate::h
     // around it: `pre_call` outside, on the request before authentication;
     // `post_call` inside, where the authenticated caller is known. Both run
     // only the hooks whose `routes:` name the group.
+    let places = state.in_flight.clone();
     let hooked = |group: crate::hooks::RouteGroup, routes: axum::Router<Arc<AppState>>| match hooks.clone() {
         // The hooks themselves too: the file route asks `file_access`, and so
         // does a request that names a stored generation as an input
         // (SEC-FILEHOOK), whatever the hooks' `routes:`.
         Some(hooks) => routes
             .layer(Extension(hooks.clone()))
-            .layer(middleware::from_fn_with_state((hooks.clone(), group), crate::hooks::post_call_layer))
+            .layer(middleware::from_fn_with_state((hooks.clone(), group, places.clone()), crate::hooks::post_call_layer))
             .layer(auth_layer.clone())
-            .layer(middleware::from_fn_with_state((hooks, group), crate::hooks::pre_call_layer)),
+            .layer(middleware::from_fn_with_state((hooks, group, places.clone()), crate::hooks::pre_call_layer)),
         None => routes.layer(auth_layer.clone()),
     };
     let file_routes = hooked(crate::hooks::RouteGroup::Files, file_routes);
+    let job_routes = hooked(crate::hooks::RouteGroup::Jobs, generation_read_route.merge(generation_change_routes));
     let generate_routes = axum::Router::new()
         .merge(hooked(crate::hooks::RouteGroup::Generations, generate_layers(generation_routes)))
         .merge(hooked(crate::hooks::RouteGroup::Cost, generate_layers(cost_routes)))
@@ -398,20 +405,24 @@ pub fn create_router_with_hooks(state: Arc<AppState>, hooks: Option<Arc<crate::h
     // needs its grant's scope for each call there.
     let grant_scope = || middleware::from_fn(super::middleware::check_grant_scope);
 
-    // The process's metrics (docs/mcp/self-hosting.md): where the config puts
-    // them, or nowhere; behind a credential that may read the deployment
-    // when `metrics_require_auth` asks for one. `route_layer`, not `layer`:
+    // The process's metrics (docs/monitoring.md): where the config puts them,
+    // or nowhere; behind a credential that may read the deployment, or the
+    // token made for them, when the config asks for one. `route_layer`, not `layer`:
     // a layer would also wrap this router's fallback, which `api` takes over
     // from the last router merged into it, putting every path litegen
     // doesn't serve behind the same credential.
     let observability = &state.router.config.observability;
     let metrics_routes = if !observability.metrics_enabled {
         axum::Router::new()
-    } else if observability.metrics_require_auth {
-        axum::Router::new()
+    } else if observability.metrics_are_guarded() {
+        let guarded = axum::Router::new()
             .route(&observability.metrics_path, get(metrics_handler))
             .route_layer(middleware::from_fn_with_state(state.mode, super::middleware::require_deployment_reader))
-            .route_layer(auth_layer.clone())
+            .route_layer(auth_layer.clone());
+        match observability.metrics_token().map(Arc::<str>::from) {
+            Some(token) => guarded.route_layer(middleware::from_fn(move |req: axum::extract::Request, next: middleware::Next| super::metrics::open_to(token.clone(), req, next))),
+            None => guarded,
+        }
     } else {
         axum::Router::new().route(&observability.metrics_path, get(metrics_handler))
     };
@@ -419,15 +430,21 @@ pub fn create_router_with_hooks(state: Arc<AppState>, hooks: Option<Arc<crate::h
     let authenticated_routes = axum::Router::new()
         .merge(ai_read_routes)
         .merge(read_routes)
-        .merge(generation_change_routes)
         .merge(admin_routes)
         .merge(auth_required_routes.layer(grant_scope()))
         .merge(management::routes(csrf_state.clone()).layer(grant_scope()))
+        .layer(middleware::from_fn(super::middleware::finish_changes))
+        // Within a list's turn, so no more are compressed at once than are made.
+        .layer(middleware::from_fn(super::packed::reads))
+        // Only a few lists are made at once: inside authentication, which says
+        // whose each is.
+        .layer(middleware::from_fn_with_state(state.clone(), super::middleware::turns::one_of_a_few))
         .layer(auth_layer);
 
     let api = axum::Router::new()
         .merge(generate_routes)
         .merge(file_routes)
+        .merge(job_routes)
         .merge(authenticated_routes)
         // Unauth routes — no auth middleware needed, no CSRF
         .merge(unauth_routes)
@@ -451,53 +468,27 @@ pub fn create_router_with_hooks(state: Arc<AppState>, hooks: Option<Arc<crate::h
         // An upload link is its own permission too, and its body is read by
         // the handler, straight to disk.
         .route("/v1/uploads/{id}", put(uploads::put_upload))
-        .with_state(state.clone());
+        // What no route takes.
+        .fallback(|method: axum::http::Method, uri: axum::http::Uri| async move { super::unrouted::no_such_route(&method, &uri) })
+        .method_not_allowed_fallback(super::unrouted::wrong_method)
+        .with_state(state.clone())
+        .layer(middleware::from_fn(super::middleware::body::until_answered))
+        .layer(middleware::from_fn(answer_panics));
 
     // MCP (`/mcp`, `/admin/mcp`) replays every tool call through `api`, the
     // router above, so it gets the HTTP API's own checks.
-    if state.router.config.mcp.enabled {
+    let answers = state.in_flight.answers().clone();
+    let all = if state.router.config.mcp.enabled {
         let mcp = crate::mcp::router(state, api.clone());
-        api.merge(mcp)
+        api.merge(mcp.layer(middleware::from_fn(answer_panics)))
     } else {
         api
-    }
+    };
+    // The last thing done with an answer: it waits for its reader.
+    all.layer(middleware::from_fn(move |req: axum::extract::Request, next: middleware::Next| {
+        let (answers, reads) = (answers.clone(), req.method().is_safe());
+        async move { answers.hand_on(next.run(req).await, reads) }
+    }))
+    // Whoever refused it.
+    .layer(middleware::from_fn(crate::api::errors::say_whether_to_send_again))
 }
-
-// ─── Artifact endpoint ──────────────────────────────────────────────────────
-
-// ─── Mock video bytes route ──────────────────────────────────────────────────
-
-// ─── Helpers ────────────────────────────────────────────────────────────────
-
-// ─── Audit log helper ────────────────────────────────────────────────────────
-
-// ─── Key endpoint tests ───────────────────────────────────────────────────────
-
-// ─── New endpoint tests ───────────────────────────────────────────────────────
-
-// ─── Task 17 permission-scoping tests ────────────────────────────────────────
-
-// ─── Task 9 tenant-scoping tests ──────────────────────────────────────────────
-
-// ─── get_3d_status: completed-without-mesh must fail, never report success ──
-//
-// The consumer contract is absolute: a `completed` 3D generation ALWAYS
-// carries exactly one mesh asset, because the downstream consumer refunds a
-// slot on `failed` and would NOT on `completed`. A provider that reports
-// success with no files is a contract violation the handler must convert to
-// `failed`, not pass through. `MockModel3dProvider` never produces this state
-// (it always returns files on success), so this needs a purpose-built fake
-// provider — registered via `ProviderRegistry::register_mock_model3d`, which
-// is `#[cfg(test)]`-gated and therefore only reachable from an in-crate unit
-// test (an integration test under `tests/` links the lib WITHOUT `--cfg
-// test` and cannot see it — see `litegen-core/tests/harness/mod.rs` for the
-// `init_from_config` workaround used there, which only ever wires up the
-// real `MockModel3dProvider`).
-
-// ─── `usage` derived from the generation row ────────────────────────────────
-//
-// The HTTP tests in `litegen-core/tests/model3d_api.rs` can only assert that
-// `usage` is PRESENT on a poll response: the mock 3D models are priced $0, so
-// every cost they produce is 0.0. The value derivation is pinned here instead,
-// against a row with a real cost.
-

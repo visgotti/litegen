@@ -19,6 +19,7 @@ pub(crate) fn py_name(o: core::OptionName) -> &'static str {
         core::OptionName::FromUp => "from_up",
         core::OptionName::FbxColorSpace => "fbx_color_space",
         core::OptionName::FbxLightUnits => "fbx_light_units",
+        core::OptionName::FbxEncoding => "fbx_encoding",
         core::OptionName::UsdLightUnits => "usd_light_units",
         core::OptionName::DaeMorphs => "dae_morphs",
         core::OptionName::UsdzRoot => "usdz_root",
@@ -124,6 +125,7 @@ arg!(UnitArg as "Unit");
 arg!(UpAxisArg as "UpAxis");
 arg!(FbxColorSpaceArg as "FbxColorSpace");
 arg!(LightUnitsArg as "LightUnits");
+arg!(FbxEncodingArg as "FbxEncoding");
 arg!(DaeMorphsArg as "DaeMorphs");
 arg!(UsdzRootArg as "UsdzRoot");
 arg!(UsdClipsArg as "UsdClips");

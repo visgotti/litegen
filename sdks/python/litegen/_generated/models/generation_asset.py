@@ -37,7 +37,7 @@ class GenerationAsset:
                 read the
                 generation again for a fresh one. Absent on every other URL.
             fps (Union[None, Unset, float]): Videos: frames per second, when known.
-            has_audio (Union[None, Unset, bool]): Whether a video carries an audio track (PixelGenie L10).
+            has_audio (Union[None, Unset, bool]): Whether a video carries an audio track.
             height (Union[None, Unset, int]):
             kept (Union[None, Unset, bool]): `false` when litegen kept no copy (`keep_outputs: false`,
                 docs/storage-access.md): the file is the vendor's, and the vendor

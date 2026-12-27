@@ -3,6 +3,8 @@
 /.next-prod
 /out
 /build
+/test-results
+/playwright-report
 *.tsbuildinfo
 next-env.d.ts
 .env*.local

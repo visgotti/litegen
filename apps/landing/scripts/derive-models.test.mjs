@@ -250,20 +250,33 @@ test('a "sent" condition never names a fact every request has', () => {
   // A param with no default, or a size (never a default fact), is fine.
   assert.equal(deriveModel(row({ resolution: '*' }, { resolution: { kind: 'string', enum_values: ['720p'] } })).pricing.rules[0].when[0].is, 'sent');
   assert.equal(deriveModel(row({ size: '*' }, { size: { kind: 'size', mode: 'enum', values: [[1024, 1024]] } })).pricing.rules[0].when[0].is, 'sent');
+  // A ratio with a default is one too (pricing.rs `param_default`).
+  assert.throws(() => deriveModel(row({ aspect_ratio: '*' }, { aspect_ratio: { kind: 'aspect_ratio', allowed: ['16:9'], default: '16:9' } })), /x\/y.*aspect_ratio/);
 });
 
-test('a condition on a default the engine does not apply stops the derivation', () => {
-  // pricing.rs `param_default` gives no fact for an aspect_ratio default, so a
-  // rule naming the default only applies when the request sends it: the page's
-  // "as sent, else its default" would mislead, so the derivation refuses it.
+test("a rule may name a ratio's default, which the engine prices a request without a ratio by", () => {
   const row = (want) => ({
     id: 'x/y', provider: 'x', media_type: 'video',
     params: { aspect_ratio: { kind: 'aspect_ratio', allowed: ['16:9', '9:16'], default: '16:9' } },
     pricing: { base_cost_usd: 1, variable_pricing: [{ when: { aspect_ratio: want }, usd: 0.1 }] },
   });
-  assert.throws(() => deriveModel(row('16:9')), /x\/y.*aspect_ratio/);
+  for (const want of ['16:9', '9:16']) {
+    assert.deepEqual(deriveModel(row(want)).pricing.rules[0].when, [{ fact: 'aspect_ratio', is: 'eq', value: want }]);
+  }
+});
+
+test('a condition on a default the engine does not apply stops the derivation', () => {
+  // A kind pricing.rs `param_default` knows no default for: a rule naming it only
+  // applies when the request sends it, and the page's "as sent, else its default"
+  // would mislead, so the derivation refuses it.
+  const row = (want) => ({
+    id: 'x/y', provider: 'x', media_type: 'video',
+    params: { lens: { kind: 'a_later_kind', default: 'wide' } },
+    pricing: { base_cost_usd: 1, variable_pricing: [{ when: { lens: want }, usd: 0.1 }] },
+  });
+  assert.throws(() => deriveModel(row('wide')), /x\/y.*lens/);
   // Any other value reads the same either way.
-  assert.deepEqual(deriveModel(row('9:16')).pricing.rules[0].when, [{ fact: 'aspect_ratio', is: 'eq', value: '9:16' }]);
+  assert.deepEqual(deriveModel(row('tele')).pricing.rules[0].when, [{ fact: 'lens', is: 'eq', value: 'tele' }]);
 });
 
 test('a row with a directions param has no single unit, so the derivation stops', () => {
@@ -738,8 +751,10 @@ test('a model that takes no prompt says what it works on', () => {
   assert.equal(on({ media_type: 'image', task: 'generate', params: { prompts: { kind: 'segmentation_prompts' } } }), undefined);
   assert.equal(on({ media_type: 'model3d', capabilities: { image_to_3d: true } }), undefined);
   // The shipped rows: what a model works on follows from its task.
-  const byTask = { rig: 'sourceModel', animate: 'sourceModel', texture: 'sourceModel', extend: 'sourceVideo', video_edit: 'sourceVideo', segment: 'segmentation' };
+  const byTask = { rig: 'sourceModel', animate: 'sourceModel', texture: 'sourceModel', remesh: 'sourceModel', extend: 'sourceVideo', retake: 'sourceVideo', video_edit: 'sourceVideo', segment: 'segmentation' };
   const shipped = readCatalog().map(deriveModel);
-  assert.deepEqual(shipped.filter((m) => m.worksOn !== byTask[m.task]).map((m) => `${m.id} (${m.task}): ${m.worksOn}`), []);
+  // An image is segmented by what points at its parts; a mesh, itself, into them.
+  const works = (m) => (m.task === 'segment' && m.mediaType === 'model3d' ? 'sourceModel' : byTask[m.task]);
+  assert.deepEqual(shipped.filter((m) => m.worksOn !== works(m)).map((m) => `${m.id} (${m.task}): ${m.worksOn}`), []);
   assert.deepEqual([...new Set(shipped.map((m) => m.worksOn ?? 'nothing'))].sort(), ['nothing', 'segmentation', 'sourceModel', 'sourceVideo']);
 });

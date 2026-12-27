@@ -26,19 +26,31 @@ class PutProviderConfigRequest:
     keep their stored (or env) value, so an api_base change needs no key.
 
         Attributes:
-            api_base (Union[None, Unset, str]):
+            api_base (Union[None, Unset, str]): Where the vendor's API is reached, when that isn't its own address: a
+                proxy, as an http(s) URL.
             credentials_extra (Union['ProviderSettingsCredentialsExtraType0', None, Unset]): What the vendor needs to know
                 beside the key, by name: Alibaba's
                 `workspace_id`. It is shown back, so never a secret.
             enabled (Union[None, Unset, bool]): False takes the provider out of service until re-enabled.
-            extra_headers (Union['ProviderSettingsExtraHeadersType0', None, Unset]):
-            model_mapping (Union['ProviderSettingsModelMappingType0', None, Unset]):
-            options (Union[Unset, Any]):
-            region (Union[None, Unset, str]):
-            api_key (Union[None, Unset, str]):
-            api_keys (Union[None, Unset, str]):
-            key_id (Union[None, Unset, str]):
-            key_secret (Union[None, Unset, str]):
+            extra_headers (Union['ProviderSettingsExtraHeadersType0', None, Unset]): Headers to send with every request to
+                the vendor, by name. Their values
+                aren't shown back.
+            model_mapping (Union['ProviderSettingsModelMappingType0', None, Unset]): The vendor's own name for a model, by
+                the model's id, where it isn't the
+                part of the id after `<provider>/`.
+            options (Union[Unset, Any]): What the provider's adapter reads beside the key and the address, by name. At most
+                64 KiB as JSON.
+            region (Union[None, Unset, str]): The region its requests are signed for, such as `us-west-2` (Bedrock,
+                Tencent).
+            api_key (Union[None, Unset, str]): The vendor's API key. It is stored encrypted and never shown back.
+            api_keys (Union[None, Unset, str]): Several keys that share the requests by weight, in the place of
+                `api_key`: `key:weight,key:weight`.
+            extra_header_names (Union[List[str], None, Unset]): Headers that keep the value they have, by name: a GET
+                answers with the
+                names alone, so what it answered can be sent back. A header that is
+                named neither here nor in `extra_headers` goes.
+            key_id (Union[None, Unset, str]): The id of a key pair, for a vendor that has them (Bedrock, Tencent).
+            key_secret (Union[None, Unset, str]): The secret of a key pair. It is stored encrypted and never shown back.
     """
 
     api_base: Union[None, Unset, str] = UNSET
@@ -52,6 +64,7 @@ class PutProviderConfigRequest:
     region: Union[None, Unset, str] = UNSET
     api_key: Union[None, Unset, str] = UNSET
     api_keys: Union[None, Unset, str] = UNSET
+    extra_header_names: Union[List[str], None, Unset] = UNSET
     key_id: Union[None, Unset, str] = UNSET
     key_secret: Union[None, Unset, str] = UNSET
     additional_properties: Dict[str, Any] = _attrs_field(init=False, factory=dict)
@@ -123,6 +136,15 @@ class PutProviderConfigRequest:
         else:
             api_keys = self.api_keys
 
+        extra_header_names: Union[List[str], None, Unset]
+        if isinstance(self.extra_header_names, Unset):
+            extra_header_names = UNSET
+        elif isinstance(self.extra_header_names, list):
+            extra_header_names = self.extra_header_names
+
+        else:
+            extra_header_names = self.extra_header_names
+
         key_id: Union[None, Unset, str]
         if isinstance(self.key_id, Unset):
             key_id = UNSET
@@ -156,6 +178,8 @@ class PutProviderConfigRequest:
             field_dict["api_key"] = api_key
         if api_keys is not UNSET:
             field_dict["api_keys"] = api_keys
+        if extra_header_names is not UNSET:
+            field_dict["extra_header_names"] = extra_header_names
         if key_id is not UNSET:
             field_dict["key_id"] = key_id
         if key_secret is not UNSET:
@@ -285,6 +309,25 @@ class PutProviderConfigRequest:
 
         api_keys = _parse_api_keys(d.pop("api_keys", UNSET))
 
+        def _parse_extra_header_names(data: object) -> Union[List[str], None, Unset]:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            try:
+                if not isinstance(data, list):
+                    raise TypeError()
+                extra_header_names_type_0 = cast(List[str], data)
+
+                return extra_header_names_type_0
+            except:  # noqa: E722
+                pass
+            return cast(Union[List[str], None, Unset], data)
+
+        extra_header_names = _parse_extra_header_names(
+            d.pop("extra_header_names", UNSET)
+        )
+
         def _parse_key_id(data: object) -> Union[None, Unset, str]:
             if data is None:
                 return data
@@ -313,6 +356,7 @@ class PutProviderConfigRequest:
             region=region,
             api_key=api_key,
             api_keys=api_keys,
+            extra_header_names=extra_header_names,
             key_id=key_id,
             key_secret=key_secret,
         )

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { fileRouteOf, isFileRoute } from './file-route';
+import { fileRouteOf, firstLinks, isFileRoute } from './file-route';
 
 describe('isFileRoute', () => {
   it("names litegen's file route, which wants the dashboard's credentials", () => {
@@ -36,5 +36,22 @@ describe('fileRouteOf', () => {
   it('reads the generation and the index the route names', () => {
     expect(fileRouteOf('https://app.litegen.ai/api/v1/generations/litegen-3d-1f2e/assets/12#retry-1')).toEqual({ generationId: 'litegen-3d-1f2e', index: 12 });
     expect(fileRouteOf('http://127.0.0.1:4000/v1/models3d/assets/litegen/3d/g/model.glb')).toBeNull();
+  });
+});
+
+describe('firstLinks', () => {
+  const signed = (file: string, n: number) => `https://bucket.s3.amazonaws.com/${file}?X-Amz-Date=${n}&X-Amz-Signature=${n}`;
+
+  it('stays with the first links while newer ones are to the same files, whatever signs them', () => {
+    const first = [signed('a.glb', 1), signed('a.png', 1)];
+    expect(firstLinks(first, [signed('a.glb', 2), signed('a.png', 2)])).toBe(first);
+    expect(firstLinks(first, first)).toBe(first);
+  });
+
+  it('takes the newest once they are to other files, or to more of them', () => {
+    const first = [signed('a.glb', 1)];
+    for (const newest of [[signed('b.glb', 2)], [signed('a.glb', 2), signed('a.png', 2)], ['https://app.litegen.ai/api/v1/generations/a/assets/0'], []]) {
+      expect(firstLinks(first, newest)).toBe(newest);
+    }
   });
 });

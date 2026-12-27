@@ -24,7 +24,14 @@ curl -X POST https://app.litegen.ai/api/v1/images/generations \
 
 `{"type": "upload", "value": "<id>"}` works in `reference_images` (images, video and 3D), and as
 `source_video` or `source_model`, where it also names the file's `format` (`mp4`, `glb`, `obj`, …). The
-answer to step 2 has it when LiteGen can tell.
+answer to step 2 has it when LiteGen can tell. A mesh of several files (an OBJ with its `.mtl` and
+textures, a `.gltf` with its `.bin`) goes as one zip of them, and `format` is the mesh's. The same goes for an image's `width` and `height`, which a
+busy server may leave out: the upload is as good without.
+
+## In the dashboard
+
+The Playground takes a file wherever a model takes an image, a clip or a mesh. It is sent once, when you
+pick it, and named by its id in every run after that, history included, until the 24 hours are over.
 
 ## From an agent
 
@@ -33,6 +40,23 @@ Code, Codex, Cursor, Gemini CLI) runs it and carries on; ask it to "make ~/Deskt
 night" and it does the rest. `segment_image` takes the id as `image_upload_id`. An agent without a shell
 can give you the command, or use a public URL instead.
 
+## In the request itself
+
+A reference image can also travel in the generation request. Send
+`multipart/form-data` instead of JSON: the JSON in a part named `request`, and
+each file in a part named by the `value` of a reference of type `blob`.
+
+```bash
+curl https://app.litegen.ai/api/v1/images/generations \
+  -H "Authorization: Bearer $LITEGEN_API_KEY" \
+  -F 'request={"model":"openai/gpt-image-2.6-flare","prompt":"make it night","reference_images":[{"type":"blob","value":"photo","role":"init"}]};type=application/json' \
+  -F 'photo=@street.png'
+```
+
+The whole request may be 25 MiB. The image, video and 3D generation routes and
+their cost routes take it. A segmentation takes its image as base64 in its
+JSON, and an agent's tool call is always JSON, so an agent uses an upload.
+
 ## Limits
 
 | | |
@@ -40,7 +64,8 @@ can give you the command, or use a public URL instead.
 | The link | works once, for 15 minutes. A try that failed (the connection broke, the file was too large) leaves it good for another |
 | An image | PNG, JPEG, WebP or GIF, at most 20 MiB. A phone's HEIC is refused (`415 upload_unsupported_image`) with the command that converts it |
 | The body | the file itself. A form (`curl -F`) is refused (`415 upload_is_form`): use `curl -T` |
-| Any other file | at most 256 MiB. Each model has its own limit too, checked where you use the file |
+| Any other file | at most 256 MiB. Each model has its own limit too, checked where you use the file: `max_bytes` on its `source_video` or `source_model` in `GET /v1/models/{id}` |
+| All the files one request names | half of what the server holds for all of them: about 200 MB together on a machine with 2 GB of memory, 800 MB with 8 ([Memory](gateway-settings.md#memory)). A file counts each time it is named, an image as base64 (a third larger). Past that: `422 source_too_large`, and the message says how much it is. One file alone is always taken |
 | All your app's uploads at once | 2 GiB (`429 uploads_full`) |
 | How long LiteGen keeps it | 24 hours from when it was sent |
 

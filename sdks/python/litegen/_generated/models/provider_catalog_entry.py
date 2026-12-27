@@ -19,10 +19,14 @@ class ProviderCatalogEntry:
         Attributes:
             auth_scheme (str): Coarse auth scheme: "api_key" | "aws_sigv4" | "tencent_tc3".
             fields (List['CredentialFieldSpec']): Fields to collect per pool entry, besides the universal `weight`/`label`.
-            modalities (List[str]): Which media this provider serves — any of "image", "video".
+            modalities (List[str]): Which media this provider serves: any of "image", "video", "model3d".
             name (str): Provider id (e.g. "openai", "bedrock").
             pool_field (str): Which credentials array to submit: "api_keys" (bearer) or
                 "credential_sets" (signing). Each array element is `{<fields…>, weight?, label?}`.
+            settings (List['CredentialFieldSpec']): What stands once beside the keys, none of it secret: a region, a
+                workspace, a bucket. It goes at the top of the `credentials` an
+                organization stores; in the gateway's own config it is `region`, or an
+                entry of `credentials_extra`.
     """
 
     auth_scheme: str
@@ -30,6 +34,7 @@ class ProviderCatalogEntry:
     modalities: List[str]
     name: str
     pool_field: str
+    settings: List["CredentialFieldSpec"]
     additional_properties: Dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
@@ -46,6 +51,11 @@ class ProviderCatalogEntry:
 
         pool_field = self.pool_field
 
+        settings = []
+        for settings_item_data in self.settings:
+            settings_item = settings_item_data.to_dict()
+            settings.append(settings_item)
+
         field_dict: Dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -55,6 +65,7 @@ class ProviderCatalogEntry:
                 "modalities": modalities,
                 "name": name,
                 "pool_field": pool_field,
+                "settings": settings,
             }
         )
 
@@ -80,12 +91,20 @@ class ProviderCatalogEntry:
 
         pool_field = d.pop("pool_field")
 
+        settings = []
+        _settings = d.pop("settings")
+        for settings_item_data in _settings:
+            settings_item = CredentialFieldSpec.from_dict(settings_item_data)
+
+            settings.append(settings_item)
+
         provider_catalog_entry = cls(
             auth_scheme=auth_scheme,
             fields=fields,
             modalities=modalities,
             name=name,
             pool_field=pool_field,
+            settings=settings,
         )
 
         provider_catalog_entry.additional_properties = d

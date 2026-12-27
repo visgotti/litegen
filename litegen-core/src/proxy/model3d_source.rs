@@ -9,13 +9,34 @@
 //! converted to one it does. The vendor gets the result through
 //! [`SourceInput`], and records how it sent it.
 
-use std::sync::Arc;
+use bytes::Bytes;
 
 use crate::capabilities::ParamSpecSourceModel;
 use crate::mesh::{MeshFormat, WriteOptions};
+use crate::util::room::NoRoom;
+use crate::util::ssrf::FetchError;
 
 /// Largest source litegen reads when the model declares no `max_bytes`.
 pub const MAX_SOURCE_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Largest mesh litegen reads of what a caller sends, whatever its model
+/// declares: as much as its reader takes, or what can be converted in the
+/// memory set aside for such work (`util::heavy`), where that is less. A mesh
+/// its vendor made and billed isn't held to it: litegen reads that as large as
+/// its reader takes any, delivers it, and works on it again.
+pub fn max_mesh_bytes() -> u64 {
+    largest_in(crate::util::heavy::in_all())
+}
+
+/// What [`max_mesh_bytes`] is at the least: more than most models take, however
+/// small the machine.
+const LEAST_MESH_BYTES: u64 = 16 * 1024 * 1024;
+
+/// The largest mesh that is converted in so much `memory`.
+fn largest_in(memory: Option<u64>) -> u64 {
+    let most = crate::mesh::MAX_INPUT_BYTES as u64;
+    memory.map_or(most, |bytes| (bytes / crate::mesh::CONVERSION_TIMES_INPUT as u64).clamp(LEAST_MESH_BYTES, most))
+}
 
 /// What litegen's own reader found in a source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
@@ -29,7 +50,7 @@ pub struct SourceFacts {
 #[derive(Debug, Clone)]
 pub struct PreparedSource {
     /// In a container the vendor takes.
-    pub bytes: Vec<u8>,
+    pub bytes: Bytes,
     /// The container of `bytes`.
     pub format: String,
     /// The container the caller's source arrived in.
@@ -49,11 +70,21 @@ pub enum SourceError {
     /// A container litegen cannot read, or cannot turn into one the vendor takes.
     FormatUnsupported(String),
     TooLarge { bytes: u64, max: u64 },
+    /// Reading or converting it takes `needs` bytes of memory at least, more
+    /// than it may ([`prepare`]).
+    TakesTooMuch { needs: usize, why: String },
     TooManyFaces { faces: u64, max: u64 },
     NotRigged,
     NotTextured,
     /// A URL source could not be fetched.
     Fetch(String),
+    /// Whether a stored source is there, or what is in it, can't be told now:
+    /// its store or the database doesn't answer. Try again.
+    Unavailable(String),
+    /// No room to hold the source, or no slot to read it in, right now.
+    Busy,
+    /// The files its request names come to more than litegen holds for one.
+    TooMuchNamed { most: u64 },
 }
 
 impl SourceError {
@@ -62,11 +93,13 @@ impl SourceError {
             SourceError::NotFound(_) => "source_not_found",
             SourceError::NotReady(_) => "source_not_ready",
             SourceError::FormatUnsupported(_) => "source_format_unsupported",
-            SourceError::TooLarge { .. } => "source_too_large",
+            SourceError::TooLarge { .. } | SourceError::TakesTooMuch { .. } | SourceError::TooMuchNamed { .. } => "source_too_large",
             SourceError::TooManyFaces { .. } => "source_too_many_faces",
             SourceError::NotRigged => "source_not_rigged",
             SourceError::NotTextured => "source_not_textured",
             SourceError::Fetch(_) => "source_unreachable",
+            SourceError::Unavailable(_) => "source_unavailable",
+            SourceError::Busy => "server_at_capacity",
         }
     }
 
@@ -74,34 +107,72 @@ impl SourceError {
         match self {
             SourceError::NotFound(_) => 404,
             SourceError::NotReady(_) => 409,
-            SourceError::Fetch(_) => 422,
+            SourceError::Busy | SourceError::Unavailable(_) => 503,
             _ => 422,
         }
     }
 
     pub fn message(&self) -> String {
         match self {
-            SourceError::NotFound(m) | SourceError::NotReady(m) | SourceError::FormatUnsupported(m) | SourceError::Fetch(m) => m.clone(),
-            SourceError::TooLarge { bytes, max } => format!("the source is {bytes} bytes; this model takes at most {max}"),
+            SourceError::NotFound(m) | SourceError::NotReady(m) | SourceError::FormatUnsupported(m) | SourceError::Fetch(m) | SourceError::Unavailable(m) => m.clone(),
+            SourceError::TooLarge { bytes, max } => format!("the source is {bytes} bytes; for this model it may have at most {max} here"),
+            SourceError::TakesTooMuch { why, .. } => format!("the source is {why}"),
             SourceError::TooManyFaces { faces, max } => format!("the source has {faces} triangles; this model takes at most {max}"),
             SourceError::NotRigged => "this model animates a rigged mesh, and the source has no skin; rig it first".into(),
             SourceError::NotTextured => "this model needs a textured mesh, and the source has no texture".into(),
+            SourceError::Busy => "server at capacity, retry shortly".into(),
+            SourceError::TooMuchNamed { most } => NoRoom::ForOneRequest { most: *most }.to_string(),
+        }
+    }
+
+    /// How much memory it would have taken, of one refused for that.
+    pub fn memory_needed(&self) -> Option<usize> {
+        match self {
+            SourceError::TakesTooMuch { needs, .. } => Some(*needs),
+            _ => None,
+        }
+    }
+}
+
+impl From<NoRoom> for SourceError {
+    fn from(why: NoRoom) -> Self {
+        match why {
+            NoRoom::Now => SourceError::Busy,
+            NoRoom::ForOneRequest { most } => SourceError::TooMuchNamed { most },
         }
     }
 }
 
 /// Read `bytes` as `format`, check them against what the model takes, and
-/// convert them to a container it takes if they are not in one. A
+/// convert them to a container it takes if they are not in one. A zip of a
+/// mesh and the files it names is in none, whatever the mesh in it: the vendor
+/// gets one file. A
 /// Draco-compressed primitive is read as `draco` says: the server's
 /// `mesh.draco` settings, which the caller reads, since the source's bytes are
-/// the caller's (a URL, base64 or a stored generation). CPU work: call from a
-/// blocking thread.
-pub fn prepare(bytes: Vec<u8>, format: &str, spec: &ParamSpecSourceModel, draco: crate::mesh::DracoOptions) -> Result<PreparedSource, SourceError> {
+/// the caller's (a URL, base64 or a stored generation). One already in a
+/// container the model takes goes to the vendor as it is, so one that is too
+/// large is refused before it is read; whatever the model takes, none may be
+/// over `most` ([`max_mesh_bytes`], for a caller's). It takes no more than so
+/// many bytes of `memory` beside the file: one that would is refused for that
+/// ([`SourceError::memory_needed`]). CPU work: call from a blocking thread.
+pub fn prepare(bytes: Bytes, format: &str, spec: &ParamSpecSourceModel, most: u64, draco: crate::mesh::DracoOptions, memory: Option<usize>) -> Result<PreparedSource, SourceError> {
     let from = MeshFormat::parse(format)
         .ok_or_else(|| SourceError::FormatUnsupported(format!("litegen does not read '{format}' meshes")))?;
-    let opts = crate::mesh::ReadOptions { draco, ..Default::default() };
-    let read = crate::mesh::read_scene_with(&bytes, from, &crate::mesh::package::NoSidecars, opts)
-        .map_err(|e| SourceError::FormatUnsupported(format!("the source could not be read as {format}: {e}")))?;
+    let packed = crate::mesh::is_package(&bytes, from);
+    let accepted = |f: &str| !packed && spec.formats.iter().any(|a| a.eq_ignore_ascii_case(f));
+    let max_bytes = spec.max_bytes.unwrap_or(u64::MAX).min(most);
+    let fits = |bytes: &[u8]| match bytes.len() as u64 {
+        n if n > max_bytes => Err(SourceError::TooLarge { bytes: n, max: max_bytes }),
+        _ => Ok(()),
+    };
+    if accepted(from.as_str()) {
+        fits(&bytes)?;
+    }
+    let opts = crate::mesh::ReadOptions { draco, memory, ..Default::default() };
+    let read = crate::proxy::model3d_convert::read_sent(&bytes, from, opts).map_err(|e| match e.memory_needed() {
+        Some(needs) => SourceError::TakesTooMuch { needs, why: e.of_all(crate::util::heavy::in_all()).to_string() },
+        None => SourceError::FormatUnsupported(format!("the source could not be read as {format}: {e}")),
+    })?;
     let scene = read.scene;
     let facts = SourceFacts {
         triangles: scene.triangle_count() as u64,
@@ -120,34 +191,35 @@ pub fn prepare(bytes: Vec<u8>, format: &str, spec: &ParamSpecSourceModel, draco:
         return Err(SourceError::NotTextured);
     }
     let sha256 = crate::util::content::sha256_hex(&bytes);
-    let accepted = |f: &str| spec.formats.iter().any(|a| a.eq_ignore_ascii_case(f));
     let (out, out_format) = if accepted(from.as_str()) {
         (bytes, from.as_str().to_string())
     } else {
         let mut last = String::from("no accepted container");
         let mut converted = None;
         for target in spec.formats.iter().filter_map(|f| MeshFormat::parse(f)) {
-            match crate::mesh::write_scene(&scene, target, WriteOptions::default()) {
+            match crate::mesh::write_scene(&scene, target, WriteOptions { memory, ..Default::default() }) {
                 Ok(w) => {
                     if let Some(file) = w.package.files.into_iter().next() {
-                        converted = Some((file.bytes, target.as_str().to_string()));
+                        converted = Some((Bytes::from(file.bytes), target.as_str().to_string()));
                         break;
                     }
                 }
-                Err(e) => last = e.to_string(),
+                // Not the next one instead: which file the vendor gets is no
+                // matter of how much memory there was.
+                Err(e) => match e.memory_needed() {
+                    Some(needs) => return Err(SourceError::TakesTooMuch { needs, why: e.of_all(crate::util::heavy::in_all()).to_string() }),
+                    None => last = e.to_string(),
+                },
             }
         }
         converted.ok_or_else(|| {
             SourceError::FormatUnsupported(format!(
-                "this model takes {:?}, and the {} source could not be converted to any of them: {last}",
-                spec.formats, from.as_str()
+                "this model takes {}, and the {} source could not be converted to any of them: {last}",
+                crate::util::words::listed(&spec.formats, "or"), from.as_str()
             ))
         })?
     };
-    let max_bytes = spec.max_bytes.unwrap_or(MAX_SOURCE_BYTES);
-    if out.len() as u64 > max_bytes {
-        return Err(SourceError::TooLarge { bytes: out.len() as u64, max: max_bytes });
-    }
+    fits(&out)?;
     Ok(PreparedSource { bytes: out, format: out_format, received_format: from.as_str().to_string(), sha256, facts })
 }
 
@@ -179,53 +251,15 @@ pub fn pick_source_mesh(gen: &crate::types::Generation, spec: &ParamSpecSourceMo
         .ok_or_else(|| SourceError::NotFound(format!("generation {} has no mesh", gen.id)))
 }
 
-/// The bytes of `pick`, one of `gen`'s meshes ([`pick_source_mesh`]), and its
-/// container. `stores` are tried in order (the app's own bucket first).
-pub async fn read_source_mesh(
-    stores: &[Arc<dyn crate::store::ImageStorage>],
-    gen: &crate::types::Generation,
-    pick: &crate::types::GenerationAsset,
-) -> Result<(Vec<u8>, String), SourceError> {
-    for store in stores {
-        let Some(key) = store.key_of(&pick.url) else { continue };
-        return match store.get(&key).await {
-            Ok(Some((bytes, _))) => Ok((bytes.to_vec(), pick.format.clone())),
-            Ok(None) => Err(SourceError::NotFound(format!("generation {}'s mesh is no longer stored", gen.id))),
-            Err(e) => Err(SourceError::Fetch(format!("generation {}'s mesh could not be read: {e}", gen.id))),
-        };
+/// Why a URL source could not be fetched, as the caller's answer.
+impl From<FetchError> for SourceError {
+    fn from(e: FetchError) -> Self {
+        match e {
+            FetchError::TooLarge { bytes, max } => SourceError::TooLarge { bytes, max },
+            FetchError::NoRoom(why) => why.into(),
+            e => SourceError::Fetch(format!("the source could not be fetched: {e}")),
+        }
     }
-    Err(SourceError::NotFound(format!("generation {}'s mesh is not held by litegen's storage", gen.id)))
-}
-
-/// Download a URL source, refusing private addresses and anything larger than
-/// the model takes.
-pub async fn fetch_url_source(url: &str, spec: &ParamSpecSourceModel) -> Result<Vec<u8>, SourceError> {
-    crate::util::ssrf::validate_public_url(url).await.map_err(SourceError::Fetch)?;
-    let max = spec.max_bytes.unwrap_or(MAX_SOURCE_BYTES).min(MAX_SOURCE_BYTES);
-    let client = crate::util::ssrf::public_only_download_client(
-        std::time::Duration::from_secs(300),
-        std::time::Duration::from_secs(60),
-    );
-    crate::util::ssrf::download_capped(&client, url, max).await.map(|(bytes, _)| bytes).map_err(fetch_error)
-}
-
-/// A URL source's download failure, as the caller's answer.
-pub fn fetch_error(e: crate::util::ssrf::CappedDownloadError) -> SourceError {
-    use crate::util::ssrf::CappedDownloadError;
-    match e {
-        CappedDownloadError::Transport(why) => SourceError::Fetch(format!("the source could not be fetched: {why}")),
-        CappedDownloadError::Status(status) => SourceError::Fetch(format!("the source URL answered HTTP {status}")),
-        CappedDownloadError::TooLarge { bytes, max } => SourceError::TooLarge { bytes, max },
-    }
-}
-
-/// Decode a base64 source (a `data:` prefix is allowed).
-pub fn decode_base64_source(value: &str) -> Result<Vec<u8>, SourceError> {
-    use base64::Engine;
-    let raw = value.split_once(";base64,").map(|(_, b)| b).unwrap_or(value);
-    base64::engine::general_purpose::STANDARD
-        .decode(raw.trim())
-        .map_err(|e| SourceError::FormatUnsupported(format!("source_model.value is not base64: {e}")))
 }
 
 #[cfg(test)]
@@ -233,6 +267,39 @@ mod tests {
     use super::*;
     use crate::capabilities::ParamSpecSourceModel;
     use crate::mesh::{fixtures, glb, MeshFormat, WriteOptions};
+
+    /// What reading a source takes shows as it is read, and what turning it into
+    /// another container takes before that begins. Either is refused where it is
+    /// more than there is, by the code of a source that is too large, with how
+    /// much it is.
+    #[test]
+    fn a_source_is_worked_on_in_the_memory_there_is() {
+        let glb = Bytes::from(glb::write_scene(&fixtures::textured()).unwrap());
+        let within = |memory: usize, takes: &[&str]| prepare(glb.clone(), "glb", &spec(takes), max_mesh_bytes(), Default::default(), Some(memory));
+        for (memory, takes, at) in [(10_000, "glb", "reading the glb"), (400_000, "fbx", "writing it as fbx")] {
+            let refused = within(memory, &[takes]).map(|_| "it was read").unwrap_err();
+            assert_eq!((refused.code(), refused.status()), ("source_too_large", 422), "{refused:?}");
+            assert!(refused.memory_needed().unwrap() > memory, "{refused:?}");
+            let message = refused.message();
+            assert!(message.starts_with("the source is too large to work on here: it takes ") && message.contains(at), "{message}");
+        }
+        assert_eq!(within(16 << 20, &["fbx"]).unwrap().format, "fbx");
+        assert_eq!(SourceError::NotRigged.memory_needed(), None);
+    }
+
+    /// A file is read for a caller only when converting it fits: at 2 GB, where
+    /// 1 GB is for such work, that is one of 76 MB.
+    #[test]
+    fn the_largest_mesh_fits_the_memory_there_is() {
+        const MB: u64 = 1_000_000;
+        assert_eq!(largest_in(None), 128 << 20, "nobody knows how much there is");
+        assert_eq!(largest_in(Some(1_000 * MB)) / MB, 76);
+        assert_eq!(largest_in(Some(500 * MB)) / MB, 38);
+        for memory in [2_000 * MB, 32_000 * MB] {
+            assert_eq!(largest_in(Some(memory)), 128 << 20, "no more than the reader takes");
+        }
+        assert_eq!(largest_in(Some(MB)), 16 << 20);
+    }
 
     fn glb_of(scene: &crate::mesh::scene::Scene) -> Vec<u8> {
         glb::write_scene(scene).unwrap()
@@ -244,7 +311,7 @@ mod tests {
 
     /// [`prepare`] under the mesh library's default Draco options.
     fn prepared(bytes: Vec<u8>, format: &str, spec: &ParamSpecSourceModel) -> Result<PreparedSource, SourceError> {
-        prepare(bytes, format, spec, crate::mesh::DracoOptions::default())
+        prepare(bytes.into(), format, spec, max_mesh_bytes(), crate::mesh::DracoOptions::default(), None)
     }
 
     /// A source is read under the `draco` options its caller passes (the
@@ -260,13 +327,13 @@ mod tests {
             (crate::mesh::DracoOptions { enabled: false, disabled_by: "the test's switch", ..defaults }, "Draco decoding is turned off by the test's switch"),
             (crate::mesh::DracoOptions { max_faces: 767, ..defaults }, "declares 768 faces, past this reader's limit of 767"),
         ] {
-            match prepare(draco.clone(), "glb", &spec(&["glb"]), opts) {
+            match prepare(draco.clone().into(), "glb", &spec(&["glb"]), max_mesh_bytes(), opts, None) {
                 Err(SourceError::FormatUnsupported(m)) => assert!(m.contains("KHR_draco_mesh_compression") && m.contains(says), "{says}: {m}"),
                 other => panic!("{says}: {other:?}"),
             }
         }
-        let p = prepare(draco.clone(), "glb", &spec(&["glb"]), defaults).unwrap();
-        assert_eq!((p.bytes, p.facts.triangles, p.facts.skinned), (draco, 768, true));
+        let p = prepare(draco.clone().into(), "glb", &spec(&["glb"]), max_mesh_bytes(), defaults, None).unwrap();
+        assert_eq!((&p.bytes[..], p.facts.triangles, p.facts.skinned), (&draco[..], 768, true));
     }
 
     #[test]
@@ -294,6 +361,21 @@ mod tests {
         assert_eq!(p.sha256, crate::util::content::sha256_hex(&fbx), "lineage names what the caller sent");
     }
 
+    /// The vendor takes the container of the mesh in the zip, and still gets no
+    /// zip: a file of that container with all of it inside.
+    #[test]
+    fn a_zipped_source_goes_out_as_one_file() {
+        let write = |format| crate::mesh::write_scene(&fixtures::textured(), format, WriteOptions { self_contained: false, ..Default::default() }).unwrap().package;
+        for (format, takes) in [(MeshFormat::Gltf, "gltf"), (MeshFormat::Obj, "glb"), (MeshFormat::Glb, "glb")] {
+            let zip = crate::mesh::zip::write_package(&write(format)).unwrap();
+            let p = prepared(zip.clone(), format.as_str(), &spec(&[takes])).unwrap();
+            assert_eq!((p.format.as_str(), p.received_format.as_str()), (takes, format.as_str()));
+            assert_eq!(p.sha256, crate::util::content::sha256_hex(&zip), "lineage names what the caller sent");
+            let sent = crate::mesh::read_scene(&p.bytes, MeshFormat::parse(takes).unwrap(), &crate::mesh::package::NoSidecars).unwrap();
+            assert!(p.facts.textured && sent.warnings.is_empty() && !sent.scene.images.is_empty(), "{format}: {:?}", sent.warnings);
+        }
+    }
+
     #[test]
     fn what_the_vendor_would_refuse_is_refused_first() {
         let cube = glb_of(&fixtures::cube());
@@ -301,6 +383,8 @@ mod tests {
         assert!(matches!(prepared(cube.clone(), "glb", &too_many), Err(SourceError::TooManyFaces { faces: 12, max: 2 })));
         let too_big = ParamSpecSourceModel { max_bytes: Some(16), ..spec(&["glb"]) };
         assert!(matches!(prepared(cube.clone(), "glb", &too_big), Err(SourceError::TooLarge { max: 16, .. })));
+        // Its size is known without reading it, so nothing is.
+        assert!(matches!(prepared(vec![0; 17], "glb", &too_big), Err(SourceError::TooLarge { bytes: 17, max: 16 })));
         let needs_skin = ParamSpecSourceModel { requires_skin: true, ..spec(&["glb"]) };
         assert!(matches!(prepared(cube.clone(), "glb", &needs_skin), Err(SourceError::NotRigged)));
         let needs_texture = ParamSpecSourceModel { requires_texture: true, ..spec(&["glb"]) };
@@ -330,5 +414,6 @@ mod tests {
         assert_eq!(SourceError::NotRigged.code(), "source_not_rigged");
         assert_eq!(SourceError::NotTextured.code(), "source_not_textured");
         assert_eq!(SourceError::NotRigged.status(), 422);
+        assert_eq!((SourceError::Busy.code(), SourceError::Busy.status()), ("server_at_capacity", 503));
     }
 }

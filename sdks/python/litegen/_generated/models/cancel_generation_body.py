@@ -10,7 +10,8 @@ T = TypeVar("T", bound="CancelGenerationBody")
 class CancelGenerationBody:
     """
     Attributes:
-        status (str): Target status; only `"cancelled"` is honored.
+        status (str): The status to give it. Only `"cancelled"` can be set: any other value is
+            a 400 `invalid_status`.
     """
 
     status: str

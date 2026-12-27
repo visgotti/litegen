@@ -1,0 +1,19 @@
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-weight: 700;
+  font-size: 1.05rem;
+}
+
+.mark {
+  display: block;
+  width: 34px;
+  height: auto;
+  /* Lift the mark off the dark header with a soft brand glow. */
+  filter: drop-shadow(0 2px 8px color-mix(in srgb, var(--accent) 45%, transparent));
+}
+
+.wordmark {
+  letter-spacing: -0.02em;
+}

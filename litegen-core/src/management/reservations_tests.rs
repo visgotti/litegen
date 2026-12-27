@@ -12,6 +12,7 @@ use uuid::Uuid;
 
 use super::reservations::*;
 use super::types::*;
+use crate::db::testing::TestStore;
 use crate::db::DatabaseStore;
 
 /// A lease that ran out a minute ago: the record of a request whose process died.
@@ -46,7 +47,7 @@ async fn limits_row(db: &dyn DatabaseStore, cap: Option<f64>) -> String {
     let id = uid("rsv-app");
     db.management()
         .unwrap()
-        .upsert_limits(&EntityLimits {
+        .insert_limits(&EntityLimits {
             entity_type: EntityType::App,
             entity_id: id.clone(),
             org_id: None,
@@ -56,12 +57,16 @@ async fn limits_row(db: &dyn DatabaseStore, cap: Option<f64>) -> String {
             spend_usd: CHARGED,
             budget_reset_at: None,
             soft_budget_alerted_at: None,
+            hard_budget_alerted_at: None,
             allowed_models: None,
             max_parallel_requests: None,
             rpm_limit: None,
             metadata: None,
+            follows_default: false,
             created_at: now,
             updated_at: now,
+            entity_name: None,
+            left_out: Vec::new(),
         })
         .await
         .unwrap();
@@ -139,6 +144,20 @@ async fn a_refused_reservation_holds_nothing(db: &dyn DatabaseStore) {
     assert!(!store(db).reserve_limits(&hold, EntityType::App, &row, 0.5).await.unwrap());
     assert!(!store(db).release(&hold.id).await.unwrap());
     assert!(close(spend(db, &row).await, CHARGED));
+}
+
+/// The request that exactly fills a cap is taken. Amounts add up in
+/// floating point, where a hundred times $0.04 is a little over $4, so the
+/// hundredth of a $4 quota used to be refused. One more is still refused.
+async fn a_request_that_exactly_fills_a_cap_is_taken(db: &dyn DatabaseStore) {
+    let k = db.create_api_key(&uid("rsv-even"), &uid("rsv-even-hash"), "lg-rsv", Some(4.0), None, "generate", None).await.unwrap().id;
+    let row = limits_row(db, Some(CHARGED + 4.0)).await;
+    for i in 1..=100 {
+        assert!(store(db).reserve_key_quota(&Hold::new(), &k, 0.04).await.unwrap(), "$0.04 number {i} of a $4 quota");
+        assert!(store(db).reserve_limits(&Hold::new(), EntityType::App, &row, 0.04).await.unwrap(), "$0.04 number {i} of a $4 budget");
+    }
+    assert!(!store(db).reserve_key_quota(&Hold::new(), &k, 0.04).await.unwrap(), "over the quota");
+    assert!(!store(db).reserve_limits(&Hold::new(), EntityType::App, &row, 0.04).await.unwrap(), "over the budget");
 }
 
 /// What a dropped guard does: give back what it reserved, once.
@@ -779,6 +798,7 @@ macro_rules! on_every_backend {
 on_every_backend!(
     settling_charges_the_actual_amount_and_ends_the_record,
     a_refused_reservation_holds_nothing,
+    a_request_that_exactly_fills_a_cap_is_taken,
     a_release_gives_back_once,
     a_lapsed_reservation_is_given_back_once_by_two_sweepers,
     a_renewed_reservation_survives_the_sweep,

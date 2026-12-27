@@ -16,23 +16,26 @@ use std::time::Duration;
 
 pub use config::{hooks_in_config_file, HookConfig, OnError, ResolvedHook, RouteGroup, Runtime};
 pub use layer::{file_access, post_call_layer, pre_call_layer};
+pub(crate) use request::MAX_BODY_BYTES;
 
 use process::{HookFn, HookProcess};
 
 /// The configured hooks, running, in the order `litegen.yaml` lists them.
 pub struct HookSet {
     hooks: Vec<Hook>,
-    /// Requests with a body the `pre_call` layer holds at once, counted once
-    /// the body has arrived; past that it answers 503 `server_at_capacity`,
-    /// as litegen's own backpressure does. A request with no body the layer
+    /// Requests with a body that are in the `pre_call` hooks at once, counted once
+    /// the body has arrived; past that the layer answers 503
+    /// `server_at_capacity`, as litegen's own backpressure does. Behind the
+    /// hooks litegen's own places count them. A request with no body the layer
     /// reads (a GET: a status read, a file) never takes one.
     pub(crate) buffering: Arc<tokio::sync::Semaphore>,
-    /// The same for the `post_call` layer, from a pool of its own so one
-    /// request never needs two permits from one pool.
-    pub(crate) post_buffering: Arc<tokio::sync::Semaphore>,
+    /// Answers to such requests that the `post_call` hooks are shown at once.
+    /// One more waits: a vendor may have been paid for it.
+    pub(crate) shown: Arc<tokio::sync::Semaphore>,
     /// The bytes the hook layers may hold of bodies they read, and how long
     /// a body may take to arrive (`api::middleware::body`). A body read here
-    /// is not charged again by the routes behind.
+    /// is not charged again by the routes behind, and what its request names
+    /// is charged here too.
     pub(crate) body: crate::api::middleware::body::BodyBudget,
     /// What litegen says at startup about hook entries it runs anyway.
     warnings: Vec<String>,
@@ -49,18 +52,33 @@ pub(crate) struct Hook {
     pub routes: std::collections::BTreeSet<RouteGroup>,
 }
 
+/// What the hook layers may hold at once.
+#[derive(Debug, Clone, Copy)]
+pub struct HookLimits {
+    /// Requests in the `pre_call` hooks at once, and answers in the `post_call`
+    /// hooks: `backpressure.max_in_flight`.
+    pub requests: usize,
+    /// The bytes of those bodies and of the files their requests name.
+    pub bytes: u64,
+    /// How long a body may take to arrive: `server.request_body_timeout_secs`.
+    pub body_timeout: Duration,
+}
+
+impl HookLimits {
+    /// As `config` says.
+    pub fn of(config: &crate::config::AppConfig) -> Self {
+        Self {
+            requests: config.backpressure.max_in_flight,
+            bytes: crate::config::RequestMemory::of(config).hooks,
+            body_timeout: config.server.request_body_timeout(),
+        }
+    }
+}
+
 impl HookSet {
     /// Start every hook, or fail naming the first that can't start by its
     /// entry (`hooks[1] (hooks/auth.py): ...`). No hooks configured is `None`.
-    /// `max_buffered` bounds the bodies the hook layer holds at once (litegen
-    /// passes `backpressure.max_in_flight`), and each body gets `body_timeout`
-    /// to arrive (`server.request_body_timeout_secs`).
-    pub async fn start(
-        configs: &[HookConfig],
-        base_dir: &Path,
-        max_buffered: usize,
-        body_timeout: Duration,
-    ) -> Result<Option<Arc<HookSet>>, String> {
+    pub async fn start(configs: &[HookConfig], base_dir: &Path, limits: HookLimits) -> Result<Option<Arc<HookSet>>, String> {
         if configs.is_empty() {
             return Ok(None);
         }
@@ -88,12 +106,12 @@ impl HookSet {
                 routes: resolved.routes,
             });
         }
-        let permits = max_buffered.max(1);
+        let permits = limits.requests.max(1);
         Ok(Some(Arc::new(HookSet {
             hooks,
             buffering: Arc::new(tokio::sync::Semaphore::new(permits)),
-            post_buffering: Arc::new(tokio::sync::Semaphore::new(permits)),
-            body: crate::api::middleware::body::BodyBudget::new(permits, request::MAX_BODY_BYTES, body_timeout),
+            shown: Arc::new(tokio::sync::Semaphore::new(permits)),
+            body: crate::api::middleware::body::BodyBudget::of_bytes("request bodies for hooks", limits.bytes, limits.body_timeout),
             warnings,
         })))
     }

@@ -57,10 +57,30 @@ def _parse_response(
         response_404 = ErrorResponse.from_dict(response.json())
 
         return response_404
+    if response.status_code == 408:
+        response_408 = ErrorResponse.from_dict(response.json())
+
+        return response_408
     if response.status_code == 409:
         response_409 = ErrorResponse.from_dict(response.json())
 
         return response_409
+    if response.status_code == 413:
+        response_413 = ErrorResponse.from_dict(response.json())
+
+        return response_413
+    if response.status_code == 415:
+        response_415 = ErrorResponse.from_dict(response.json())
+
+        return response_415
+    if response.status_code == 422:
+        response_422 = ErrorResponse.from_dict(response.json())
+
+        return response_422
+    if response.status_code == 503:
+        response_503 = ErrorResponse.from_dict(response.json())
+
+        return response_503
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
     else:
@@ -81,7 +101,7 @@ def _build_response(
 def sync_detailed(
     id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
     body: ApproveOAuthRequest,
 ) -> Response[Union[ErrorResponse, OAuthRedirect]]:
     """POST /v1/oauth/requests/{id}/approve — Approve a sign-in request.
@@ -113,7 +133,7 @@ def sync_detailed(
 def sync(
     id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
     body: ApproveOAuthRequest,
 ) -> Optional[Union[ErrorResponse, OAuthRedirect]]:
     """POST /v1/oauth/requests/{id}/approve — Approve a sign-in request.
@@ -140,7 +160,7 @@ def sync(
 async def asyncio_detailed(
     id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
     body: ApproveOAuthRequest,
 ) -> Response[Union[ErrorResponse, OAuthRedirect]]:
     """POST /v1/oauth/requests/{id}/approve — Approve a sign-in request.
@@ -170,7 +190,7 @@ async def asyncio_detailed(
 async def asyncio(
     id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
     body: ApproveOAuthRequest,
 ) -> Optional[Union[ErrorResponse, OAuthRedirect]]:
     """POST /v1/oauth/requests/{id}/approve — Approve a sign-in request.

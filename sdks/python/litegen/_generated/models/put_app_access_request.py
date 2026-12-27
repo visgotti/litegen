@@ -1,6 +1,7 @@
-from typing import Any, Dict, Type, TypeVar, Union, cast
+from typing import Any, Dict, List, Type, TypeVar, Union, cast
 
 from attrs import define as _attrs_define
+from attrs import field as _attrs_field
 
 from ..models.access_mode import AccessMode
 from ..models.owner_scope import OwnerScope
@@ -18,11 +19,19 @@ class PutAppAccessRequest:
         Attributes:
             keep_outputs (Union[None, Unset, bool]): `false` keeps nothing: answers carry the vendor's own link, or the
                 image itself.
-            mode (Union[AccessMode, None, Unset]):
-            owner_scope (Union[None, OwnerScope, Unset]):
-            retention_days (Union[None, Unset, int]): 0 to 36500; 0 keeps files until they are deleted.
-            signed_links (Union[None, SignedLinks, Unset]):
-            signed_url_ttl_seconds (Union[None, Unset, int]): 60 to 604800.
+            mode (Union[AccessMode, None, Unset]): How a link to one of the app's files works: `public` is the file's own
+                address, `signed` a link that ends by itself, and `private` one that opens
+                for the keys of `owner_scope`.
+            owner_scope (Union[None, OwnerScope, Unset]): Which keys may open a file through litegen, cancel or delete it:
+                the `key`
+                that made it, any key of its `app`, or any of its `org`.
+            retention_days (Union[None, Unset, int]): Days after which kept files are deleted, 0 to 36500; 0 keeps them
+                until
+                somebody deletes them.
+            signed_links (Union[None, SignedLinks, Unset]): Who signs a signed link: the `store` that has the file, or
+                `litegen`, whose
+                links can be revoked.
+            signed_url_ttl_seconds (Union[None, Unset, int]): How long a signed link works, 60 to 604800 seconds.
     """
 
     keep_outputs: Union[None, Unset, bool] = UNSET
@@ -31,6 +40,7 @@ class PutAppAccessRequest:
     retention_days: Union[None, Unset, int] = UNSET
     signed_links: Union[None, SignedLinks, Unset] = UNSET
     signed_url_ttl_seconds: Union[None, Unset, int] = UNSET
+    additional_properties: Dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
         keep_outputs: Union[None, Unset, bool]
@@ -76,6 +86,7 @@ class PutAppAccessRequest:
             signed_url_ttl_seconds = self.signed_url_ttl_seconds
 
         field_dict: Dict[str, Any] = {}
+        field_dict.update(self.additional_properties)
         field_dict.update({})
         if keep_outputs is not UNSET:
             field_dict["keep_outputs"] = keep_outputs
@@ -185,4 +196,21 @@ class PutAppAccessRequest:
             signed_url_ttl_seconds=signed_url_ttl_seconds,
         )
 
+        put_app_access_request.additional_properties = d
         return put_app_access_request
+
+    @property
+    def additional_keys(self) -> List[str]:
+        return list(self.additional_properties.keys())
+
+    def __getitem__(self, key: str) -> Any:
+        return self.additional_properties[key]
+
+    def __setitem__(self, key: str, value: Any) -> None:
+        self.additional_properties[key] = value
+
+    def __delitem__(self, key: str) -> None:
+        del self.additional_properties[key]
+
+    def __contains__(self, key: str) -> bool:
+        return key in self.additional_properties

@@ -1,6 +1,4 @@
 use async_trait::async_trait;
-use base64::{Engine, engine::general_purpose::STANDARD as B64};
-use reqwest::Client;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
@@ -8,11 +6,12 @@ use crate::capabilities::ModelSchema;
 use crate::proxy::materializer::{MaterializedRequest, MaterializedRefForm};
 use crate::providers::key_check::Question;
 use crate::providers::auth::AuthSpec;
+use crate::providers::vendor_api::VendorApi;
+use crate::providers::vendor_call::{send, with_json, Answer, Call, Refusal, Refused};
 use crate::providers::{
-    ApiKeyPool, BaseGenerationRequest, GenerationOutput, ImageExtras,
-    ImageProvider, KeyCheck, ProviderCredentials, ProviderError, ProviderInstanceConfig, build_cost_estimate,
+    BaseGenerationRequest, Failure, GenerationOutput, ImageExtras,
+    ImageProvider, KeyCheck, ProviderError, ProviderInstanceConfig,
 };
-use crate::types::*;
 
 /// Google's free question about a key: one model of its list. It turns a bad
 /// key down with a 400, as it does a bad request, so the error's `reason` is
@@ -28,9 +27,15 @@ pub(crate) const KEY_QUESTION: Question = Question::get("Google", "/models?pageS
     reasons.any(|r| r.starts_with("API_KEY_")).then(|| a.refused())
 });
 
-/// Google Imagen / Gemini image generation provider.
-///
-/// Routes through the Gemini `generateContent` API with image response modality.
+/// Google's refusal of a call it would bill, by its status, a 504 of its own
+/// (`DEADLINE_EXCEEDED`) included: "HTTP 4xx or 5xx error … Not billed".
+/// @see <https://aistudio.google.com/docs/billing#am-i-charged-for-failed-requests> (2026-12-26)
+pub(crate) fn google_refusal(answer: &Answer) -> Option<Refusal> {
+    (!answer.status.is_success()).then(|| Refusal { why: answer.words(), refused: Refused::by(answer.status) })
+}
+
+/// Google Gemini image generation provider: the `generateContent` API with an
+/// image response modality.
 ///
 /// @see <https://aistudio.google.com/api-reference/generate-content> — `POST /v1beta/models/{model}:generateContent` REST reference
 /// @see <https://aistudio.google.com/docs/image-generation?generate-content=true> — image-generation guide,
@@ -42,91 +47,17 @@ pub(crate) const KEY_QUESTION: Question = Question::get("Google", "/models?pageS
 /// query parameter: reqwest writes the request URL into its error text, and
 /// that text reaches the caller's error body, the logs and the database.
 pub struct GoogleProvider {
-    config: Option<ProviderInstanceConfig>,
-    key_pool: Option<ApiKeyPool>,
-    auth: AuthSpec,
-    client: Client,
+    api: VendorApi,
 }
 
-/// The longest this adapter's client waits for an answer, past any vendor
-/// timeout litegen sets on the call (`vendor_timeout_seconds`: 120 s, and 3600 s
-/// at most), so that one ends a slow image and an operator who raises it gets
-/// the time. Google: "Complex multi-layer decompositions, as well as `4K` and
-/// `8K` outputs at the `HIGH` thinking level, can take several minutes.
-/// Configure a client timeout of 300 seconds or higher."
-/// @see <https://aistudio.google.com/docs/image-generation?generate-content=true#limitations> (2026-12-23)
-const CLIENT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3600);
-
 impl GoogleProvider {
-    /// The client for the vendor's API, carrying the operator's `extra_headers`
-    /// (result downloads use their own client and never carry them).
-    fn api_client(extra_headers: &std::collections::HashMap<String, String>) -> Client {
-        crate::providers::api_client(CLIENT_TIMEOUT, extra_headers)
-    }
-
     pub fn new() -> Self {
         Self {
-            config: None,
-            key_pool: None,
-            auth: AuthSpec::raw_header("x-goog-api-key"),
-            client: Self::api_client(&Default::default()),
+            api: VendorApi::new("google", "https://generativelanguage.googleapis.com/v1beta", AuthSpec::raw_header("x-goog-api-key"), super::LONGEST_CALL),
         }
     }
 
-    fn api_key(&self) -> Result<String, ProviderError> {
-        if let Some(pool) = &self.key_pool {
-            return Ok(pool.next().to_string());
-        }
-        self.config
-            .as_ref()
-            .map(|c| c.api_key.clone())
-            .ok_or_else(|| ProviderError::NotConfigured("google".into()))
-    }
-
-    fn api_base(&self) -> &str {
-        self.config
-            .as_ref()
-            .and_then(|c| c.api_base.as_deref())
-            .unwrap_or("https://generativelanguage.googleapis.com/v1beta")
-    }
-
-    /// The credentials to sign one request with: the configured ones, with the
-    /// key the weighted pool picked.
-    fn creds(&self, api_key: String) -> ProviderCredentials {
-        self.config
-            .as_ref()
-            .map(|c| c.credentials.clone())
-            .unwrap_or_default()
-            .with_api_key(api_key)
-    }
-
-    /// Build the request URL. Imagen models use the `:predict` surface
-    /// (`instances`/`parameters` body), while Gemini native image models use
-    /// `:generateContent`.
-    ///
-    /// Google's Imagen reference page is gone (Imagen 4 was shut down
-    /// 2026-08-17: "Imagen models are shut down."); the `:predict` surface
-    /// survives only as `models.predict` in the v1beta discovery document.
-    /// @see <https://aistudio.google.com/docs/image-generation?generate-content=true> (2026-12-23)
-    /// @see <https://generativelanguage.googleapis.com/$discovery/rest?version=v1beta> — `models.predict` (2026-12-23)
-    /// `native` (the row's model) picks the verb; `wire` is the id sent.
-    fn api_url(&self, native: &str, wire: &str) -> String {
-        let model = wire;
-        let verb = if Self::is_imagen_model(native) {
-            "predict"
-        } else {
-            "generateContent"
-        };
-        format!("{}/models/{model}:{verb}", self.api_base())
-    }
-
-    /// True if the resolved native model id belongs to the Imagen family,
-    /// which is served on the `:predict` endpoint (distinct from Gemini).
-    fn is_imagen_model(model: &str) -> bool {
-        model.starts_with("imagen")
-    }
-
-    /// Map internal litegen model IDs to actual Gemini/Imagen API model names.
+    /// Map internal litegen model IDs to actual Gemini API model names.
     /// `None` for an id with no arm: refused rather than billed as another
     /// model (L13).
     fn resolve_model(model_id: &str) -> Option<&'static str> {
@@ -210,35 +141,24 @@ impl ImageProvider for GoogleProvider {
     }
 
     fn configure(&mut self, config: ProviderInstanceConfig) {
-        if !config.api_keys.is_empty() {
-            self.key_pool = Some(ApiKeyPool::shared(config.api_keys.clone()));
-        }
-        self.client = Self::api_client(&config.extra_headers);
-        self.config = Some(config);
+        self.api.configure(config);
     }
 
     fn is_configured(&self) -> bool {
-        self.config
-            .as_ref()
-            .is_some_and(|c| !c.api_key.is_empty() || self.key_pool.is_some())
+        self.api.is_configured()
     }
 
     /// What Gemini's image models can't take, refused before anything is
     /// quoted, reserved or sent; `generate` asks it first: a tier Google
-    /// names (`imageConfig.imageSize`). An id with no arm is the submit's
-    /// `ModelNotSupported`, not this.
+    /// names (`imageConfig.imageSize`).
     fn preflight(&self, model: &ModelSchema, _base: &BaseGenerationRequest, extras: &ImageExtras, _roles: &[&str]) -> Result<(), ProviderError> {
-        let Some(gemini_model) = Self::resolve_model(&model.id) else { return Ok(()) };
-        match extras.resolution.as_deref().filter(|t| !Self::is_imagen_model(gemini_model) && image_size(t).is_none()) {
+        match extras.resolution.as_deref().filter(|tier| image_size(tier).is_none()) {
             Some(tier) => Err(ProviderError::InvalidRequest(format!("{}: Google has no image size {tier}", model.id))),
             None => Ok(()),
         }
     }
 
-    /// Generate an image. Imagen models route through `POST
-    /// {api_base}/models/{model}:predict` (`instances`/`parameters` body,
-    /// `predictions[].bytesBase64Encoded` response); Gemini native image models
-    /// route through `POST {api_base}/models/{model}:generateContent`.
+    /// Generate an image with `POST {api_base}/models/{model}:generateContent`.
     ///
     /// @see <https://aistudio.google.com/api-reference/generate-content> — `POST /v1beta/models/{model}:generateContent`.
     ///   Proves the `contents[].parts[]` request structure (text + `inlineData`/`fileData`),
@@ -248,9 +168,6 @@ impl ImageProvider for GoogleProvider {
     ///   REST sample in the image guide authenticates (the reference's own
     ///   samples use `?key=`).
     /// @see <https://aistudio.google.com/docs/image-generation?generate-content=true> (2026-11-09)
-    /// @see <https://generativelanguage.googleapis.com/$discovery/rest?version=v1beta> — `models.predict`
-    ///   (`PredictRequest.instances`/`parameters`, `PredictResponse.predictions`) for Imagen,
-    ///   whose reference page is gone (2026-11-09).
     async fn generate(
         &self,
         model: &ModelSchema,
@@ -258,319 +175,141 @@ impl ImageProvider for GoogleProvider {
         extras: &ImageExtras,
         materialized: &MaterializedRequest,
     ) -> Result<GenerationOutput, ProviderError> {
-        let api_key = self.api_key()?;
         // The quote asked the same before anything was reserved.
-        let roles: Vec<&str> = materialized.refs.iter().map(|r| r.role.as_str()).collect();
+        let roles = materialized.roles();
         self.preflight(model, base, extras, &roles)?;
         let gemini_model = Self::resolve_model(&model.id).ok_or_else(|| ProviderError::ModelNotSupported { model: model.id.clone(), provider: "google".into() })?;
-        let url = self.api_url(gemini_model, crate::providers::wire_model(self.config.as_ref(), &model.id, gemini_model));
-        let is_imagen = Self::is_imagen_model(gemini_model);
+        let wire = self.api.wire_model(&model.id, gemini_model);
 
-        // The requested aspect ratio. No Google row declares `size`, so none
-        // reaches here to derive one from.
-        let aspect_ratio: Option<String> = extras.aspect_ratio.clone();
+        // Build the parts array for the content. An upscale takes no text:
+        // "Including user text returns a `400 INVALID_ARGUMENT` error."
+        let task = Self::image_task(&model.id);
+        let mut parts: Vec<Value> = Vec::new();
+        if task.is_none() {
+            parts.push(json!({ "text": base.prompt }));
+        }
 
-        let body = if is_imagen {
-            // ── Imagen :predict surface ───────────────────────────────────
-            // {"instances":[{"prompt":...}],"parameters":{"sampleCount":...,
-            //  "aspectRatio":...}}
-            // @see <https://generativelanguage.googleapis.com/$discovery/rest?version=v1beta> — models.predict (PredictRequest, 2026-11-09)
-            let mut instance = json!({ "prompt": base.prompt });
-            if let Some(np) = base.negative_prompt.as_deref() {
-                instance["negativePrompt"] = Value::String(np.to_string());
-            }
+        // A mask names the image it edits: "Tag one input image part with
+        // `imageMetadata.referenceType: "BASE_IMAGE"` … and a matching-size
+        // binary PNG with `"MASK"`." That image is the first `init`, the
+        // one litegen checked the mask against; the others go unnamed.
+        // @see <https://aistudio.google.com/docs/image-generation?generate-content=true#hard-mask-editing> (2026-12-23)
+        let masked = materialized.refs.iter().any(|r| r.role == "mask");
+        let base_image = materialized.refs.iter().position(|r| r.role == "init").filter(|_| masked);
 
-            let mut parameters = json!({
-                "sampleCount": base.n.max(1)
-            });
-            if let Some(ar) = &aspect_ratio {
-                parameters["aspectRatio"] = Value::String(ar.clone());
+        // Append reference images as inlineData parts
+        for (i, r) in materialized.refs.iter().enumerate() {
+            let mut part = match &r.form {
+                // Gemini can handle file URIs — include as fileData
+                MaterializedRefForm::Url(url) if r.form.is_link() => json!({ "fileData": { "fileUri": url, "mimeType": "image/png" } }),
+                // The type the bytes are: `Blob.mimeType` is "the IANA
+                // standard MIME type of the source data".
+                image => json!({ "inlineData": { "mimeType": image.image_type().unwrap_or("image/png"), "data": image.to_base64() } }),
+            };
+            if r.role == "mask" {
+                part["imageMetadata"] = json!({ "referenceType": "MASK" });
+            } else if base_image == Some(i) {
+                part["imageMetadata"] = json!({ "referenceType": "BASE_IMAGE" });
             }
-            if let Some(seed) = base.seed {
-                parameters["seed"] = Value::Number(seed.into());
-            }
+            parts.push(part);
+        }
 
-            // `extra` adds Imagen's own parameters (personGeneration); it
-            // cannot replace what litegen sets, nor ask for more images than
-            // litegen returns and bills (rule 11, N1).
-            if let Some(p_obj) = parameters.as_object_mut() {
-                for (k, v) in crate::providers::extra_fields(extras.extra.as_ref(), |k| matches!(k, "sampleCount" | "aspectRatio" | "seed")) {
-                    p_obj.insert(k.clone(), v.clone());
-                }
-            }
+        // Gemini doesn't have a direct negative_prompt; append as a text part
+        if let Some(np) = base.negative_prompt.as_deref() {
+            parts.push(json!({ "text": format!("Do not include: {np}") }));
+        }
 
-            json!({
-                "instances": [instance],
-                "parameters": parameters
-            })
-        } else {
-            // ── Gemini :generateContent surface ───────────────────────────
-            // Build the parts array for the content. An upscale takes no text:
-            // "Including user text returns a `400 INVALID_ARGUMENT` error."
-            let task = Self::image_task(&model.id);
-            let mut parts: Vec<Value> = Vec::new();
-            if task.is_none() {
-                parts.push(json!({ "text": base.prompt }));
-            }
+        // Build generationConfig
+        // The wire value is the proto enum name — `Modality.IMAGE` in the
+        // Google GenAI SDK. Lowercase is undocumented.
+        let mut gen_config = json!({
+            "responseModalities": ["IMAGE"]
+        });
 
-            // A mask names the image it edits: "Tag one input image part with
-            // `imageMetadata.referenceType: "BASE_IMAGE"` … and a matching-size
-            // binary PNG with `"MASK"`." That image is the first `init`, the
-            // one litegen checked the mask against; the others go unnamed.
-            // @see <https://aistudio.google.com/docs/image-generation?generate-content=true#hard-mask-editing> (2026-12-23)
-            let masked = materialized.refs.iter().any(|r| r.role == "mask");
-            let base_image = materialized.refs.iter().position(|r| r.role == "init").filter(|_| masked);
+        // The ratio, the tier and the background are nested in imageConfig;
+        // Google ignores a top-level generationConfig.aspectRatio key.
+        // @see <https://generativelanguage.googleapis.com/$discovery/rest?version=v1beta> — `ImageConfig` (2026-12-23)
+        let mut image_config = serde_json::Map::new();
+        if let Some(ar) = extras.aspect_ratio.as_deref() {
+            image_config.insert("aspectRatio".into(), Value::String(ar.into()));
+        }
+        // An upscale always names its tier, the one the request is priced at.
+        let tier = extras.resolution.as_deref().or_else(|| task.and_then(|_| model.string_default("resolution")));
+        if let Some(size) = tier.and_then(image_size) {
+            image_config.insert("imageSize".into(), Value::String(size.into()));
+        }
+        if let Some(task) = task {
+            image_config.insert("task".into(), Value::String(task.into()));
+        }
+        if let Some(background) = extras.background.as_deref().and_then(image_background) {
+            image_config.insert("background".into(), Value::String(background.into()));
+        }
+        if !image_config.is_empty() {
+            gen_config["imageConfig"] = Value::Object(image_config);
+        }
 
-            // Append reference images as inlineData parts
-            for (i, r) in materialized.refs.iter().enumerate() {
-                let mut part = match &r.form {
-                    MaterializedRefForm::Base64(b64) => {
-                        // The type the bytes are: `Blob.mimeType` is "the IANA
-                        // standard MIME type of the source data".
-                        let head = B64.decode(b64.get(..b64.len().min(64)).unwrap_or("")).unwrap_or_default();
-                        let mime = crate::proxy::materializer::sniff_image_mime(&head).unwrap_or("image/png");
-                        json!({ "inlineData": { "mimeType": mime, "data": b64 } })
-                    }
-                    // Gemini can handle file URIs — include as fileData
-                    MaterializedRefForm::Url(url) => json!({ "fileData": { "fileUri": url, "mimeType": "image/png" } }),
-                    _ => continue,
-                };
-                if r.role == "mask" {
-                    part["imageMetadata"] = json!({ "referenceType": "MASK" });
-                } else if base_image == Some(i) {
-                    part["imageMetadata"] = json!({ "referenceType": "BASE_IMAGE" });
-                }
-                parts.push(part);
-            }
+        if let Some(seed) = base.seed {
+            gen_config["seed"] = Value::Number(seed.into());
+        }
 
-            // Gemini doesn't have a direct negative_prompt; append as a text part
-            if let Some(np) = base.negative_prompt.as_deref() {
-                parts.push(json!({ "text": format!("Do not include: {np}") }));
-            }
+        // No `candidateCount`: it defaults to 1, and litegen returns (and
+        // bills) one image.
 
-            // Build generationConfig
-            // The wire value is the proto enum name — `Modality.IMAGE` in the
-            // Google GenAI SDK. Lowercase is undocumented.
-            let mut gen_config = json!({
-                "responseModalities": ["IMAGE"]
-            });
+        // Merge extra fields; nothing litegen sets is replaced, the tier
+        // (`imageSize`, from `resolution`) included.
+        const OWNED: [&str; 5] = ["responseModalities", "candidateCount", "seed", "imageConfig", "imageSize"];
+        if let Some(cfg_obj) = gen_config.as_object_mut() {
+            for (k, v) in crate::providers::extra_fields(extras.extra.as_ref(), |k| OWNED.contains(&k)) {
+                cfg_obj.insert(k.clone(), v.clone());
+            }
+        }
 
-            // The ratio, the tier and the background are nested in imageConfig;
-            // Google ignores a top-level generationConfig.aspectRatio key.
-            // @see <https://generativelanguage.googleapis.com/$discovery/rest?version=v1beta> — `ImageConfig` (2026-12-23)
-            let mut image_config = serde_json::Map::new();
-            if let Some(ar) = &aspect_ratio {
-                image_config.insert("aspectRatio".into(), Value::String(ar.clone()));
-            }
-            // An upscale always names its tier, the one the request is priced at.
-            let tier = extras.resolution.as_deref().or_else(|| task.and_then(|_| model.string_default("resolution")));
-            if let Some(size) = tier.and_then(image_size) {
-                image_config.insert("imageSize".into(), Value::String(size.into()));
-            }
-            if let Some(task) = task {
-                image_config.insert("task".into(), Value::String(task.into()));
-            }
-            if let Some(background) = extras.background.as_deref().and_then(image_background) {
-                image_config.insert("background".into(), Value::String(background.into()));
-            }
-            if !image_config.is_empty() {
-                gen_config["imageConfig"] = Value::Object(image_config);
-            }
+        let body = json!({ "contents": [{ "parts": parts }], "generationConfig": gen_config });
 
-            if let Some(seed) = base.seed {
-                gen_config["seed"] = Value::Number(seed.into());
-            }
+        let answer = send(with_json(self.api.post(&format!("models/{wire}:generateContent"))?, body), "Google", Call::Billed).await?.json_unless(google_refusal)?;
 
-            // No `candidateCount`: it defaults to 1, and litegen returns (and
-            // bills) one image.
-
-            // Merge extra fields; nothing litegen sets is replaced, the tier
-            // (`imageSize`, from `resolution`) included.
-            const OWNED: [&str; 5] = ["responseModalities", "candidateCount", "seed", "imageConfig", "imageSize"];
-            if let Some(cfg_obj) = gen_config.as_object_mut() {
-                for (k, v) in crate::providers::extra_fields(extras.extra.as_ref(), |k| OWNED.contains(&k)) {
-                    cfg_obj.insert(k.clone(), v.clone());
-                }
-            }
-
-            json!({
-                "contents": [{
-                    "parts": parts
-                }],
-                "generationConfig": gen_config
-            })
+        // A refused image may come with no content at all; the search below
+        // then answers with Google's reason.
+        let candidate = &answer["candidates"][0];
+        let parts = candidate["content"]["parts"].as_array().map(Vec::as_slice).unwrap_or_default();
+        // The final image is the last one that is not a thought: "The model
+        // generates up to two interim images to test composition and logic. The
+        // last image within Thinking is also the final rendered image." With
+        // none, Google's reason is the error.
+        // @see <https://aistudio.google.com/docs/image-generation?generate-content=true> (2026-11-09)
+        let made = parts.iter().rev().filter(|part| part["thought"] != true).map(|part| &part["inlineData"]).find(|image| image.is_object());
+        let Some(made) = made else {
+            let (finished, blocked) = (candidate["finishReason"].as_str(), answer["promptFeedback"]["blockReason"].as_str());
+            let none = format!("Google returned no image ({})", finished.or(blocked).unwrap_or("no reason given"));
+            // "HTTP 200 with prompt blocked (`promptFeedback.blockReason`, no
+            // candidates)" isn't billed, nor is "any `finishReason` other than
+            // `STOP`, `MAX_TOKENS`, `CONTINUATION`, or `SAFETY`".
+            // @see <https://aistudio.google.com/docs/billing#am-i-charged-for-failed-requests> (2026-12-26)
+            let billed = finished.map_or(blocked.is_none(), |reason| matches!(reason, "STOP" | "MAX_TOKENS" | "CONTINUATION" | "SAFETY"));
+            return Err(super::failed(if billed { none.into() } else { Failure::by_vendor(none) }, &answer));
         };
+        let bytes = super::inline_image(made["data"].as_str().unwrap_or_default(), "Google")?;
 
-        let builder = crate::providers::auth::apply(
-            &self.auth,
-            &self.creds(api_key),
-            self.client.post(&url).header("Content-Type", "application/json").json(&body),
-        )?;
-        let resp = crate::providers::inject_trace_headers(builder)
-        .send()
-        .await
-        .map_err(|e| {
-            let status_code = e.status().map(|s| s.as_u16());
-            // Only a connection that never opened was surely not received:
-            // a call that timed out may still run, and bill, at Google.
-            let retryable = e.is_connect();
-            ProviderError::RequestFailed {
-                // No URL in the text, whatever it carries: errors reach callers.
-                message: format!("Google request failed: {}", e.without_url()),
-                status_code,
-                provider_error: None,
-                retryable,
-            }
-        })?;
-
-        // The status before the body (read_vendor_json): a 429, a 408 or a
-        // 5xx turned the call away and is retried, after any `Retry-After`
-        // (docs/gateway-settings.md); any other error status is Google's refusal.
-        let resp_json = crate::providers::read_vendor_json(resp, "Google").await?;
-
-        let mut metadata = HashMap::new();
-        metadata.insert("model".to_string(), Value::String(gemini_model.to_string()));
-
-        let (b64_data, mime_type): (String, String) = if is_imagen {
-            // Imagen :predict returns:
-            //   predictions[0].{bytesBase64Encoded, mimeType}
-            // @see <https://generativelanguage.googleapis.com/$discovery/rest?version=v1beta> — PredictResponse.predictions (2026-11-09)
-            let predictions = resp_json["predictions"].as_array().ok_or_else(|| {
-                ProviderError::RequestFailed {
-                    message: "Google response missing predictions".to_string(),
-                    status_code: None,
-                    provider_error: Some(resp_json.clone()),
-                    retryable: false,
-                }
-            })?;
-
-            let first = predictions.first().ok_or_else(|| ProviderError::RequestFailed {
-                message: "Google response has empty predictions".to_string(),
-                status_code: None,
-                provider_error: None,
-                retryable: false,
-            })?;
-
-            let data = first["bytesBase64Encoded"].as_str().ok_or_else(|| {
-                ProviderError::RequestFailed {
-                    message: "Google prediction missing bytesBase64Encoded".to_string(),
-                    status_code: None,
-                    provider_error: Some(resp_json.clone()),
-                    retryable: false,
-                }
-            })?;
-
-            let mime = first["mimeType"].as_str().unwrap_or("image/png").to_string();
-            (data.to_string(), mime)
-        } else {
-            // Gemini returns:
-            //   candidates[0].content.parts[{inlineData.data, inlineData.mimeType}]
-            let candidates = resp_json["candidates"].as_array().ok_or_else(|| {
-                ProviderError::RequestFailed {
-                    message: "Google response missing candidates".to_string(),
-                    status_code: None,
-                    provider_error: Some(resp_json.clone()),
-                    retryable: false,
-                }
-            })?;
-
-            let first_candidate = candidates.first().ok_or_else(|| {
-                ProviderError::RequestFailed {
-                    message: "Google response has empty candidates".to_string(),
-                    status_code: None,
-                    provider_error: None,
-                    retryable: false,
-                }
-            })?;
-
-            // A refused image may come with no content at all; the search
-            // below then answers with Google's reason.
-            let no_parts = Vec::new();
-            let parts_arr = first_candidate["content"]["parts"].as_array().unwrap_or(&no_parts);
-
-            // Include any text parts (e.g. revised prompt)
-            for part in parts_arr {
-                if let Some(text) = part["text"].as_str() {
-                    metadata.insert("text".to_string(), Value::String(text.to_string()));
-                    break;
-                }
-            }
-
-            // The final image is the last one that is not a thought: "The
-            // model generates up to two interim images to test composition
-            // and logic. The last image within Thinking is also the final
-            // rendered image." With none, Google's reason is the error.
-            // @see <https://aistudio.google.com/docs/image-generation?generate-content=true> (2026-11-09)
-            let image_part = parts_arr
-                .iter()
-                .rev()
-                .find(|p| p["inlineData"].is_object() && p["thought"] != Value::Bool(true))
-                .ok_or_else(|| {
-                    let why = first_candidate["finishReason"]
-                        .as_str()
-                        .or_else(|| resp_json["promptFeedback"]["blockReason"].as_str())
-                        .unwrap_or("no reason given");
-                    ProviderError::RequestFailed {
-                        message: format!("Google returned no image ({why})"),
-                        status_code: None,
-                        provider_error: Some(resp_json.clone()),
-                        retryable: false,
-                    }
-                })?;
-
-            let mime = image_part["inlineData"]["mimeType"]
-                .as_str()
-                .unwrap_or("image/png")
-                .to_string();
-
-            let data = image_part["inlineData"]["data"].as_str().ok_or_else(|| {
-                ProviderError::RequestFailed {
-                    message: "Google inlineData missing data".to_string(),
-                    status_code: None,
-                    provider_error: None,
-                    retryable: false,
-                }
-            })?;
-
-            (data.to_string(), mime)
-        };
-
-        let image_bytes = B64.decode(&b64_data).map_err(|e| ProviderError::RequestFailed {
-            message: format!("Failed to decode Google image data: {e}"),
-            status_code: None,
-            provider_error: None,
-            retryable: false,
-        })?;
-
-        Ok(GenerationOutput {
-            data: image_bytes,
-            content_type: mime_type,
-            metadata,
-            more: Vec::new(),
-        })
-    }
-
-    async fn estimate_cost(
-        &self,
-        model: &ModelSchema,
-        _request: &ImageGenerationRequest,
-    ) -> Result<CostEstimate, ProviderError> {
-        Ok(build_cost_estimate(
-            model.pricing.base_cost_usd,
-            0.0,
-            CostSource::Estimated,
-            Some(json!({ "model": model.id })),
-        ))
+        let mut metadata = HashMap::from([("model".to_string(), json!(gemini_model))]);
+        // Any text beside it, such as the prompt as Google read it.
+        if let Some(text) = parts.iter().find_map(|part| part["text"].as_str()) {
+            metadata.insert("text".to_string(), json!(text));
+        }
+        Ok(super::output(bytes, made["mimeType"].as_str().unwrap_or("image/png"), metadata))
     }
 
     async fn check_key(&self) -> KeyCheck {
-        KEY_QUESTION.ask(&self.client, self.api_base(), &self.auth, self.api_key()).await
+        self.api.check_key(&KEY_QUESTION).await
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::providers::Made;
+    use crate::types::*;
+    use reqwest::Client;
+    use base64::{engine::general_purpose::STANDARD as B64, Engine};
     use wiremock::{MockServer, Mock, ResponseTemplate};
     use wiremock::matchers::{method, path_regex};
 
@@ -578,10 +317,7 @@ mod tests {
     /// rather than billed as another model.
     #[test]
     fn every_catalog_row_resolves_and_an_unknown_id_does_not() {
-        let mut dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        dir.pop();
-        dir.push("models");
-        let catalog = crate::capabilities::CapabilityRegistry::from_dir(&dir).unwrap();
+        let catalog = crate::capabilities::CapabilityRegistry::shipped();
         for m in catalog.for_provider("google").filter(|m| m.media_type == crate::capabilities::MediaType::Image) {
             assert!(GoogleProvider::resolve_model(&m.id).is_some(), "{} has no arm", m.id);
         }
@@ -590,10 +326,7 @@ mod tests {
 
     #[cfg(test)]
     fn ref_schema(id: &str) -> crate::capabilities::ModelSchema {
-        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        p.pop();
-        p.push("models");
-        let r = crate::capabilities::CapabilityRegistry::from_dir(&p).expect("load");
+        let r = crate::capabilities::CapabilityRegistry::shipped();
         r.get(id).expect("model").clone()
     }
 
@@ -601,7 +334,6 @@ mod tests {
     fn empty_materialized() -> crate::proxy::materializer::MaterializedRequest {
         crate::proxy::materializer::MaterializedRequest {
             refs: vec![],
-            cleanup: crate::proxy::materializer::Cleanup::empty(),
         }
     }
 
@@ -750,10 +482,7 @@ mod tests {
     }
 
     fn registry() -> crate::capabilities::CapabilityRegistry {
-        let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        p.pop();
-        p.push("models");
-        crate::capabilities::CapabilityRegistry::from_dir(&p).expect("load")
+        crate::capabilities::CapabilityRegistry::shipped()
     }
 
     /// `gemini-3-pro-image-preview` was shut down on 2026-06-25 when
@@ -909,21 +638,40 @@ mod tests {
             .unwrap();
         assert_eq!(out.data, b"FINAL");
 
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "candidates": [{ "finishReason": "IMAGE_SAFETY", "content": { "parts": [] } }] })))
-            .mount(&server)
-            .await;
-        let err = make_provider(&server.uri())
-            .generate(&schema, &make_base("x", "google/gemini-3.1-flash-image"), &make_extras(), &empty_materialized())
-            .await
-            .unwrap_err();
-        match err {
-            ProviderError::RequestFailed { message, provider_error, retryable, .. } => {
-                assert!(message.contains("IMAGE_SAFETY"), "{message}");
-                assert!(provider_error.is_some() && !retryable);
-            }
-            other => panic!("{other:?}"),
+        // "Any `finishReason` other than `STOP`, `MAX_TOKENS`, `CONTINUATION`, or `SAFETY`" isn't billed, nor a blocked prompt.
+        let ended = |reason: &str| json!({ "candidates": [{ "finishReason": reason, "content": { "parts": [] } }] });
+        for (answer, says, made) in [
+            (ended("IMAGE_SAFETY"), "IMAGE_SAFETY", Made::Nothing),
+            (ended("SAFETY"), "SAFETY", Made::Maybe),
+            (ended("STOP"), "STOP", Made::Maybe),
+            (json!({ "promptFeedback": { "blockReason": "SAFETY" } }), "SAFETY", Made::Nothing),
+            (json!({}), "no reason given", Made::Maybe),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST")).respond_with(ResponseTemplate::new(200).set_body_json(&answer)).mount(&server).await;
+            let err = make_provider(&server.uri())
+                .generate(&schema, &make_base("x", "google/gemini-3.1-flash-image"), &make_extras(), &empty_materialized())
+                .await
+                .expect_err(says);
+            assert!(err.to_string().contains(says) && !err.is_retryable(), "{answer}: {err:?}");
+            assert_eq!(err.made(true), made, "{answer}: {err:?}");
+            assert!(matches!(&err, ProviderError::Verdict { provider_error: Some(said), .. } | ProviderError::Lost { provider_error: Some(said), .. } if *said == answer), "{err:?}");
+        }
+    }
+
+    /// Google bills no call that it answers with an error, its own 504
+    /// (`DEADLINE_EXCEEDED`) included, so such a call may be sent again.
+    #[tokio::test]
+    async fn a_call_google_answers_with_an_error_was_not_taken() {
+        for status in [503, 504] {
+            let server = MockServer::start().await;
+            let body = json!({ "error": { "code": status, "message": "Deadline expired", "status": "DEADLINE_EXCEEDED" } });
+            Mock::given(method("POST")).respond_with(ResponseTemplate::new(status).set_body_json(body)).mount(&server).await;
+            let err = make_provider(&server.uri())
+                .generate(&ref_schema("google/gemini-3.1-flash-image"), &make_base("x", "google/gemini-3.1-flash-image"), &make_extras(), &empty_materialized())
+                .await
+                .expect_err("no image");
+            assert!(err.is_retryable() && err.made(false) == Made::Nothing && err.to_string().contains("Deadline expired"), "{err:?}");
         }
     }
 
@@ -942,7 +690,6 @@ mod tests {
                 form: MaterializedRefForm::Base64(jpeg),
                 time_s: None,
             }],
-            cleanup: crate::proxy::materializer::Cleanup::empty(),
         };
         make_provider(&server.uri())
             .generate(&ref_schema("google/gemini-3.1-flash-image"), &make_base("x", "google/gemini-3.1-flash-image"), &make_extras(), &materialized)
@@ -961,12 +708,12 @@ mod tests {
             .mount(&server)
             .await;
         let mut p = make_provider(&server.uri());
-        p.client = Client::builder().timeout(std::time::Duration::from_millis(100)).build().unwrap();
+        p.api.client = Client::builder().timeout(std::time::Duration::from_millis(100)).build().unwrap();
         let err = p
             .generate(&ref_schema("google/gemini-3.1-flash-image"), &make_base("x", "google/gemini-3.1-flash-image"), &make_extras(), &empty_materialized())
             .await
             .unwrap_err();
-        assert!(matches!(err, ProviderError::RequestFailed { retryable: false, .. }), "{err:?}");
+        assert!(matches!(err, ProviderError::Lost { .. }), "{err:?}");
     }
 
     /// A 429 turned the call away and is retried, after the `Retry-After`
@@ -1010,10 +757,7 @@ mod tests {
     /// @see <https://generativelanguage.googleapis.com/$discovery/rest?version=v1beta> (ImageConfig, 2026-11-03)
     #[test]
     fn every_declared_resolution_is_one_of_googles_image_sizes() {
-        let mut dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        dir.pop();
-        dir.push("models");
-        let reg = crate::capabilities::CapabilityRegistry::from_dir(&dir).expect("load");
+        let reg = crate::capabilities::CapabilityRegistry::shipped();
         let mut seen = 0;
         for m in reg.for_provider("google") {
             if let Some(crate::capabilities::ParamSpec::String(s)) = m.params.get("resolution") {
@@ -1099,7 +843,7 @@ mod tests {
                 .respond_with(gemini_answer(json!([{ "inlineData": { "mimeType": "image/jpeg", "data": B64.encode(b"IMG") } }])))
                 .mount(&server)
                 .await;
-            let materialized = crate::proxy::materializer::MaterializedRequest { refs, cleanup: crate::proxy::materializer::Cleanup::empty() };
+            let materialized = crate::proxy::materializer::MaterializedRequest { refs };
             make_provider(&server.uri())
                 .generate(&ref_schema(NB3), &make_base("a terracotta mug", NB3), &make_extras(), &materialized)
                 .await
@@ -1126,7 +870,6 @@ mod tests {
         extras.aspect_ratio = None;
         let materialized = crate::proxy::materializer::MaterializedRequest {
             refs: vec![image_ref("init", b"SMALL")],
-            cleanup: crate::proxy::materializer::Cleanup::empty(),
         };
         let out = make_provider(&server.uri()).generate(&ref_schema(id), &make_base("", id), &extras, &materialized).await.unwrap();
         assert_eq!(out.data, b"BIG");
@@ -1135,18 +878,7 @@ mod tests {
         assert_eq!(body["generationConfig"]["imageConfig"], json!({ "task": "UPSCALE", "imageSize": "2K" }), "{body}");
     }
 
-    /// "4K and 8K outputs at the HIGH thinking level, can take several minutes.
-    /// Configure a client timeout of 300 seconds or higher.": the vendor timeout
-    /// (`vendor_timeout_seconds`, 120 s unless an operator raises it) ends a
-    /// call, not this client, which used to stop at 120 s whatever it said.
-    /// @see <https://aistudio.google.com/docs/image-generation?generate-content=true#limitations> (2026-12-23)
-    #[test]
-    fn the_client_outlasts_any_vendor_timeout() {
-        let client = format!("{:?}", GoogleProvider::new().client);
-        assert!(client.contains("3600s"), "{client}");
-    }
-
-    /// Both Google adapters check a key by listing one model. Google turns a
+    /// A key is checked by listing one model. Google turns a
     /// bad key down with a 400, as it does a bad request: the reason tells
     /// them apart ("The request is denied because the provided API key is
     /// invalid. It may be in a bad format, cannot be found, or has been
@@ -1155,10 +887,10 @@ mod tests {
     /// @see <https://raw.githubusercontent.com/googleapis/googleapis/master/google/api/error_reason.proto> (2026-12-23)
     #[tokio::test]
     async fn a_key_is_checked_by_listing_one_model() {
-        use crate::providers::key_check::testing::{answer, image, reads, video};
+        use crate::providers::key_check::testing::{answer, image, reads};
         use crate::providers::KeyVerdict::*;
         reads(
-            &[image::<GoogleProvider>(), video::<crate::providers::video::google::GoogleVideoProvider>()],
+            &[image::<GoogleProvider>()],
             "GET /models?pageSize=1",
             ("x-goog-api-key", "the-key"),
             &[

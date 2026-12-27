@@ -1,153 +1,200 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { client, getApiKey, sessionClient } from '../sdk-client';
-import {
-  ACTIVE_ORG_KEY,
-  ACTIVE_APP_KEY,
-  TenantContext,
-  type TenantContextValue,
-} from './tenant';
-import { servedPermissions } from '../components/permissions';
-import type { Application, MeOrg } from '@litegen/sdk';
+import type { Application, AuthConfigResponse, MeOrg, MeUser } from '@litegen/sdk';
+import type { Who } from '../components/permissions';
+import { errorText, statusOf } from '../errors';
+import { SIGN_IN_FALLBACK } from '../pages/auth-config';
+import { notKept } from '../pages/sign-in-words';
+import { dropPlaygroundHistory, dropUnownedHistory } from '../playground-history';
+import { SIGN_IN_ENDED, clearApiKey, client, csrf, endSession, getApiKey, sessionClient, setApiKey, whoIsKey } from '../sdk-client';
+import { ACTIVE_APP_KEY, ACTIVE_ORG_KEY, TenantContext, type TenantContextValue } from './tenant';
+
+interface State {
+  signIn: TenantContextValue['signIn'];
+  unreachableWhy: string;
+  /** The API key's identity; null for a person. */
+  key: Who | null;
+  user: MeUser | null;
+  orgs: MeOrg[];
+  activeOrg: string | null;
+  activeApp: string | null;
+  apps: Application[];
+  appsError: string;
+  switching: boolean;
+}
+
+const SIGNED_OUT: State = {
+  signIn: 'out', unreachableWhy: '', key: null, user: null, orgs: [], activeOrg: null, activeApp: null, apps: [], appsError: '', switching: false,
+};
+
+function store(name: string, value: string | null) {
+  if (value) localStorage.setItem(name, value);
+  else localStorage.removeItem(name);
+}
+
+/** Act in `org` and `app` from the next request on, here and after a reload. */
+function actIn(org: string | null, app: string | null) {
+  store(ACTIVE_ORG_KEY, org);
+  store(ACTIVE_APP_KEY, app);
+  client.setActiveTenant(org ?? undefined, app ?? undefined);
+}
+
+/**
+ * An organization's applications, and the one to act in: `wanted` while it is
+ * one of them, else the first. Asked with no tenant named: the active
+ * application may just have been deleted.
+ */
+async function appsOf(org: string, wanted: string | null): Promise<Pick<State, 'apps' | 'activeApp' | 'appsError'>> {
+  try {
+    const apps = await sessionClient.orgs.apps.list(org);
+    return { apps, activeApp: (apps.find(a => a.id === wanted) ?? apps[0])?.id ?? null, appsError: '' };
+  } catch (e) {
+    return { apps: [], activeApp: null, appsError: errorText(e) };
+  }
+}
+
+/**
+ * Whom this browser is signed in as, and where they act: the key's holder, or
+ * without one the session's. Throws the server's refusal.
+ */
+async function askWho(apiKey: string): Promise<State> {
+  // A key acts where the server put it: it names no organization.
+  if (apiKey) return { ...SIGNED_OUT, signIn: 'in', key: await whoIsKey(apiKey) };
+  const me = await sessionClient.auth.me();
+  const { orgs } = me;
+  const isMine = (id: string | null) => id !== null && orgs.some(o => o.id === id);
+  const activeOrg = [localStorage.getItem(ACTIVE_ORG_KEY), me.active_org].find(isMine) ?? orgs[0]?.id ?? null;
+  const apps = activeOrg ? await appsOf(activeOrg, localStorage.getItem(ACTIVE_APP_KEY)) : {};
+  return { ...SIGNED_OUT, signIn: 'in', user: me.user, orgs, activeOrg, ...apps };
+}
 
 export function TenantProvider({ children }: { children: ReactNode }) {
-  const [orgs, setOrgs] = useState<MeOrg[]>([]);
-  const [activeOrg, setActiveOrg] = useState<string | null>(
-    () => localStorage.getItem(ACTIVE_ORG_KEY),
-  );
-  const [activeApp, setActiveApp] = useState<string | null>(
-    () => localStorage.getItem(ACTIVE_APP_KEY),
-  );
-  const [apps, setApps] = useState<Application[]>([]);
-  const [loading, setLoading] = useState(true);
-  // null = still checking; true = session valid (or API-key flow); false = 401.
-  const [authenticated, setAuthenticated] = useState<boolean | null>(null);
-  // Track which org's apps are loaded (also guards StrictMode double-mount in dev).
-  const loadedAppsForOrg = useRef<string | null>(null);
+  const [state, setState] = useState<State>({ ...SIGNED_OUT, signIn: 'checking' });
+  // Null when the gateway was asked and couldn't say.
+  const [config, setConfig] = useState<AuthConfigResponse | null | undefined>();
+  // The newest refresh, switch or sign-out. An older one still waiting for
+  // its answer is dropped, so the header and the requests can't disagree.
+  const newest = useRef(0);
 
-  const persistOrg = useCallback((orgId: string | null) => {
-    if (orgId) localStorage.setItem(ACTIVE_ORG_KEY, orgId);
-    else localStorage.removeItem(ACTIVE_ORG_KEY);
-  }, []);
-
-  const persistApp = useCallback((appId: string | null) => {
-    if (appId) localStorage.setItem(ACTIVE_APP_KEY, appId);
-    else localStorage.removeItem(ACTIVE_APP_KEY);
-  }, []);
-
-  // Load an org's apps; default the active app to the first if none/invalid selected.
-  const loadApps = useCallback(async (orgId: string, desiredAppId?: string | null): Promise<void> => {
-    try {
-      const list = await client.orgs.apps.list(orgId);
-      setApps(list);
-      loadedAppsForOrg.current = orgId;
-      const valid = desiredAppId && list.some(a => a.id === desiredAppId)
-        ? desiredAppId
-        : (list[0]?.id ?? null);
-      setActiveApp(valid);
-      persistApp(valid);
-      client.setActiveTenant(orgId, valid ?? undefined);
-    } catch {
-      setApps([]);
-    }
-  }, [persistApp]);
-
-  const refresh = useCallback(async (): Promise<void> => {
-    // API-key flow has no org/app session context — skip tenant resolution,
-    // but treat the master-key path as authenticated so the shell still renders.
-    if (getApiKey()) {
-      setAuthenticated(true);
-      setLoading(false);
-      return;
-    }
-    try {
-      // Asked with no tenant headers: the answer lists every org the person
-      // belongs to, while an org this browser stored as active that the person
-      // has since left would have the request refused (403), as if signed out.
-      const resp = await sessionClient.auth.me();
-      const fetchedOrgs = resp.orgs;
-      setOrgs(fetchedOrgs);
-      setAuthenticated(true);
-
-      const storedOrg = localStorage.getItem(ACTIVE_ORG_KEY);
-      const storedApp = localStorage.getItem(ACTIVE_APP_KEY);
-      // Prefer stored org if still valid, else the server's active_org, else first org.
-      const orgId =
-        (storedOrg && fetchedOrgs.some(o => o.id === storedOrg) && storedOrg) ||
-        (resp.active_org && fetchedOrgs.some(o => o.id === resp.active_org) && resp.active_org) ||
-        fetchedOrgs[0]?.id ||
-        null;
-
-      setActiveOrg(orgId);
-      persistOrg(orgId);
-
-      if (orgId) {
-        // Act in the chosen org from here on (not a stored one the person
-        // left); loadApps keeps the stored app if it is one of this org's.
-        client.setActiveTenant(orgId, undefined);
-        await loadApps(orgId, storedApp);
+  // Answers whether nobody is signed in after all.
+  const ask = useCallback(async (): Promise<boolean> => {
+    const mine = ++newest.current;
+    for (;;) {
+      const apiKey = getApiKey();
+      const answer = await askWho(apiKey).then(state => ({ state }), (why: unknown) => ({ why }));
+      if (mine !== newest.current) return false;
+      // Another tab signed in, or out, meanwhile: ask about the sign-in there is now.
+      if (getApiKey() !== apiKey) continue;
+      if ('state' in answer) {
+        actIn(answer.state.activeOrg, answer.state.activeApp);
+        setState(answer.state);
+      } else if (statusOf(answer.why) === 401) {
+        clearApiKey();
+        setState(SIGNED_OUT);
+        return true;
       } else {
-        setApps([]);
-        setActiveApp(null);
-        persistApp(null);
-        client.setActiveTenant(undefined, undefined);
+        // No answer, or a server in trouble, says nothing about the sign-in:
+        // whoever was in stays in, and a first visit is told to try again. A
+        // switch under way ends here, since its own answer is dropped for this one.
+        const why = errorText(answer.why);
+        setState(now => (now.signIn !== 'in' ? { ...SIGNED_OUT, signIn: 'unreachable', unreachableWhy: why }
+          : now.switching ? { ...now, switching: false, appsError: why } : now));
       }
-    } catch {
-      // Not authenticated (401) or backend not in hosted mode — leave tenant unset.
-      setOrgs([]);
-      setAuthenticated(false);
-    } finally {
-      setLoading(false);
+      return false;
     }
-  }, [loadApps, persistOrg, persistApp]);
+  }, []);
+  const refresh = useCallback(async (): Promise<void> => { await ask(); }, [ask]);
+  // Where it can't be read the pages go by what it said before, or fall back and say what they are refused.
+  const readConfig = useCallback(async (): Promise<void> => {
+    const says = await client.auth.config().catch(() => null);
+    setConfig(before => says ?? before ?? null);
+  }, []);
 
   useEffect(() => {
+    dropUnownedHistory();
     void refresh();
-    // Re-resolve tenant context when the user re-authenticates elsewhere.
-    const onUnauth = () => {
-      setOrgs([]);
-      setApps([]);
-      setAuthenticated(false);
+    void readConfig();
+    // One refused request doesn't settle it: it may have been sent before the
+    // sign-in this browser has now. Ask who is signed in, once for all of them.
+    let asking = false;
+    const ended = async () => {
+      if (asking) return;
+      asking = true;
+      csrf.forget();
+      await refresh();
+      asking = false;
     };
-    window.addEventListener('litegen:unauthenticated', onUnauth);
-    return () => window.removeEventListener('litegen:unauthenticated', onUnauth);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    window.addEventListener(SIGN_IN_ENDED, ended);
+    return () => window.removeEventListener(SIGN_IN_ENDED, ended);
+  }, [refresh, readConfig]);
+
+  const switchOrg = useCallback(async (org: string): Promise<void> => {
+    const mine = ++newest.current;
+    actIn(org, null);
+    setState(s => ({ ...s, activeOrg: org, activeApp: null, apps: [], appsError: '', switching: true }));
+    const apps = await appsOf(org, null);
+    if (mine !== newest.current) return;
+    actIn(org, apps.activeApp);
+    setState(s => ({ ...s, ...apps, switching: false }));
   }, []);
 
-  const switchOrg = useCallback(async (orgId: string): Promise<void> => {
-    setActiveOrg(orgId);
-    persistOrg(orgId);
-    // Reset app selection; loadApps will default to the org's first app.
-    setActiveApp(null);
-    client.setActiveTenant(orgId, undefined);
-    await loadApps(orgId, null);
-  }, [loadApps, persistOrg]);
+  const { activeOrg } = state;
+  const switchApp = useCallback((app: string): void => {
+    actIn(activeOrg, app);
+    setState(s => ({ ...s, activeApp: app }));
+  }, [activeOrg]);
 
-  const switchApp = useCallback((appId: string): void => {
-    setActiveApp(appId);
-    persistApp(appId);
-    client.setActiveTenant(activeOrg ?? undefined, appId);
-  }, [activeOrg, persistApp]);
+  const signedIn = useCallback(async (): Promise<void> => {
+    clearApiKey();
+    csrf.forget();
+    if (await ask()) throw new Error(notKept(window.location));
+    // Theirs may be the first account, and then nobody signs up here any more.
+    void readConfig();
+  }, [ask, readConfig]);
 
-  const activeOrgRole = useMemo(() => {
-    if (!activeOrg) return null;
-    return orgs.find(o => o.id === activeOrg)?.role ?? null;
-  }, [orgs, activeOrg]);
+  const signInWithKey = useCallback(async (key: string): Promise<void> => {
+    await whoIsKey(key);
+    // One sign-in at a time: a session left behind would come back at sign-out.
+    if (state.user) await endSession().catch(() => { /* signing out tries again */ });
+    setApiKey(key);
+    await refresh();
+  }, [refresh, state.user]);
 
-  const activePermissions = useMemo(() => servedPermissions(orgs, activeOrg), [orgs, activeOrg]);
+  const signOut = useCallback(async (): Promise<string> => {
+    // First, so that what follows goes out on the session, not on the key.
+    clearApiKey();
+    dropPlaygroundHistory();
+    try {
+      await endSession();
+    } catch (e) {
+      return errorText(e);
+    }
+    newest.current += 1;
+    actIn(null, null);
+    setState({ ...SIGNED_OUT, signIn: 'left' });
+    return '';
+  }, []);
 
-  const value = useMemo<TenantContextValue>(() => ({
-    orgs,
-    activeOrg,
-    activeApp,
-    apps,
-    activeOrgRole,
-    activePermissions,
-    loading,
-    authenticated,
-    switchOrg,
-    switchApp,
-    refresh,
-  }), [orgs, activeOrg, activeApp, apps, activeOrgRole, activePermissions, loading, authenticated, switchOrg, switchApp, refresh]);
+  // Once more when their pages are gone: a run may have ended while the server was being told.
+  const left = state.signIn === 'left';
+  useEffect(() => { if (left) dropPlaygroundHistory(); }, [left]);
+
+  const value = useMemo<TenantContextValue>(() => {
+    const { key, ...rest } = state;
+    const org = state.orgs.find(o => o.id === state.activeOrg) ?? null;
+    return {
+      ...rest,
+      who: state.signIn === 'in' ? key ?? { kind: 'person', org } : null,
+      config: config ?? SIGN_IN_FALLBACK,
+      configAsked: config !== undefined,
+      hosted: config ? config.mode === 'hosted' : null,
+      switchOrg,
+      switchApp,
+      refresh,
+      signedIn,
+      signInWithKey,
+      signOut,
+    };
+  }, [state, config, switchOrg, switchApp, refresh, signedIn, signInWithKey, signOut]);
 
   return <TenantContext.Provider value={value}>{children}</TenantContext.Provider>;
 }

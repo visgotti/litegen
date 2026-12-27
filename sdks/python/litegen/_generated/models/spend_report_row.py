@@ -15,13 +15,21 @@ class SpendReportRow:
     Attributes:
         cost_usd (float):
         failed_requests (int):
+        name (Union[None, str]): What the group is called, where `group` is an id: a key's, an
+            application's or an organization's name, a person's e-mail address, or an
+            end user's alias. Null when it has none or is gone, when the caller may
+            not read it, and where `group` says it all.
         requests (int):
-        group (Union[None, Unset, str]): The group value (a day `YYYY-MM-DD`, model id, key id, …). Null when the
-            requests carried no value for the dimension (e.g. no end user).
+        group (Union[None, Unset, str]): The group value: an hour's start (`2026-10-01T14:00:00Z`) or a day
+            (`2026-10-01`), both in UTC, a model id, a key id, and so on. Null for
+            the requests that have none: by `key`, those made signed in or with the
+            master key; by `user`, those of the master key and of keys that belong to
+            their organization; by `end_user`, those that named none.
     """
 
     cost_usd: float
     failed_requests: int
+    name: Union[None, str]
     requests: int
     group: Union[None, Unset, str] = UNSET
     additional_properties: Dict[str, Any] = _attrs_field(init=False, factory=dict)
@@ -30,6 +38,9 @@ class SpendReportRow:
         cost_usd = self.cost_usd
 
         failed_requests = self.failed_requests
+
+        name: Union[None, str]
+        name = self.name
 
         requests = self.requests
 
@@ -45,6 +56,7 @@ class SpendReportRow:
             {
                 "cost_usd": cost_usd,
                 "failed_requests": failed_requests,
+                "name": name,
                 "requests": requests,
             }
         )
@@ -60,6 +72,13 @@ class SpendReportRow:
 
         failed_requests = d.pop("failed_requests")
 
+        def _parse_name(data: object) -> Union[None, str]:
+            if data is None:
+                return data
+            return cast(Union[None, str], data)
+
+        name = _parse_name(d.pop("name"))
+
         requests = d.pop("requests")
 
         def _parse_group(data: object) -> Union[None, Unset, str]:
@@ -74,6 +93,7 @@ class SpendReportRow:
         spend_report_row = cls(
             cost_usd=cost_usd,
             failed_requests=failed_requests,
+            name=name,
             requests=requests,
             group=group,
         )

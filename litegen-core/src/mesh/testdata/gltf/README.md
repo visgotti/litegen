@@ -159,9 +159,8 @@ of its count. The tests write other counts of 2^21 or more over its header's
 (the varint at bytes 12..16; from 2^21 points on, a sequential mesh's indices
 are 32-bit, so the rest of the stream reads as before), for the limits' tests.
 Our content, written once by `draco-core` 2.3.3's own encoder (Apache-2.0),
-the same crate's `encoder` feature, from a probe crate in item 2's ledger
-(`.superpowers/sdd/2026-11-04-mesh-compressed-gltf-input/task4/probe`,
-`src/bin/encode_constant.rs`), never from litegen's build. Its core, as run:
+the same crate's `encoder` feature, from a crate of its own, never from
+litegen's build. Its core, as run:
 
 ```rust
 let mut mesh = Mesh::new();

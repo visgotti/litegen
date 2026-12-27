@@ -6,9 +6,13 @@
 //! names a map can key on. Each step reports whether it changed anything, so
 //! the caller knows to deliver the vendor's own file beside the result.
 
+use std::collections::HashMap;
+
+use super::budget::{Budget, Cost};
 use super::math::{self, Mat4};
-use super::pose::MAX_RESAMPLED_VALUES;
-use super::scene::{AnimPath, Channel, ImageFormat, Interpolation, Node, Scene, Transform, MAX_ANIMATION_KEYS};
+use super::names::FreeNames;
+use super::pose::{Moved, MAX_RESAMPLED_VALUES};
+use super::scene::{AnimPath, Channel, Image, ImageFormat, Interpolation, Node, Scene, Transform, MAX_ANIMATION_KEYS};
 use super::MeshError;
 
 /// A signed coordinate axis, as orientations are declared (`"+x"`, `"-z"`).
@@ -142,29 +146,16 @@ fn wrap_frame(scene: &mut Scene, scale: f64, turn: f64) -> bool {
 /// map from bone to joint name is unambiguous. Whether anything was renamed.
 pub fn unique_node_names(scene: &mut Scene) -> bool {
     // Every name a node starts with, so a suffix never takes one a later
-    // node already has; and where each name's numbering resumes. Scanning
-    // every node per candidate, from `_1`, was cubic in the repeats.
-    let original: std::collections::HashSet<String> = scene.nodes.iter().filter_map(|n| n.name.clone()).collect();
-    let mut taken: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let mut next: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    // node already has.
+    let mut names = FreeNames::exact();
+    scene.nodes.iter().filter_map(|n| n.name.as_deref()).for_each(|n| names.reserve(n));
+    let mut met: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut changed = false;
-    for i in 0..scene.nodes.len() {
-        let Some(name) = scene.nodes[i].name.clone() else { continue };
-        if taken.insert(name.clone()) {
-            continue;
+    for name in scene.nodes.iter_mut().filter_map(|n| n.name.as_mut()) {
+        if !met.insert(name.clone()) {
+            *name = names.numbered(name);
+            changed = true;
         }
-        let mut n = next.get(&name).copied().unwrap_or(1);
-        let fresh = loop {
-            let candidate = format!("{name}_{n}");
-            n += 1;
-            if !original.contains(&candidate) && !taken.contains(&candidate) {
-                break candidate;
-            }
-        };
-        next.insert(name, n);
-        taken.insert(fresh.clone());
-        scene.nodes[i].name = Some(fresh);
-        changed = true;
     }
     changed
 }
@@ -238,8 +229,12 @@ pub fn name_parts(scene: &mut Scene) -> bool {
 /// Rename nodes by `(from, to)`. Geometry never changes. Whether any did.
 pub fn rename_nodes(scene: &mut Scene, renames: &[(String, String)]) -> bool {
     let mut changed = false;
+    let mut to_of: HashMap<&str, &String> = HashMap::with_capacity(renames.len());
+    for (from, to) in renames {
+        to_of.entry(from).or_insert(to);
+    }
     for node in &mut scene.nodes {
-        if let Some((_, to)) = renames.iter().find(|(from, _)| node.name.as_deref() == Some(from.as_str())) {
+        if let Some(&to) = node.name.as_deref().and_then(|name| to_of.get(name)) {
             if node.name.as_deref() != Some(to.as_str()) {
                 node.name = Some(to.clone());
                 changed = true;
@@ -286,19 +281,23 @@ pub fn remove_root_motion(scene: &mut Scene, anim: usize, keyed: bool) -> bool {
         super::inspect::clip_times(scene, anim)
     };
     let Some(&first) = times.first() else { return false };
-    let parent = scene.parents()[target];
-    let world_at = |t: f32| super::scene::world_from_locals(scene, &super::pose::sample_pose(scene, anim, t).locals());
+    let moves = Moved::by(scene, &scene.animations[anim].channels);
+    let chain = super::pose::placing(scene, target);
+    // Every key of the clip runs the whole chain: past what one model may
+    // have evaluated the motion is left as it is, which the caller measures.
+    if Budget::default().charge(Cost::Evaluations, times.len().saturating_mul(chain.len()), "the root motion").is_err() {
+        return false;
+    }
     let start = {
-        let w = world_at(first);
-        [w[target][12], w[target][14]]
+        let (_, w) = moves.world(&chain, first);
+        [w[12], w[14]]
     };
     let mut values = Vec::with_capacity(times.len() * 3);
     let mut moved = false;
     for &t in &times {
-        let world = world_at(t);
-        let at = [world[target][12], world[target][13], world[target][14]];
+        let (parent_world, world) = moves.world(&chain, t);
+        let at = [world[12], world[13], world[14]];
         moved |= (at[0] - start[0]).abs() > 1e-7 || (at[2] - start[1]).abs() > 1e-7;
-        let parent_world = parent.map_or(math::IDENTITY, |p| world[p]);
         let Some(inv) = math::invert(&parent_world) else { return false };
         let local = math::transform_point_f64(&inv, [start[0], at[1], start[1]]);
         values.extend(local.map(|v| v as f32));
@@ -320,14 +319,14 @@ pub fn remove_root_motion(scene: &mut Scene, anim: usize, keyed: bool) -> bool {
 /// the factors are the map's multipliers, so dropping the map alone left
 /// glTF's defaults, fully metallic and fully rough.
 pub fn channel_means(data: &[u8], format: ImageFormat) -> Option<[f32; 4]> {
+    channel_means_within(data, format, &Budget::default())
+}
+
+/// [`channel_means`], its pixels charged to `budget`: past it an image has
+/// none, as one that does not decode.
+pub(super) fn channel_means_within(data: &[u8], format: ImageFormat, budget: &Budget) -> Option<[f32; 4]> {
     use image::GenericImageView;
-    let format = match format {
-        ImageFormat::Png => image::ImageFormat::Png,
-        ImageFormat::Jpeg => image::ImageFormat::Jpeg,
-        ImageFormat::Webp => image::ImageFormat::WebP,
-        ImageFormat::Ktx2 => return None,
-    };
-    let img = decode_image(data, format).ok()?;
+    let img = decode_image(data, format, budget).ok()?;
     let n = u64::from(img.width()) * u64::from(img.height());
     if n == 0 {
         return None;
@@ -342,20 +341,100 @@ pub fn channel_means(data: &[u8], format: ImageFormat) -> Option<[f32; 4]> {
     Some(sums.map(|s| (s as f64 / n as f64 / 255.0) as f32))
 }
 
-/// Most bytes one texture may decode to, its output image included as the
-/// image crate counts it: 256 MiB, a [`MAX_PACKED_PIXELS`] RGBA map, half the
-/// crate's own default. A texture past it is one that does not decode,
-/// refused from its header before its decoder allocates.
+/// Most bytes one texture may decode to: 256 MiB, a [`MAX_PACKED_PIXELS`] RGBA
+/// map. A texture past it is one that does not decode, refused from its header
+/// before its decoder allocates.
 const MAX_DECODED_IMAGE_BYTES: u64 = 4 * MAX_PACKED_PIXELS;
 
-/// Decode `data` as `format` within [`MAX_DECODED_IMAGE_BYTES`]: every
-/// texture this module decodes goes through here.
-fn decode_image(data: &[u8], format: image::ImageFormat) -> image::ImageResult<image::DynamicImage> {
-    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(data), format);
+/// Decode `data`, a PNG, JPEG or WebP, its pixels charged to `budget` by the
+/// size its header gives, before any is decoded: every texture this module
+/// decodes itself goes through here. Or why not: nothing for an image that
+/// does not decode, the refusal for one the budget has no room for.
+fn decode_image(data: &[u8], format: ImageFormat, budget: &Budget) -> Result<image::DynamicImage, String> {
+    use image::ImageDecoder;
+    let format = match format {
+        ImageFormat::Png => image::ImageFormat::Png,
+        ImageFormat::Jpeg => image::ImageFormat::Jpeg,
+        ImageFormat::Webp => image::ImageFormat::WebP,
+        ImageFormat::Ktx2 => return Err(String::new()),
+    };
+    let broken = |_| String::new();
+    let texture = open_texture(data, format).map_err(broken)?;
+    let (width, height) = texture.dimensions();
+    charge_pixels(width, height, budget)?;
+    budget.room(pixels_of(width, height).saturating_mul(BYTES_A_PIXEL), "a texture, decoded").map_err(reason_of)?;
+    if texture.total_bytes() > MAX_DECODED_IMAGE_BYTES {
+        return Err(String::new());
+    }
+    if format == image::ImageFormat::WebP {
+        let tables = super::webp::tables(&mut std::io::Cursor::new(data), data.len() as u64).map_err(|_| String::new())?;
+        if tables > super::webp::MOST_TABLES {
+            return Err(String::new());
+        }
+        let bytes = pixels_of(width, height).saturating_mul(BYTES_A_PIXEL).saturating_add(tables as usize);
+        budget.room(bytes, "a texture, decoded").map_err(reason_of)?;
+    }
+    image::DynamicImage::from_decoder(texture).map_err(broken)
+}
+
+/// A texture, opened: how large it is, with none of its pixels read yet. What
+/// its file has beside them, a colour profile or a text, may take three times
+/// the file, as it comes and once more as what it is, and a PNG a line of the
+/// picture: a profile that unpacks to more is left out, which nobody here
+/// reads. So a file of thousands of textures unpacks a few times its own
+/// length of them, not a thousand times. A WebP whose parts aren't what its head
+/// says is no picture ([`super::webp`]).
+fn open_texture(data: &[u8], format: image::ImageFormat) -> image::ImageResult<impl image::ImageDecoder + '_> {
+    let mut file = std::io::Cursor::new(data);
+    if format == image::ImageFormat::WebP && !super::webp::holds_together(&mut file, data.len() as u64)? {
+        let why = "its parts are not what its head says";
+        return Err(image::ImageError::Decoding(image::error::DecodingError::new(format.into(), why)));
+    }
+    file.set_position(0);
+    // A PNG says its width in the four bytes behind its signature and the name
+    // of its first chunk; no texture is wider than a JPEG can be.
+    let width = data.get(16..20).map_or(0, |at| u32::from_be_bytes([at[0], at[1], at[2], at[3]]).min(65_535));
     let mut limits = image::Limits::default();
-    limits.max_alloc = Some(MAX_DECODED_IMAGE_BYTES);
+    limits.max_alloc = Some(3 * data.len() as u64 + 8 * u64::from(width));
+    let mut reader = image::ImageReader::with_format(file, format);
     reader.limits(limits);
-    reader.decode()
+    reader.into_decoder()
+}
+
+/// The memory a texture takes for each of its pixels while it is decoded and
+/// written again, at the most: four bytes as pixels, as many while its decoder
+/// makes them, and as many for the file they become.
+const BYTES_A_PIXEL: usize = 16;
+
+fn pixels_of(width: u32, height: u32) -> usize {
+    usize::try_from(u64::from(width) * u64::from(height)).unwrap_or(usize::MAX)
+}
+
+/// How many pixels a texture has, by its header: none for one that has none.
+pub(super) fn pixels_in(data: &[u8], format: ImageFormat) -> usize {
+    use image::ImageDecoder;
+    let format = match format {
+        ImageFormat::Png => image::ImageFormat::Png,
+        ImageFormat::Jpeg => image::ImageFormat::Jpeg,
+        ImageFormat::Webp => image::ImageFormat::WebP,
+        ImageFormat::Ktx2 => return 0,
+    };
+    open_texture(data, format).map_or(0, |texture| pixels_of(texture.dimensions().0, texture.dimensions().1))
+}
+
+/// Charge the pixels of a texture that is about to be decoded or made: each
+/// is held to its own size, and a scene may name thousands, or one thousands
+/// of times.
+fn charge_pixels(width: u32, height: u32, budget: &Budget) -> Result<(), String> {
+    budget.charge(Cost::Pixels, pixels_of(width, height), "the textures").map_err(reason_of)
+}
+
+/// What an error says, without what kind it is.
+fn reason_of(e: MeshError) -> String {
+    match e {
+        MeshError::Malformed(why) | MeshError::Unsupported(why) => why,
+        other => other.to_string(),
+    }
 }
 
 /// One channel of glTF's packed metallic-roughness map: a constant, or one
@@ -375,23 +454,25 @@ const MAX_PACKED_PIXELS: u64 = super::ktx2::MAX_PIXELS;
 /// glTF's metallic-roughness map — roughness in G, metallic in B (glTF 2.0
 /// §3.9.2) — from two separate sources, as a PNG at the larger map's size,
 /// each value baked in so the factors are 1. `None` when a map does not
-/// decode. Blender's glTF exporter merges separate images the same way.
-pub fn pack_metallic_roughness(metallic: &MrSource, roughness: &MrSource) -> Option<Vec<u8>> {
+/// decode. Blender's glTF exporter merges separate images the same way. The
+/// pixels it decodes and makes are charged to `budget`: past it there is no
+/// packed map either.
+pub(super) fn pack_metallic_roughness(metallic: &MrSource, roughness: &MrSource, budget: &Budget) -> Option<Vec<u8>> {
+    let pixels = |s: &MrSource| if let MrSource::Map { data, format, .. } = s { pixels_in(data, *format) } else { 0 };
+    budget.room(pixels(metallic).saturating_add(pixels(roughness)).saturating_mul(BYTES_A_PIXEL), "two maps, decoded").ok()?;
     let decode = |s: &MrSource| -> Option<Option<image::RgbaImage>> {
         let MrSource::Map { data, format, .. } = s else { return Some(None) };
-        let format = match format {
-            ImageFormat::Png => image::ImageFormat::Png,
-            ImageFormat::Jpeg => image::ImageFormat::Jpeg,
-            ImageFormat::Webp => image::ImageFormat::WebP,
-            ImageFormat::Ktx2 => return None,
-        };
-        Some(Some(decode_image(data, format).ok()?.into_rgba8()))
+        Some(Some(decode_image(data, *format, budget).ok()?.into_rgba8()))
     };
     let (m, r) = (decode(metallic)?, decode(roughness)?);
     let (w, h) = [&m, &r].into_iter().flatten().fold((1, 1), |(w, h), i| (w.max(i.width()), h.max(i.height())));
     if u64::from(w) * u64::from(h) > MAX_PACKED_PIXELS {
         return None;
     }
+    charge_pixels(w, h, budget).ok()?;
+    // What each was decoded in has been let go. Now there are both at that size,
+    // one of them as floats on its way there, and what is made of them.
+    budget.room(pixels_of(w, h).saturating_mul(4 + 4 + 16 + 4), "two maps made into one").ok()?;
     let fit = |i: Option<image::RgbaImage>| {
         i.map(|i| if i.dimensions() == (w, h) { i } else { image::imageops::resize(&i, w, h, image::imageops::FilterType::Triangle) })
     };
@@ -427,7 +508,8 @@ pub const TEXTURE_BUDGET: usize = super::MAX_INPUT_BYTES / 2;
 pub struct Undecodable {
     /// The texture, named with its format.
     pub texture: String,
-    /// Why: the KTX2 decoder's own words, empty for a broken WebP.
+    /// Why: the KTX2 decoder's own words, or the limit it is past; empty for
+    /// a broken WebP.
     pub reason: String,
 }
 
@@ -436,8 +518,10 @@ pub struct Undecodable {
 pub struct TranscodeReport {
     pub changed: bool,
     /// Textures dropped because they could not be decoded — a KTX2 one the
-    /// decoder refuses (ZLIB supercompression, a cube map, a broken file), or
-    /// a WebP one that is broken — each with the reason it gave.
+    /// decoder refuses (ZLIB supercompression, a cube map, a broken file), a
+    /// WebP one that is broken, or any past what one model's textures may
+    /// decode to ([`Cost::Pixels`], [`Cost::Expanded`]) — each with the
+    /// reason.
     pub dropped: Vec<Undecodable>,
     /// KTX2 textures left out because transcoding them would pass the
     /// scene's texture budget ([`TEXTURE_BUDGET`]), each named with its format.
@@ -668,10 +752,10 @@ pub fn drop_static_animations(scene: &mut Scene) -> usize {
 }
 
 /// Why an image goes from the scene instead of becoming a PNG.
+#[derive(Clone)]
 enum LeftOut {
-    /// It does not decode: the format named, and the decoder's reason (none
-    /// for a WebP).
-    Undecodable(&'static str, String),
+    /// It does not decode: the reason, none for a broken WebP.
+    Undecodable(String),
     /// A KTX2 image the budget has no room for ([`TEXTURE_BUDGET`]).
     OverBudget,
 }
@@ -680,12 +764,18 @@ enum LeftOut {
 /// conversion, whatever its colour tags say. A texture with no translucent
 /// pixel is an RGB PNG, one with some an RGBA one. Or why it cannot be one,
 /// in the decoder's words.
-fn ktx2_to_png(data: &[u8]) -> Result<Vec<u8>, String> {
+fn ktx2_to_png(data: &[u8], budget: &Budget) -> Result<Vec<u8>, String> {
     use image::ImageEncoder;
-    let decoded = super::ktx2::decode_rgba8(data).map_err(|e| match e {
-        super::MeshError::Malformed(why) | super::MeshError::Unsupported(why) => why.strip_prefix("KTX2 texture: ").unwrap_or(&why).to_string(),
-        other => other.to_string(),
-    })?;
+    let words = |e: MeshError| {
+        let why = reason_of(e);
+        why.strip_prefix("KTX2 texture: ").map(str::to_string).unwrap_or(why)
+    };
+    // Charged by its header: a file that fails in its last block has been
+    // decoded up to there.
+    let info = super::ktx2::probe(data).map_err(words)?;
+    charge_pixels(info.width, info.height, budget)?;
+    budget.room(pixels_of(info.width, info.height).saturating_mul(BYTES_A_PIXEL), "a texture, decoded").map_err(reason_of)?;
+    let decoded = super::ktx2::decode_rgba8(data).map_err(words)?;
     let (width, height, mut pixels) = (decoded.width, decoded.height, decoded.pixels);
     let opaque = pixels.chunks_exact(4).all(|px| px[3] == 255);
     if opaque {
@@ -699,6 +789,25 @@ fn ktx2_to_png(data: &[u8]) -> Result<Vec<u8>, String> {
     let mut png = Vec::new();
     image::codecs::png::PngEncoder::new(&mut png).write_image(&pixels, width, height, colour).map_err(|e| e.to_string())?;
     Ok(png)
+}
+
+/// `data`, a WebP texture, as a PNG of its pixels.
+fn webp_to_png(data: &[u8], budget: &Budget) -> Result<Vec<u8>, String> {
+    let mut png = Vec::new();
+    let decoded = decode_image(data, ImageFormat::Webp, budget)?;
+    decoded.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).map_err(|_| String::new())?;
+    Ok(png)
+}
+
+/// Of each image to transcode, the first that is the same file: itself, for
+/// most. A scene may name one file by thousands of images.
+fn first_of_each_file(images: &[Image]) -> Vec<usize> {
+    let mut first: HashMap<(&str, &[u8]), usize> = HashMap::new();
+    let of_each = images.iter().enumerate().map(|(i, img)| match img.format {
+        ImageFormat::Png | ImageFormat::Jpeg => i,
+        ImageFormat::Webp | ImageFormat::Ktx2 => *first.entry((img.format.extension(), img.data.as_slice())).or_insert(i),
+    });
+    of_each.collect()
 }
 
 /// Re-encode every WebP and KTX2 image as PNG: core glTF readers decode only
@@ -719,6 +828,11 @@ fn ktx2_to_png(data: &[u8]) -> Result<Vec<u8>, String> {
 /// each KTX2 image's, one at a time in image order. From the first KTX2 image
 /// whose PNG would pass the budget, every later one is left out, with
 /// [`TranscodeReport::over_budget`] naming it.
+///
+/// What the textures decode to is bounded for the scene as a whole too, WebP
+/// and KTX2 alike ([`Cost::Pixels`] and, for the PNGs made of them,
+/// [`Cost::Expanded`]): one past it is dropped as one that does not decode,
+/// the limit its reason. Images that are the same file are decoded once.
 pub fn transcode_textures(scene: &mut Scene) -> TranscodeReport {
     transcode(scene, true)
 }
@@ -732,68 +846,92 @@ pub fn transcode_textures_keeping_ktx2(scene: &mut Scene) -> TranscodeReport {
 
 /// `ktx2`: whether the KTX2 images are transcoded too, or left as they are.
 fn transcode(scene: &mut Scene, ktx2: bool) -> TranscodeReport {
+    transcode_within(scene, ktx2, &Budget::default())
+}
+
+/// [`transcode_textures`], or [`transcode_textures_keeping_ktx2`], in no more
+/// than so many bytes of `memory`, the scene's own among them. One that would
+/// take more is [`MeshError::Memory`], and `scene` is then left half done.
+pub fn transcode_textures_within(scene: &mut Scene, keep_ktx2: bool, memory: Option<usize>) -> Result<TranscodeReport, MeshError> {
+    let held = memory.map_or(0, |_| super::memory::of(scene));
+    let budget = Budget::default().within(memory.map(|memory| memory.saturating_sub(held)), super::MeshFormat::Glb);
+    let report = transcode_within(scene, !keep_ktx2, &budget);
+    match budget.settle() {
+        Ok(()) => Ok(report),
+        Err(MeshError::Memory { what, needs, most }) => Err(MeshError::Memory { what, needs: needs.saturating_add(held), most: most.max(memory.unwrap_or(0)) }),
+        Err(e) => Err(e),
+    }
+}
+
+/// [`transcode`], charged to `budget`.
+fn transcode_within(scene: &mut Scene, ktx2: bool, budget: &Budget) -> TranscodeReport {
     let mut report = TranscodeReport::default();
-    let mut dead_images: Vec<(usize, LeftOut)> = Vec::new();
+    let first = first_of_each_file(&scene.images);
+    // The images that go, in the order they are found out, and why each does.
+    let mut dead: Vec<usize> = Vec::new();
+    let mut left_out: Vec<Option<LeftOut>> = vec![None; scene.images.len()];
     let mut total: usize = scene.images.iter().filter(|i| matches!(i.format, ImageFormat::Png | ImageFormat::Jpeg)).map(|i| i.data.len()).sum();
-    for (i, img) in scene.images.iter_mut().enumerate().filter(|(_, img)| img.format == ImageFormat::Webp) {
-        match decode_image(&img.data, image::ImageFormat::WebP) {
-            Ok(decoded) => {
-                let mut png = Vec::new();
-                if decoded.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).is_ok() {
-                    total = total.saturating_add(png.len());
-                    img.data = png;
-                    img.format = ImageFormat::Png;
+    // The WebP ones first, which are never left out for `TEXTURE_BUDGET`.
+    for format in [ImageFormat::Webp, ImageFormat::Ktx2] {
+        let is_ktx2 = format == ImageFormat::Ktx2;
+        let mut full = is_ktx2 && total >= TEXTURE_BUDGET;
+        for i in 0..scene.images.len() {
+            if scene.images[i].format != format || (is_ktx2 && !ktx2) {
+                continue;
+            }
+            // The PNG an earlier image of the same file became is this one's
+            // too; an image is a PNG or left out once it has been seen.
+            let earlier = (first[i] < i).then_some(first[i]);
+            let made = match earlier.map(|f| &left_out[f]) {
+                _ if full => Err(LeftOut::OverBudget),
+                Some(Some(why)) => Err(why.clone()),
+                Some(None) => Ok(None),
+                None if is_ktx2 => ktx2_to_png(&scene.images[i].data, budget).map(Some).map_err(LeftOut::Undecodable),
+                None => webp_to_png(&scene.images[i].data, budget).map(Some).map_err(LeftOut::Undecodable),
+            };
+            let made = made.and_then(|png| {
+                let len = png.as_ref().map_or_else(|| scene.images[first[i]].data.len(), Vec::len);
+                if is_ktx2 && total.saturating_add(len) > TEXTURE_BUDGET {
+                    full = true;
+                    return Err(LeftOut::OverBudget);
+                }
+                budget.charge(Cost::Expanded, len, "the textures as PNG").map_err(|e| LeftOut::Undecodable(reason_of(e)))?;
+                total = total.saturating_add(len);
+                Ok(png.unwrap_or_else(|| scene.images[first[i]].data.clone()))
+            });
+            match made {
+                Ok(png) => {
+                    scene.images[i].data = png;
+                    scene.images[i].format = ImageFormat::Png;
                     report.changed = true;
-                } else {
-                    dead_images.push((i, LeftOut::Undecodable("WebP", String::new())));
+                }
+                Err(why) => {
+                    dead.push(i);
+                    left_out[i] = Some(why);
                 }
             }
-            Err(_) => dead_images.push((i, LeftOut::Undecodable("WebP", String::new()))),
         }
     }
-    let mut full = total >= TEXTURE_BUDGET;
-    for (i, img) in scene.images.iter_mut().enumerate().filter(|(_, img)| ktx2 && img.format == ImageFormat::Ktx2) {
-        if full {
-            dead_images.push((i, LeftOut::OverBudget));
-            continue;
-        }
-        match ktx2_to_png(&img.data) {
-            Ok(png) if total.saturating_add(png.len()) <= TEXTURE_BUDGET => {
-                total += png.len();
-                img.data = png;
-                img.format = ImageFormat::Png;
-                report.changed = true;
-            }
-            Ok(_) => {
-                full = true;
-                dead_images.push((i, LeftOut::OverBudget));
-            }
-            Err(why) => dead_images.push((i, LeftOut::Undecodable("KTX2", why))),
-        }
-    }
-    if dead_images.is_empty() {
+    if dead.is_empty() {
         return report;
     }
-    let dead_textures: Vec<usize> = scene
-        .textures
-        .iter()
-        .enumerate()
-        .filter(|(_, t)| dead_images.iter().any(|(i, _)| *i == t.image))
-        .map(|(i, _)| i)
-        .collect();
+    let dead_textures: Vec<bool> = scene.textures.iter().map(|t| left_out.get(t.image).is_some_and(Option::is_some)).collect();
     for m in &mut scene.materials {
         for (_, slot) in m.texture_slots_mut() {
-            if slot.as_ref().is_some_and(|t| dead_textures.contains(&t.texture)) {
+            if slot.as_ref().is_some_and(|t| dead_textures.get(t.texture) == Some(&true)) {
                 *slot = None;
                 report.changed = true;
             }
         }
     }
-    for (i, left_out) in dead_images {
-        let name = scene.images[i].name.clone().unwrap_or_else(|| format!("image {i}"));
-        match left_out {
-            LeftOut::Undecodable(format, reason) => report.dropped.push(Undecodable { texture: format!("{name} ({format})"), reason }),
-            LeftOut::OverBudget => report.over_budget.push(format!("{name} (KTX2)")),
+    for i in dead {
+        let image = &scene.images[i];
+        let name = image.name.clone().unwrap_or_else(|| format!("image {i}"));
+        let format = if image.format == ImageFormat::Ktx2 { "KTX2" } else { "WebP" };
+        match left_out[i].take() {
+            Some(LeftOut::Undecodable(reason)) => report.dropped.push(Undecodable { texture: format!("{name} ({format})"), reason }),
+            Some(LeftOut::OverBudget) => report.over_budget.push(format!("{name} ({format})")),
+            None => {}
         }
     }
     super::pose::prune_unused_textures(scene);
@@ -805,8 +943,17 @@ fn transcode(scene: &mut Scene, ktx2: bool) -> TranscodeReport {
 /// this file may name the `image` crate.
 #[cfg(test)]
 pub(super) fn png_rgba8(png: &[u8]) -> (u32, u32, bool, Vec<u8>) {
-    let decoded = decode_image(png, image::ImageFormat::Png).expect("a PNG");
+    let decoded = decode_image(png, ImageFormat::Png, &Budget::default()).expect("a PNG");
     (decoded.width(), decoded.height(), decoded.color().has_alpha(), decoded.to_rgba8().into_raw())
+}
+
+/// A PNG of one colour, `side` pixels wide and high, as small as its encoder
+/// makes it: for the tests of other files too.
+#[cfg(test)]
+pub(super) fn plain_png(side: u32, rgba: [u8; 4]) -> Vec<u8> {
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(side, side, image::Rgba(rgba)).write_to(&mut png, image::ImageFormat::Png).expect("a PNG");
+    png.into_inner()
 }
 
 #[cfg(test)]
@@ -1376,22 +1523,57 @@ mod tests {
     #[test]
     fn an_oversized_texture_is_refused_before_it_is_decoded() {
         let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
-        let mut chunk = |kind: &[u8], body: &[u8]| {
-            png.extend_from_slice(&(body.len() as u32).to_be_bytes());
-            let mut crc_input = kind.to_vec();
-            crc_input.extend_from_slice(body);
-            png.extend_from_slice(&crc_input);
-            png.extend_from_slice(&crc32(&crc_input).to_be_bytes());
-        };
         let mut ihdr = Vec::new();
         ihdr.extend_from_slice(&10_000u32.to_be_bytes());
         ihdr.extend_from_slice(&10_000u32.to_be_bytes());
         ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
-        chunk(b"IHDR", &ihdr);
-        // Image data that ends at once: the size alone must refuse it.
-        chunk(b"IDAT", &[0x78, 0x9c, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01]);
-        chunk(b"IEND", &[]);
-        assert!(matches!(decode_image(&png, image::ImageFormat::Png), Err(image::ImageError::Limits(_))));
+        png.extend(chunk(b"IHDR", &ihdr));
+        // A whole picture's data would be refused in the same words.
+        png.extend(chunk(b"IDAT", &[0x78, 0x9c, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01]));
+        png.extend(chunk(b"IEND", &[]));
+        let texture = open_texture(&png, image::ImageFormat::Png).unwrap();
+        assert!(image::ImageDecoder::total_bytes(&texture) > MAX_DECODED_IMAGE_BYTES);
+        drop(texture);
+        assert!(decode_image(&png, ImageFormat::Png, &Budget::default()).is_err());
+    }
+
+    /// A PNG's chunk: its length, its name, its body and their checksum.
+    fn chunk(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
+        let named = [kind, body].concat();
+        [&(body.len() as u32).to_be_bytes()[..], &named, &crc32(&named).to_be_bytes()].concat()
+    }
+
+    /// A few hundred bytes of a texture may unpack to a colour profile of
+    /// megabytes, and a model has room for thousands of them. It is read no
+    /// further than the texture's own length is worth, and the texture stands.
+    #[test]
+    fn a_textures_profile_is_unpacked_no_further_than_its_file_is_worth() {
+        use image::ImageDecoder;
+        let plain = fixtures::encode_png(8, 4, &[7u8; 8 * 4 * 4]);
+        let png = |profile: usize| {
+            let packed = super::super::fbx::deflate_zlib(&vec![0; profile]);
+            [&plain[..33], &chunk(b"iCCP", &[&b"a profile\0\0"[..], &packed].concat()), &plain[33..]].concat()
+        };
+        for (profile, read) in [(300, true), (1 << 20, false)] {
+            let file = png(profile);
+            let kept = open_texture(&file, image::ImageFormat::Png).unwrap().icc_profile().unwrap();
+            assert_eq!(kept.map(|kept| kept.len()), read.then_some(profile), "a profile of {profile} bytes in a file of {}", file.len());
+            let texture = decode_image(&file, ImageFormat::Png, &Budget::default()).expect("the texture itself is whole");
+            assert_eq!(texture.to_rgba8().into_raw(), vec![7; 8 * 4 * 4]);
+        }
+    }
+
+    /// A lossy WebP that says it is small, with a frame that isn't.
+    #[test]
+    fn a_webp_whose_frame_is_larger_than_it_says_is_no_texture() {
+        let mut file = b"RIFF\0\0\0\0WEBPVP8X\x0a\0\0\0\0\0\0\0\x17\0\0\x0f\0\0VP8 \x0a\0\0\0\0\0\0\x9d\x01\x2a".to_vec();
+        file.extend([0, 4, 0, 4]); // 1024 x 1024
+        let rest = file.len() as u32 - 8;
+        file[4..8].copy_from_slice(&rest.to_le_bytes());
+        assert!(open_texture(&file, image::ImageFormat::WebP).is_err());
+        let sides = file.len() - 4;
+        file[sides..].copy_from_slice(&[24, 0, 16, 0]);
+        assert_eq!(image::ImageDecoder::dimensions(&open_texture(&file, image::ImageFormat::WebP).unwrap()), (24, 16));
     }
 
     fn crc32(bytes: &[u8]) -> u32 {
@@ -1403,5 +1585,134 @@ mod tests {
             }
         }
         !crc
+    }
+
+    /// A lossless WebP of a `side` x `side` image of one colour.
+    fn webp(side: u32, rgba: [u8; 4]) -> Vec<u8> {
+        let img = image::RgbaImage::from_pixel(side, side, image::Rgba(rgba));
+        let mut out = Vec::new();
+        image::codecs::webp::WebPEncoder::new_lossless(&mut out).encode(img.as_raw(), side, side, image::ExtendedColorType::Rgba8).unwrap();
+        out
+    }
+
+    /// The textured fixture with `images`, and a texture for each, the first
+    /// two of which its second material draws with.
+    fn with_images(images: Vec<(&str, ImageFormat, Vec<u8>)>) -> Scene {
+        use super::super::scene::{Texture, TextureRef};
+        let mut s = fixtures::textured();
+        s.images = images.into_iter().map(|(name, format, data)| Image { name: Some(name.into()), format, data }).collect();
+        s.textures = (0..s.images.len()).map(|image| Texture { name: None, image, sampler: Default::default() }).collect();
+        let map = |texture: usize| Some(TextureRef { texture, uv_set: 0, transform: None });
+        (s.materials[1].base_color_texture, s.materials[1].emissive_texture) = (map(0), map(1));
+        s
+    }
+
+    const DOT_C: &[u8] = include_bytes!("testdata/ktx2/Dot_C.ktx2");
+
+    fn pixels_of(ktx2: &[u8]) -> usize {
+        let info = super::super::ktx2::probe(ktx2).unwrap();
+        info.width as usize * info.height as usize
+    }
+
+    /// A glTF of a few kilobytes may name one file by thousands of
+    /// images. It is decoded once, and each image has its PNG, which is
+    /// charged for each.
+    #[test]
+    fn images_of_one_file_are_decoded_once() {
+        let file = webp(8, [200, 10, 10, 255]);
+        let mut s = with_images(vec![
+            ("a", ImageFormat::Webp, file.clone()),
+            ("b", ImageFormat::Ktx2, DOT_C.to_vec()),
+            ("c", ImageFormat::Webp, file.clone()),
+            ("d", ImageFormat::Ktx2, DOT_C.to_vec()),
+            ("e", ImageFormat::Webp, webp(8, [10, 200, 10, 255])),
+        ]);
+        let budget = Budget::default();
+        let report = transcode_within(&mut s, true, &budget);
+        assert_eq!(report, TranscodeReport { changed: true, ..Default::default() });
+        assert!(s.images.iter().all(|i| i.format == ImageFormat::Png && i.data.starts_with(b"\x89PNG")));
+        let png = |i: usize| &s.images[i].data;
+        assert!(png(0) == png(2) && png(1) == png(3) && png(0) != png(4) && png(0) != png(1));
+        assert_eq!(budget.spent(Cost::Pixels), 2 * 8 * 8 + pixels_of(DOT_C), "two WebP files and one KTX2");
+        assert_eq!(budget.spent(Cost::Expanded), s.images.iter().map(|i| i.data.len()).sum::<usize>());
+    }
+
+    /// What a scene's textures decode to has a limit of its own. The
+    /// one past it goes, named with the limit, as one that does not decode
+    /// does, and the rest are kept.
+    #[test]
+    fn a_texture_past_what_a_scene_may_decode_is_left_out_and_named() {
+        let images = || with_images(vec![("small", ImageFormat::Webp, webp(8, [1, 2, 3, 255])), ("large", ImageFormat::Webp, webp(16, [4, 5, 6, 255]))]);
+        let one_png = {
+            let budget = Budget::default();
+            let mut s = with_images(vec![("small", ImageFormat::Webp, webp(8, [1, 2, 3, 255]))]);
+            s.materials[1].emissive_texture = None;
+            transcode_within(&mut s, true, &budget);
+            budget.spent(Cost::Expanded)
+        };
+        for (cost, cap, unit) in [(Cost::Pixels, 8 * 8 + 16 * 16 - 1, "texture pixels"), (Cost::Expanded, one_png, "bytes of unpacked data")] {
+            let mut s = images();
+            let report = transcode_within(&mut s, true, &Budget::default().capped(cost, cap));
+            let notes = report.notes();
+            assert_eq!(notes.len(), 1, "{notes:?}");
+            assert!(notes[0].starts_with("texture large (WebP) could not be decoded and was left out: ") && notes[0].contains(&format!("limit of {cap} {unit}")), "{notes:?}");
+            assert_eq!(s.images.iter().map(|i| i.name.as_deref()).collect::<Vec<_>>(), [Some("small")]);
+            assert!(s.materials[1].base_color_texture.is_some() && s.materials[1].emissive_texture.is_none());
+            s.validate().unwrap();
+        }
+    }
+
+    /// A KTX2 whose last block is broken has been decoded up to there, and is
+    /// charged for it: thousands of them would otherwise cost nothing.
+    #[test]
+    fn a_texture_that_does_not_decode_is_charged_all_the_same() {
+        // Its first level (KTX 2.0's Level Index, at byte 80: offset, length)
+        // ends in a UASTC block of the reserved mode.
+        let mut file = include_bytes!("testdata/ktx2/uastc_all_modes.ktx2").to_vec();
+        let number = |at: usize| u64::from_le_bytes(file[at..at + 8].try_into().unwrap()) as usize;
+        let last_block = number(80) + number(88) - 16;
+        file[last_block] = 0x45;
+        let pixels = pixels_of(&file);
+        let mut s = with_images(vec![("fine", ImageFormat::Webp, webp(8, [1, 2, 3, 255])), ("broken", ImageFormat::Ktx2, file)]);
+        let budget = Budget::default();
+        let report = transcode_within(&mut s, true, &budget);
+        assert_eq!(report.dropped.len(), 1, "{report:?}");
+        assert!(report.dropped[0].texture == "broken (KTX2)" && report.dropped[0].reason.contains("reserved mode code"), "{report:?}");
+        assert_eq!(budget.spent(Cost::Pixels), 8 * 8 + pixels);
+    }
+
+    /// Two thin maps make a large one: 8,192 by 1 and 1 by 8,192, some KB of file,
+    /// took 1.3 GB, and were counted as the two of them.
+    #[test]
+    fn a_packed_map_is_made_in_the_memory_there_is() {
+        let map = |width: u32, height: u32| {
+            let mut png = std::io::Cursor::new(Vec::new());
+            image::DynamicImage::new_rgba8(width, height).write_to(&mut png, image::ImageFormat::Png).unwrap();
+            png.into_inner()
+        };
+        let (flat, tall) = (map(256, 1), map(1, 256));
+        let source = |data| MrSource::Map { data, format: ImageFormat::Png, channel: 0, scale: 1.0, bias: 0.0 };
+        let pack = |memory: usize| {
+            let budget = Budget::default().within(Some(memory), super::super::MeshFormat::Usdz);
+            (pack_metallic_roughness(&source(&flat[..]), &source(&tall[..]), &budget).is_some(), budget.settle())
+        };
+        let (made, refused) = pack(1_000_000);
+        assert!(!made && matches!(refused, Err(MeshError::Memory { needs, .. }) if needs > 24 * 256 * 256), "{refused:?}");
+        assert_eq!(pack(4_000_000), (true, Ok(())));
+    }
+
+    /// Every way a texture is decoded here is charged, and past the limit
+    /// answers as for one that does not decode.
+    #[test]
+    fn means_and_packed_maps_are_charged_their_pixels() {
+        let png = fixtures::encode_png(8, 4, &[7u8; 8 * 4 * 4]);
+        let map = MrSource::Map { data: &png, format: ImageFormat::Png, channel: 0, scale: 1.0, bias: 0.0 };
+        let budget = Budget::default().capped(Cost::Pixels, 32 + 96);
+        assert!(channel_means_within(&png, ImageFormat::Png, &budget).is_some());
+        assert_eq!(budget.spent(Cost::Pixels), 32);
+        assert!(pack_metallic_roughness(&map, &map, &budget).is_some());
+        assert_eq!(budget.spent(Cost::Pixels), 32 + 96, "two maps read and one made");
+        assert!(channel_means_within(&png, ImageFormat::Png, &budget).is_none());
+        assert!(pack_metallic_roughness(&map, &MrSource::Constant(1.0), &budget).is_none());
     }
 }

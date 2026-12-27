@@ -4,16 +4,17 @@
 // unit-tested. Its ranges are the server's: the gateway's settings serve them
 // (`GatewaySettingsView.limits`); where none are served, a whole number goes
 // as typed and the server's 400 says its range.
-import type { AccessSettings, PutAppAccessRequest, SettingRange } from '@litegen/sdk';
+import type { AccessSettings, AppAccessSettings, PutAppAccessRequest, SettingRange } from '@litegen/sdk';
+import { wholeIn } from '../numbers';
+
+/** What a gateway does with files. `local_store_days`: how long its own disk keeps them while nobody has set a time; null once somebody did, and where a bucket has them. */
+export type EffectiveAccess = AccessSettings & { local_store_days?: number | null };
 
 /** The served ranges the form holds to, when the page has them. */
 export interface AccessLimits {
   ttl?: SettingRange;
   retentionDays?: SettingRange;
 }
-
-const outside = (n: number, range: SettingRange | undefined) => !Number.isInteger(n) || (range !== undefined && (n < range.min || n > range.max));
-const within = (range: SettingRange | undefined) => (range ? ` from ${range.min} to ${range.max}` : '');
 
 /** The form as typed: `''` in any field means "use the next layer". */
 export interface AccessForm {
@@ -26,26 +27,30 @@ export interface AccessForm {
   signedLinks: string;
 }
 
+/** The form for what is set; a setting left out follows the next layer. */
+export function accessFormOf(set: AppAccessSettings['overrides']): AccessForm {
+  return {
+    mode: set.mode ?? '',
+    ownerScope: set.owner_scope ?? '',
+    ttl: set.signed_url_ttl_seconds?.toString() ?? '',
+    keepOutputs: set.keep_outputs?.toString() ?? '',
+    retentionDays: set.retention_days?.toString() ?? '',
+    signedLinks: set.signed_links ?? '',
+  };
+}
+
 /** The request body for the form, or why it can't be sent. */
 export function accessBody(form: AccessForm, limits: AccessLimits = {}): { body?: PutAppAccessRequest; error?: string } {
   const body: PutAppAccessRequest = {};
   if (form.mode) body.mode = form.mode as PutAppAccessRequest['mode'];
   if (form.ownerScope) body.owner_scope = form.ownerScope as PutAppAccessRequest['owner_scope'];
-  const ttl = form.ttl.trim();
-  if (ttl !== '') {
-    const n = Number(ttl);
-    if (outside(n, limits.ttl)) return { error: `Link life must be a whole number of seconds${within(limits.ttl)}.` };
-    body.signed_url_ttl_seconds = n;
-  }
+  const ttl = wholeIn(form.ttl, 'Link life', limits.ttl, 'a whole number of seconds');
+  if (typeof ttl === 'string') return { error: ttl };
+  if (ttl !== null) body.signed_url_ttl_seconds = ttl;
   if (form.keepOutputs === 'true' || form.keepOutputs === 'false') body.keep_outputs = form.keepOutputs === 'true';
-  const days = form.retentionDays.trim();
-  if (days !== '') {
-    const n = Number(days);
-    if (outside(n, limits.retentionDays)) {
-      return { error: `Retention must be a whole number of days${within(limits.retentionDays)}; 0 keeps files until they are deleted.` };
-    }
-    body.retention_days = n;
-  }
+  const days = wholeIn(form.retentionDays, 'Retention', limits.retentionDays, 'a whole number of days');
+  if (typeof days === 'string') return { error: days };
+  if (days !== null) body.retention_days = days;
   if (form.signedLinks) body.signed_links = form.signedLinks as PutAppAccessRequest['signed_links'];
   return { body };
 }
@@ -65,7 +70,7 @@ const WHO: Record<AccessSettings['owner_scope'], string> = {
 
 /** One line saying whether files are kept, how links work, who may open
  * them, and when kept files are deleted. */
-export function describeAccess(s: AccessSettings): string {
+export function describeAccess(s: EffectiveAccess): string {
   const parts: string[] = [];
   if (!s.keep_outputs) parts.push('keeps nothing');
   switch (s.mode) {
@@ -81,6 +86,8 @@ export function describeAccess(s: AccessSettings): string {
     default:
       parts.push(String(s.mode));
   }
-  if (s.retention_days > 0) parts.push(`deleted after ${s.retention_days} day${s.retention_days === 1 ? '' : 's'}`);
+  const days = (n: number) => `${n} day${n === 1 ? '' : 's'}`;
+  if (s.retention_days > 0) parts.push(`deleted after ${days(s.retention_days)}`);
+  else if (s.local_store_days && s.keep_outputs) parts.push(`deleted from this gateway’s disk after ${days(s.local_store_days)}, as nobody has set a time`);
   return parts.join(' · ');
 }

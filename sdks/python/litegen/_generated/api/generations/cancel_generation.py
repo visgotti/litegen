@@ -41,6 +41,14 @@ def _parse_response(
         response_200 = CancelledGeneration.from_dict(response.json())
 
         return response_200
+    if response.status_code == 400:
+        response_400 = ErrorResponse.from_dict(response.json())
+
+        return response_400
+    if response.status_code == 401:
+        response_401 = ErrorResponse.from_dict(response.json())
+
+        return response_401
     if response.status_code == 403:
         response_403 = ErrorResponse.from_dict(response.json())
 
@@ -49,10 +57,30 @@ def _parse_response(
         response_404 = ErrorResponse.from_dict(response.json())
 
         return response_404
+    if response.status_code == 408:
+        response_408 = ErrorResponse.from_dict(response.json())
+
+        return response_408
     if response.status_code == 409:
         response_409 = ErrorResponse.from_dict(response.json())
 
         return response_409
+    if response.status_code == 413:
+        response_413 = ErrorResponse.from_dict(response.json())
+
+        return response_413
+    if response.status_code == 415:
+        response_415 = ErrorResponse.from_dict(response.json())
+
+        return response_415
+    if response.status_code == 422:
+        response_422 = ErrorResponse.from_dict(response.json())
+
+        return response_422
+    if response.status_code == 503:
+        response_503 = ErrorResponse.from_dict(response.json())
+
+        return response_503
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
     else:
@@ -76,9 +104,9 @@ def sync_detailed(
     client: Union[AuthenticatedClient, Client],
     body: CancelGenerationBody,
 ) -> Response[Union[CancelledGeneration, ErrorResponse]]:
-    r"""PATCH /v1/generations/{id} — Soft-cancel a generation.
+    r"""PATCH /v1/generations/{id} — Cancel a generation, and give back what it was charged.
     Live: `curl -X PATCH https://app.litegen.ai/api/v1/generations/{id} -H \"Authorization: Bearer
-    sk_live_...\" -d '{\"status\":\"cancelled\"}'`
+    sk_live_...\" -H \"Content-Type: application/json\" -d '{\"status\":\"cancelled\"}'`
 
     Args:
         id (str):
@@ -110,9 +138,9 @@ def sync(
     client: Union[AuthenticatedClient, Client],
     body: CancelGenerationBody,
 ) -> Optional[Union[CancelledGeneration, ErrorResponse]]:
-    r"""PATCH /v1/generations/{id} — Soft-cancel a generation.
+    r"""PATCH /v1/generations/{id} — Cancel a generation, and give back what it was charged.
     Live: `curl -X PATCH https://app.litegen.ai/api/v1/generations/{id} -H \"Authorization: Bearer
-    sk_live_...\" -d '{\"status\":\"cancelled\"}'`
+    sk_live_...\" -H \"Content-Type: application/json\" -d '{\"status\":\"cancelled\"}'`
 
     Args:
         id (str):
@@ -139,9 +167,9 @@ async def asyncio_detailed(
     client: Union[AuthenticatedClient, Client],
     body: CancelGenerationBody,
 ) -> Response[Union[CancelledGeneration, ErrorResponse]]:
-    r"""PATCH /v1/generations/{id} — Soft-cancel a generation.
+    r"""PATCH /v1/generations/{id} — Cancel a generation, and give back what it was charged.
     Live: `curl -X PATCH https://app.litegen.ai/api/v1/generations/{id} -H \"Authorization: Bearer
-    sk_live_...\" -d '{\"status\":\"cancelled\"}'`
+    sk_live_...\" -H \"Content-Type: application/json\" -d '{\"status\":\"cancelled\"}'`
 
     Args:
         id (str):
@@ -171,9 +199,9 @@ async def asyncio(
     client: Union[AuthenticatedClient, Client],
     body: CancelGenerationBody,
 ) -> Optional[Union[CancelledGeneration, ErrorResponse]]:
-    r"""PATCH /v1/generations/{id} — Soft-cancel a generation.
+    r"""PATCH /v1/generations/{id} — Cancel a generation, and give back what it was charged.
     Live: `curl -X PATCH https://app.litegen.ai/api/v1/generations/{id} -H \"Authorization: Bearer
-    sk_live_...\" -d '{\"status\":\"cancelled\"}'`
+    sk_live_...\" -H \"Content-Type: application/json\" -d '{\"status\":\"cancelled\"}'`
 
     Args:
         id (str):

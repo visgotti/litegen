@@ -15,18 +15,13 @@ def _get_kwargs(
     end_user_id: str,
     *,
     body: LimitsInput,
-    org_id: Union[None, Unset, str] = UNSET,
+    org_id: Union[Unset, str] = UNSET,
 ) -> Dict[str, Any]:
     headers: Dict[str, Any] = {}
 
     params: Dict[str, Any] = {}
 
-    json_org_id: Union[None, Unset, str]
-    if isinstance(org_id, Unset):
-        json_org_id = UNSET
-    else:
-        json_org_id = org_id
-    params["org_id"] = json_org_id
+    params["org_id"] = org_id
 
     params = {k: v for k, v in params.items() if v is not UNSET and v is not None}
 
@@ -58,6 +53,30 @@ def _parse_response(
         response_400 = ErrorResponse.from_dict(response.json())
 
         return response_400
+    if response.status_code == 401:
+        response_401 = ErrorResponse.from_dict(response.json())
+
+        return response_401
+    if response.status_code == 408:
+        response_408 = ErrorResponse.from_dict(response.json())
+
+        return response_408
+    if response.status_code == 413:
+        response_413 = ErrorResponse.from_dict(response.json())
+
+        return response_413
+    if response.status_code == 415:
+        response_415 = ErrorResponse.from_dict(response.json())
+
+        return response_415
+    if response.status_code == 422:
+        response_422 = ErrorResponse.from_dict(response.json())
+
+        return response_422
+    if response.status_code == 503:
+        response_503 = ErrorResponse.from_dict(response.json())
+
+        return response_503
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
     else:
@@ -80,18 +99,22 @@ def sync_detailed(
     *,
     client: Union[AuthenticatedClient, Client],
     body: LimitsInput,
-    org_id: Union[None, Unset, str] = UNSET,
+    org_id: Union[Unset, str] = UNSET,
 ) -> Response[Union[EntityLimits, ErrorResponse]]:
     """PUT /v1/end-users/{end_user_id}/limits — An end user's budget and caps.
-    Registers the end user if it was never seen.
+    Registers the end user if it was never seen. These limits take the place of
+    the gateway's default budget for end users. So while there is one, a request
+    says what of the budget: `max_budget_usd` is a number, or `null` for no budget
+    at all. Left out, it is refused.
 
     Args:
         end_user_id (str):
-        org_id (Union[None, Unset, str]):
+        org_id (Union[Unset, str]):
         body (LimitsInput): Request body for `PUT …/limits`. A full replacement of the
             configurable
-            fields: an omitted field is cleared. Accumulated spend is kept unless the
-            budget window changes, which starts a fresh window from now.
+            fields: an omitted field is cleared. Accumulated spend is kept unless
+            `budget_duration` changes, which starts a fresh window from now, with
+            nothing spent.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -119,18 +142,22 @@ def sync(
     *,
     client: Union[AuthenticatedClient, Client],
     body: LimitsInput,
-    org_id: Union[None, Unset, str] = UNSET,
+    org_id: Union[Unset, str] = UNSET,
 ) -> Optional[Union[EntityLimits, ErrorResponse]]:
     """PUT /v1/end-users/{end_user_id}/limits — An end user's budget and caps.
-    Registers the end user if it was never seen.
+    Registers the end user if it was never seen. These limits take the place of
+    the gateway's default budget for end users. So while there is one, a request
+    says what of the budget: `max_budget_usd` is a number, or `null` for no budget
+    at all. Left out, it is refused.
 
     Args:
         end_user_id (str):
-        org_id (Union[None, Unset, str]):
+        org_id (Union[Unset, str]):
         body (LimitsInput): Request body for `PUT …/limits`. A full replacement of the
             configurable
-            fields: an omitted field is cleared. Accumulated spend is kept unless the
-            budget window changes, which starts a fresh window from now.
+            fields: an omitted field is cleared. Accumulated spend is kept unless
+            `budget_duration` changes, which starts a fresh window from now, with
+            nothing spent.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -153,18 +180,22 @@ async def asyncio_detailed(
     *,
     client: Union[AuthenticatedClient, Client],
     body: LimitsInput,
-    org_id: Union[None, Unset, str] = UNSET,
+    org_id: Union[Unset, str] = UNSET,
 ) -> Response[Union[EntityLimits, ErrorResponse]]:
     """PUT /v1/end-users/{end_user_id}/limits — An end user's budget and caps.
-    Registers the end user if it was never seen.
+    Registers the end user if it was never seen. These limits take the place of
+    the gateway's default budget for end users. So while there is one, a request
+    says what of the budget: `max_budget_usd` is a number, or `null` for no budget
+    at all. Left out, it is refused.
 
     Args:
         end_user_id (str):
-        org_id (Union[None, Unset, str]):
+        org_id (Union[Unset, str]):
         body (LimitsInput): Request body for `PUT …/limits`. A full replacement of the
             configurable
-            fields: an omitted field is cleared. Accumulated spend is kept unless the
-            budget window changes, which starts a fresh window from now.
+            fields: an omitted field is cleared. Accumulated spend is kept unless
+            `budget_duration` changes, which starts a fresh window from now, with
+            nothing spent.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -190,18 +221,22 @@ async def asyncio(
     *,
     client: Union[AuthenticatedClient, Client],
     body: LimitsInput,
-    org_id: Union[None, Unset, str] = UNSET,
+    org_id: Union[Unset, str] = UNSET,
 ) -> Optional[Union[EntityLimits, ErrorResponse]]:
     """PUT /v1/end-users/{end_user_id}/limits — An end user's budget and caps.
-    Registers the end user if it was never seen.
+    Registers the end user if it was never seen. These limits take the place of
+    the gateway's default budget for end users. So while there is one, a request
+    says what of the budget: `max_budget_usd` is a number, or `null` for no budget
+    at all. Left out, it is refused.
 
     Args:
         end_user_id (str):
-        org_id (Union[None, Unset, str]):
+        org_id (Union[Unset, str]):
         body (LimitsInput): Request body for `PUT …/limits`. A full replacement of the
             configurable
-            fields: an omitted field is cleared. Accumulated spend is kept unless the
-            budget window changes, which starts a fresh window from now.
+            fields: an omitted field is cleared. Accumulated spend is kept unless
+            `budget_duration` changes, which starts a fresh window from now, with
+            nothing spent.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

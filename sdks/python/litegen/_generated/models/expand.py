@@ -10,14 +10,14 @@ T = TypeVar("T", bound="Expand")
 
 @_attrs_define
 class Expand:
-    """Pixels to add to each side of the init image's canvas (3D doc §4): the
+    """Pixels to add to each side of the init image's canvas: the
     result is the whole canvas, with the source at (`left`, `top`).
 
         Attributes:
-            bottom (Union[Unset, int]):
-            left (Union[Unset, int]):
-            right (Union[Unset, int]):
-            top (Union[Unset, int]):
+            bottom (Union[Unset, int]): Pixels added at the bottom.
+            left (Union[Unset, int]): Pixels added on the left.
+            right (Union[Unset, int]): Pixels added on the right.
+            top (Union[Unset, int]): Pixels added at the top.
     """
 
     bottom: Union[Unset, int] = UNSET

@@ -3,8 +3,11 @@
  * they are unit-testable without a DOM and so the component module exports
  * only components (react-refresh requires that for hot reload).
  */
-import type { ModelInfo, ModelSchema } from '@litegen/sdk';
+import type { ModelCapabilities, ModelInfo, ModelSchema, ProviderCatalogEntry } from '@litegen/sdk';
+import { formatCost } from '../money';
+import { curl } from './code-samples';
 import { allShareOneJob, derivableValues, promptUsage, roleLabel } from '../playground/params';
+import { ENDPOINT, runKindOf } from '../playground/run';
 
 /** Display name for every `ModelCapabilities` boolean flag, in the order the
  *  chips are rendered. Keep this in step with the schema: a flag with no entry
@@ -51,7 +54,11 @@ const CAP_LABELS: Record<string, string> = {
   lossy_only: 'Lossy output only',
 };
 
-type Caps = Record<string, unknown>;
+/** A capability flag in words. One served later than this page was made is its own name, readable. */
+export function capabilityLabel(flag: string): string {
+  return CAP_LABELS[flag] ?? flag.replace(/^supports_/, '').replace(/_/g, ' ');
+}
+
 const listOf = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 
 /**
@@ -61,28 +68,23 @@ const listOf = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
  * retires. Fields the model does not report are left out.
  */
 export function catalogFacts(model: ModelInfo): Array<[string, string]> {
-  const c = (model.capabilities ?? {}) as Caps;
+  const c = model.capabilities;
   const rows: Array<[string, string]> = [];
   const add = (label: string, value: unknown) => {
     if (value != null && value !== '') rows.push([label, String(value)]);
   };
   add('Task', c.task);
   if (c.max_keyframes != null) {
-    add('Keyframes', `up to ${String(c.max_keyframes)}${c.keyframe_timing ? ` · ${String(c.keyframe_timing)}` : ''}`);
+    add('Keyframes', `up to ${c.max_keyframes}${c.keyframe_timing ? ` · ${c.keyframe_timing}` : ''}`);
   }
-  const durations = listOf(c.duration_values);
-  if (durations.length) add('Durations', durations.map(d => `${String(d)} s`).join(', '));
+  add('Durations', c.duration_values?.map(d => `${d} s`).join(', '));
   add('Region input', c.region_input);
   add('Mask convention', c.mask_convention);
   add('Unmasked pixels', c.preserves_unmasked);
-  const textures = listOf(c.texture_resolutions);
-  if (textures.length) add('Texture resolutions', `${textures.join(', ')} px`);
-  const layout = listOf(c.layout_kinds);
-  if (layout.length) add('Layout boxes', layout.join(', '));
-  const prompts = listOf(c.segmentation_prompts);
-  if (prompts.length) add('Segmentation prompts', prompts.join(', '));
-  const directions = listOf(c.directions);
-  if (directions.length) add('Directions', directions.join(', '));
+  if (c.texture_resolutions?.length) add('Texture resolutions', `${c.texture_resolutions.join(', ')} px`);
+  add('Layout boxes', c.layout_kinds?.join(', '));
+  add('Segmentation prompts', c.segmentation_prompts?.join(', '));
+  add('Directions', c.directions?.join(', '));
   if (c.pixel_size != null) add('Pixel size', typeof c.pixel_size === 'object' ? JSON.stringify(c.pixel_size) : c.pixel_size);
   add('Extend output', c.extend_output);
   if (model.deprecated_at) add('Deprecated', model.deprecated_at);
@@ -90,13 +92,45 @@ export function catalogFacts(model: ModelInfo): Array<[string, string]> {
   return rows;
 }
 
+/** What a model needs beside its vendor's key, in the words that key's form asks for it, or '' when the key is enough. */
+export function neededSetting(model: ModelInfo, vendor: Pick<ProviderCatalogEntry, 'settings'> | undefined): string {
+  const key = model.needs_setting;
+  return key ? vendor?.settings.find(s => s.key === key)?.label ?? key : '';
+}
+
+/**
+ * What a long prompt adds to the price of a model whose vendor bills text by
+ * the token (a rule that counts `prompt_tokens_over_1000`), or '' for any
+ * other: the one part of a price that nothing chosen in a form shows. A token
+ * costs millionths of a dollar, so the rate is per million, as vendors give it.
+ */
+export function longPromptPrice(model: ModelInfo): string {
+  const rule = model.pricing?.variable_pricing?.find(r => r.per_item === 'prompt_tokens_over_1000' && r.add_per_item_usd != null);
+  return rule?.add_per_item_usd != null ? `+ ${formatCost(rule.add_per_item_usd * 1e6)} per 1M tokens of the prompt past its first 1,000` : '';
+}
+
 /** Labels for the capability flags a model reports as true, CAP_LABELS order. */
-export function capabilityLabels(capabilities: unknown): string[] {
-  const flags = (capabilities ?? {}) as Record<string, unknown>;
+export function capabilityLabels(capabilities: Partial<ModelCapabilities>): string[] {
+  const flags = capabilities as Record<string, unknown>;
   return Object.entries(CAP_LABELS).filter(([k]) => flags[k]).map(([, label]) => label);
 }
 
 type AnySpec = { kind?: string; [k: string]: unknown };
+
+/** What the clip or mesh an operation works on must be: `mp4/mov · 3 to 30 s · up to 200 MB`. */
+export function sourceLimits(spec: AnySpec): string {
+  const [min, max, bytes, faces] = [spec.min_duration_s, spec.max_duration_s, spec.max_bytes, spec.max_faces];
+  const formats = listOf(spec.formats).join('/');
+  return [
+    formats && spec.kind === 'source_model' ? `${formats} (others are converted)` : formats,
+    min != null && max != null ? `${String(min)} to ${String(max)} s` : max != null ? `up to ${String(max)} s` : min != null ? `at least ${String(min)} s` : '',
+    typeof bytes === 'number' ? `up to ${(bytes / 1e6).toLocaleString('en-US', { maximumFractionDigits: 1 })} MB` : '',
+    typeof faces === 'number' ? `up to ${faces.toLocaleString('en-US')} triangles` : '',
+    spec.requires_skin === true ? 'rigged' : '',
+    spec.requires_texture === true ? 'textured' : '',
+    spec.own_generations_only === true ? 'made by the same vendor, with the same key' : '',
+  ].filter(Boolean).join(' · ');
+}
 
 /** Compact one-line summary of a param spec (kind + allowed/range + default). */
 export function describeSpec(spec: AnySpec): string {
@@ -113,13 +147,8 @@ export function describeSpec(spec: AnySpec): string {
         + (spec.text_to_motion != null ? ' · or from a prompt' : '');
     }
     case 'source_model':
-    case 'source_video': {
-      const [min, max] = [spec.min_duration_s, spec.max_duration_s];
-      const lasts = min != null && max != null ? ` · ${String(min)} to ${String(max)} s`
-        : max != null ? ` · up to ${String(max)} s`
-        : min != null ? ` · at least ${String(min)} s` : '';
-      return `${kind}: a ${strs(spec.formats).join('/') || 'file'}, by generation id or URL${lasts}`;
-    }
+    case 'source_video':
+      return [`${kind}: by generation id, URL or upload`, sourceLimits(spec)].filter(Boolean).join(' · ');
     case 'palette':
       return `palette: up to ${String(spec.max_colors ?? '')} colours${spec.forced === true ? ' (forced)' : ''}`;
     case 'layout':
@@ -148,16 +177,17 @@ export function describeSpec(spec: AnySpec): string {
     }
     return `${kind}: ${values.join(' | ')}${budget}`;
   }
-  const allowed = (spec.allowed as string[] | undefined) ?? (spec.enum_values as string[] | undefined);
-  if (Array.isArray(allowed) && allowed.length) return `${kind}: ${allowed.join(' | ')}`;
-  if (spec.min != null || spec.max != null) return `${kind} ${spec.min ?? ''}–${spec.max ?? ''}`;
-  if (spec.default != null) return `${kind} (default ${String(spec.default)})`;
-  return kind;
+  const allowed = [spec.allowed, spec.enum_values, spec.values].map(listOf).find(list => list.length > 0 && list.every(v => typeof v !== 'object'));
+  const bare = allowed ? `${kind}: ${allowed.join(' | ')}` : spec.min != null || spec.max != null ? `${kind} ${spec.min ?? ''}–${spec.max ?? ''}` : kind;
+  // What the price in the list is for, too.
+  const preset = spec.default != null && typeof spec.default !== 'object' ? String(spec.default) : '';
+  if (!preset) return bare;
+  return bare === kind ? `${kind} (default ${preset})` : `${bare} · default ${preset}`;
 }
 
 /** How the drawer states the model's prompt rule. */
 export function describePrompt(schema: ModelSchema): string {
-  const max = (schema as unknown as { prompt?: { max_length?: number | null } }).prompt?.max_length;
+  const max = schema.prompt.max_length;
   const limit = typeof max === 'number' ? ` · up to ${max.toLocaleString()} characters` : '';
   switch (promptUsage(schema)) {
     case 'unused': return 'Not used — this model generates from the input image';
@@ -175,11 +205,8 @@ export interface RefRoleRow {
 
 /** One row per reference-image role the model accepts, in a readable form. */
 export function refRoleRows(schema: ModelSchema | null | undefined): RefRoleRow[] {
-  const roles = (schema as unknown as { ref_inputs?: { roles?: Record<string, { required?: boolean; min_count?: number; max_count?: number }> } } | null | undefined)
-    ?.ref_inputs?.roles ?? {};
-  return Object.entries(roles).map(([role, r]) => {
-    const min = r.min_count ?? 0;
-    const max = r.max_count ?? 0;
+  return Object.entries(schema?.ref_inputs?.roles ?? {}).map(([role, r]) => {
+    const { min_count: min, max_count: max } = r;
     const required = r.required === true && min > 0;
     const count = min === max ? `exactly ${max}` : min > 0 ? `${min}–${max}` : `up to ${max}`;
     return { role, label: roleLabel(role), rule: `${required ? 'required' : 'optional'} · ${count}` };
@@ -199,10 +226,10 @@ export const EXAMPLE_IMAGE_BASE64 = '<base64 PNG, JPEG, WebP or GIF, or a data: 
  * reads the prompt is not shown one.
  */
 export function exampleBody(model: ModelInfo, schema: ModelSchema | null | undefined): Record<string, unknown> {
-  const caps = (model.capabilities ?? {}) as Caps;
+  const caps = model.capabilities;
   if (caps.task === 'segment') {
     // `/v1/images/segmentations`: an image and what to select in it.
-    const kind = listOf(caps.segmentation_prompts)[0] ?? 'point';
+    const kind = caps.segmentation_prompts?.[0] ?? 'point';
     const prompt = kind === 'text' ? { type: 'text', text: 'the main object' }
       : kind === 'box' ? { type: 'box', x: 0, y: 0, w: 256, h: 256 }
         : { type: 'point', x: 256, y: 256 };
@@ -215,59 +242,26 @@ export function exampleBody(model: ModelInfo, schema: ModelSchema | null | undef
   }
   if (model.media_type === 'image') body.n = 1;
   const refs: Array<{ type: 'url'; value: string; role: string }> = [];
-  const roles = (schema as unknown as { ref_inputs?: { roles?: Record<string, { required?: boolean; min_count?: number }> } } | null | undefined)
-    ?.ref_inputs?.roles ?? {};
-  for (const [role, r] of Object.entries(roles)) {
-    const min = r.min_count ?? 0;
-    if (r.required === true && min > 0) {
-      for (let i = 0; i < min; i++) refs.push({ type: 'url', value: EXAMPLE_IMAGE_URL, role });
+  for (const [role, r] of Object.entries(schema?.ref_inputs?.roles ?? {})) {
+    if (r.required === true) {
+      for (let i = 0; i < r.min_count; i++) refs.push({ type: 'url', value: EXAMPLE_IMAGE_URL, role });
     }
   }
   if (refs.length) body.reference_images = refs;
   // An operation reads a source by generation id (`GET /v1/generations/{id}`).
-  const params = ((schema as unknown as { params?: Record<string, AnySpec> } | null | undefined)?.params) ?? {};
+  const params = (schema?.params ?? {}) as Record<string, AnySpec>;
   for (const [name, spec] of Object.entries(params)) {
     if (spec.kind === 'source_model' || spec.kind === 'source_video') body[name] = { type: 'generation', value: '<generation id>' };
   }
   return body;
 }
 
-/** The family endpoint a model's generations go to. */
+/** The endpoint a model's generations go to. */
 export function generationEndpoint(model: ModelInfo): string {
-  if ((model.capabilities as Caps | undefined)?.task === 'segment') return '/v1/images/segmentations';
-  return model.media_type === 'model3d' ? '/v1/models3d/generations'
-    : model.media_type === 'video' ? '/v1/videos/generations'
-    : '/v1/images/generations';
+  return ENDPOINT[runKindOf(model)];
 }
 
-export function buildCurl(model: ModelInfo, schema?: ModelSchema | null): string {
-  return [
-    `curl -X POST $LITEGEN_BASE${generationEndpoint(model)} \\`,
-    `  -H "Authorization: Bearer $LITEGEN_KEY" \\`,
-    `  -H "Content-Type: application/json" \\`,
-    `  -d '${JSON.stringify(exampleBody(model, schema))}'`,
-  ].join('\n');
-}
-
-/** How many decimals a number really has: its digits to 12 places, trailing
- *  zeros dropped, so binary noise (0.1 * 3) is not shown as a digit. */
-function decimalsOf(x: number): number {
-  const fraction = Math.abs(x).toFixed(12).split('.')[1] ?? '';
-  return fraction.replace(/0+$/, '').length;
-}
-
-/**
- * A dollar amount as the API serves it, a quote or a charge: never rounded,
- * every digit it has and at least two (`$0.00033`, `$0.2113536`, `$3.20`).
- */
-export function formatCost(usd: number): string {
-  return `$${usd.toFixed(Math.max(2, decimalsOf(usd)))}`;
-}
-
-/**
- * A model's catalog price as the API serves it (website N3), with what it
- * buys: `base_cost_usd` is the vendor's price for the model's default request.
- */
-export function formatPrice(usd: number): string {
-  return `${formatCost(usd)} / request`;
+/** A request to the model as one command, to the API at `address`. */
+export function buildCurl(address: string, model: ModelInfo, schema?: ModelSchema | null): string {
+  return curl({ address, route: generationEndpoint(model), body: exampleBody(model, schema) });
 }

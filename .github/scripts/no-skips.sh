@@ -4,7 +4,7 @@
 #
 # litegen's environment-gated tests pass, silently, when what they need is
 # missing: the Postgres suites without LITEGEN_PG_TEST_URL, the Redis suites
-# (shared limits, slots, cache, events and tests/scaling_replicas.rs) without
+# (shared limits, slots, cache, events and tests/api/scaling_replicas.rs) without
 # LITEGEN_REDIS_TEST_URL, the real-bucket tests without
 # LITEGEN_S3_TEST_ENDPOINT, the hook suites without python3, node or bun,
 # model3d_chain without scripts/mesh-verify's packages. CI provides all of

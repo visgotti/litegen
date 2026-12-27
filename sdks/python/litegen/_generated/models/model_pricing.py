@@ -1,4 +1,4 @@
-from typing import TYPE_CHECKING, Any, Dict, List, Type, TypeVar, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Type, TypeVar, Union, cast
 
 from attrs import define as _attrs_define
 from attrs import field as _attrs_field
@@ -17,17 +17,41 @@ class ModelPricing:
     """
     Attributes:
         base_cost_usd (float): Base cost per image/video in USD.
+        default_seconds (Union[None, Unset, float]): How many seconds of video `base_cost_usd` is for: what a request
+            that
+            names no length gets. Absent where every length costs the same, and on
+            an edit that is as long as its source.
+        usd_per_second (Union[None, Unset, float]): A video model that costs so much a second: what a second costs, at
+            the
+            model's defaults, so that `usd_per_second` times `default_seconds` is
+            `base_cost_usd`. On an edit that is as long as its source, a second of
+            the source. Absent where the price doesn't follow the length evenly, or
+            at all.
         variable_pricing (Union[Unset, List['PriceRule']]): How the price follows the request: ordered rules over a
             running
             price that starts at `base_cost_usd` (see `PriceRule`).
     """
 
     base_cost_usd: float
+    default_seconds: Union[None, Unset, float] = UNSET
+    usd_per_second: Union[None, Unset, float] = UNSET
     variable_pricing: Union[Unset, List["PriceRule"]] = UNSET
     additional_properties: Dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
         base_cost_usd = self.base_cost_usd
+
+        default_seconds: Union[None, Unset, float]
+        if isinstance(self.default_seconds, Unset):
+            default_seconds = UNSET
+        else:
+            default_seconds = self.default_seconds
+
+        usd_per_second: Union[None, Unset, float]
+        if isinstance(self.usd_per_second, Unset):
+            usd_per_second = UNSET
+        else:
+            usd_per_second = self.usd_per_second
 
         variable_pricing: Union[Unset, List[Dict[str, Any]]] = UNSET
         if not isinstance(self.variable_pricing, Unset):
@@ -43,6 +67,10 @@ class ModelPricing:
                 "base_cost_usd": base_cost_usd,
             }
         )
+        if default_seconds is not UNSET:
+            field_dict["default_seconds"] = default_seconds
+        if usd_per_second is not UNSET:
+            field_dict["usd_per_second"] = usd_per_second
         if variable_pricing is not UNSET:
             field_dict["variable_pricing"] = variable_pricing
 
@@ -55,6 +83,24 @@ class ModelPricing:
         d = src_dict.copy()
         base_cost_usd = d.pop("base_cost_usd")
 
+        def _parse_default_seconds(data: object) -> Union[None, Unset, float]:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            return cast(Union[None, Unset, float], data)
+
+        default_seconds = _parse_default_seconds(d.pop("default_seconds", UNSET))
+
+        def _parse_usd_per_second(data: object) -> Union[None, Unset, float]:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            return cast(Union[None, Unset, float], data)
+
+        usd_per_second = _parse_usd_per_second(d.pop("usd_per_second", UNSET))
+
         variable_pricing = []
         _variable_pricing = d.pop("variable_pricing", UNSET)
         for variable_pricing_item_data in _variable_pricing or []:
@@ -64,6 +110,8 @@ class ModelPricing:
 
         model_pricing = cls(
             base_cost_usd=base_cost_usd,
+            default_seconds=default_seconds,
+            usd_per_second=usd_per_second,
             variable_pricing=variable_pricing,
         )
 

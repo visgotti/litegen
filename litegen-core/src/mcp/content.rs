@@ -10,8 +10,11 @@ use serde_json::{json, Value};
 
 use super::auth::Caller;
 use super::dispatch::{self, HttpReply};
-use super::registry::ToolSpec;
-use super::McpShared;
+use super::registry::{SpecKind, ToolSpec};
+use super::schema::GENERATE_IMAGE;
+use super::{words, McpShared};
+use crate::util::blocking::image_work;
+use crate::util::content::{decode_base64, decode_image, picture_memory};
 
 /// The most text one result may carry: under claude.ai's ~150,000-character
 /// cap and near Claude Code's 25,000-token one.
@@ -25,8 +28,10 @@ const PREVIEW_QUALITY: u8 = 80;
 const LARGE_IMAGE_QUALITY: u8 = 92;
 /// Largest image fetched for a preview.
 const MAX_PREVIEW_SOURCE_BYTES: usize = 16 * 1024 * 1024;
+/// How long that image's host has to send it.
+const PREVIEW_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
 /// Largest file embedded in a result; above it, a link (or an error).
-const MAX_EMBEDDED_BYTES: usize = 8 * 1024 * 1024;
+pub const MAX_EMBEDDED_BYTES: usize = 8 * 1024 * 1024;
 /// Largest image asset returned as a preview by get_generation_asset.
 const MAX_PREVIEWED_ASSET_BYTES: usize = 4 * 1024 * 1024;
 /// A `b64_json` longer than this is replaced in text and structured copies.
@@ -39,21 +44,28 @@ pub async fn to_result(shared: &McpShared, caller: &Caller, spec: &ToolSpec, arg
     // to read. The tool was asked for that report, so it is the result.
     let report = name == "get_provider_health" && reply.status == axum::http::StatusCode::SERVICE_UNAVAILABLE && is_health_report(reply);
     if !reply.status.is_success() && !report {
-        let mut result = error_result(reply, serde_json::from_slice(&reply.body).ok());
+        let mut result = error_result(spec, reply, serde_json::from_slice(&reply.body).ok());
         if reply.status == axum::http::StatusCode::BAD_REQUEST && names_an_own_file(shared, args) {
             result.content.push(ContentBlock::text(OWN_FILE_BY_ID));
         }
         return result;
     }
-    let is_json = content_type(reply).is_none_or(|ct| ct.contains("json")) && serde_json::from_slice::<Value>(&reply.body).is_ok();
-    if !is_json {
-        return file_result(shared, caller, spec, args, reply).await;
-    }
-    let mut parsed: Value = serde_json::from_slice(&reply.body).unwrap_or(Value::Null);
-    let sources = if wants_previews(spec, args) { image_sources(name, &parsed) } else { Vec::new() };
+    let says_json = content_type(reply).is_none_or(|ct| ct.contains("json"));
+    let json = (says_json && !reply.file).then(|| serde_json::from_slice::<Value>(&reply.body).ok()).flatten();
+    let Some(mut parsed) = json else {
+        let mut result = file_result(shared, caller, spec, args, reply).await;
+        for said in notes(reply) {
+            note(&mut result, said);
+        }
+        return result;
+    };
+    let sources = if wants_previews(args) { pictures_in(name, &parsed) } else { Vec::new() };
     let files = inline_files(shared, caller, name, &mut parsed).await;
     match name {
+        "get_model" => tell_what_there_is(&mut parsed),
         "list_models" => summarize_models(&mut parsed),
+        "list_generations" => summarize_generations(&mut parsed),
+        "list_gateway_models" => summarize_gateway_models(&mut parsed),
         "create_upload" => say_how_to_send(&mut parsed),
         _ => {}
     }
@@ -64,14 +76,21 @@ pub async fn to_result(shared: &McpShared, caller: &Caller, spec: &ToolSpec, arg
     if nothing_usable {
         note(&mut result, NOTHING_USABLE);
     }
+    if name == "get_my_limits" && result.structured_content.as_ref().is_some_and(|limits| limits["total"] == 0) {
+        note(&mut result, "Nothing limits you here: no budget, no list of models and no rate.");
+    }
     if name == "create_upload" {
         note(&mut result, AFTER_AN_UPLOAD_LINK);
+    }
+    if name == GENERATE_IMAGE && reply.status == axum::http::StatusCode::ACCEPTED {
+        let id = result.structured_content.as_ref().and_then(|job| job["id"].as_str()).unwrap_or_default().to_string();
+        note(&mut result, format!("The image is still being made. Call wait_for_generation with id \"{id}\" for it: don't send this request again, or you pay for two."));
     }
     if let Some(value) = &result.structured_content {
         result.content.extend(links(name, value));
     }
     result.content.extend(files);
-    result.content.extend(previews(shared, caller, sources).await);
+    attach(&mut result, previews(shared, caller, sources).await);
     result
 }
 
@@ -94,7 +113,7 @@ fn say_how_to_send(link: &mut Value) {
     link["reference"] = reference;
 }
 
-const AFTER_AN_UPLOAD_LINK: &str = "Within 15 minutes, run command in a shell on the machine that has the file, with its path for FILE. Then pass reference in reference_images, with a role, or as source_video or source_model, with its format; segment_image takes the id as image_upload_id. If you have no shell, give the user the command, or ask for a public URL.";
+const AFTER_AN_UPLOAD_LINK: &str = "Within 15 minutes, run command in a shell on the machine that has the file, with its path for FILE. Then pass reference in reference_images, with a role, or as source_video or source_model, with its format; segment_image takes the id as image_upload_id, and convert_3d_model as source_upload_id. If you have no shell, give the user the command, or ask for a public URL.";
 
 /// Say something beside a result's data. It goes into the data, as `_notes`,
 /// and so into both copies of the result. A text block of its own would be
@@ -120,7 +139,7 @@ fn is_health_report(reply: &HttpReply) -> bool {
 }
 
 /// What follows an empty `list_models`: why it can be empty, and who can fix it.
-const NOTHING_USABLE: &str = "No model matches that you can use right now: your key's or organization's limits allow none, or the provider of each one they allow isn't set up. all: true lists every model, and is_available says which have a provider. A gateway admin sets up a provider on /admin/mcp.";
+const NOTHING_USABLE: &str = "No model matches that you can use right now: your key's or organization's limits allow none, there is no vendor key you may use for those they allow, or that key lacks what the model needs beside it (its needs_setting). all: true lists every model, and is_available says which you can use. An organization can store vendor keys of its own (Providers in the dashboard); a gateway admin sets up a provider on /admin/mcp.";
 
 /// A 2xx JSON reply as a result: base64 image data replaced by a pointer,
 /// then fitted under the size cap, as `structuredContent` and as text.
@@ -137,7 +156,8 @@ fn shaped_json(spec: &ToolSpec, reply: &HttpReply, body: Option<Value>) -> CallT
         None => json!({ "value": String::from_utf8_lossy(&reply.body) }),
     };
     redact_base64(&mut value);
-    let value = fit(spec.def.name, value, MAX_TEXT_CHARS);
+    let pages = matches!(&spec.kind, SpecKind::Http(plan) if plan.query.iter().any(|name| name == "per_page"));
+    let value = fit(spec.def.name, pages, value, MAX_TEXT_CHARS);
     let mut result = CallToolResult::success(vec![ContentBlock::text(value.to_string())]);
     result.structured_content = Some(value);
     for said in notes(reply) {
@@ -147,7 +167,7 @@ fn shaped_json(spec: &ToolSpec, reply: &HttpReply, body: Option<Value>) -> CallT
 }
 
 /// A non-2xx reply as a tool error: "HTTP 402 budget_exceeded: …".
-pub fn error_result(reply: &HttpReply, parsed: Option<Value>) -> CallToolResult {
+pub fn error_result(spec: &ToolSpec, reply: &HttpReply, parsed: Option<Value>) -> CallToolResult {
     let error = parsed
         .as_ref()
         .and_then(|v| v.get("error"))
@@ -158,7 +178,8 @@ pub fn error_result(reply: &HttpReply, parsed: Option<Value>) -> CallToolResult 
         .or_else(|| error.get("type"))
         .and_then(Value::as_str)
         .unwrap_or_else(|| reply.status.canonical_reason().unwrap_or("error"));
-    let message = error.get("message").and_then(Value::as_str).unwrap_or("");
+    // Written for whoever calls the API: an agent has tools and no routes.
+    let message = words::here(error.get("message").and_then(Value::as_str).unwrap_or(""), spec.def.surfaces);
     let mut text = format!("HTTP {} {}: {}", reply.status.as_u16(), code, message);
     // A 504 `vendor_timeout` whose job can still be delivered names the
     // generation it goes to, still `processing`.
@@ -166,9 +187,14 @@ pub fn error_result(reply: &HttpReply, parsed: Option<Value>) -> CallToolResult 
     if let Some(id) = error.get("generation_id").and_then(Value::as_str).filter(|id| processing && !id.is_empty()) {
         text.push_str(&format!(" The job is still running as generation {id}: call wait_for_generation with id \"{id}\" for its result."));
     }
-    if PICK_ANOTHER_MODEL.contains(&code) {
-        let end = if text.ends_with('.') { "" } else { "." };
-        text.push_str(&format!("{end} list_models shows the models you can use."));
+    let end = |text: &str| if text.ends_with(['.', '?']) { "" } else { "." };
+    // Not where the message has named the model already: the list is long.
+    if PICK_ANOTHER_MODEL.contains(&code) && !message.contains("list_models") && !message.contains("Did you mean") {
+        text.push_str(&format!("{} list_models shows the models you can use.", end(&text)));
+    }
+    if error.get("retryable").and_then(Value::as_bool) == Some(true) {
+        let after = reply.headers.get("retry-after").and_then(|v| v.to_str().ok()).map(|secs| format!(" in {secs} s")).unwrap_or_default();
+        text.push_str(&format!("{} You can send it again{after}.", end(&text)));
     }
     let mut result = CallToolResult::error(vec![ContentBlock::text(text)]);
     result.structured_content = Some(json!({ "status": reply.status.as_u16(), "error": error }));
@@ -193,6 +219,15 @@ pub(crate) fn notes(reply: &HttpReply) -> Vec<String> {
     if reply.headers.get("x-litegen-cache").and_then(|v| v.to_str().ok()) == Some("hit") {
         notes.push("Note: answered from LiteGen's cache: the output of an earlier identical request, not a new generation.".to_string());
     }
+    if let Some(lost) = reply.headers.get("x-litegen-conversion-losses").and_then(|v| v.to_str().ok()) {
+        notes.push(format!("Note: the format converted to can't hold everything the input has. Left out: {}.", lost.replace(',', ", ").replace('_', " ")));
+    }
+    if let Some(warned) = reply.headers.get("x-litegen-conversion-warnings").and_then(|v| v.to_str().ok()) {
+        notes.push(format!("Note: reading the input dropped or approximated this: {warned}"));
+    }
+    if let Some(cut) = reply.headers.get("x-litegen-truncated").and_then(|v| v.to_str().ok()) {
+        notes.push(format!("Note: this answer holds {cut} rows that match. There are later ones: the next page has them. page says which, and per_page how many rows a page of a list has."));
+    }
     notes
 }
 
@@ -203,7 +238,8 @@ fn content_type(reply: &HttpReply) -> Option<String> {
 // ─── Size ─────────────────────────────────────────────────────────────────────
 
 /// What `list_models` keeps of each model's own fields.
-const MODEL_SUMMARY_FIELDS: [&str; 10] = ["id", "name", "description", "provider", "media_type", "task", "status", "replaced_by", "is_available", "tags"];
+const MODEL_SUMMARY_FIELDS: [&str; 11] =
+    ["id", "name", "description", "provider", "media_type", "task", "status", "replaced_by", "is_available", "needs_setting", "tags"];
 
 /// Cut each model of a `list_models` answer to what an agent chooses by, its
 /// task and price among it. A whole entry is about 2,000 characters, most of
@@ -212,7 +248,13 @@ const MODEL_SUMMARY_FIELDS: [&str; 10] = ["id", "name", "description", "provider
 pub fn summarize_models(list: &mut Value) {
     let Some(models) = list.get_mut("data").and_then(Value::as_array_mut) else { return };
     for model in models.iter_mut() {
-        let (task, price) = (model["capabilities"]["task"].take(), model["pricing"]["base_cost_usd"].take());
+        let (task, mut pricing) = (model["capabilities"]["task"].take(), model["pricing"].take());
+        let from_text = match model["media_type"].as_str() {
+            Some("video") => "supports_text_to_video",
+            Some("model3d") => "supports_text_to_3d",
+            _ => "supports_text_to_image",
+        };
+        let needs_image = task == "generate" && model["capabilities"][from_text] == false;
         let Value::Object(fields) = model else { continue };
         fields.insert("task".into(), task);
         fields.retain(|k, v| {
@@ -221,39 +263,138 @@ pub fn summarize_models(list: &mut Value) {
                 || (k == "is_available" && *v == true);
             MODEL_SUMMARY_FIELDS.contains(&k.as_str()) && !usual && !v.is_null() && v != ""
         });
-        fields.insert("base_cost_usd".into(), price);
+        if needs_image {
+            fields.insert("needs_image".into(), json!(true));
+        }
+        for part in ["base_cost_usd", "usd_per_second", "default_seconds"] {
+            if let Some(price) = pricing.get_mut(part).map(Value::take).filter(|v| !v.is_null()) {
+                fields.insert(part.into(), price);
+            }
+        }
     }
     list["_compact"] = json!(
-        "Each model is a summary, with the price in USD of its default request. It generates (task), is active (status) and its provider is set up (is_available) unless it says otherwise. get_model has a model's parameters, capabilities and price rules."
+        "Each model is a summary, with the price in USD of its default request (base_cost_usd): for a clip that is default_seconds long, at usd_per_second. It generates (task) from a prompt alone, without a picture (needs_image), is active (status) and its provider is set up (is_available) unless it says otherwise. get_model has a model's parameters, capabilities and price rules."
     );
+}
+
+/// Whether a field of an answer holds nothing.
+pub fn is_nothing(value: &Value) -> bool {
+    match value {
+        Value::Null => true,
+        Value::String(text) => text.is_empty(),
+        Value::Array(items) => items.is_empty(),
+        Value::Object(fields) => fields.is_empty(),
+        _ => false,
+    }
+}
+
+/// Leave out of a `get_model` answer what tells an agent nothing: a bound, a
+/// default or a list of values that a param doesn't have, how LiteGen writes the
+/// references to the vendor, and of a movement that it doesn't loop.
+fn tell_what_there_is(model: &mut Value) {
+    fn clear(value: &mut Value) {
+        match value {
+            Value::Object(fields) => fields.retain(|name, inner| {
+                clear(inner);
+                !is_nothing(inner) && name != "provider_format" && !(name == "loopable" && *inner == false)
+            }),
+            Value::Array(items) => items.iter_mut().for_each(clear),
+            _ => {}
+        }
+    }
+    let Value::Object(fields) = model else { return };
+    // That it takes no params at all, or nothing in `extra`, is worth its word.
+    fields.retain(|_, field| {
+        clear(field);
+        !field.is_null()
+    });
+    if fields.get("params").is_some_and(|params| params.pointer("/animations/presets").is_some()) {
+        fields.insert("_compact".into(), json!("A preset is made to loop only where it says so (loopable)."));
+    }
+}
+
+/// How much of a prompt or an error a line of `list_generations` has.
+const LISTED_TEXT: usize = 200;
+
+/// Cut each row of a `list_generations` answer to what one is found by. A whole
+/// one is a stored record, with its lease, its digests and the parameters that
+/// were not sent: a page of fifty was over what a client shows of a result.
+fn summarize_generations(list: &mut Value) {
+    const KEPT: [&str; 7] = ["id", "status", "media_type", "model", "created_at", "cost_usd", "result_url"];
+    let beginning = |text: &str| match text.char_indices().nth(LISTED_TEXT - 1) {
+        Some((cut, _)) if text.chars().count() > LISTED_TEXT => format!("{}…", &text[..cut]),
+        _ => text.to_string(),
+    };
+    let Some(rows) = list.get_mut("data").and_then(Value::as_array_mut) else { return };
+    for row in rows {
+        let prompt = row.pointer("/metadata/request/prompt").and_then(Value::as_str).filter(|prompt| !prompt.is_empty()).map(beginning);
+        let error = row["error_message"].as_str().map(beginning);
+        let progress = matches!(row["status"].as_str(), Some("pending" | "processing")).then(|| row["progress"].take());
+        let Value::Object(fields) = row else { continue };
+        fields.retain(|name, value| KEPT.contains(&name.as_str()) && !value.is_null());
+        for (name, value) in [("prompt", prompt.map(Value::from)), ("error", error.map(Value::from)), ("progress", progress)] {
+            fields.extend(value.map(|value| (name.to_string(), value)));
+        }
+    }
+    list["_compact"] = json!("Each generation is a line to find it by, with the beginning of its prompt and of its error. get_generation has all of one.");
+}
+
+/// Cut each row of a `list_gateway_models` answer to its id, its medium and what
+/// sets it apart: whole ones are some 2,000 characters each, and the gateway has
+/// hundreds.
+fn summarize_gateway_models(list: &mut Value) {
+    let Some(rows) = list.get_mut("data").and_then(Value::as_array_mut) else { return };
+    for row in rows {
+        let schema = row["schema"].take();
+        let mut line = serde_json::Map::from_iter([("id".to_string(), row["id"].take()), ("media_type".to_string(), schema["media_type"].clone())]);
+        for (name, value, usual) in [
+            ("source", &row["source"], json!("catalog")),
+            ("disabled", &row["disabled"], json!(false)),
+            ("task", &schema["task"], json!("generate")),
+            ("status", &schema["status"], json!("active")),
+        ] {
+            if !value.is_null() && *value != usual {
+                line.insert(name.to_string(), value.clone());
+            }
+        }
+        *row = Value::Object(line);
+    }
+    list["_compact"] = json!("Each model comes from the catalog (source), is switched on (disabled), generates (task) and is active (status) unless it says otherwise. get_gateway_model has all of one.");
 }
 
 fn chars(value: &Value) -> usize {
     value.to_string().len()
 }
 
-/// What a model list too long to fit gives up, in turn, before any model does:
-/// a model that isn't listed is one the agent doesn't know exists.
-const MODEL_FIELDS_DROPPED: [&str; 4] = ["description", "tags", "name", "provider"];
+/// What a list too long to fit gives up, in turn, before any row of it does, and
+/// what it then says: a model that isn't listed is one the agent doesn't know
+/// exists.
+fn given_up(tool: &str) -> Option<(&'static [&'static str], &'static str)> {
+    match tool {
+        "list_models" => Some((&["description", "tags", "name", "provider"], " To see more of each, ask for one media_type or one provider.")),
+        // A signed link is longer than all the rest of its line.
+        "list_generations" => Some((&["result_url"], " The links are left out here.")),
+        _ => None,
+    }
+}
 
-/// What a model list aims to stay under. Every generation starts with one, and
-/// Claude Code saves a result over 50,000 characters to a file instead of
-/// showing it.
-const MODEL_LIST_CHARS: usize = 45_000;
+/// What such a list aims to stay under: Claude Code saves a result over 50,000
+/// characters to a file instead of showing it.
+const LIST_CHARS: usize = 45_000;
 
-/// `list`, giving up as few of [`MODEL_FIELDS_DROPPED`] as get it under
-/// `max_chars`, or all of them where that isn't enough.
-fn shorter_models(mut list: Value, max_chars: usize) -> Value {
+/// `list`, giving up as few of the fields `dropped` as get it under `max_chars`,
+/// or all of them where that isn't enough.
+fn shorter(mut list: Value, (dropped, saying): (&[&str], &str), max_chars: usize) -> Value {
     if chars(&list) <= max_chars {
         return list;
     }
     if let Some(Value::String(note)) = list.get_mut("_compact") {
-        note.push_str(" To see more of each, ask for one media_type or one provider.");
+        note.push_str(saying);
     }
-    for dropped in MODEL_FIELDS_DROPPED {
+    for dropped in dropped {
         for model in list.get_mut("data").and_then(Value::as_array_mut).into_iter().flatten() {
             if let Value::Object(fields) = model {
-                fields.remove(dropped);
+                fields.remove(*dropped);
             }
         }
         if chars(&list) <= max_chars {
@@ -263,17 +404,18 @@ fn shorter_models(mut list: Value, max_chars: usize) -> Value {
     list
 }
 
-/// Keep a result under `max_chars` of JSON. `list_models` first says less
-/// about each model, to fit [`MODEL_LIST_CHARS`] if it can; then the result's
-/// main list is halved until it fits, and `_truncated` says how many entries
-/// are shown and how to ask for fewer.
-pub fn fit(tool: &str, mut value: Value, max_chars: usize) -> Value {
-    if tool == "list_models" {
-        let short = shorter_models(value.clone(), MODEL_LIST_CHARS.min(max_chars));
-        if chars(&short) <= MODEL_LIST_CHARS.min(max_chars) {
+/// Keep a result under `max_chars` of JSON. A list that can first says less
+/// about each row ([`given_up`]), to fit [`LIST_CHARS`] if that is enough; then
+/// the result's main list is halved until it fits, and `_truncated` says how many
+/// entries are shown and how to get at the others: a page at a time where the
+/// tool `pages` its answers.
+pub fn fit(tool: &str, pages: bool, mut value: Value, max_chars: usize) -> Value {
+    if let Some(less) = given_up(tool) {
+        let short = shorter(value.clone(), less, LIST_CHARS.min(max_chars));
+        if chars(&short) <= LIST_CHARS.min(max_chars) {
             return short;
         }
-        value = shorter_models(value, max_chars);
+        value = shorter(value, less, max_chars);
     }
     if chars(&value) <= max_chars {
         return value;
@@ -290,7 +432,11 @@ pub fn fit(tool: &str, mut value: Value, max_chars: usize) -> Value {
         value["_truncated"] = json!({
             "shown": shown,
             "total": total,
-            "hint": "Fewer results: use the tool's page/per_page or filter arguments.",
+            "hint": if pages {
+                format!("This is the beginning of the answer. With per_page {shown} a page fits: page then goes through all of them.")
+            } else {
+                "This is the beginning of the answer, which is longer than MCP can hand over. Ask for less of it, or use the HTTP API.".to_string()
+            },
         });
     }
     value
@@ -373,20 +519,29 @@ async fn stored_urls(shared: &McpShared, caller: &Caller, id: &str) -> std::coll
 /// what the JSON says in its place. One over the embed limit goes as a
 /// full-size JPEG, since nothing else of it exists.
 async fn embed_image(stem: String, mime: String, data: String) -> (String, Option<ContentBlock>) {
-    let shaped = tokio::task::spawn_blocking(move || {
-        let data = data.split_once(";base64,").map(|(_, d)| d).unwrap_or(&data);
-        let bytes = base64::engine::general_purpose::STANDARD.decode(data.trim()).ok()?;
-        if bytes.len() <= MAX_EMBEDDED_BYTES {
+    let shaped = match decode_base64(&data) {
+        Ok(bytes) if bytes.len() <= MAX_EMBEDDED_BYTES => {
             let format = crate::proxy::storage::image_format(&mime);
-            return Some((bytes, mime, format!("{stem}.{format}"), ""));
+            Some((bytes, mime, format!("{stem}.{format}"), ""))
         }
-        let image = image::load_from_memory(&bytes).ok()?;
-        let jpeg = encode_jpeg(&image, LARGE_IMAGE_QUALITY).filter(|j| j.len() <= MAX_EMBEDDED_BYTES)?;
-        Some((jpeg, "image/jpeg".to_string(), format!("{stem}.jpg"), ", as a full-size JPEG because the original is over MCP's 8 MiB limit"))
-    })
-    .await;
+        Ok(bytes) => image_work(picture_memory([&bytes[..]]), move || {
+            let (image, transparent) = over_a_checkerboard(decode_image(&bytes).ok()?);
+            encode_jpeg(&image, LARGE_IMAGE_QUALITY).filter(|j| j.len() <= MAX_EMBEDDED_BYTES).map(|jpeg| (jpeg, transparent))
+        })
+        .await
+        .ok()
+        .flatten()
+        .map(|(jpeg, transparent)| {
+            let how = match transparent {
+                false => ", as a full-size JPEG because the original is over MCP's 8 MiB limit",
+                true => ", as a full-size JPEG because the original is over MCP's 8 MiB limit: a checkerboard stands for what is transparent in it",
+            };
+            (jpeg, "image/jpeg".to_string(), format!("{stem}.jpg"), how)
+        }),
+        Err(_) => None,
+    };
     match shaped {
-        Ok(Some((bytes, mime, uri, how))) => {
+        Some((bytes, mime, uri, how)) => {
             let said = format!("<{} bytes, embedded in this result as {uri}{how}>", bytes.len());
             let blob = ResourceContents::blob(base64::engine::general_purpose::STANDARD.encode(bytes), uri).with_mime_type(mime);
             (said, Some(ContentBlock::resource(blob)))
@@ -485,78 +640,128 @@ pub fn mime_for(format: &str, kind: &str) -> String {
 pub enum ImageSource {
     Url(String),
     Base64(String),
+    Bytes(bytes::Bytes),
 }
 
-fn wants_previews(spec: &ToolSpec, args: &JsonObject) -> bool {
-    spec.def.name == "generate_image" && args.get("preview").and_then(Value::as_bool) != Some(false)
+fn wants_previews(args: &JsonObject) -> bool {
+    args.get("preview").and_then(Value::as_bool) != Some(false)
 }
 
-fn image_sources(tool: &str, value: &Value) -> Vec<ImageSource> {
-    if tool != "generate_image" {
-        return Vec::new();
+/// The pictures to show beside a result: the images just made, or those of a
+/// job that is done.
+fn pictures_in(tool: &str, value: &Value) -> Vec<ImageSource> {
+    let url = |item: &Value| item["url"].as_str().map(|url| ImageSource::Url(url.to_string()));
+    match tool {
+        "generate_image" => {
+            let images = value["data"].as_array().into_iter().flatten();
+            images.filter_map(|item| item["b64_json"].as_str().map(|b| ImageSource::Base64(b.to_string())).or_else(|| url(item))).take(MAX_PREVIEWS).collect()
+        }
+        // The images themselves, and of a mesh the picture its vendor drew. A
+        // status route has `assets`; a stored record, `metadata.assets`.
+        "get_generation" | "get_3d_model_status" | "wait_for_generation" if value["status"] == "completed" => {
+            let assets = value["assets"].as_array().or_else(|| value["metadata"]["assets"].as_array());
+            let pictures = assets.into_iter().flatten().filter(|asset| ["image", "preview"].iter().any(|kind| asset["kind"] == *kind));
+            pictures.filter_map(url).take(MAX_PREVIEWS).collect()
+        }
+        _ => Vec::new(),
     }
-    value["data"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|item| {
-            item["b64_json"]
-                .as_str()
-                .map(|b| ImageSource::Base64(b.to_string()))
-                .or_else(|| item["url"].as_str().map(|u| ImageSource::Url(u.to_string())))
-        })
-        .take(MAX_PREVIEWS)
-        .collect()
+}
+
+/// Add the pictures of a finished job to its `result`, unless the call said not to.
+pub async fn add_pictures(shared: &McpShared, caller: &Caller, spec: &ToolSpec, args: &JsonObject, result: &mut CallToolResult) {
+    let Some(value) = result.structured_content.as_ref().filter(|_| wants_previews(args)) else { return };
+    let sources = pictures_in(spec.def.name, value);
+    attach(result, previews(shared, caller, sources).await);
+}
+
+/// A small JPEG of a picture.
+pub struct Preview {
+    pub block: ContentBlock,
+    /// Whether it shows a checkerboard where the picture is transparent.
+    pub transparent: bool,
+}
+
+const CHECKERBOARD: &str = "The checkerboard in a preview isn't in the picture: it stands for what is transparent there.";
+
+/// Put `shown` into a result, and say what they show that the pictures don't have.
+fn attach(result: &mut CallToolResult, shown: Vec<Preview>) {
+    if shown.iter().any(|preview| preview.transparent) {
+        note(result, CHECKERBOARD);
+    }
+    result.content.extend(shown.into_iter().map(|preview| preview.block));
 }
 
 /// Small JPEG previews. A source that cannot be fetched or decoded is skipped:
 /// a preview never fails a call.
-pub async fn previews(shared: &McpShared, caller: &Caller, sources: Vec<ImageSource>) -> Vec<ContentBlock> {
+pub async fn previews(shared: &McpShared, caller: &Caller, sources: Vec<ImageSource>) -> Vec<Preview> {
     let mut out = Vec::new();
     for source in sources.into_iter().take(MAX_PREVIEWS) {
-        let bytes = match source {
-            ImageSource::Base64(data) => {
-                let data = data.split_once(";base64,").map(|(_, d)| d).unwrap_or(&data).to_string();
-                base64::engine::general_purpose::STANDARD.decode(data.trim()).ok()
-            }
-            ImageSource::Url(url) => fetch_image(shared, caller, &url).await,
+        // Making it waits for a turn, behind every conversion and edit there is.
+        let shown = async {
+            let bytes = match source {
+                ImageSource::Base64(data) => bytes::Bytes::from(decode_base64(&data).ok()?),
+                ImageSource::Bytes(bytes) => bytes,
+                ImageSource::Url(url) => fetch_image(shared, caller, &url).await?,
+            };
+            image_work(picture_memory([&bytes[..]]), move || preview_jpeg(&bytes)).await.ok()?
         };
-        let Some(bytes) = bytes else { continue };
-        if let Ok(Some(jpeg)) = tokio::task::spawn_blocking(move || preview_jpeg(&bytes)).await {
-            out.push(ContentBlock::image(base64::engine::general_purpose::STANDARD.encode(jpeg), "image/jpeg"));
+        if let Ok(Some((jpeg, transparent))) = tokio::time::timeout(PREVIEW_DEADLINE, shown).await {
+            let block = ContentBlock::image(base64::engine::general_purpose::STANDARD.encode(jpeg), "image/jpeg");
+            out.push(Preview { block, transparent });
         }
     }
     out
 }
 
 /// A URL on LiteGen itself is fetched through the API router as the caller;
-/// any other public http(s) URL with the shared client.
-async fn fetch_image(shared: &McpShared, caller: &Caller, url: &str) -> Option<Vec<u8>> {
-    let base = shared.state.router.config.server.public_base_url();
-    if let Some(path) = url.strip_prefix(&base).filter(|p| p.starts_with('/')) {
-        let reply = dispatch::get(shared, caller, path).await;
-        return (reply.status.is_success() && reply.body.len() <= MAX_PREVIEW_SOURCE_BYTES).then(|| reply.body.to_vec());
+/// any other as a public one.
+async fn fetch_image(shared: &McpShared, caller: &Caller, url: &str) -> Option<bytes::Bytes> {
+    if let Some(path) = dispatch::own_path(shared, url) {
+        let reply = dispatch::get_file(shared, caller, path, MAX_PREVIEW_SOURCE_BYTES).await;
+        return (reply.status.is_success() && !reply.too_long).then_some(reply.body);
     }
-    if !(url.starts_with("https://") || url.starts_with("http://")) {
-        return None;
-    }
-    crate::util::ssrf::validate_public_url(url).await.ok()?;
-    let resp = shared.http.get(url).send().await.ok()?;
-    if !resp.status().is_success() || resp.content_length().is_some_and(|n| n as usize > MAX_PREVIEW_SOURCE_BYTES) {
-        return None;
-    }
-    let bytes = resp.bytes().await.ok()?;
-    (bytes.len() <= MAX_PREVIEW_SOURCE_BYTES).then(|| bytes.to_vec())
+    crate::util::ssrf::fetch(url, MAX_PREVIEW_SOURCE_BYTES as u64, PREVIEW_DEADLINE, &caller.rooms.files).await.ok().map(|(bytes, _)| bytes.into())
 }
 
-fn preview_jpeg(bytes: &[u8]) -> Option<Vec<u8>> {
-    let image = image::load_from_memory(bytes).ok()?;
+/// A small JPEG of a picture, and whether part of that is transparent.
+fn preview_jpeg(bytes: &[u8]) -> Option<(Vec<u8>, bool)> {
+    let (image, transparent) = over_a_checkerboard(decode_image(bytes).ok()?);
     let image = if image.width().max(image.height()) > PREVIEW_EDGE {
         image.resize(PREVIEW_EDGE, PREVIEW_EDGE, image::imageops::FilterType::Triangle)
     } else {
         image
     };
-    encode_jpeg(&image, PREVIEW_QUALITY)
+    Some((encode_jpeg(&image, PREVIEW_QUALITY)?, transparent))
+}
+
+/// The two greys of the checkerboard: pale enough for black to show on them, and
+/// not so pale that white doesn't.
+const CHECKERS: [u8; 2] = [222, 186];
+
+/// `image` laid over a checkerboard, and whether that shows anywhere. A JPEG has
+/// no transparency, and shows the colour that lies under the transparent pixels
+/// instead: black, as a rule, so a black logo came out as a black square. The
+/// squares go by the picture's size, so that they are as large in every preview.
+fn over_a_checkerboard(image: image::DynamicImage) -> (image::DynamicImage, bool) {
+    if !image.has_alpha() {
+        return (image, false);
+    }
+    let side = (image.width().max(image.height()) / 32).max(4);
+    let (mut picture, mut shows) = (image.into_rgba8(), false);
+    for (x, y, pixel) in picture.enumerate_pixels_mut() {
+        let alpha = u32::from(pixel[3]);
+        if alpha == 255 {
+            continue;
+        }
+        // A vendor's 254 for 255 shows nothing.
+        shows |= alpha < 250;
+        let under = u32::from(CHECKERS[((x / side + y / side) % 2) as usize]) * (255 - alpha);
+        for colour in &mut pixel.0[..3] {
+            *colour = ((u32::from(*colour) * alpha + under + 127) / 255) as u8;
+        }
+        pixel[3] = 255;
+    }
+    (picture.into(), shows)
 }
 
 fn encode_jpeg(image: &image::DynamicImage, quality: u8) -> Option<Vec<u8>> {
@@ -577,11 +782,10 @@ async fn file_result(shared: &McpShared, caller: &Caller, spec: &ToolSpec, args:
     match spec.def.name {
         "convert_3d_model" => {
             let format = arg("to");
-            if size > MAX_EMBEDDED_BYTES {
+            if reply.too_long {
                 let base = shared.state.router.config.server.public_base_url();
                 return CallToolResult::error(vec![ContentBlock::text(format!(
-                    "The converted file is {} MiB, over MCP's 8 MiB limit; call POST {base}/v1/utils/models3d/convert directly.",
-                    size.div_ceil(1024 * 1024)
+                    "The converted file is over MCP's 8 MiB limit; call POST {base}/v1/utils/models3d/convert directly."
                 ))]);
             }
             // `package: "zip"`: the file and its sidecars, as one zip.
@@ -594,15 +798,15 @@ async fn file_result(shared: &McpShared, caller: &Caller, spec: &ToolSpec, args:
         }
         "get_generation_asset" => {
             let (id, index) = (arg("id"), arg("index"));
-            if mime.starts_with("image/") && size <= MAX_PREVIEWED_ASSET_BYTES && args.get("preview").and_then(Value::as_bool) != Some(false) {
-                let preview = previews(shared, caller, vec![ImageSource::Base64(base64::engine::general_purpose::STANDARD.encode(&reply.body))]).await;
+            if mime.starts_with("image/") && !reply.too_long && size <= MAX_PREVIEWED_ASSET_BYTES && wants_previews(args) {
+                let preview = previews(shared, caller, vec![ImageSource::Bytes(reply.body.clone())]).await;
                 if !preview.is_empty() {
-                    let mut content = vec![ContentBlock::text(format!("Asset {index} of {id}: {mime}, {size} bytes (shown as a preview)."))];
-                    content.extend(preview);
-                    return CallToolResult::success(content);
+                    let mut result = CallToolResult::success(vec![ContentBlock::text(format!("Asset {index} of {id}: {mime}, {size} bytes (shown as a preview)."))]);
+                    attach(&mut result, preview);
+                    return result;
                 }
             }
-            if size <= MAX_EMBEDDED_BYTES {
+            if !reply.too_long {
                 let uri = format!("litegen://generations/{id}/assets/{index}");
                 return embedded(&uri, &mime, &reply.body, format!("Asset {index} of {id}: {mime}, {size} bytes."));
             }
@@ -611,16 +815,16 @@ async fn file_result(shared: &McpShared, caller: &Caller, spec: &ToolSpec, args:
             let listed: Value = serde_json::from_slice(&list.body).unwrap_or(Value::Null);
             let wanted: Option<u64> = index.parse().ok();
             let asset = listed["data"].as_array().into_iter().flatten().find(|a| wanted.is_some() && a["index"].as_u64() == wanted);
-            let mut content = vec![ContentBlock::text(format!("Asset {index} of {id} is {} MiB, too large to embed; download it from its URL.", size.div_ceil(1024 * 1024)))];
+            let mut content = vec![ContentBlock::text(format!("Asset {index} of {id} is over MCP's 8 MiB limit, too large to embed; download it from its URL."))];
             content.extend(asset.and_then(asset_link));
             CallToolResult::success(content)
         }
         _ => {
-            if size <= MAX_EMBEDDED_BYTES {
+            if !reply.too_long {
                 let uri = format!("litegen://{}/{}", spec.def.name, uuid::Uuid::new_v4());
                 embedded(&uri, if mime.is_empty() { "application/octet-stream" } else { &mime }, &reply.body, format!("{mime}, {size} bytes."))
             } else {
-                CallToolResult::error(vec![ContentBlock::text(format!("The reply is {size} bytes of {mime}, over MCP's 8 MiB limit; call the HTTP API directly."))])
+                CallToolResult::error(vec![ContentBlock::text(format!("The reply is {mime} over MCP's 8 MiB limit; call the HTTP API directly."))])
             }
         }
     }
