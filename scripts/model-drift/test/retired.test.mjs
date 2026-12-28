@@ -3,20 +3,20 @@
 // change is wrong.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 import { pastShutdown } from '../lib.mjs';
 import { runPipeline } from '../pipeline.mjs';
+import { folder } from './folder.mjs';
 
 const row = (id, retires) => `  - id: ${id}\n    provider: acme\n    media_type: image\n${retires ? `    retires_at: "${retires}"\n` : ''}`;
 
 /** A catalog of three acme models: one that goes on, one gone since New Year 2001, and one that goes on 2999-02-08. */
 function catalog() {
-  const dir = mkdtempSync(join(tmpdir(), 'drift-retired-'));
+  const dir = folder('drift-retired-');
   writeFileSync(join(dir, 'acme.yaml'), `models:\n${row('acme/stays')}${row('acme/gone', '2000-12-31')}${row('acme/goes', '2999-02-08')}`);
   return dir;
 }
@@ -46,8 +46,8 @@ test('retired.mjs fails naming the row, its date and where the steps are, and sa
 
 test('the weekly run names them as a step, and does not end clean', async () => {
   const modelsDir = catalog();
-  const baselineDir = mkdtempSync(join(tmpdir(), 'drift-retired-base-'));
-  const outDir = join(mkdtempSync(join(tmpdir(), 'drift-retired-out-')), 'run');
+  const baselineDir = folder('drift-retired-base-');
+  const outDir = join(folder('drift-retired-out-'), 'run');
   const definitions = [{
     provider: 'acme',
     models: { 'acme/stays': 'stays-1', 'acme/gone': 'gone-1', 'acme/goes': 'goes-1' },

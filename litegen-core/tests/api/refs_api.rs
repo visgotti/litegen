@@ -35,7 +35,7 @@ fn with_ref(model: &str, image: &[u8]) -> Value {
 
 #[tokio::test]
 async fn a_url_only_vendor_fetches_the_upload_from_an_unguessable_litegen_url() {
-    let dir = tempfile::tempdir().unwrap().keep();
+    let dir = harness::a_folder();
     let (app, _db) = harness::app_with(&dir, |cfg| cfg.server.public_base_url = Some("https://litegen.example.com".into())).await;
     let image = png();
     let (status, resp) = post(&app, "/v1/images/generations", with_ref("mock/url-only-image", &image)).await;
@@ -102,7 +102,7 @@ async fn fal_trellis_still_receives_the_upload_inline_as_a_data_uri() {
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "request_id": "r-1" })))
         .mount(&server)
         .await;
-    let dir = tempfile::tempdir().unwrap().keep();
+    let dir = harness::a_folder();
     let uri = server.uri();
     let (app, _db) = harness::app_with(&dir, move |cfg| {
         cfg.providers.insert("fal".into(), serde_json::from_value(json!({ "enabled": true, "api_key": "k", "api_base": uri })).unwrap());

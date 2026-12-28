@@ -9,10 +9,10 @@
 // export holds en.html and, as every real one does, the API reference page
 // with its SDK samples. The intercepted `wrangler pages deploy` records what
 // the shipped folder holds.
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -88,6 +88,7 @@ cp.execSync = (cmd, opts = {}) => {
  */
 function deploy(target, { build = 'export', dashboardApi = 'https://app.litegen.ai/api' } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'deploy-landing-'));
+  after(() => rmSync(root, { recursive: true, force: true }));
   copyFileSync(DEPLOY, join(root, 'deploy.js'));
   // The module deploy.js requires, and the files it sends.
   cpSync(join(dirname(DEPLOY), 'deploy'), join(root, 'deploy'), { recursive: true, filter: (p) => !p.includes('/deploy/test') });

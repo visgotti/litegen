@@ -1,10 +1,10 @@
 // The three prebuild sync scripts, run for real against a throwaway tree laid
 // out like the monorepo (apps/landing/scripts, models/, sdks/openapi.json), so
 // the committed generated files are never touched.
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -25,6 +25,7 @@ const SPEC = JSON.stringify({ openapi: '3.1.0', info: { title: 't', version: '1'
 /** A monorepo-shaped tree: `models` is 'repo' (the real catalog), 'broken' (one bad yaml) or 'none'; `spec` is sdks/openapi.json's body, or null for none. */
 function tree({ models, spec }) {
   const root = mkdtempSync(join(tmpdir(), 'landing-sync-'));
+  after(() => rmSync(root, { recursive: true, force: true }));
   const landing = join(root, 'apps', 'landing');
   mkdirSync(join(landing, 'scripts'), { recursive: true });
   for (const f of readdirSync(SCRIPTS).filter((f) => f.endsWith('.mjs') && !f.endsWith('.test.mjs'))) copyFileSync(join(SCRIPTS, f), join(landing, 'scripts', f));

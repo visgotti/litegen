@@ -26,7 +26,7 @@ const CHEAP: &str = "mock/priced-image";
 
 /// The whole gateway, with no auth: the dev bypass is its admin.
 async fn gateway() -> (Router, Arc<AppState>, Arc<SqliteDatabase>) {
-    let dir = tempfile::tempdir().expect("asset dir").keep();
+    let dir = harness::a_folder();
     let db = Arc::new(SqliteDatabase::connect("sqlite::memory:").await.unwrap());
     let (app, state) = harness::app_and_state_over(db.clone(), &dir).await;
     (app, state, db)
@@ -181,7 +181,7 @@ async fn a_routes_quote_and_reservation_follow_its_rows() {
 async fn a_quote_is_of_the_first_deployment_that_takes_the_request() {
     const CLIP: &str = "kling/video-kling-v2-6";
     const RESOLD: &str = "tokenhub/kling-video-v2.6";
-    let dir = tempfile::tempdir().expect("asset dir").keep();
+    let dir = harness::a_folder();
     let db = Arc::new(SqliteDatabase::connect("sqlite::memory:").await.unwrap());
     let (app, _state) = harness::app_and_state_over_with(db, &dir, |cfg| {
         for vendor in ["kling", "tokenhub"] {

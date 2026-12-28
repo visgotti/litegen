@@ -31,7 +31,7 @@ async fn json_of(app: &Router, method: &str, uri: &str, key: &str, body: Option<
 
 /// The gateway, a key of its own, and a picture that key made: 512 pixels wide and high.
 async fn with_a_picture() -> (Router, std::sync::Arc<litegen::db::sqlite::SqliteDatabase>, String, String) {
-    let dir = tempfile::tempdir().unwrap().keep();
+    let dir = harness::a_folder();
     let (app, db) = harness::app_with_hooks(&dir, Some(MASTER), Vec::new()).await;
     let key = json_of(&app, "POST", "/v1/keys", MASTER, Some(json!({ "name": "maker" }))).await["key"].as_str().unwrap().to_string();
     let made = json_of(&app, "POST", "/v1/images/generations", &key, Some(json!({ "model": "mock/visual-image-gen", "prompt": "a boat" }))).await;

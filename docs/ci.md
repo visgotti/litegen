@@ -11,7 +11,7 @@ protection: it fails unless every other job passed.
 |---|---|
 | `actionlint` | The workflow itself is valid, and its shell steps pass shellcheck. |
 | `audit` | No locked dependency has a known vulnerability: both `Cargo.lock` files against the RustSec database (`cargo-audit`), and every `package-lock.json` for a high or critical one in what ships (`npm audit --omit=dev`), the root one whole: its tools deploy, and are handed every production secret. `.github/audit-accepted.json` lists the exceptions, each with its reason. `audit.yml` also runs it by itself each morning on the default branch, since an advisory comes out without a push. |
-| `core` | litegen-core: clippy with `-D warnings`, an `unwrap()` outside a test among them; the lib, every integration suite and the examples, against real Postgres, a real Redis and a real S3 (Zenko CloudServer); the timing tests and the two Redis script-flush tests, run alone; nothing skipped; the OpenAPI document and both SDKs regenerate unchanged. |
+| `core` | litegen-core: clippy with `-D warnings`, an `unwrap()` outside a test among them; the lib, every integration suite and the examples, against real Postgres, a real Redis and a real S3 (Zenko CloudServer); the timing tests and the two Redis script-flush tests, run alone; nothing skipped, and no file left behind; the OpenAPI document and both SDKs regenerate unchanged. |
 | `release-binary` | `cargo build --release`. The binary goes to the jobs below. |
 | `docker` | The image builds, and `.github/scripts/docker-smoke.sh` runs it: with environment variables only and no database setting (the database and kept files in the `/app/data` volume, through a restart and a new container; `docker stop` ends it cleanly), with a mounted config file (as `/app/litegen.yaml`, by `--config`, `LITEGEN_CONFIG_FILE_PATH` or `LITEGEN_CONFIG_FILE`; variables beat it, and nothing the image sets does), as uid 1000, refusing to start with no master key, and on Postgres from the `LITEGEN_DATABASE_*` parts; with the dashboard at the API's address, and the health check that Docker shows. Then the image `deploy.js` ships, which has no dashboard (`--target server`), and that both compose files resolve. A failed check prints its container's log. |
 | `dashboard` | Lint, unit tests, build, Storybook build and the stories suite. |
@@ -44,6 +44,12 @@ protection: it fails unless every other job passed.
   packages and xmllint, the litegen binary) passed without running. CI provides all of
   them, so a skip means a job lost one. `.github/scripts/no-skips.sh` lists
   the lines.
+- **"the tests left files on this machine"**: they do so on yours too, each time
+  they run, until the disk is full. A folder for what a test's server keeps comes
+  from `litegen-core/src/util/test_folders.rs` (`harness::a_folder()` in `tests/`)
+  and goes when the test ends. One made with `tempfile::tempdir()` goes when it is
+  dropped, unless `keep()` was called on it. A `NamedTempFile` is no place for a
+  SQLite database: the two files that SQLite puts beside it stay.
 - **A test of `scripts/docs/` failed**: it names each link that leads nowhere, each
   heading that code speaks of and that is gone, and each variable without a row in
   [configuration.md](configuration.md#every-variable).
@@ -124,7 +130,7 @@ A version tag publishes the Docker image (`.github/workflows/release.yml`):
   vendor pages, so it checks the vendors, not this code. Its unit tests run.
 - **mesh-verify's render matrix**: it needs Blender and assimp. Its unit tests
   run.
-- **rustfmt**: the code doesn't follow rustfmt's layout.
+- **rustfmt**: that the code is laid out by it.
 - **Lint for the landing page**: it has no ESLint config; `next build`
   type-checks it.
 

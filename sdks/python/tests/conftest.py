@@ -15,7 +15,6 @@ import os
 import pathlib
 import socket
 import subprocess
-import tempfile
 import time
 import uuid
 
@@ -44,14 +43,14 @@ def _free_port() -> int:
 
 
 @pytest.fixture(scope="session")
-def base_url():
+def base_url(tmp_path_factory):
     if not BINARY.exists():
         pytest.skip(
             f"litegen binary not built at {BINARY}; "
             f"run `cargo build --manifest-path litegen-core/Cargo.toml` first"
         )
     port = _free_port()
-    tmp = pathlib.Path(tempfile.mkdtemp(prefix="litegen-it-"))
+    tmp = tmp_path_factory.mktemp("litegen-it")
     key_file = tmp / "keys.env"
     key_file.touch(mode=0o600)
     key_file.write_text(f'MESHY_API_KEY="{FILE_KEY}"\nUNRELATED=1\n')

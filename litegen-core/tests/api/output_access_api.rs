@@ -24,7 +24,7 @@ fn secrets_key() -> String {
 
 /// The full app, keyed for signing with [`secrets_key`], over a fresh asset dir.
 async fn app() -> (Router, Arc<litegen::db::sqlite::SqliteDatabase>) {
-    let dir = tempfile::tempdir().expect("asset dir").keep();
+    let dir = harness::a_folder();
     app_with(&dir, |c| c.secrets_key = Some(secrets_key())).await
 }
 
@@ -193,7 +193,7 @@ async fn a_private_app_serves_nothing_from_the_asset_route() {
 
 #[tokio::test]
 async fn the_gateway_default_applies_to_an_app_without_its_own() {
-    let dir = tempfile::tempdir().expect("asset dir").keep();
+    let dir = harness::a_folder();
     let (app, _db) = app_with(&dir, |c| {
         c.secrets_key = Some(secrets_key());
         c.storage_access.mode = litegen::access::AccessMode::Signed;
@@ -211,7 +211,7 @@ const MASTER: &str = "sk-output-access-master";
 
 /// The full app behind [`MASTER`], keyed for signing, with `tweak` applied.
 async fn keyed_app(tweak: impl FnOnce(&mut litegen::config::AppConfig)) -> (Router, Arc<litegen::db::sqlite::SqliteDatabase>) {
-    let dir = tempfile::tempdir().expect("asset dir").keep();
+    let dir = harness::a_folder();
     harness::app_with_hooks_tweaked(&dir, Some(MASTER), Vec::new(), |c| {
         c.secrets_key = Some(secrets_key());
         tweak(c);
@@ -1047,7 +1047,7 @@ async fn the_gateway_revocation_ends_every_litegen_link() {
 
 #[tokio::test]
 async fn a_revocation_reaches_another_replica() {
-    let dir = tempfile::tempdir().unwrap().keep();
+    let dir = harness::a_folder();
     let file = dir.join("shared.db");
     let db = Arc::new(litegen::db::sqlite::SqliteDatabase::connect(&format!("sqlite://{}?mode=rwc", file.display())).await.unwrap());
     let tweak = |c: &mut litegen::config::AppConfig| {

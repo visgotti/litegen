@@ -2,7 +2,7 @@ import { defineConfig } from '@playwright/test';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { recording } from './e2e/recording';
-import { BINARY_PATH, SERVER_ENV } from './e2e/server';
+import { BINARY_PATH, SERVER_ENV, keptIn } from './e2e/server';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -35,6 +35,7 @@ export default defineConfig({
       timeout: 60_000,
       env: {
         ...SERVER_ENV,
+        ...keptIn('test-results'),
         LITEGEN__SERVER__PORT: '5199',
         // As in production, the public URL is the dashboard's origin + /api
         // (vite proxies /api like Caddy does): the MCP OAuth issuer, and the

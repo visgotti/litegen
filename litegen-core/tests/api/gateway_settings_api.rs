@@ -13,7 +13,7 @@ use crate::harness;
 
 /// The full app (no auth: the dev bypass is the gateway admin) with `tweak`.
 async fn app(tweak: impl FnOnce(&mut litegen::config::AppConfig)) -> Router {
-    let dir = tempfile::tempdir().expect("asset dir").keep();
+    let dir = harness::a_folder();
     harness::app_with(&dir, tweak).await.0
 }
 
@@ -475,7 +475,7 @@ async fn a_setting_saved_on_one_instance_reaches_another_after_a_refresh() {
 // Two instances over one database file: two replicas of one deployment. Both
 // hold the same secrets key, so a provider key saved on A decrypts on B.
 async fn two_instances() -> (Router, std::sync::Arc<litegen::api::middleware::AppState>, Router, std::sync::Arc<litegen::api::middleware::AppState>) {
-    let dir = tempfile::tempdir().unwrap().keep();
+    let dir = harness::a_folder();
     let url = format!("sqlite://{}/litegen.db?mode=rwc", dir.display());
     let open = || async { std::sync::Arc::new(litegen::db::sqlite::SqliteDatabase::connect(&url).await.expect("file sqlite")) };
     let keyed = |c: &mut litegen::config::AppConfig| {
@@ -601,7 +601,7 @@ async fn a_provider_config_saved_on_one_instance_reaches_another() {
 /// runtime config exists) keeps the whole URL in force.
 #[tokio::test]
 async fn a_configured_api_base_sent_back_as_shown_keeps_its_user_info() {
-    let dir = tempfile::tempdir().unwrap().keep();
+    let dir = harness::a_folder();
     let db = std::sync::Arc::new(litegen::db::sqlite::SqliteDatabase::connect("sqlite::memory:").await.expect("in-memory sqlite"));
     let base = "https://proxy-user:proxy-pass-4410@gateway.example/v1";
     let (app, state) = harness::app_and_state_over_with(db, &dir, |c| {
@@ -664,7 +664,7 @@ async fn the_credential_encryption_switch_holds_on_every_instance() {
 /// keeps them, and the key from the environment stays in force.
 #[tokio::test]
 async fn a_dashboard_save_keeps_the_settings_set_through_the_api() {
-    let dir = tempfile::tempdir().unwrap().keep();
+    let dir = harness::a_folder();
     let db = std::sync::Arc::new(litegen::db::sqlite::SqliteDatabase::connect("sqlite::memory:").await.expect("in-memory sqlite"));
     let (app, state) = harness::app_and_state_over_with(db, &dir, |c| {
         c.secrets_key = Some(base64::Engine::encode(&base64::engine::general_purpose::STANDARD, [5u8; 32]));
@@ -698,7 +698,7 @@ async fn a_dashboard_save_keeps_the_settings_set_through_the_api() {
 /// force again, and the rest of the runtime config stays.
 #[tokio::test]
 async fn a_key_a_patch_removes_falls_back_to_the_environments() {
-    let dir = tempfile::tempdir().unwrap().keep();
+    let dir = harness::a_folder();
     let db = std::sync::Arc::new(litegen::db::sqlite::SqliteDatabase::connect("sqlite::memory:").await.expect("in-memory sqlite"));
     let (app, state) = harness::app_and_state_over_with(db, &dir, |c| {
         c.secrets_key = Some(base64::Engine::encode(&base64::engine::general_purpose::STANDARD, [5u8; 32]));

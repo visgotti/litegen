@@ -31,7 +31,7 @@ fn files_under(dir: &std::path::Path, id: &str) -> Vec<std::path::PathBuf> {
 
 #[tokio::test]
 async fn deleting_an_org_deletes_its_apps_files_in_litegens_store() {
-    let dir = tempfile::tempdir().expect("asset dir").keep();
+    let dir = harness::a_folder();
     let db = Arc::new(SqliteDatabase::connect("sqlite::memory:").await.unwrap());
     let (app, state) = harness::app_and_state_over(db.clone(), &dir).await;
     let now = chrono::Utc::now();

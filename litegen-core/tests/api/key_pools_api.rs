@@ -81,7 +81,7 @@ async fn database() -> Arc<SqliteDatabase> {
 
 /// A litegen whose OpenAI is `vendor`, called on the gateway's own `keys`.
 async fn gateway(db: &Arc<SqliteDatabase>, vendor: &MockServer, keys: &str, tweak: impl FnOnce(&mut AppConfig)) -> Router {
-    let dir = tempfile::tempdir().unwrap().keep();
+    let dir = harness::a_folder();
     let config = json!({ "enabled": true, "api_keys": keys, "api_base": format!("{}/v1", vendor.uri()) });
     harness::app_and_state_over_with(db.clone(), &dir, |cfg| {
         cfg.providers.insert("openai".into(), serde_json::from_value(config).unwrap());

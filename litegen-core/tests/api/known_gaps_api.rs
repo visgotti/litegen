@@ -10,7 +10,7 @@ use tower::ServiceExt;
 use crate::harness;
 
 async fn app() -> Router {
-    let dir = tempfile::tempdir().expect("asset dir").keep();
+    let dir = harness::a_folder();
     harness::app_with(&dir, |_| {}).await.0
 }
 

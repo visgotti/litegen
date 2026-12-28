@@ -1,6 +1,6 @@
 import { defineConfig } from '@playwright/test';
 import { recording } from './e2e/recording';
-import { BINARY_PATH, SERVER_ENV } from './e2e/server';
+import { BINARY_PATH, SERVER_ENV, keptIn } from './e2e/server';
 
 const MASTER_KEY = process.env.PLAYWRIGHT_MASTER_KEY ?? 'test-master-key-please-rotate';
 
@@ -29,6 +29,7 @@ export default defineConfig({
       timeout: 30_000,
       env: {
         ...SERVER_ENV,
+        ...keptIn('test-results'),
         LITEGEN__SERVER__PORT: '5099',
         LITEGEN__DATABASE_URL: 'sqlite://:memory:',
         LITEGEN__MASTER_KEY: MASTER_KEY,

@@ -27,6 +27,9 @@ use litegen::proxy::router::ProxyRouter;
 
 use serde_json::{json, Value};
 
+#[path = "../src/util/test_folders.rs"]
+mod test_folders;
+
 const MASTER_KEY: &str = "test-master";
 const MOCK_MODEL: &str = "mock/image-gen";
 const PASSWORD: &str = "correct-horse-battery"; // >= 12 chars
@@ -35,14 +38,13 @@ const PASSWORD: &str = "correct-horse-battery"; // >= 12 chars
 
 struct TestApp {
     base: String,
-    // Keep the tempfile alive for the duration of the test; dropping it deletes
-    // the backing SQLite file.
-    _tmp: tempfile::NamedTempFile,
+    /// Its database, and the files it keeps.
+    dir: std::path::PathBuf,
 }
 
 impl TestApp {
     fn db_path(&self) -> std::path::PathBuf {
-        self._tmp.path().to_path_buf()
+        self.dir.join("litegen.db")
     }
 
     /// What the row of generation `id` notes for litegen itself, which no answer tells.
@@ -88,8 +90,8 @@ async fn spawn_app_cfg(extra_providers: &[(&str, Value)], secrets_key: Option<[u
 
 /// [`spawn_app_cfg`] with `tweak` applied to the config before anything is built.
 async fn spawn_app_cfg_with(extra_providers: &[(&str, Value)], secrets_key: Option<[u8; 32]>, tweak: impl FnOnce(&mut AppConfig)) -> TestApp {
-    let tmp = tempfile::NamedTempFile::new().expect("tempfile");
-    let url = format!("sqlite://{}?mode=rwc", tmp.path().display());
+    let dir = test_folders::a_folder();
+    let url = format!("sqlite://{}?mode=rwc", dir.join("litegen.db").display());
     let db: Arc<dyn DatabaseStore> = Arc::new(SqliteDatabase::connect(&url).await.expect("connect + migrate sqlite"));
 
     // Provider registry with the mock image+video providers registered (the mock
@@ -99,6 +101,7 @@ async fn spawn_app_cfg_with(extra_providers: &[(&str, Value)], secrets_key: Opti
     // the mock the public way: add a `mock` provider entry to the config and run
     // `init_from_config`, which has a credential-exempt `"mock"` arm.
     let mut app_config = AppConfig::default();
+    app_config.image_storage.local_dir = Some(dir.join("assets").display().to_string());
     tweak(&mut app_config);
     app_config.providers.insert("mock".to_string(), serde_json::from_value(serde_json::json!({ "enabled": true })).expect("mock provider config"));
     for (name, cfg) in extra_providers {
@@ -145,7 +148,7 @@ async fn spawn_app_cfg_with(extra_providers: &[(&str, Value)], secrets_key: Opti
         axum::serve(listener, app).await.unwrap();
     });
 
-    TestApp { base: format!("http://{addr}"), _tmp: tmp }
+    TestApp { base: format!("http://{addr}"), dir }
 }
 
 // ─── Minimal HTTP client with a manual cookie jar ──────────────────────────────

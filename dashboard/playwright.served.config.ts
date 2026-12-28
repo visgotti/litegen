@@ -2,7 +2,7 @@ import { defineConfig } from '@playwright/test';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { recording } from './e2e/recording';
-import { BINARY_PATH, MODELS_DIR, NO_VENDOR } from './e2e/server';
+import { BINARY_PATH, MODELS_DIR, NO_VENDOR, keptIn } from './e2e/server';
 
 // The dashboard as litegen serves it itself, which is what the Docker image does: the built files (`npm run build` first),
 // one server, one address, its real headers, and none of the settings the other suites' server has for tests.
@@ -40,7 +40,7 @@ export default defineConfig({
       LITEGEN__MASTER_KEY: 'served-master-key',
       LITEGEN__SECRETS_KEY: 'MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=', // to store vendor keys with
       LITEGEN__PROVIDERS__MOCK__API_KEY: '',
-      LITEGEN_ASSET_DIR: path.join(here, 'test-results-served/assets'),
+      ...keptIn('test-results-served'),
       LITEGEN_MODELS_DIR: MODELS_DIR,
       LITEGEN_DASHBOARD_DIR: path.join(here, 'dist'),
     },

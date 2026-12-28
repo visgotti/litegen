@@ -1,8 +1,7 @@
 // The page's other paths: several files as one model, a zip in, the options
 // (shown only where they apply, and taking effect), a zip download, and a
 // file that is not what it says.
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, test, type Page } from '@playwright/test';
@@ -45,7 +44,7 @@ test('several files make one model, each in its role', async ({ page }) => {
 test('a zip of a package reads as that package', async ({ page }) => {
   const errors = await openApp(page);
   const zipped = convert(new Uint8Array(readFileSync(path.join(testdata, 'fbx/textured_assimp_7500.fbx'))), { to: 'obj', package: 'zip' });
-  const file = path.join(mkdtempSync(path.join(tmpdir(), 'converter-e2e-')), 'textured.obj.zip');
+  const file = test.info().outputPath('textured.obj.zip');
   writeFileSync(file, zipped.files[0]!.data);
   await page.getByTestId('file-input').setInputFiles(file);
   await drawn(page.getByTestId('input-viewer'), 'obj');

@@ -21,6 +21,10 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use tower::ServiceExt;
 
+#[path = "../../src/util/test_folders.rs"]
+mod test_folders;
+pub(crate) use test_folders::a_folder;
+
 use litegen::api::middleware::AppState;
 use litegen::capabilities::CapabilityRegistry;
 use litegen::config::{AppConfig, CacheGlobalConfig, Mode};
@@ -55,7 +59,7 @@ pub async fn json_body(resp: axum::response::Response) -> serde_json::Value {
 /// Full app with the mock image/video/3d providers and an in-memory sqlite DB.
 /// Assets go to a fresh temporary directory.
 pub async fn app_with_mock_3d() -> (Router, Arc<SqliteDatabase>) {
-    let dir = tempfile::tempdir().expect("asset dir").keep();
+    let dir = a_folder();
     app_with_mock_3d_assets_in(&dir).await
 }
 

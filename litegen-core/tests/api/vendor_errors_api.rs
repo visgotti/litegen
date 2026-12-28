@@ -24,7 +24,7 @@ async fn call(app: &axum::Router, req: Request<Body>) -> (StatusCode, Value) {
 async fn fal_answering(status: u16, body: Value) -> (axum::Router, MockServer) {
     let server = MockServer::start().await;
     Mock::given(method("POST")).and(path("/fal-ai/flux/dev")).respond_with(ResponseTemplate::new(status).set_body_json(body)).mount(&server).await;
-    let dir = tempfile::tempdir().unwrap().keep();
+    let dir = harness::a_folder();
     let uri = server.uri();
     let (app, _db) = harness::app_with(&dir, move |cfg| {
         cfg.providers.insert("fal".into(), serde_json::from_value(json!({ "enabled": true, "api_key": "k", "api_base": uri })).unwrap());
@@ -71,7 +71,7 @@ async fn a_vendors_5xx_is_a_502_that_says_to_retry() {
 async fn a_video_vendors_5xx_is_the_502_the_route_documents() {
     let server = MockServer::start().await;
     Mock::given(method("POST")).respond_with(ResponseTemplate::new(503).set_body_json(json!({ "detail": "upstream overloaded" }))).mount(&server).await;
-    let dir = tempfile::tempdir().unwrap().keep();
+    let dir = harness::a_folder();
     let uri = server.uri();
     let (app, _db) = harness::app_with(&dir, move |cfg| {
         cfg.providers.insert("fal".into(), serde_json::from_value(json!({ "enabled": true, "api_key": "k", "api_base": uri })).unwrap());
@@ -123,7 +123,7 @@ async fn a_moderated_job_says_not_to_retry() {
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": "bfl-mod", "status": "Content Moderated" })))
         .mount(&server)
         .await;
-    let dir = tempfile::tempdir().unwrap().keep();
+    let dir = harness::a_folder();
     let uri = server.uri();
     let (app, _db) = harness::app_with(&dir, move |cfg| {
         cfg.providers.insert("bfl".into(), serde_json::from_value(json!({ "enabled": true, "api_key": "k", "api_base": uri })).unwrap());
@@ -147,7 +147,7 @@ async fn fal_refusing_everything() -> (axum::Router, std::sync::Arc<litegen::db:
         .respond_with(ResponseTemplate::new(422).set_body_json(json!({ "detail": [{ "msg": "refused", "type": "x" }] })))
         .mount(&server)
         .await;
-    let dir = tempfile::tempdir().unwrap().keep();
+    let dir = harness::a_folder();
     let uri = server.uri();
     let (app, db) = harness::app_with(&dir, move |cfg| {
         cfg.providers.insert("fal".into(), serde_json::from_value(json!({ "enabled": true, "api_key": "k", "api_base": uri })).unwrap());

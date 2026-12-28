@@ -30,7 +30,7 @@ async fn quote_and_charge(app: &axum::Router, media: &str, body: Value) -> (f64,
 /// An app with `vendors` configured (a placeholder key: a quote calls no
 /// vendor), so their rows can be quoted.
 async fn quoting_app(vendors: &[&str]) -> axum::Router {
-    let dir = tempfile::tempdir().unwrap().keep();
+    let dir = harness::a_folder();
     let vendors: Vec<String> = vendors.iter().map(|v| v.to_string()).collect();
     harness::app_with(&dir, move |cfg| {
         for v in &vendors {
@@ -165,7 +165,7 @@ async fn a_ratio_an_image_overrides_is_refused_before_it_is_quoted() {
 /// generation reserved, before its adapter refused it.
 #[tokio::test]
 async fn a_text_to_video_request_with_no_prompt_is_refused_before_it_is_quoted_or_reserved() {
-    let dir = tempfile::tempdir().unwrap().keep();
+    let dir = harness::a_folder();
     let (app, db) = harness::app_with(&dir, |cfg| {
         for v in ["runway", "tokenhub"] {
             cfg.providers.insert(v.to_string(), serde_json::from_value(json!({ "enabled": true, "api_key": "k" })).unwrap());
@@ -258,7 +258,7 @@ const LAST_FRAME_NEEDS_A_FIRST: &[(&str, bool, &str)] = &[
 async fn a_last_frame_without_a_first_is_refused_before_it_is_quoted_or_reserved() {
     use base64::Engine;
     let configured = ["bytedance", "fal", "ideogram", "kling", "pixverse", "replicate", "runway", "tokenhub", "vidu", "luma", "minimax"];
-    let dir = tempfile::tempdir().unwrap().keep();
+    let dir = harness::a_folder();
     let (app, db) = harness::app_with(&dir, |cfg| {
         for v in configured {
             cfg.providers.insert(v.to_string(), serde_json::from_value(json!({ "enabled": true, "api_key": "k" })).unwrap());
@@ -334,7 +334,7 @@ async fn a_reference_that_needs_a_first_frame_is_refused_without_one_before_it_i
         .collect();
     rows.sort();
     let vendors: std::collections::BTreeSet<String> = rows.iter().map(|(_, vendor, _)| vendor.clone()).collect();
-    let dir = tempfile::tempdir().unwrap().keep();
+    let dir = harness::a_folder();
     let (app, db) = harness::app_with(&dir, move |cfg| {
         for v in &vendors {
             cfg.providers.insert(v.clone(), serde_json::from_value(json!({ "enabled": true, "api_key": "k" })).unwrap());
@@ -382,7 +382,7 @@ async fn a_reference_that_needs_a_first_frame_is_refused_without_one_before_it_i
 /// is quoted.
 #[tokio::test]
 async fn a_request_the_vendor_refuses_across_two_fields_is_refused_at_the_quote_in_its_words() {
-    let dir = tempfile::tempdir().unwrap().keep();
+    let dir = harness::a_folder();
     let (app, db) = harness::app_with(&dir, |cfg| {
         cfg.providers.insert("tokenhub".into(), serde_json::from_value(json!({ "enabled": true, "api_key": "k" })).unwrap());
     })
@@ -412,7 +412,7 @@ async fn a_request_the_vendor_refuses_across_two_fields_is_refused_at_the_quote_
 #[tokio::test]
 async fn a_direct_vendors_two_field_rule_is_refused_at_the_quote_in_its_words() {
     use base64::Engine;
-    let dir = tempfile::tempdir().unwrap().keep();
+    let dir = harness::a_folder();
     let (app, db) = harness::app_with(&dir, |cfg| {
         for v in ["kling", "luma", "pixverse", "minimax", "bedrock"] {
             cfg.providers.insert(v.to_string(), serde_json::from_value(json!({ "enabled": true, "api_key": "k" })).unwrap());
@@ -466,7 +466,7 @@ async fn a_direct_vendors_two_field_rule_is_refused_at_the_quote_in_its_words() 
 #[tokio::test]
 async fn an_xai_request_is_quoted_at_xais_price_or_refused_before_anything_is_reserved() {
     use base64::Engine;
-    let dir = tempfile::tempdir().unwrap().keep();
+    let dir = harness::a_folder();
     let (app, db) = harness::app_with(&dir, |cfg| {
         cfg.providers.insert("xai".into(), serde_json::from_value(json!({ "enabled": true, "api_key": "k" })).unwrap());
     })
@@ -553,7 +553,7 @@ async fn an_xai_request_is_quoted_at_xais_price_or_refused_before_anything_is_re
 #[tokio::test]
 async fn an_alibaba_request_is_quoted_at_alibabas_price_or_refused_before_anything_is_reserved() {
     use base64::Engine;
-    let dir = tempfile::tempdir().unwrap().keep();
+    let dir = harness::a_folder();
     let (app, db) = harness::app_with(&dir, |cfg| {
         // The workspace HappyWan is served on, beside the key.
         let key = json!({ "enabled": true, "api_key": "k", "credentials_extra": { "workspace_id": "llm-1" } });
@@ -636,7 +636,7 @@ async fn an_alibaba_request_is_quoted_at_alibabas_price_or_refused_before_anythi
 #[tokio::test]
 async fn a_rule_of_the_endpoint_the_images_choose_is_refused_at_the_quote_in_its_words() {
     use base64::Engine;
-    let dir = tempfile::tempdir().unwrap().keep();
+    let dir = harness::a_folder();
     let (app, db) = harness::app_with(&dir, |cfg| {
         for v in ["vidu", "fal", "ideogram"] {
             cfg.providers.insert(v.to_string(), serde_json::from_value(json!({ "enabled": true, "api_key": "k" })).unwrap());
@@ -722,7 +722,7 @@ async fn a_rule_of_the_endpoint_the_images_choose_is_refused_at_the_quote_in_its
 #[tokio::test]
 async fn an_image_rule_the_catalog_cant_say_is_refused_at_the_quote_in_its_words() {
     use base64::Engine;
-    let dir = tempfile::tempdir().unwrap().keep();
+    let dir = harness::a_folder();
     let (app, db) = harness::app_with(&dir, |cfg| {
         for v in ["tokenhub", "kling", "ideogram", "runway", "fal", "bfl", "replicate"] {
             cfg.providers.insert(v.to_string(), serde_json::from_value(json!({ "enabled": true, "api_key": "k" })).unwrap());
@@ -841,7 +841,7 @@ async fn an_image_rule_the_catalog_cant_say_is_refused_at_the_quote_in_its_words
 #[tokio::test]
 async fn a_frame_with_a_reference_is_refused_before_it_is_quoted_or_reserved() {
     use base64::Engine;
-    let dir = tempfile::tempdir().unwrap().keep();
+    let dir = harness::a_folder();
     let (app, db) = harness::app_with(&dir, |cfg| {
         for v in ["vidu", "tokenhub"] {
             cfg.providers.insert(v.to_string(), serde_json::from_value(json!({ "enabled": true, "api_key": "k" })).unwrap());

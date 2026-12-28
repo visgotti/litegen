@@ -186,7 +186,17 @@ jobs:
         run: |
           read -ra timing <<< "$TIMING_TESTS"
           skips=(); for t in "${timing[@]}"; do skips+=(--skip "$t"); done
+          # A temporary folder of their own, in which the next step looks for what they left.
+          export TMPDIR="$RUNNER_TEMP/tests"; mkdir -p "$TMPDIR"; touch "$RUNNER_TEMP/tests.began"
           cargo test --locked --no-fail-fast -- "${skips[@]}" --show-output 2>&1 | tee "$RUNNER_TEMP/tests.log"
+      - name: The tests left nothing behind
+        run: |
+          # There, or beside the sources, where litegen keeps files unless it is told where.
+          left=$(ls -A "$RUNNER_TEMP/tests"; [[ ! -d data ]] || find data -type f -newer "$RUNNER_TEMP/tests.began")
+          if [[ -n $left ]]; then
+            echo "::error::the tests left files on this machine, as they would on yours (docs/ci.md, What a red run usually means)"
+            head -20 <<< "$left"; exit 1
+          fi
       - name: The timing tests, alone
         run: |
           read -ra timing <<< "$TIMING_TESTS"

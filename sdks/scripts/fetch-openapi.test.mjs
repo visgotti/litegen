@@ -8,7 +8,7 @@ import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -18,6 +18,7 @@ const COMMITTED = JSON.stringify({ openapi: '3.1.0', info: { title: 'committed',
 
 function tree() {
   const root = mkdtempSync(join(tmpdir(), 'fetch-openapi-'));
+  after(() => rmSync(root, { recursive: true, force: true }));
   mkdirSync(join(root, 'sdks', 'scripts'), { recursive: true });
   copyFileSync(SCRIPT, join(root, 'sdks', 'scripts', 'fetch-openapi.sh'));
   writeFileSync(join(root, 'sdks', 'openapi.json'), COMMITTED);

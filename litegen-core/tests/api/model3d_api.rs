@@ -1613,7 +1613,7 @@ const PKG_MASTER: &str = "sk-model3d-packages-master";
 
 /// The app behind `PKG_MASTER`, its stored files handed out in `mode`.
 async fn app_handing_out(mode: &str) -> axum::Router {
-    let dir = tempfile::tempdir().unwrap().keep();
+    let dir = harness::a_folder();
     let (app, db) = harness::app_with_hooks_tweaked(&dir, Some(PKG_MASTER), Vec::new(), |c| {
         c.secrets_key = Some(base64::Engine::encode(&base64::engine::general_purpose::STANDARD, [7u8; 32]));
     })
@@ -1680,7 +1680,7 @@ async fn packages_follow_the_access_mode() {
 /// plan the row recorded, the same ones a client's poll delivers.
 #[tokio::test]
 async fn the_poller_delivers_packages() {
-    let dir = tempfile::tempdir().unwrap().keep();
+    let dir = harness::a_folder();
     let db = std::sync::Arc::new(SqliteDatabase::connect("sqlite::memory:").await.unwrap());
     let (app, state) = harness::app_and_state_over(db.clone(), &dir).await;
     let (status, submitted) = post_json(&app, "/v1/models3d/generations", textured_request(true)).await;
@@ -1901,7 +1901,7 @@ async fn ktx2_textures_refusals_start_no_job() {
 /// plan the row recorded, the same bytes a client's own poll delivers.
 #[tokio::test]
 async fn the_poller_honours_the_recorded_ktx2_textures() {
-    let dir = tempfile::tempdir().unwrap().keep();
+    let dir = harness::a_folder();
     let db = std::sync::Arc::new(SqliteDatabase::connect("sqlite::memory:").await.unwrap());
     let (app, state) = harness::app_and_state_over(db.clone(), &dir).await;
     let request = basisu_request(json!({ "ktx2_textures": "keep" }));
@@ -2122,7 +2122,7 @@ async fn every_3d_model_accepts_dae_morphs() {
 /// the plan the row recorded, the same bytes a client's own poll delivers.
 #[tokio::test]
 async fn the_poller_honours_the_recorded_dae_morphs() {
-    let dir = tempfile::tempdir().unwrap().keep();
+    let dir = harness::a_folder();
     let db = std::sync::Arc::new(SqliteDatabase::connect("sqlite::memory:").await.unwrap());
     let (app, state) = harness::app_and_state_over(db.clone(), &dir).await;
     let request = morph_request(json!({ "dae_morphs": "keep" }));
@@ -2400,7 +2400,7 @@ async fn every_3d_model_accepts_usdz_root_and_usd_clips() {
 /// plan the row recorded, the same bytes a client's own poll delivers.
 #[tokio::test]
 async fn the_poller_honours_the_recorded_usdz_root() {
-    let dir = tempfile::tempdir().unwrap().keep();
+    let dir = harness::a_folder();
     let db = std::sync::Arc::new(SqliteDatabase::connect("sqlite::memory:").await.unwrap());
     let (app, state) = harness::app_and_state_over(db.clone(), &dir).await;
     let request = json!({ "model": "mock/textured-3d", "prompt": "a textured assembly", "output_formats": ["glb", "usdz"], "usdz_root": "usdc" });

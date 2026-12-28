@@ -96,7 +96,7 @@ async fn gateway(tweak: impl FnOnce(&mut AppConfig)) -> (Router, Arc<SqliteDatab
     let refusal = json!({ "detail": [{ "loc": ["body", "prompt"], "msg": "flagged by the safety checker", "type": "content_policy_violation" }] });
     Mock::given(method("POST")).and(path("/fal-ai/flux/dev")).respond_with(ResponseTemplate::new(422).set_body_json(refusal)).mount(&fal).await;
     Mock::given(method("POST")).respond_with(ResponseTemplate::new(503).set_body_json(json!({ "detail": "overloaded" }))).mount(&fal).await;
-    let dir = tempfile::tempdir().unwrap().keep();
+    let dir = harness::a_folder();
     let db = Arc::new(SqliteDatabase::connect("sqlite::memory:").await.unwrap());
     let at = fal.uri();
     let settings = move |c: &mut AppConfig| {

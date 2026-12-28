@@ -2,7 +2,7 @@ import { defineConfig } from '@playwright/test';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { recording } from './e2e/recording';
-import { BINARY_PATH, SERVER_ENV } from './e2e/server';
+import { BINARY_PATH, SERVER_ENV, keptIn } from './e2e/server';
 
 // Generation call hooks in a real browser (docs/hooks.md): two litegen
 // servers, each running one example hook from examples/hooks/, called by a
@@ -24,6 +24,7 @@ const server = (dir: string, port: number) => ({
   timeout: 30_000,
   env: {
     ...SERVER_ENV,
+    ...keptIn(`test-results-hooks/${dir}`),
     LITEGEN__SERVER__PORT: String(port),
     LITEGEN__DATABASE_URL: 'sqlite://:memory:',
     LITEGEN__MASTER_KEY: MASTER_KEY,

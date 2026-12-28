@@ -17,7 +17,7 @@ use crate::harness;
 const DAY: chrono::Duration = chrono::Duration::days(1);
 
 async fn app() -> (Router, Arc<AppState>, Arc<SqliteDatabase>, std::path::PathBuf) {
-    let dir = tempfile::tempdir().expect("asset dir").keep();
+    let dir = harness::a_folder();
     let db = Arc::new(SqliteDatabase::connect("sqlite::memory:").await.unwrap());
     let (app, state) = harness::app_and_state_over(db.clone(), &dir).await;
     (app, state, db, dir)
@@ -283,7 +283,7 @@ async fn every_answer_says_until_when_files_are_kept_and_the_sweep_goes_by_the_s
 /// answer can say a time, and the sweep goes on.
 #[tokio::test]
 async fn a_number_of_days_that_no_calendar_reaches_is_a_hundred_years() {
-    let dir = tempfile::tempdir().expect("asset dir").keep();
+    let dir = harness::a_folder();
     let db = Arc::new(SqliteDatabase::connect("sqlite::memory:").await.unwrap());
     let (app, state) = harness::app_and_state_over_with(db, &dir, |config| config.image_storage.retention_days = Some(99_999_999)).await;
     let (s, _, picture) = image(&app, "a red cube").await;
@@ -673,7 +673,7 @@ async fn a_running_generation_is_not_deleted() {
 #[tokio::test]
 async fn deleting_needs_the_delete_permission() {
     const MASTER: &str = "sk-retention-master";
-    let dir = tempfile::tempdir().unwrap().keep();
+    let dir = harness::a_folder();
     let (app, _db) = harness::app_with_hooks_tweaked(&dir, Some(MASTER), Vec::new(), |_| {}).await;
     let as_key = |key: &str| format!("Bearer {key}");
     let send = |method: &'static str, uri: String, auth: String, body: Option<serde_json::Value>| {
@@ -738,7 +738,7 @@ async fn deleting_an_app_deletes_its_files_in_litegens_store() {
 
 /// [`app`] with the image cache on.
 async fn caching_app() -> (Router, Arc<AppState>) {
-    let dir = tempfile::tempdir().expect("asset dir").keep();
+    let dir = harness::a_folder();
     let db = Arc::new(SqliteDatabase::connect("sqlite::memory:").await.unwrap());
     harness::app_and_state_over_with(db, &dir, |c| c.cache.enabled = true).await
 }

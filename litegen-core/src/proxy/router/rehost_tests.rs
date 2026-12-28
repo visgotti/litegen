@@ -114,7 +114,7 @@ async fn two_observers_keep_a_finished_video_exactly_once() {
     );
     db.insert_generation(id, None, "mock/video-gen", "mock", "video", Some("mock-video-job-1"), 0.0, None, None).await.unwrap();
     let counting =
-        Arc::new(Counting { inner: Arc::new(LocalModel3dStorage::new(tempfile::tempdir().unwrap().keep(), "https://h".into())), puts: Default::default() });
+        Arc::new(Counting { inner: Arc::new(LocalModel3dStorage::new(crate::util::test_folders::a_folder(), "https://h".into())), puts: Default::default() });
     let store: Arc<dyn ImageStorage> = counting.clone();
 
     let (client, _) = tokio::join!(

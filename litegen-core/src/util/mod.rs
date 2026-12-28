@@ -36,6 +36,10 @@ pub(crate) fn locked<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T>
 #[cfg(test)]
 pub(crate) mod test_logs;
 
+/// Test only: folders that are gone when their test is over.
+#[cfg(test)]
+pub(crate) mod test_folders;
+
 /// Test only: a stand-in vendor on loopback serving `app`, with its base URL
 /// and the number of TCP connections it has accepted. Every fresh HTTP
 /// client opens a connection of its own, so the count shows client reuse

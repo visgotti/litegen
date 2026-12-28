@@ -16,7 +16,7 @@ const MASTER: &str = "sk-keep-nothing-master";
 
 /// The full app behind [`MASTER`], its assets in a fresh directory, with `tweak` applied.
 async fn app(tweak: impl FnOnce(&mut litegen::config::AppConfig)) -> (Router, std::path::PathBuf) {
-    let dir = tempfile::tempdir().expect("asset dir").keep();
+    let dir = harness::a_folder();
     let (app, _db) = harness::app_with_hooks_tweaked(&dir, Some(MASTER), Vec::new(), tweak).await;
     (app, dir)
 }
@@ -380,7 +380,7 @@ async fn a_3d_job_that_keeps_nothing_hands_out_the_vendors_files() {
 /// writes nothing.
 #[tokio::test]
 async fn a_3d_job_the_poller_finishes_keeping_nothing_hands_out_the_vendors_files() {
-    let dir = tempfile::tempdir().expect("asset dir").keep();
+    let dir = harness::a_folder();
     let db = Arc::new(litegen::db::sqlite::SqliteDatabase::connect("sqlite::memory:").await.unwrap());
     let (app, state) = harness::app_and_state_in(db.clone(), &dir, |_| {}, Some(MASTER), litegen::config::Mode::SingleTenant).await;
     let body = serde_json::json!({ "model": "mock/mesh-3d", "prompt": "a cube", "output_formats": ["glb"] });
@@ -422,7 +422,7 @@ async fn kept_nothing_video(db: &litegen::db::sqlite::SqliteDatabase, id: &str, 
 
 /// The app with vendor files fetched from any host (wiremock is on 127.0.0.1).
 async fn app_reaching(mode: &str) -> (Router, Arc<litegen::db::sqlite::SqliteDatabase>) {
-    let dir = tempfile::tempdir().expect("asset dir").keep();
+    let dir = harness::a_folder();
     let mode = mode.to_string();
     harness::app_with_hooks_tweaked(&dir, Some(MASTER), Vec::new(), move |c| {
         c.secrets_key = Some(base64::Engine::encode(&base64::engine::general_purpose::STANDARD, [3u8; 32]));
@@ -514,7 +514,7 @@ async fn a_vendor_file_that_is_gone_answers_410() {
 #[tokio::test]
 async fn a_vendor_link_to_a_private_address_is_not_fetched() {
     // Without the test switch, litegen fetches vendor files from public hosts only.
-    let dir = tempfile::tempdir().unwrap().keep();
+    let dir = harness::a_folder();
     let (app, db) = harness::app_with_hooks_tweaked(&dir, Some(MASTER), Vec::new(), |c| c.storage_access.mode = litegen::access::AccessMode::Private).await;
     kept_nothing_video(&db, "litegen-vid-kn-ssrf", "http://127.0.0.1:9/secret.mp4").await;
     let (s, _, v) = call(&app, "GET", "/v1/generations/litegen-vid-kn-ssrf/assets/0", &[], None).await;

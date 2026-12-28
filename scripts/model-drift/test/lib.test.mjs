@@ -1,12 +1,12 @@
 // Unit tests for the model-drift core. Run: node --test scripts/model-drift/test/
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, writeFileSync, mkdirSync, readdirSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync, writeFileSync, mkdirSync, readdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { loadRegistry, loadLifecycle, evaluateSource, classify, typingsGaps, validateDefinitions, run } from '../lib.mjs';
+import { folder } from './folder.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const FIXTURE_MODELS = join(here, 'fixtures', 'models');
@@ -20,7 +20,7 @@ test('loadRegistry groups model ids by provider and skips mock', () => {
 });
 
 test('loadRegistry fails loudly when a model block has no id line it can parse', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'drift-reg-'));
+  const dir = folder('drift-reg-');
   // Three media_type lines but only two `- id:` lines → the line parser would
   // silently drop a model; it must refuse instead.
   writeFileSync(join(dir, 'acme.yaml'), [
@@ -33,7 +33,7 @@ test('loadRegistry fails loudly when a model block has no id line it can parse',
 });
 
 test("loadLifecycle reads each model's own deprecated_at and retires_at, quoted or not, and no nested key of that name", () => {
-  const dir = mkdtempSync(join(tmpdir(), 'drift-models-'));
+  const dir = folder('drift-models-');
   writeFileSync(join(dir, 'acme.yaml'), [
     'models:',
     '  - id: acme/a', '    provider: acme', '    media_type: image', '    deprecated_at: "2026-10-27"  # no successor named',
@@ -356,7 +356,7 @@ function acmeDef(url) {
 
 /** A snapshots dir holding acme/docs.txt as the given baseline (the id list alpha-1, beta-2 by default). */
 function baselineDir(snapshot = 'alpha-1\nbeta-2\n') {
-  const dir = mkdtempSync(join(tmpdir(), 'drift-snap-'));
+  const dir = folder('drift-snap-');
   mkdirSync(join(dir, 'acme'), { recursive: true });
   writeFileSync(join(dir, 'acme', 'docs.txt'), snapshot);
   return dir;
@@ -375,7 +375,7 @@ test('run exits 0 when upstream matches what we carry and the snapshot matches i
 });
 
 test('run reports a source with no baseline snapshot for a whole-file review, and exits 1, even when its ids match', async () => {
-  const snapDir = mkdtempSync(join(tmpdir(), 'drift-snap-'));
+  const snapDir = folder('drift-snap-');
   const url = 'https://acme.test/llms.txt';
   const res = await run({ modelsDir: FIXTURE_MODELS, definitions: [acmeDef(url)], snapshotsDir: snapDir, fetchImpl: fakeFetch({ [url]: { status: 200, contentType: 'text/plain', body: 'alpha-1 and beta-2' } }) });
   assert.deepEqual(res.providers[0].noBaseline, ['docs']);
@@ -385,7 +385,7 @@ test('run reports a source with no baseline snapshot for a whole-file review, an
 });
 
 test('run with write:false still reports a source with no baseline', async () => {
-  const snapDir = mkdtempSync(join(tmpdir(), 'drift-snap-'));
+  const snapDir = folder('drift-snap-');
   const url = 'https://acme.test/llms.txt';
   const res = await run({ modelsDir: FIXTURE_MODELS, definitions: [acmeDef(url)], snapshotsDir: snapDir, write: false, fetchImpl: fakeFetch({ [url]: { status: 200, contentType: 'text/plain', body: 'alpha-1 beta-2' } }) });
   assert.deepEqual(res.providers[0].noBaseline, ['docs']);
@@ -393,7 +393,7 @@ test('run with write:false still reports a source with no baseline', async () =>
 });
 
 test('run exits 1 and reports the new model when upstream adds one', async () => {
-  const snapDir = mkdtempSync(join(tmpdir(), 'drift-snap-'));
+  const snapDir = folder('drift-snap-');
   const url = 'https://acme.test/llms.txt';
   const res = await run({
     modelsDir: FIXTURE_MODELS,
@@ -406,7 +406,7 @@ test('run exits 1 and reports the new model when upstream adds one', async () =>
 });
 
 test('run exits 2 when a source is unreachable, even if other providers drifted', async () => {
-  const snapDir = mkdtempSync(join(tmpdir(), 'drift-snap-'));
+  const snapDir = folder('drift-snap-');
   const good = 'https://acme.test/llms.txt';
   const dead = 'https://other.test/models';
   const other = {
@@ -428,7 +428,7 @@ test('run exits 2 when a source is unreachable, even if other providers drifted'
 });
 
 test('run marks a source changed when its snapshot differs from the committed one, then rewrites it', async () => {
-  const snapDir = mkdtempSync(join(tmpdir(), 'drift-snap-'));
+  const snapDir = folder('drift-snap-');
   mkdirSync(join(snapDir, 'acme'), { recursive: true });
   writeFileSync(join(snapDir, 'acme', 'docs.txt'), 'alpha-1\n');
   const url = 'https://acme.test/llms.txt';
@@ -444,7 +444,7 @@ test('run marks a source changed when its snapshot differs from the committed on
 });
 
 test('run with write:false leaves snapshots untouched', async () => {
-  const snapDir = mkdtempSync(join(tmpdir(), 'drift-snap-'));
+  const snapDir = folder('drift-snap-');
   mkdirSync(join(snapDir, 'acme'), { recursive: true });
   writeFileSync(join(snapDir, 'acme', 'docs.txt'), 'alpha-1\n');
   const url = 'https://acme.test/llms.txt';
@@ -459,7 +459,7 @@ test('run with write:false leaves snapshots untouched', async () => {
 });
 
 test('run flags a registry model the provider map does not cover, and exits 2', async () => {
-  const snapDir = mkdtempSync(join(tmpdir(), 'drift-snap-'));
+  const snapDir = folder('drift-snap-');
   const url = 'https://acme.test/llms.txt';
   const partial = { ...acmeDef(url), models: { 'acme/alpha-1': 'alpha-1' } };
   const res = await run({
@@ -473,7 +473,7 @@ test('run flags a registry model the provider map does not cover, and exits 2', 
 });
 
 test('run flags a mapped model that no longer exists in the registry', async () => {
-  const snapDir = mkdtempSync(join(tmpdir(), 'drift-snap-'));
+  const snapDir = folder('drift-snap-');
   const url = 'https://acme.test/llms.txt';
   const stale = { ...acmeDef(url), models: { ...acmeDef(url).models, 'acme/retired': 'retired-0' } };
   const res = await run({
@@ -487,7 +487,7 @@ test('run flags a mapped model that no longer exists in the registry', async () 
 });
 
 test('run flags a registry provider that has no drift definition at all', async () => {
-  const snapDir = mkdtempSync(join(tmpdir(), 'drift-snap-'));
+  const snapDir = folder('drift-snap-');
   const res = await run({ modelsDir: FIXTURE_MODELS, definitions: [], snapshotsDir: snapDir, fetchImpl: fakeFetch({}) });
   assert.equal(res.exitCode, 2);
   assert.equal(res.providers[0].provider, 'acme');
@@ -495,7 +495,7 @@ test('run flags a registry provider that has no drift definition at all', async 
 });
 
 test('run rejects an unknown provider filter instead of reporting a clean run over nothing', async () => {
-  const snapDir = mkdtempSync(join(tmpdir(), 'drift-snap-'));
+  const snapDir = folder('drift-snap-');
   await assert.rejects(
     run({ modelsDir: FIXTURE_MODELS, definitions: [acmeDef('https://acme.test/x')], snapshotsDir: snapDir, only: ['acmee'], fetchImpl: fakeFetch({}) }),
     /unknown provider.*acmee/,
@@ -503,7 +503,7 @@ test('run rejects an unknown provider filter instead of reporting a clean run ov
 });
 
 test('run rejects an empty provider filter instead of reporting a clean run over nothing', async () => {
-  const snapDir = mkdtempSync(join(tmpdir(), 'drift-snap-'));
+  const snapDir = folder('drift-snap-');
   await assert.rejects(
     run({ modelsDir: FIXTURE_MODELS, definitions: [acmeDef('https://acme.test/llms.txt')], snapshotsDir: snapDir, only: [], fetchImpl: fakeFetch({}) }),
     /provider filter|no provider/i,
@@ -511,7 +511,7 @@ test('run rejects an empty provider filter instead of reporting a clean run over
 });
 
 test('run passes each provider its carried vendor ids for snapshot scoping', async () => {
-  const snapDir = mkdtempSync(join(tmpdir(), 'drift-snap-'));
+  const snapDir = folder('drift-snap-');
   const url = 'https://acme.test/llms.txt';
   const def = acmeDef(url);
   def.sources[0].snapshot = (_p, _b, ctx) => ctx.ours.join(',');
@@ -525,7 +525,7 @@ test('run passes each provider its carried vendor ids for snapshot scoping', asy
 });
 
 test('run deletes the snapshot of a source that no longer exists in the definition', async () => {
-  const snapDir = mkdtempSync(join(tmpdir(), 'drift-snap-'));
+  const snapDir = folder('drift-snap-');
   mkdirSync(join(snapDir, 'acme'), { recursive: true });
   writeFileSync(join(snapDir, 'acme', 'old-page.txt'), 'alpha-1\n');
   const url = 'https://acme.test/llms.txt';
@@ -557,7 +557,7 @@ test('run re-fetches once when a 200 response fails extraction, so a CDN serving
 });
 
 test('run does not re-fetch an HTTP error (the fetcher already retried transient ones)', async () => {
-  const snapDir = mkdtempSync(join(tmpdir(), 'drift-snap-'));
+  const snapDir = folder('drift-snap-');
   let calls = 0;
   const res = await run({
     modelsDir: FIXTURE_MODELS,
@@ -622,7 +622,7 @@ test("run takes a source's response from its own fetch, which may ask several ur
 });
 
 test("run fails a source whose own fetch throws, naming the error, instead of crashing the run", async () => {
-  const snapDir = mkdtempSync(join(tmpdir(), 'drift-snap-'));
+  const snapDir = folder('drift-snap-');
   const def = acmeDef('https://acme.test/llms.txt');
   def.sources[0] = { ...def.sources[0], fetch: async () => { throw new Error('boom'); } };
   const res = await run({ modelsDir: FIXTURE_MODELS, definitions: [def], snapshotsDir: snapDir, fetchImpl: fakeFetch({}) });
@@ -652,7 +652,7 @@ test('run resolves a source url through its discover page, for content-hashed as
 });
 
 test('run fails a source whose discover page no longer contains the asset pattern', async () => {
-  const snapDir = mkdtempSync(join(tmpdir(), 'drift-snap-'));
+  const snapDir = folder('drift-snap-');
   const def = acmeDef('unused');
   def.sources[0] = { ...def.sources[0], url: undefined, discover: { url: 'https://acme.test/docs', pattern: /\/assets\/index-[\w-]+\.js/ } };
   const res = await run({
@@ -666,7 +666,7 @@ test('run fails a source whose discover page no longer contains the asset patter
 });
 
 test('run does not overwrite the committed snapshot of a failed source', async () => {
-  const snapDir = mkdtempSync(join(tmpdir(), 'drift-snap-'));
+  const snapDir = folder('drift-snap-');
   mkdirSync(join(snapDir, 'acme'), { recursive: true });
   writeFileSync(join(snapDir, 'acme', 'docs.txt'), 'alpha-1\nbeta-2\n');
   const url = 'https://acme.test/llms.txt';
@@ -680,7 +680,7 @@ test('run does not overwrite the committed snapshot of a failed source', async (
 });
 
 test('run exits 2 when a carried model is in no typings snapshot', async () => {
-  const snapDir = mkdtempSync(join(tmpdir(), 'drift-snap-'));
+  const snapDir = folder('drift-snap-');
   const url = 'https://acme.test/spec';
   const def = { ...acmeDef(url), untyped: undefined };
   def.sources = [{ ...def.sources[0], snapshot: () => 'model: [alpha-1]' }];
@@ -696,7 +696,7 @@ test('run exits 2 when a carried model is in no typings snapshot', async () => {
 });
 
 test('run flags an untyped entry that names no mapped model, or gives no reason', async () => {
-  const snapDir = mkdtempSync(join(tmpdir(), 'drift-snap-'));
+  const snapDir = folder('drift-snap-');
   const url = 'https://acme.test/llms.txt';
   const def = { ...acmeDef(url), untyped: { 'acme/alpha-1': '', 'acme/beta_2': 'id list only', 'acme/gone': 'retired' } };
   const res = await run({
@@ -715,7 +715,7 @@ test('run flags an untyped entry that names no mapped model, or gives no reason'
 
 /** The fixture catalog, with `betaLines` (such as a deprecated_at line) in acme/beta_2's block. */
 function lifecycleModels(betaLines = []) {
-  const dir = mkdtempSync(join(tmpdir(), 'drift-models-'));
+  const dir = folder('drift-models-');
   writeFileSync(join(dir, 'acme.yaml'), [
     'models:',
     '  - id: acme/alpha-1', '    provider: acme', '    media_type: image',

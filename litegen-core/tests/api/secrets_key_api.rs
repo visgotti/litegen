@@ -39,7 +39,7 @@ fn on_our_key(c: &mut AppConfig, openai: &str) {
 /// `g`'s gateway started again on its database, with `secrets_key` as its secrets key.
 async fn restarted(g: &Gateway, openai: &str, secrets_key: Option<[u8; 32]>) -> Gateway {
     use base64::Engine as _;
-    let (files, mode) = (tempfile::tempdir().unwrap().keep(), g.state.mode);
+    let (files, mode) = (harness::a_folder(), g.state.mode);
     let (app, state) = harness::replica(g.db.clone(), None, &files, ReplicaOptions::default(), |c| {
         c.master_key = Some(people::MASTER.into());
         c.mode = mode;

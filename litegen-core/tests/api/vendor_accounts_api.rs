@@ -30,7 +30,7 @@ async fn database() -> Arc<SqliteDatabase> {
 
 /// A replica of a gateway over `db`, whose `provider` is set up as `config` says.
 async fn gateway(db: &Arc<SqliteDatabase>, provider: &str, config: Value, tweak: impl FnOnce(&mut AppConfig)) -> Router {
-    let files = tempfile::tempdir().unwrap().keep();
+    let files = harness::a_folder();
     gateway_in(db, &files, provider, config, tweak).await
 }
 

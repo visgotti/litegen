@@ -5,10 +5,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+import { folder } from './folder.mjs';
 
 const CHECK = join(dirname(fileURLToPath(import.meta.url)), '..', 'check.mjs');
 
@@ -28,7 +29,7 @@ export function formatReport() { return 'stub report\\n'; }
 /** Run a copy of check.mjs with `args`; returns the exit status, stderr and every run() call. */
 function check(...args) {
   // realpath: node resolves the main module through symlinks (macOS's TMPDIR is under /var -> /private/var).
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'drift-cli-')));
+  const dir = realpathSync(folder('drift-cli-'));
   copyFileSync(CHECK, join(dir, 'check.mjs'));
   writeFileSync(join(dir, 'lib.mjs'), STUB_LIB);
   mkdirSync(join(dir, 'providers'));

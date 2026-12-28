@@ -2,11 +2,11 @@
 // page its comment block cites, so a vendor's price or rule change shows up.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { normalize, pageText, extractQuotes, uncitedQuotes, fragments, verify, parseKnown, fetchPages, pricedRows, unwatchedPrices, checkQuotes, formatQuotes } from '../quotes.mjs';
+import { folder } from './folder.mjs';
 
 const YAML = [
   'models:',
@@ -184,7 +184,7 @@ test('fetchPages fetches each url once and turns an HTTP error into a failed pag
 });
 
 test('checkQuotes exits 1 when a quote changed, 2 when a cited page failed, 0 when all hold', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'drift-quotes-'));
+  const dir = folder('drift-quotes-');
   writeFileSync(join(dir, 'acme.yaml'), YAML);
   const run = (answers) => checkQuotes({ modelsDir: dir, fetchImpl: async (url) => answers[url] });
   const good = {
@@ -243,7 +243,7 @@ test("what a credit costs is no row's price: the credits it charges can change b
 });
 
 test('checkQuotes reports the prices nothing watches and the quotes nothing checks, and neither fails the run', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'drift-prices-'));
+  const dir = folder('drift-prices-');
   writeFileSync(join(dir, 'acme.yaml'), PRICES);
   const body = '$0.17 per image. 5 seconds | 45 Credits. Automatic rigging | 5 per request. for the selected duration of 6 seconds. from $0.03 an image. no charge at all.';
   const r = await checkQuotes({ modelsDir: dir, fetchImpl: async () => ({ status: 200, contentType: 'text/plain', body }) });
@@ -256,7 +256,7 @@ test('checkQuotes reports the prices nothing watches and the quotes nothing chec
 });
 
 test('a provider filter that matches nothing is refused, not reported as a clean run', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'drift-quotes-'));
+  const dir = folder('drift-quotes-');
   writeFileSync(join(dir, 'acme.yaml'), YAML);
   const none = { modelsDir: dir, fetchImpl: async () => assert.fail('nothing should be fetched') };
   await assert.rejects(checkQuotes({ ...none, only: ['nosuchvendor'] }), /unknown provider\(s\): nosuchvendor/);

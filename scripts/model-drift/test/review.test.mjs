@@ -2,18 +2,18 @@
 // reader sees what changed upstream and nothing that only moved.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 import { sections, jsonDiff, lineDiff, reviewProvider, formatReview } from '../review.mjs';
+import { folder } from './folder.mjs';
 
 /** Two snapshot trees, { 'p/file.txt': text } each. */
 function trees(baseline, fresh) {
   const mk = (files) => {
-    const dir = mkdtempSync(join(tmpdir(), 'drift-review-'));
+    const dir = folder('drift-review-');
     for (const [path, text] of Object.entries(files)) {
       mkdirSync(join(dir, path.split('/')[0]), { recursive: true });
       writeFileSync(join(dir, path), text);

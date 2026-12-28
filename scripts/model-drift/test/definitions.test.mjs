@@ -3,19 +3,19 @@
 // models/*.yaml without teaching the drift check how to find it upstream.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { loadRegistry, loadDefinitions, validateDefinitions, formatReport } from '../lib.mjs';
 import { extractQuotes, inCatalog, parseKnown, pricedRows, unwatchedPrices } from '../quotes.mjs';
+import { folder } from './folder.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const REPO = join(here, '..', '..', '..');
 
 function defsDir(files) {
-  const dir = mkdtempSync(join(tmpdir(), 'drift-defs-'));
+  const dir = folder('drift-defs-');
   for (const [name, src] of Object.entries(files)) writeFileSync(join(dir, name), src);
   return dir;
 }

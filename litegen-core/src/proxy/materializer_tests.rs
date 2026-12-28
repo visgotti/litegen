@@ -339,7 +339,7 @@ mod tests {
     }
 
     fn publisher(base: &str) -> (Arc<crate::proxy::ref_publish::RefPublisher>, std::path::PathBuf) {
-        let dir = tempfile::tempdir().unwrap().keep();
+        let dir = crate::util::test_folders::a_folder();
         let store: Arc<dyn crate::store::ImageStorage> = Arc::new(crate::store::LocalModel3dStorage::new(dir.clone(), base.into()));
         (Arc::new(crate::proxy::ref_publish::RefPublisher::new(store, base.into(), Arc::new(ForgetsIt))), dir)
     }

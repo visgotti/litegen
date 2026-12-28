@@ -413,7 +413,7 @@ async fn the_first_of_several_pictures_is_the_one_edited() {
     let server = MockServer::start().await;
     let answer = json!({ "created": 1, "data": [{ "b64_json": b64(&png(&init_img(8, 8))) }] });
     Mock::given(method("POST")).respond_with(ResponseTemplate::new(200).set_body_json(answer)).mount(&server).await;
-    let dir = tempfile::tempdir().unwrap().keep();
+    let dir = harness::a_folder();
     let base = format!("{}/v1/images/generations", server.uri());
     let (app, _db) = harness::app_with(&dir, move |cfg| {
         cfg.providers.insert("openai".to_string(), serde_json::from_value(json!({ "enabled": true, "api_key": "k", "api_base": base })).unwrap());

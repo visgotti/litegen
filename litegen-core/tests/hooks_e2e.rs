@@ -86,6 +86,8 @@ fn site(yaml: &str, files: &[PathBuf]) -> tempfile::TempDir {
 fn command(dir: &Path, port: u16) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_litegen"));
     cmd.current_dir(dir)
+        // What it leaves there when it is killed goes with the folder.
+        .env("TMPDIR", dir)
         .env("LITEGEN__SERVER__HOST", "127.0.0.1")
         .env("LITEGEN__SERVER__PORT", port.to_string())
         .env("LITEGEN__DATABASE_URL", "sqlite://:memory:")

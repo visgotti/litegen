@@ -1643,10 +1643,10 @@ fn default_local_dir() -> std::path::PathBuf {
 }
 
 /// Unit tests build routers from default configs all over the crate; keep
-/// what they store out of the source tree.
+/// what they store out of the source tree, and no longer than they run.
 #[cfg(test)]
 fn default_local_dir() -> std::path::PathBuf {
-    std::env::temp_dir().join("litegen-unit-test-assets")
+    crate::util::test_folders::own_folder()
 }
 
 fn default_storage_backend() -> String {

@@ -46,6 +46,8 @@ pub fn command(dir: &Path) -> Command {
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
         .env("HOME", dir)
+        // What it leaves there when it is killed goes with the folder.
+        .env("TMPDIR", dir)
         .env("LITEGEN_MODELS_DIR", repo().join("models"))
         .env("LITEGEN__DATABASE_URL", "sqlite://:memory:")
         .env("RUST_LOG", "warn");

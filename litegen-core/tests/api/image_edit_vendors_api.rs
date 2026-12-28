@@ -60,7 +60,7 @@ fn text_part(body: &[u8], name: &str) -> Option<String> {
 }
 
 async fn app_with_vendors(server: &MockServer) -> axum::Router {
-    let dir = tempfile::tempdir().unwrap().keep();
+    let dir = harness::a_folder();
     let uri = server.uri();
     let (app, _db) = harness::app_with(&dir, move |cfg| {
         for (name, base) in

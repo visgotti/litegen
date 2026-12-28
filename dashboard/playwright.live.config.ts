@@ -1,5 +1,5 @@
 import { defineConfig } from '@playwright/test';
-import { BINARY_PATH, SERVER_ENV } from './e2e/server';
+import { BINARY_PATH, SERVER_ENV, keptIn } from './e2e/server';
 
 // Runs the hosted multi-tenant UI flow against a hosted-equivalent stack:
 //   • No LIVE_URL  → self-boots a LOCAL hosted stack (mode=hosted, password auth +
@@ -44,6 +44,7 @@ export default defineConfig({
           timeout: 30_000,
           env: {
             ...SERVER_ENV,
+            ...keptIn('test-results'),
             LITEGEN__SERVER__PORT: BACKEND_PORT,
             LITEGEN__MODE: 'hosted',
             LITEGEN__SECRETS_KEY: 'RBw/W1IPa/KYpdXhe6F1g8/AjRpHw5MGm9kND7K37nw=',

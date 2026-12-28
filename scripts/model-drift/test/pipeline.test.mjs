@@ -2,24 +2,22 @@
 // committed snapshots, and ends with what to do next.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { copyFileSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, realpathSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { copyFileSync, mkdirSync, writeFileSync, readFileSync, existsSync, realpathSync } from 'node:fs';
 import { dirname, join, sep } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 import { runPipeline, defaultOutDir } from '../pipeline.mjs';
-
-const tmp = (p) => mkdtempSync(join(tmpdir(), p));
+import { folder } from './folder.mjs';
 
 /** A catalog of two acme models, a baseline holding acme/docs.txt, and an acme definition reading one page. */
 function world({ yamlExtra = '' } = {}) {
-  const modelsDir = tmp('drift-pipe-models-');
+  const modelsDir = folder('drift-pipe-models-');
   writeFileSync(
     join(modelsDir, 'acme.yaml'),
     ['models:', yamlExtra, '  - id: acme/alpha-1', '    provider: acme', '    media_type: image', '  - id: acme/beta_2', '    provider: acme', '    media_type: video', ''].join('\n'),
   );
-  const baselineDir = tmp('drift-pipe-base-');
+  const baselineDir = folder('drift-pipe-base-');
   mkdirSync(join(baselineDir, 'acme'));
   writeFileSync(join(baselineDir, 'acme', 'docs.txt'), 'alpha-1\nbeta-2\n');
   const definitions = [{
@@ -29,7 +27,7 @@ function world({ yamlExtra = '' } = {}) {
     untyped: { 'acme/alpha-1': 'fixture', 'acme/beta_2': 'fixture' },
     acknowledged: [],
   }];
-  return { modelsDir, baselineDir, definitions, outDir: join(tmp('drift-pipe-out-'), 'run') };
+  return { modelsDir, baselineDir, definitions, outDir: join(folder('drift-pipe-out-'), 'run') };
 }
 
 test('the pipeline checks a copy of the baseline, leaves the baseline as it was, and writes every output', async () => {
@@ -160,7 +158,7 @@ const pipelineCli = (...args) => pipelineCliWith(STUB_LIB, ...args);
 function pipelineCliWith(lib, ...args) {
   const scripts = join(dirname(fileURLToPath(import.meta.url)), '..');
   // realpath: node resolves the main module through symlinks (macOS's TMPDIR is under /var -> /private/var).
-  const root = realpathSync(tmp('drift-pipe-cli-'));
+  const root = realpathSync(folder('drift-pipe-cli-'));
   const dir = join(root, 'scripts', 'model-drift');
   mkdirSync(join(dir, 'snapshots', 'acme'), { recursive: true });
   mkdirSync(join(dir, 'providers'));

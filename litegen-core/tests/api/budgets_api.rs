@@ -20,7 +20,7 @@ const MASTER: &str = "budgets-master-key";
 const PAID: &str = "mock/expensive-video";
 
 async fn gateway() -> (Router, Arc<SqliteDatabase>) {
-    let dir = tempfile::tempdir().expect("asset dir").keep();
+    let dir = harness::a_folder();
     let db = Arc::new(SqliteDatabase::connect("sqlite::memory:").await.unwrap());
     (harness::app_over_with(db.clone(), &dir, |_| {}, Some(MASTER), Mode::SingleTenant).await, db)
 }

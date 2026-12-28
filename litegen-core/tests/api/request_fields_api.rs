@@ -290,7 +290,7 @@ fn documented_examples() -> Vec<(&'static str, String, Value)> {
 /// example carries a placeholder image, is left out.
 #[tokio::test]
 async fn the_documented_example_requests_are_valid() {
-    let dir = tempfile::tempdir().unwrap().keep();
+    let dir = harness::a_folder();
     let (app, _db) = harness::app_with(&dir, |cfg| {
         for vendor in ["openai", "runway"] {
             cfg.providers.insert(vendor.to_string(), serde_json::from_value(json!({ "enabled": true, "api_key": "not-a-real-key" })).unwrap());
@@ -341,7 +341,7 @@ async fn a_field_the_model_passes_through_reaches_the_vendor_from_the_top_level(
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "created": 1, "data": [{ "b64_json": image }] })))
         .mount(&server)
         .await;
-    let dir = tempfile::tempdir().unwrap().keep();
+    let dir = harness::a_folder();
     let base = format!("{}/v1/images/generations", server.uri());
     let (app, _db) = harness::app_with(&dir, move |cfg| {
         cfg.providers.insert("openai".to_string(), serde_json::from_value(json!({ "enabled": true, "api_key": "k", "api_base": base })).unwrap());
@@ -467,7 +467,7 @@ async fn a_models_own_auto_reaches_the_vendor() {
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "created": 1, "data": [{ "b64_json": image }] })))
         .mount(&server)
         .await;
-    let dir = tempfile::tempdir().unwrap().keep();
+    let dir = harness::a_folder();
     let base = format!("{}/v1/images/generations", server.uri());
     let (app, _db) = harness::app_with(&dir, move |cfg| {
         cfg.providers.insert("openai".to_string(), serde_json::from_value(json!({ "enabled": true, "api_key": "k", "api_base": base })).unwrap());
@@ -521,7 +521,7 @@ async fn an_unknown_model_is_told_with_those_it_may_mean() {
 /// It names no model that the caller may not use.
 #[tokio::test]
 async fn an_unknown_model_names_none_that_the_caller_may_not_use() {
-    let dir = tempfile::tempdir().unwrap().keep();
+    let dir = harness::a_folder();
     let db = std::sync::Arc::new(litegen::db::sqlite::SqliteDatabase::connect("sqlite::memory:").await.unwrap());
     let app = harness::app_over_with(db, &dir, |_| {}, Some("master"), litegen::config::Mode::SingleTenant).await;
     let ask = |bearer: String, at: &'static str, body: Value| {

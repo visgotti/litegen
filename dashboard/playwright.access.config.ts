@@ -2,7 +2,7 @@ import { defineConfig } from '@playwright/test';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { recording } from './e2e/recording';
-import { BINARY_PATH, SERVER_ENV } from './e2e/server';
+import { BINARY_PATH, SERVER_ENV, keptIn } from './e2e/server';
 
 // Gateway-wide settings on the dashboard, on a hosted backend of their own so
 // what they change never reaches another suite:
@@ -40,6 +40,7 @@ export default defineConfig({
       timeout: 60_000,
       env: {
         ...SERVER_ENV,
+        ...keptIn('test-results-access'),
         LITEGEN__SERVER__PORT: '5399',
         LITEGEN__DATABASE_URL: 'sqlite://:memory:',
         LITEGEN__MODE: 'hosted',

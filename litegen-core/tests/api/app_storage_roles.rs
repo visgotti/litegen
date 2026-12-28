@@ -59,7 +59,7 @@ async fn bucket() -> MockServer {
 }
 
 async fn app(sts: &MockServer) -> (Router, std::path::PathBuf) {
-    let dir = tempfile::tempdir().expect("asset dir").keep();
+    let dir = harness::a_folder();
     let endpoint = sts.uri();
     let (app, _db) = harness::app_with_hooks_tweaked(&dir, Some(MASTER), Vec::new(), move |c| {
         c.secrets_key = Some(secrets_key());

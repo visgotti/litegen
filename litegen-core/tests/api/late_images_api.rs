@@ -42,7 +42,7 @@ async fn tick(state: &Arc<litegen::api::middleware::AppState>) {
 }
 
 async fn app() -> (axum::Router, Arc<litegen::api::middleware::AppState>) {
-    let dir = tempfile::tempdir().unwrap().keep();
+    let dir = harness::a_folder();
     let db = Arc::new(litegen::db::SqliteDatabase::connect("sqlite::memory:").await.unwrap());
     harness::app_and_state_over(db, &dir).await
 }
@@ -143,7 +143,7 @@ async fn an_image_is_read_by_its_id_as_its_call_answers() {
 
 #[tokio::test]
 async fn a_sync_call_that_outlasts_the_vendor_timeout_is_delivered_later() {
-    let dir = tempfile::tempdir().unwrap().keep();
+    let dir = harness::a_folder();
     let db = Arc::new(litegen::db::SqliteDatabase::connect("sqlite::memory:").await.unwrap());
     let (app, state) = harness::app_and_state_over_with(db, &dir, |cfg| cfg.server.vendor_timeout_secs = Some(5)).await;
     let (status, _, body) = call(&app, image("a slow lighthouse job_ms=5600", None)).await;
@@ -233,7 +233,7 @@ async fn a_late_image_keeps_its_request_for_the_logs_trace() {
 async fn routed_app(own: &str, model: &str) -> (axum::Router, Arc<litegen::api::middleware::AppState>, wiremock::MockServer) {
     let vendor = wiremock::MockServer::start().await;
     let own_config = json!({ "enabled": true, "api_key": "PLATFORM_KEY", "api_base": vendor.uri() });
-    let dir = tempfile::tempdir().unwrap().keep();
+    let dir = harness::a_folder();
     let db = Arc::new(litegen::db::SqliteDatabase::connect("sqlite::memory:").await.unwrap());
     let (app, state) = harness::app_and_state_over_with(db, &dir, |cfg| {
         cfg.providers.insert(own.to_string(), serde_json::from_value(own_config).unwrap());
@@ -340,7 +340,7 @@ async fn routed_app_with(
 ) -> (axum::Router, Arc<litegen::api::middleware::AppState>, wiremock::MockServer) {
     let vendor = wiremock::MockServer::start().await;
     let own_config = json!({ "enabled": true, "api_key": "PLATFORM_KEY", "api_base": vendor.uri() });
-    let dir = tempfile::tempdir().unwrap().keep();
+    let dir = harness::a_folder();
     let db = Arc::new(litegen::db::SqliteDatabase::connect("sqlite::memory:").await.unwrap());
     let (app, state) = harness::app_and_state_over_with(db, &dir, |cfg| {
         cfg.providers.insert(own.to_string(), serde_json::from_value(own_config).unwrap());
@@ -429,7 +429,7 @@ async fn an_answer_has_nothing_of_how_its_job_goes_on() {
     let running =
         Mock::given(method("GET")).and(path(format!("{at}/status"))).respond_with(says(json!({ "status": "IN_PROGRESS" }))).mount_as_scoped(&proxy).await;
 
-    let dir = tempfile::tempdir().unwrap().keep();
+    let dir = harness::a_folder();
     let db = Arc::new(litegen::db::SqliteDatabase::connect("sqlite::memory:").await.unwrap());
     let base = proxy.uri().replace("http://", &format!("http://operator:{PASSWORD}@"));
     let (app, state) = harness::app_and_state_over_with(db.clone(), &dir, |cfg| {

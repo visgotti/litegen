@@ -169,8 +169,8 @@ isolation_tests.rs, pose.rs, mock.rs, model3d_deliver.rs, the harness and the do
   - three.js and meshoptimizer: the bundled decoder mis-decodes a v1 view.
 - **The TokenHub note:** the text for `scripts/model-drift/providers/tokenhub.mjs:349`
   is in the ledger's `task-5-report.md`. litegen-41 isn't running.
-- **Disk.** The ledger keeps 11 GB of harness pictures (`task5/report/`) and Google's
-  source (`tools/draco-src`, 152 MB).
+- **Disk.** The ledger's 11 GB of harness pictures and Google's source are gone (2026-12-28).
+  The reports about the pictures are in `task5/keep/`.
 
 **Rulings.** Code comments and docs cite these IDs. Each line gives the decision, then
 what it costs if it's wrong.

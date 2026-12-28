@@ -180,7 +180,7 @@ mod tests {
     }
 
     fn publisher(ttl: std::time::Duration) -> RefPublisher {
-        let dir = tempfile::tempdir().unwrap().keep();
+        let dir = crate::util::test_folders::a_folder();
         let store: std::sync::Arc<dyn crate::store::ImageStorage> =
             std::sync::Arc::new(crate::store::LocalModel3dStorage::new(dir, "https://litegen.example.com".into()));
         RefPublisher::new(store, "https://litegen.example.com".into(), Arc::new(Queue::default())).with_ttl(ttl)
@@ -200,7 +200,7 @@ mod tests {
     async fn a_reference_is_published_only_at_a_public_https_origin() {
         let png = crate::providers::image::mock::MockProvider::placeholder_png();
         for base in ["http://litegen.example.com", "https://100.64.0.7", "https://127.0.0.1", "https://localhost"] {
-            let dir = tempfile::tempdir().unwrap().keep();
+            let dir = crate::util::test_folders::a_folder();
             let store: std::sync::Arc<dyn crate::store::ImageStorage> = std::sync::Arc::new(crate::store::LocalModel3dStorage::new(dir, base.into()));
             assert!(RefPublisher::new(store, base.into(), Arc::new(Queue::default())).publish(&png, "image/png").await.is_err(), "{base}");
         }

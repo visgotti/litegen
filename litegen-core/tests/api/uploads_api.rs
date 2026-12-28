@@ -116,7 +116,7 @@ struct Tenants {
 /// A hosted deployment with one org of two apps, a key in each, and a key
 /// that only reads.
 async fn tenants() -> Tenants {
-    let dir = tempfile::tempdir().unwrap().keep();
+    let dir = harness::a_folder();
     // On disk, so a test can move a row's clock from a connection of its own.
     let db_url = format!("sqlite://{}/uploads.db?mode=rwc", dir.display());
     let db = Arc::new(SqliteDatabase::connect(&db_url).await.unwrap());
@@ -347,7 +347,7 @@ async fn a_link_works_once_for_its_own_upload_and_for_fifteen_minutes() {
 
 #[tokio::test]
 async fn an_expired_link_says_so() {
-    let dir = tempfile::tempdir().unwrap().keep();
+    let dir = harness::a_folder();
     let db = Arc::new(SqliteDatabase::connect("sqlite::memory:").await.unwrap());
     let (app, state) = harness::app_and_state_over(db, &dir).await;
     let id = uuid::Uuid::new_v4().to_string();
@@ -536,7 +536,7 @@ async fn the_smallest_server_takes_the_largest_body_and_a_file_it_names() {
 /// or stores a byte for it: whoever sends it pays nothing.
 #[tokio::test]
 async fn what_no_vendor_serves_is_refused_before_its_files_are_read() {
-    let dir = tempfile::tempdir().unwrap().keep();
+    let dir = harness::a_folder();
     let (app, _db) = harness::app_with(&dir, |_| {}).await;
     let named = |role: &str| json!([{ "type": "upload", "value": "gone", "role": role }]);
     for (path, model, role) in [

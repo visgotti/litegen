@@ -108,7 +108,7 @@ async fn tripo_job_planned(
 }
 
 fn local_store() -> Arc<dyn crate::proxy::storage::ImageStorage> {
-    Arc::new(LocalModel3dStorage::new(tempfile::tempdir().unwrap().keep(), "https://assets.test".into()))
+    Arc::new(LocalModel3dStorage::new(crate::util::test_folders::a_folder(), "https://assets.test".into()))
 }
 
 /// Review 2026-11-11 P5: a client's poll that does not hold the delivery
@@ -205,7 +205,7 @@ async fn hashing_a_stored_mesh_leaves_the_runtime_free() {
 #[tokio::test]
 async fn rehost_writes_each_file_under_its_name_and_returns_absolute_urls() {
     let store: Arc<dyn crate::proxy::storage::ImageStorage> =
-        Arc::new(LocalModel3dStorage::new(tempfile::tempdir().unwrap().keep(), "https://cdn.example.com".into()));
+        Arc::new(LocalModel3dStorage::new(crate::util::test_folders::a_folder(), "https://cdn.example.com".into()));
 
     let assets = rehost_model3d_files(&store, &crate::store::FileNames::tagged_t("litegen/3d/litegen-3d-42"), vec![mesh_file(), preview_file()]).await.unwrap();
 
@@ -229,7 +229,7 @@ async fn rehost_writes_each_file_under_its_name_and_returns_absolute_urls() {
 #[tokio::test]
 async fn rehost_numbers_multiple_files_of_the_same_kind() {
     let store: Arc<dyn crate::proxy::storage::ImageStorage> =
-        Arc::new(LocalModel3dStorage::new(tempfile::tempdir().unwrap().keep(), "https://cdn.example.com".into()));
+        Arc::new(LocalModel3dStorage::new(crate::util::test_folders::a_folder(), "https://cdn.example.com".into()));
     let mut a = preview_file();
     a.format = "png".into();
     let b = preview_file();
@@ -242,7 +242,7 @@ async fn rehost_numbers_multiple_files_of_the_same_kind() {
 #[tokio::test]
 async fn rehost_honours_a_per_app_path_prefix() {
     let store: Arc<dyn crate::proxy::storage::ImageStorage> =
-        Arc::new(LocalModel3dStorage::new(tempfile::tempdir().unwrap().keep(), "https://cdn.example.com".into()));
+        Arc::new(LocalModel3dStorage::new(crate::util::test_folders::a_folder(), "https://cdn.example.com".into()));
     let signer = crate::access::signing::LinkSigner::from_secrets_key(None);
     let names = crate::store::FileNames::of("g1", crate::store::MODEL3D_PATH_PREFIX, Some("/tenant-9/meshes/"), &signer);
     let assets = rehost_model3d_files(&store, &names, vec![mesh_file()]).await.unwrap();
@@ -254,7 +254,7 @@ async fn rehost_honours_a_per_app_path_prefix() {
 #[tokio::test]
 async fn rehost_stores_a_package_as_a_zip_named_for_its_container() {
     let store: Arc<dyn crate::proxy::storage::ImageStorage> =
-        Arc::new(LocalModel3dStorage::new(tempfile::tempdir().unwrap().keep(), "https://cdn.example.com".into()));
+        Arc::new(LocalModel3dStorage::new(crate::util::test_folders::a_folder(), "https://cdn.example.com".into()));
     let mut obj = mesh_file();
     obj.format = "obj".into();
     let package = |format: &str| Model3dFile {

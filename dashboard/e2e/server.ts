@@ -17,7 +17,10 @@ export const MODELS_DIR = at('LITEGEN_E2E_MODELS', '../../models');
  */
 export const NO_VENDOR = { HTTPS_PROXY: 'http://127.0.0.1:9' };
 
-/** What every suite's server is started with, beside its port, its mode and what the suite is about. */
+/** Where a suite's server keeps what it makes: among the suite's own `results`, which Playwright clears before each run. */
+export const keptIn = (results: string) => ({ LITEGEN_ASSET_DIR: path.join(here, '..', results, 'assets') });
+
+/** What every suite's server is started with, beside its port, its files, its mode and what the suite is about. */
 export const SERVER_ENV = {
   ...NO_VENDOR,
   LITEGEN__SERVER__HOST: '127.0.0.1',

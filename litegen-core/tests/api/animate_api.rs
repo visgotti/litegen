@@ -364,7 +364,7 @@ async fn a_vrm_rig_named_by_the_vendor_stays_vrm() {
 /// no client polls is delivered in its rig's naming too.
 #[tokio::test]
 async fn the_poller_delivers_the_inherited_naming() {
-    let dir = tempfile::tempdir().unwrap().keep();
+    let dir = harness::a_folder();
     let db = Arc::new(litegen::db::SqliteDatabase::connect("sqlite::memory:").await.unwrap());
     let (app, state) = harness::app_and_state_over(db.clone(), &dir).await;
     let rig = unity_rig(&app).await;

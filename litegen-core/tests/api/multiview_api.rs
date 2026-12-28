@@ -96,7 +96,7 @@ fn data_uri(view: &str) -> String {
 }
 
 async fn app_with_fal(server: &MockServer) -> (axum::Router, std::sync::Arc<litegen::db::SqliteDatabase>) {
-    let dir = tempfile::tempdir().unwrap().keep();
+    let dir = harness::a_folder();
     let uri = server.uri();
     harness::app_with(&dir, move |cfg| {
         cfg.providers.insert("fal".into(), serde_json::from_value(json!({ "enabled": true, "api_key": "k", "api_base": uri })).unwrap());

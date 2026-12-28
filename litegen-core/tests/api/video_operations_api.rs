@@ -323,7 +323,7 @@ async fn a_clip_an_edit_cant_be_priced_by_is_refused_at_the_quote_as_at_the_gene
 /// quote where the price follows it, not by the adapter once it is.
 #[tokio::test]
 async fn a_generation_in_a_container_the_model_doesnt_take_is_refused_before_billing() {
-    let dir = tempfile::tempdir().unwrap().keep();
+    let dir = harness::a_folder();
     let (app, db) = harness::app_with(&dir, |cfg| {
         cfg.providers.insert("fal".into(), serde_json::from_value(json!({ "enabled": true, "api_key": "k", "api_base": "http://127.0.0.1:9" })).unwrap());
     })
