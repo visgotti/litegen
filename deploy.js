@@ -197,7 +197,8 @@ const isDatabases = (key) => /^LITEGEN_(DB|DATABASE)_|^LITEGEN__DATABASE_URL$/.t
 function vendorSettings() {
   const file = 'litegen-core/src/config/mod.rs';
   const [, list = ''] = /const VENDOR_VARIABLES: [^=]+= &\[\n(.*?)\n\];/s.exec(fs.readFileSync(path.join(ROOT, file), 'utf8')) || [];
-  const names = [...list.matchAll(/^ {4}\("([A-Z0-9_]+)", "/gm)].map((m) => m[1]);
+  // An entry may lie over several lines, and one in a comment is none.
+  const names = [...list.replace(/^\s*\/\/.*$/gm, '').matchAll(/\(\s*"([A-Z0-9_]+)",\s*"/g)].map((m) => m[1]);
   if (names.length) return names;
   console.error(`✖ Can't read the names of the vendors' settings in ${file} (VENDOR_VARIABLES).`);
   return process.exit(1);

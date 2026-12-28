@@ -55,6 +55,22 @@ test('a size that went, and a shape or a tier that came, are named with their mo
   assert.deepEqual(check(spec({ one: ONE, two: [...ONE, '768:1344'], shapeless: ['1024:1024'] }), adapters), ['shapeless: Runway takes 1024:1024, and the table has no 1:1 at 1K']);
 });
 
+test('a row is read however it is laid out, and a file without one is no good news', () => {
+  // As the formatter writes them.
+  const laidOut = RUST
+    .replace('Resold { wire: "one", sizes: ONE_SIZES, tags: true, ..PLAIN },', 'Resold {\n        wire: "one",\n        sizes: ONE_SIZES,\n        tags: true,\n        ..PLAIN\n    },')
+    .replace('("1:1", "1K", "1024:1024"), ("16:9", "1K", "1344:768"),', '("1:1", "1K", "1024:1024"),\n    ("16:9", "1K", "1344:768"),')
+    .replace('const TWO_SIZES: &[Size] = &[', 'const TWO_SIZES: &[Size] =\n    &[');
+  assert.deepEqual(adapterTables(laidOut), adapterTables(RUST));
+  assert.throws(() => adapterTables(RUST.replace('const TWO_SIZES', 'const OTHER_SIZES')), /TWO_SIZES/);
+  // A row that is commented out is none, and braces within a row don't end it.
+  const row = 'Resold { wire: "one", sizes: ONE_SIZES, tags: true, ..PLAIN },';
+  const more = RUST.replace(row, `// Resold { wire: "gone", sizes: GONE_SIZES, ..PLAIN },\n    ${row.replace('sizes:', 'auto: Some(Auto { up: 1 }), sizes:')}`);
+  assert.notEqual(more, RUST);
+  assert.deepEqual(adapterTables(more), adapterTables(RUST));
+  assert.throws(() => adapterTables('const RESOLD: &[Other] = &[];\n'), /no resold model/);
+});
+
 test("a new model's table is written to paste, one line a tier", () => {
   assert.equal(
     tableFor(spec({ new_model: ['2048:2048', '1344:768', '1024:1024', '2752:1536'] }), 'new_model'),

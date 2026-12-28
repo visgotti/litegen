@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, normalize, relative } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { catalog, pages } from './providers.mjs';
+import { catalog, keyVariables, pages } from './providers.mjs';
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const files = (...patterns) => execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', ...patterns], { cwd: ROOT, encoding: 'utf8', maxBuffer: 1 << 26 })
@@ -116,6 +116,12 @@ test('every route the documents name is one the API has', () => {
 test('the tables of models are the catalog\'s', () => {
   const stale = Object.entries(pages()).filter(([file, text]) => read(file) !== text).map(([file]) => file);
   assert.deepEqual(stale, [], 'models/ has changed: run `node scripts/docs/providers.mjs`');
+});
+
+test("a vendor's variable is read however its line in the server's list is laid out", () => {
+  const vendors = '    ("ONE_API_KEY", "providers.one.api_key"),\n    // ("OLD_API_KEY", "providers.one.api_key"), gone since May\n    (\n        "TWO_API_KEY",\n        "providers.two.api_key",\n    ),';
+  const keyOf = keyVariables(`const VENDOR_VARIABLES: &[(&str, &str)] = &[\n${vendors}\n];\n`);
+  assert.deepEqual([keyOf('one'), keyOf('two')], ['`ONE_API_KEY`', '`TWO_API_KEY`']);
 });
 
 test('the README counts the vendors and models there are', () => {

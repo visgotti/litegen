@@ -665,13 +665,23 @@ test("the log's own setting has its say", () => {
 test('every variable litegen reads reaches it', () => {
   const server = readFileSync(join(REPO, SERVER_CONFIG), 'utf8');
   const [, list] = /const VENDOR_VARIABLES: [^=]+= &\[\n(.*?)\n\];/s.exec(server);
-  const vendors = [...list.matchAll(/^ {4}\("([A-Z0-9_]+)", "/gm)].map((m) => m[1]);
+  const vendors = [...list.matchAll(/"([A-Z0-9_]+)",\s*"providers\./g)].map((m) => m[1]);
   assert.ok(vendors.length > 40, `${vendors.length} names read`);
   const others = ['LITEGEN__LOGS__RETENTION_DAYS', 'LITEGEN_S3_BUCKET', 'OTEL_EXPORTER_OTLP_ENDPOINT', 'RUST_LOG', 'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'HTTPS_PROXY', 'NO_PROXY'];
   const { res, written } = deploy(['proxy'], { envFile: Object.fromEntries([...vendors, ...others].map((name) => [name, 'x1'])) });
   assert.equal(res.status, 0, res.stderr);
   const sent = written['/opt/litegen/next/litegen.env'].split('\n');
   assert.deepEqual([...vendors, ...others].filter((name) => !sent.includes(`${name}='x1'`)), []);
+});
+
+test('a setting reaches litegen however its line in the list of them is laid out', () => {
+  // The formatter breaks a long one over several lines, and it would have been taken for nobody's.
+  const server = readFileSync(join(REPO, SERVER_CONFIG), 'utf8');
+  const broken = server.replace(/\(\s*"FAL_KEY",\s*"providers\.fal\.api_key",?\s*\)/, '(\n        "FAL_KEY",\n        "providers.fal.api_key",\n    )');
+  assert.notEqual(broken, server);
+  const { res, written } = deploy(['proxy'], { envFile: { FAL_KEY: 'x1' }, files: { [SERVER_CONFIG]: broken } });
+  assert.equal(res.status, 0, res.stderr);
+  assert.match(written['/opt/litegen/next/litegen.env'], /^FAL_KEY='x1'$/m);
 });
 
 test("a shell that has run litegen here gives the server nothing: not a guide's sample master key, nor a flag for local use", () => {

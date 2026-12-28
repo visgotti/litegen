@@ -68,11 +68,12 @@ function models(root) {
 }
 
 /** The variables that hold each vendor's key, from the one list of them, which the server reads. */
-function keyVariables(root) {
-  const source = readFileSync(join(root, 'litegen-core/src/config/mod.rs'), 'utf8');
+export function keyVariables(source) {
   const [, list = ''] = /const VENDOR_VARIABLES: [^=]+= &\[\n(.*?)\n\];/s.exec(source) ?? [];
+  // An entry may lie over several lines, and one in a comment is none.
+  const entries = list.replace(/^\s*\/\/.*$/gm, '').matchAll(/\(\s*"([A-Z0-9_]+)",\s*"providers\.(\w+)\.(api_key|key_id|key_secret)",?\s*\)/g);
   const of = {};
-  for (const [, name, provider, what] of list.matchAll(/^ {4}\("([A-Z0-9_]+)", "providers\.(\w+)\.(api_key|key_id|key_secret)"\)/gm)) ((of[provider] ??= {})[what] ??= []).push(name);
+  for (const [, name, provider, what] of entries) ((of[provider] ??= {})[what] ??= []).push(name);
   return (provider) => {
     const { api_key: one, key_id: id, key_secret: secret } = of[provider] ?? {};
     if (one) return one.toReversed().map((name) => `\`${name}\``).join(' or ');
@@ -84,7 +85,7 @@ function keyVariables(root) {
 /** The vendors in the order the website shows them, each with its models. */
 export function catalog(root = ROOT) {
   const all = models(root);
-  const keyOf = keyVariables(root);
+  const keyOf = keyVariables(readFileSync(join(root, 'litegen-core/src/config/mod.rs'), 'utf8'));
   const known = JSON.parse(readFileSync(join(root, 'apps/landing/src/config/providers.json'), 'utf8'));
   const missing = [...new Set(all.map((m) => m.provider))].filter((id) => !known.some((p) => p.id === id));
   if (missing.length) throw new Error(`apps/landing/src/config/providers.json has no name for ${missing.join(', ')}`);

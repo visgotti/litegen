@@ -98,7 +98,7 @@ fn codes_sent() -> BTreeMap<String, String> {
     let files = senders();
     let word = Regex::new(r#""([a-z][a-z0-9]*(?:_[a-z0-9]+)*)""#).unwrap();
     let function = Regex::new(r"(?m)^( *)(pub(?:\([^)]*\))? )?(?:const )?(?:async )?fn (\w+)(?:<[^(]*>)?\(").unwrap();
-    let closure = Regex::new(r"let (\w+) = (?:move )?\|([^|]*)\|").unwrap();
+    let closure = Regex::new(r"let (\w+)\s*=\s*(?:move )?\|([^|]*)\|").unwrap();
     let implements = Regex::new(r"(?m)^impl(?:<[^>]*>)? (?:[\w:]+(?:<[^>]*>)? for )?(\w+)").unwrap();
     // Where a function takes its code: `(file it can be called in, if only that one; what it is called as) -> place`.
     let mut takes: HashMap<(Option<&str>, String), usize> = HashMap::new();
@@ -132,7 +132,7 @@ fn codes_sent() -> BTreeMap<String, String> {
     }
 
     let call = Regex::new(r"((?:\w+::)*\w+)\(").unwrap();
-    let written = Regex::new(r#"(?:"code": ?|\bcode: )"([a-z][a-z0-9_]*)""#).unwrap();
+    let written = Regex::new(r#"(?:"code"|\bcode):\s*"([a-z][a-z0-9_]*)""#).unwrap();
     let names_it = Regex::new(r"\bfn code\([^)]*\)[^{]*(\{)").unwrap();
     let mut sent = BTreeMap::new();
     let mut note = |code: &str, file: &str| {

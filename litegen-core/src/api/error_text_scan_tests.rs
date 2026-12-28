@@ -8,20 +8,81 @@
 
 use std::path::{Path, PathBuf};
 
-/// Shapes that put an error's text in a 500 body.
-fn sends_error_text(line: &str) -> bool {
-    line.contains("error_response(&e.to_string(), 500)")
-        || line.contains("error_page(&e.to_string())")
-        || (line.contains("INTERNAL_SERVER_ERROR") && line.contains("&e.to_string()"))
+use crate::engine_boundary_tests::code_of;
+
+/// An error's own text.
+const TEXT: &str = "&e.to_string()";
+
+/// Shapes that put it in a 500 body, and shapes that keep it in a record a
+/// tenant reads (a failed request's log row and error artifact, `/v1/logs`):
+/// handlers review #7. A router error's text can be a panic's;
+/// `ProxyError::logged_message` is what such a record keeps. `error:
+/// &e.to_string()` is how the four failed generation rows were written before.
+const SHAPES: [&str; 4] = ["error_response(&e.to_string(),500", "error_page(&e.to_string()", "error:&e.to_string()", "error:Some(&e.to_string()"];
+
+/// The lines of `source`, counted from 1, that send an error's own text or
+/// keep it: in one of the [`SHAPES`], or in one call with a 500. A call may
+/// lie over many lines, so its white space doesn't count.
+fn own_texts(source: &str) -> Vec<usize> {
+    // The code without white space, and the line each byte of it stands in.
+    let (mut code, mut line_of) = (String::new(), Vec::new());
+    for (i, line) in code_of(source, false).lines().enumerate() {
+        let words: String = line.split_whitespace().collect();
+        line_of.extend(std::iter::repeat_n(i + 1, words.len()));
+        code.push_str(&words);
+    }
+    let shaped = SHAPES.iter().flat_map(|shape| code.match_indices(shape));
+    let sent = code.match_indices("INTERNAL_SERVER_ERROR").filter(|(at, _)| call_around(&code, *at).contains(TEXT));
+    let mut lines: Vec<usize> = shaped.chain(sent).map(|(at, _)| line_of[at]).collect();
+    lines.sort_unstable();
+    lines.dedup();
+    lines
 }
 
-/// Shapes that keep an error's own text in a record a tenant reads (a failed
-/// request's log row and error artifact, `/v1/logs`): handlers review #7. A
-/// router error's text can be a panic's; `ProxyError::logged_message` is
-/// what such a record keeps. `error: &e.to_string()` is how the four failed
-/// generation rows were written before.
-fn keeps_error_text(line: &str) -> bool {
-    line.contains("error: &e.to_string()") || line.contains("error: Some(&e.to_string())")
+/// The outermost call, or tuple, of the statement in which `at` stands: from its bracket to the one that closes that.
+fn call_around(code: &str, at: usize) -> &str {
+    let (bytes, mut open, mut depth) = (code.as_bytes(), None, 0);
+    for i in (0..at).rev() {
+        match bytes[i] {
+            b')' | b']' | b'}' => depth += 1,
+            b'(' | b'[' | b'{' if depth > 0 => depth -= 1,
+            b'(' | b'[' => open = Some(i),
+            b'{' => break,
+            b';' if depth == 0 => break,
+            _ => {}
+        }
+    }
+    let Some(open) = open else { return "" };
+    let mut depth = 0;
+    for i in open..bytes.len() {
+        match bytes[i] {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 {
+            return &code[open..i];
+        }
+    }
+    &code[open..]
+}
+
+#[test]
+fn an_errors_text_is_found_in_any_layout() {
+    for (source, line) in [
+        ("fn f() { error(StatusCode::INTERNAL_SERVER_ERROR, \"internal_error\", &e.to_string()) }", 1),
+        ("fn f() {\n    error(\n        StatusCode::INTERNAL_SERVER_ERROR,\n        \"internal_error\",\n        &e.to_string(),\n    )\n}", 3),
+        ("fn f() {\n    (\n        StatusCode::INTERNAL_SERVER_ERROR,\n        Json(said(&e.to_string())),\n    )\n        .into_response()\n}", 3),
+        ("error_response(\n    &e.to_string(),\n    500,\n)", 1),
+        ("error_page(\n    &e.to_string(),\n)", 1),
+        ("Failed {\n    id,\n    error: &e.to_string(),\n}", 3),
+        ("Failed {\n    id,\n    error: Some(\n        &e.to_string(),\n    ),\n}", 3),
+    ] {
+        assert_eq!(own_texts(source), [line], "{source}");
+    }
+    // The log has it, the caller a fixed text. And what a comment or a text says is nobody's code.
+    let fine = "fn f() {\n    warn(&e.to_string());\n    error(StatusCode::INTERNAL_SERVER_ERROR, \"internal_error\", \"error: &e.to_string()\")\n    // error: &e.to_string()\n}";
+    assert_eq!(own_texts(fine), [0usize; 0]);
 }
 
 /// Sites another area of the 2026-11-11 review fixes. Each must still be
@@ -79,13 +140,12 @@ fn no_handler_sends_an_errors_text_with_a_500() {
             continue;
         }
         let text = std::fs::read_to_string(&file).unwrap();
-        for (i, line) in text.lines().enumerate() {
-            if !sends_error_text(line) && !keeps_error_text(line) {
-                continue;
-            }
-            match PENDING.iter().position(|(f, l)| *f == rel && line.trim() == *l) {
+        let lines: Vec<&str> = text.lines().collect();
+        for at in own_texts(&text) {
+            let line = lines[at - 1].trim();
+            match PENDING.iter().position(|(f, l)| *f == rel && line == *l) {
                 Some(p) => pending_seen[p] = true,
-                None => found.push(format!("src/{rel}:{}: {}", i + 1, line.trim())),
+                None => found.push(format!("src/{rel}:{at}: {line}")),
             }
         }
     }

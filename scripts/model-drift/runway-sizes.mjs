@@ -73,11 +73,29 @@ function sizesIn(snapshot) {
   return found;
 }
 
-/** Each resold model of an adapter's source → the cells of its tables: shape, tier, size. */
-export function adapterTables(rust) {
-  const tables = new Map([...rust.matchAll(/^const (\w+): &\[Size\] = &\[([\s\S]*?)\];/gm)].map(([, name, body]) => [name, [...body.matchAll(/\("([^"]*)", "([^"]*)", "([^"]*)"\)/g)].map((m) => m.slice(1, 4))]));
-  const rows = rust.matchAll(/^\s+Resold(?:Video)? \{ wire: "([^"]+)",(.*)\},?$/gm);
-  return new Map([...rows].map(([, model, fields]) => [model, [...fields.matchAll(/sizes(?:_with_refs)?: (\w+_SIZES)/g)].flatMap(([, name]) => tables.get(name) ?? [])]));
+/** Each resold model of an adapter's source, however that is laid out → the cells of its tables: shape, tier, size. */
+export function adapterTables(source) {
+  const rust = source.replace(/^\s*\/\/.*$/gm, '');
+  const cells = (body) => [...body.matchAll(/\(\s*"([^"]*)",\s*"([^"]*)",\s*"([^"]*)",?\s*\)/g)].map((m) => m.slice(1, 4));
+  const tables = new Map([...rust.matchAll(/^const (\w+): &\[Size\] =\s*&\[([\s\S]*?)\];/gm)].map(([, name, body]) => [name, cells(body)]));
+  /** What follows `at` up to the brace that closes the one before it. */
+  const upToItsEnd = (at) => {
+    let end = at;
+    for (let depth = 1; end < rust.length; end += 1) {
+      if (rust[end] === '{') depth += 1;
+      if (rust[end] === '}') depth -= 1;
+      if (!depth) break;
+    }
+    return rust.slice(at, end);
+  };
+  const rows = [...rust.matchAll(/\bResold(?:Video)? \{\s*wire: "([^"]+)",/g)].map((row) => [row[1], upToItsEnd(row.index + row[0].length)]);
+  // Tables that nobody reads would all be right.
+  if (!rows.length) throw new Error('no resold model found: the adapter is written another way than this reads');
+  const table = (name) => {
+    if (!tables.has(name)) throw new Error(`no table ${name} found: the adapter is written another way than this reads`);
+    return tables.get(name);
+  };
+  return new Map(rows.map(([model, fields]) => [model, [...fields.matchAll(/sizes(?:_with_refs)?: (\w+_SIZES)/g)].flatMap(([, name]) => table(name))]));
 }
 
 /** What the adapters' tables have that Runway doesn't take, and the other way round. */

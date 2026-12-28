@@ -549,7 +549,8 @@ fn every_humanoid_table_and_bone_of_mesh_is_typed() {
     let source = include_str!("../../../../litegen-core/src/mesh/humanoid.rs");
     let tables = &source[source.find("const TABLES").unwrap()..];
     let tables = &tables[..tables.find("];").unwrap()];
-    let names: Vec<&str> = tables.lines().filter_map(|l| l.trim().strip_prefix("(\"")?.split('"').next()).collect();
+    // `("name", TABLE)`, on a line of its own or beside the others.
+    let names: Vec<&str> = tables.split("(\"").skip(1).filter_map(|entry| entry.split('"').next()).collect();
     assert_eq!(names, HumanoidNaming::ALL.map(HumanoidNaming::as_str));
     // Every `("bone", "joint")` pair of every table (all defined before TABLES).
     let mut bones = BTreeSet::new();

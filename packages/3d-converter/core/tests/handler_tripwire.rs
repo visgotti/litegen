@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-/// FNV-1a 64 of the watched items' source text, as last checked. The core does
+/// FNV-1a 64 of what the watched items say ([`said`]), as last checked. The core does
 /// as they do:
 ///
 /// - The documented parameters' names, `parse_query`, `word`: options.rs has these options and no other
@@ -26,7 +26,7 @@ use std::path::Path;
 /// - `mesh_error_response`: error.rs has its codes, a want of memory being
 ///   `mesh_unsupported` in both.
 /// - `model3d_content_type`: usdc is `application/octet-stream`.
-const PINNED: u64 = 0xa841_b757_911b_7605;
+const PINNED: u64 = 0x8c2b_f16b_899f_508a;
 
 fn fnv1a64(bytes: &[u8]) -> u64 {
     let mut hash = 0xcbf2_9ce4_8422_2325u64;
@@ -35,6 +35,21 @@ fn fnv1a64(bytes: &[u8]) -> u64 {
         hash = hash.wrapping_mul(0x0100_0000_01b3);
     }
     hash
+}
+
+/// What `code` says, however it is laid out: a formatter changes white space, and puts commas, semicolons and braces in or takes them out.
+fn said(code: &str) -> String {
+    code.chars().filter(|c| !c.is_whitespace() && !",;{}".contains(*c)).collect()
+}
+
+#[test]
+fn a_new_layout_alone_is_no_change() {
+    let one = "fn f(a: u8) -> bool {\n    match a { 1 => true, _ => return refused(\"a, b\") }\n}\n";
+    let other = "fn f(\n    a: u8,\n) -> bool {\n    match a {\n        1 => true,\n        _ => {\n            return refused(\"a, b\");\n        }\n    }\n}\n";
+    assert_eq!(fnv1a64(said(one).as_bytes()), fnv1a64(said(other).as_bytes()));
+    for (was, is) in [("true", "false"), ("1 =>", "2 =>"), ("a, b", "a or b")] {
+        assert_ne!(said(one), said(&one.replace(was, is)), "{was}");
+    }
 }
 
 /// The text of the item starting at `start`: its line through the first
@@ -73,7 +88,7 @@ fn hosted_converter_logic_is_unchanged() {
     // `mismatch_names_from`) and the format parsing parse_query calls.
     watched.extend(["fn mesh_error_response(", "fn parse_format("].map(|s| item(&source, s)));
     let watched = watched.join("\n---\n");
-    let hash = fnv1a64(watched.as_bytes());
+    let hash = fnv1a64(said(&watched).as_bytes());
     assert_eq!(
         hash, PINNED,
         "litegen's converter handler changed (its parameters / UNITLESS / convert_bytes / parse_query / word / \

@@ -454,13 +454,23 @@ fn adapter_sources() -> Vec<(String, String)> {
     out
 }
 
+/// Whether `source` puts the `Authorization` header on a request itself, however the call is laid out.
+fn writes_its_own_auth(source: &str) -> bool {
+    let source: String = source.split_whitespace().collect();
+    source.contains(".header(\"Authorization\"") || source.contains(".bearer_auth(")
+}
+
+#[test]
+fn an_auth_header_written_by_hand_is_found_in_any_layout() {
+    for by_hand in ["c.get(u).header(\"Authorization\", k)", "c.get(u)\n    .header(\n        \"Authorization\",\n        format!(\"Key {k}\"),\n    )", "c.get(u).bearer_auth(k)"] {
+        assert!(writes_its_own_auth(by_hand), "{by_hand}");
+    }
+    assert!(!writes_its_own_auth("c.get(u)\n    .header(\n        \"Accept\",\n        \"Authorization\",\n    )"));
+}
+
 #[test]
 fn no_adapter_writes_its_own_auth_header() {
-    let offenders: Vec<String> = adapter_sources()
-        .into_iter()
-        .filter(|(_, src)| src.contains(".header(\"Authorization\"") || src.contains(".bearer_auth("))
-        .map(|(name, _)| name)
-        .collect();
+    let offenders: Vec<String> = adapter_sources().into_iter().filter(|(_, src)| writes_its_own_auth(src)).map(|(name, _)| name).collect();
     assert!(offenders.is_empty(), "auth written by hand instead of AuthSpec + auth::apply: {offenders:?}");
 }
 
